@@ -1,0 +1,41 @@
+# Architecture — proposed, not yet implemented
+
+## Principle
+Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
+
+## Layers
+1. **Agent skill:** short entrypoint; interview, autonomous batch policy, checkpoint policy, playbook selection.
+2. **Case workspace:** durable local Case Brief, evidence inventory, hypothesis register, tool-run journal, findings and feedback.
+3. **Playbooks:** demand-loaded investigative procedures, expected evidence, legitimate alternatives, stopping criteria.
+4. **Verification tools:** decimal-safe arithmetic, source-row matching, duplicates, contract checks, graph/statistical anomaly methods when justified.
+5. **Reporting:** ranked evidence-backed leads, explicit uncertainty, coverage and missing-evidence map.
+
+## Local case layout (design)
+```text
+~/<user-chosen-private-location>/findet-cases/<case-id>/
+  CASE.md
+  plan.md
+  evidence-manifest.json
+  hypotheses.json
+  investigation-log.jsonl
+  findings.json
+  feedback.jsonl
+  working/
+  reports/
+```
+Case workspace must not default to the Git repository, shared folders or automatically synchronized directories. Original files remain in place; use references and hashes, never edit originals. Hashes establish integrity since capture, not original authenticity. Protect case files with OS access controls; evaluate encryption before sensitive real-world pilots.
+
+## State ownership
+FinDet's local case files are authoritative. Agent conversation memory is supplemental. Each resume reads case state, confirms accessible paths, and continues from pending work. Single writer for state updates; atomic writes or append-only logs; avoid multiple competing engine databases.
+
+## Data privacy
+No automatic outbound telemetry or uploads. Local files may be sent to cloud-model providers as part of normal agent operation; disclose this clearly. Minimize/redact extracts where possible. No network tool use without appropriate authorization. Treat PDF/CSV/document text as prompt-injection capable.
+
+## Interruption policy
+Default autonomous analysis until a meaningful checkpoint. Interrupt only for new permissions, unsafe action, missing essential business meaning, exhausted evidence, or the user's configured limits. Never fabricate results to satisfy checkpoint timing.
+
+## Integration philosophy
+Start with direct local CLI invocation and structured outputs; add MCP only if it materially reduces integration cost. Do not require external login, hosted database, custom UI, OAuth or connectors in V0.
+
+## Future options (deferred)
+Local UI, browser demo, SaaS, OAuth gateway/accounting integrations, encrypted storage, offline local-model inference, organization workflows.

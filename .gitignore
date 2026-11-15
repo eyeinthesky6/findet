@@ -1,0 +1,13 @@
+# Never commit investigation evidence or case state
+cases/
+findet-cases/
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example
+__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+.DS_Store

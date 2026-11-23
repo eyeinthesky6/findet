@@ -33,7 +33,10 @@ _CASH_WORD_RE = re.compile(
     r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
     re.IGNORECASE,
 )
-_CURRENCY_PREFIX_RE = re.compile(r"^([+-]?)[$€£₹]\s*(.+)$")
+_CURRENCY_PREFIX_RE = re.compile(
+    r"^([+-]?)(?:[$€£₹]\s*|Rs\.?\s*|(?:INR|USD|EUR|GBP)\s+)(.+)$",
+    re.IGNORECASE,
+)
 _CORP_SUFFIXES = (
     "private limited",
     "pvt. ltd.",

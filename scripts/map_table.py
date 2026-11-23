@@ -1192,6 +1192,26 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     sugg_map, sugg_amt_opts = _suggest_column_mapping(hint_headers, hint_records)
     sugg_date_fmt = _suggest_date_format(hint_records, sugg_map.get("date", ""))
     sugg_cur = _suggest_currency_hint(hint_headers, hint_records)
+    total_rows = int(parsed["total_rows"])
+    scale_advisory: dict[str, Any] | None = None
+    if total_rows >= 25000:
+        has_duckdb = importlib.util.find_spec("duckdb") is not None
+        has_rapidfuzz = importlib.util.find_spec("rapidfuzz") is not None
+        ext_script = (Path(__file__).resolve().parent / "extract_optional.py").resolve()
+        inst_script = (Path(__file__).resolve().parent / "install_skill.py").resolve()
+        scale_advisory = {
+            "threshold_rows": 25000,
+            "total_rows": total_rows,
+            "duckdb_installed": has_duckdb,
+            "rapidfuzz_installed": has_rapidfuzz,
+            "recommended_profile_command": f'python "{ext_script}" duckdb-profile --input "{path}"',
+            "recommended_query_tool": f'python "{ext_script}" duckdb-query',
+            "install_scale_libs_command": f'python "{inst_script}" --with-scale-libs',
+            "note": (
+                f"Detected {total_rows} rows (>= 25,000). Small-business high-volume exports benefit from optional "
+                "DuckDB SQL profiling/slicing and RapidFuzz matching (ask user permission before installing --with-scale-libs if missing)."
+            ),
+        }
     return {
         "file": parsed["file"],
         "resolved_path": str(path),
@@ -1208,6 +1228,7 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         "suggested_amount_options": sugg_amt_opts,
         "suggested_date_format": sugg_date_fmt,
         "suggested_currency_hint": sugg_cur,
+        "scale_advisory": scale_advisory,
         "headers": parsed["headers"],
         "total_rows": parsed["total_rows"],
         "raw_top_rows": parsed["raw_top_rows"],

@@ -3,7 +3,7 @@
 **Date:** 2026-11-23  
 **Evaluator script:** `eval/run_blind_eval.py --seed 20261123`  
 **Generator script:** `eval/generate_synthetic_cases.py --seed 20261123`  
-**Engine under test:** Self-contained FinDet V1.5 (`findet-v1.5.0`) skill + Python stdlib deterministic verification toolkit (`scripts/case_manager.py`, `scripts/verify_checks.py`) with **no mandatory external OSS engines** (optional `.xlsb` via `python-calamine` and opt-in trial CPU OCR via `requirements-ocr-trial.txt`).
+**Engine under test:** Self-contained FinDet V1.5 (`findet-v1.5.0`) skill + Python stdlib deterministic verification toolkit (`scripts/case_manager.py`, `scripts/verify_checks.py`) with **no mandatory external OSS engines** (optional `.xlsb` via `python-calamine`, optional SMB scale pack via `duckdb` + `rapidfuzz` in `requirements-scale.txt`, and opt-in trial CPU OCR via `requirements-ocr-trial.txt`).
 
 ---
 
@@ -67,7 +67,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke, V1.5 statutory/CFO/GL/calamine/OCR-trial mocks, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **30 / 30 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
+Smoke, V1.5 statutory/CFO/GL/calamine/OCR-trial/DuckDB-RapidFuzz scale mocks, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **31 / 31 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 
@@ -85,7 +85,7 @@ Smoke, V1.5 statutory/CFO/GL/calamine/OCR-trial mocks, profile/triage integratio
 5. **What remains outside FinDet V1.5 automated detection (limitations):**
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
    - **Scanned document OCR limitations:** Opt-in `--with-ocr-trial` (`pypdfium2` + `rapidocr-onnxruntime`) targets simple printed scans only and still emits `[TRIAL_OCR]` warnings requiring manual verification against bank CSV/JSON exports; complex grids/handwriting require an approved external layout/OCR-VLM tool (`references/ocr-and-document-extraction.md`).
-   - **Scale & high-dimensional statistical anomalies:** The stdlib checks handle thousands of rows cleanly, whereas multi-hundred-thousand-row reconciliations or latent multivariate outliers are outside core scope.
+   - **High-volume SMB scaling (`25,000–500,000+` rows):** Pure stdlib checks handle thousands of rows directly; for multi-month D2C/Razorpay/Tally ledgers `>= 25,000` rows, `map_table.py inspect` emits `scale_advisory` recommending opt-in `--with-scale-libs` (`duckdb` read-only `duckdb-profile`/`duckdb-query` + automatic `rapidfuzz` fuzzy matching inside `finmath`). Latent multivariate statistical outliers remain outside core scope.
    - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
 
 ---

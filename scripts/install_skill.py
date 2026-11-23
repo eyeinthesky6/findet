@@ -21,7 +21,13 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUNTIME_FILES = ("SKILL.md", "README.md", "requirements-optional.txt", "requirements-ocr-trial.txt")
+RUNTIME_FILES = (
+    "SKILL.md",
+    "README.md",
+    "requirements-optional.txt",
+    "requirements-ocr-trial.txt",
+    "requirements-scale.txt",
+)
 RUNTIME_DIRS = ("agents", "playbooks", "references", "scripts", "docs")
 
 
@@ -198,6 +204,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also install experimental local CPU OCR libraries (pypdfium2, rapidocr-onnxruntime) for scanned PDFs after user confirmation.",
     )
+    parser.add_argument(
+        "--with-scale-libs",
+        action="store_true",
+        help="Also install optional high-volume SMB scale libraries (duckdb, rapidfuzz) via pip after user confirmation.",
+    )
     return parser
 
 
@@ -207,8 +218,11 @@ def _doc_readiness() -> dict[str, Any]:
     has_calamine = importlib.util.find_spec("python_calamine") is not None
     has_pdfium = importlib.util.find_spec("pypdfium2") is not None
     has_rapidocr = importlib.util.find_spec("rapidocr_onnxruntime") is not None
+    has_duckdb = importlib.util.find_spec("duckdb") is not None
+    has_rapidfuzz = importlib.util.find_spec("rapidfuzz") is not None
     req_file = (REPO_ROOT / "requirements-optional.txt").resolve()
     ocr_req_file = (REPO_ROOT / "requirements-ocr-trial.txt").resolve()
+    scale_req_file = (REPO_ROOT / "requirements-scale.txt").resolve()
     script_abs = (REPO_ROOT / "scripts" / "install_skill.py").resolve()
     return {
         "native_stdlib": ["csv", "tsv", "json", "jsonl", "xlsx", "xlsm", "ods", "html_xls", "xml2003_xls"],
@@ -216,10 +230,14 @@ def _doc_readiness() -> dict[str, Any]:
         "pdfplumber_digital_pdf": has_pdf,
         "calamine_xlsb_fast_excel": has_calamine,
         "ocr_trial_scanned_pdf": has_pdfium and has_rapidocr,
+        "duckdb_scale_analytics": has_duckdb,
+        "rapidfuzz_fast_matching": has_rapidfuzz,
         "enable_doc_libs_command": f'python "{script_abs}" --with-doc-libs',
         "pip_requirements_file": str(req_file),
         "enable_ocr_trial_command": f'python "{script_abs}" --with-ocr-trial',
         "ocr_trial_requirements_file": str(ocr_req_file),
+        "enable_scale_libs_command": f'python "{script_abs}" --with-scale-libs',
+        "scale_requirements_file": str(scale_req_file),
     }
 
 
@@ -242,10 +260,13 @@ def main(argv: list[str] | None = None) -> int:
         _verify_runtime_source()
         doc_install: dict[str, Any] | None = None
         ocr_install: dict[str, Any] | None = None
+        scale_install: dict[str, Any] | None = None
         if args.with_doc_libs and not args.dry_run:
             doc_install = _install_req_file((REPO_ROOT / "requirements-optional.txt").resolve())
         if args.with_ocr_trial and not args.dry_run:
             ocr_install = _install_req_file((REPO_ROOT / "requirements-ocr-trial.txt").resolve())
+        if args.with_scale_libs and not args.dry_run:
+            scale_install = _install_req_file((REPO_ROOT / "requirements-scale.txt").resolve())
         targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
         installed: list[dict[str, Any]] = []
         for harness, dest in targets:
@@ -280,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
         output["doc_libs_install"] = doc_install
     if ocr_install is not None:
         output["ocr_trial_install"] = ocr_install
+    if scale_install is not None:
+        output["scale_libs_install"] = scale_install
     print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0
 

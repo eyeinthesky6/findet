@@ -49,5 +49,9 @@ The agent may reason about many leakage categories but only claim verified detec
 3. Keep `python-calamine>=0.2.0` (MIT) optional inside `requirements-optional.txt` for `.xlsb` and `>= 2 MB` Excel acceleration, and isolate experimental CPU OCR (`pypdfium2` + `rapidocr-onnxruntime`) behind a separate opt-in `requirements-ocr-trial.txt` (`--with-ocr-trial` / `--ocr-trial`) alongside an explicit OCR/OCR-VLM evaluation reference (`references/ocr-and-document-extraction.md`) requiring user consent before installation.
 **Rejected:** Bundling PyTorch/Transformers/vLLM OCR-VLMs or native Go binaries into FinDet's default skill install.
 
+## ADR-013 — Optional `duckdb` & `rapidfuzz` scale pack for high-volume SMBs (2026-11-23)
+**Chosen:** Recognize that small companies (D2C, retail, B2B distribution, Razorpay/UPI, annual Tally/GSTR-2B ledgers) regularly exceed 25,000–500,000+ rows. Expose MIT-licensed `duckdb>=1.1.0` and `rapidfuzz>=3.9.0` immediately via `requirements-scale.txt` and `install_skill.py --with-scale-libs` (explicit user approval required), surface automatic `scale_advisory` in `map_table.py inspect` at `>= 25,000` rows, dispatch `finmath.id_similarity`/`name_similarity` to `rapidfuzz` automatically when installed (keeping `max(ratio, token_sort_ratio)` with stdlib fallback), and provide read-only `extract_optional.py duckdb-profile` / `duckdb-query` (blocking DDL/DML/IO/stacked SQL).
+**Rejected:** Treating >25k–100k+ row volume as "enterprise-only" or gating `duckdb`/`rapidfuzz` behind an artificial wait when both libraries are mature MIT packages that accelerate real SMB workloads immediately.
+
 ## Open decisions
 Exact skill distribution packaging; offline case-directory encryption; minimum supported unstructured file types (PDF/XLSX extraction boundaries); performance and context budgets above 50k rows; commercial distribution terms.

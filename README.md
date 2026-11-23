@@ -4,7 +4,7 @@
 
 FinDet is an **India-first**, local-first AI skill for startup founders, small finance teams, and CAs to run quick monthly finance checks, GST/TDS/payment-gateway reconciliations, pre-audit reviews, and deep forensic investigations on their own files—without uploading books to a new cloud app, creating accounts, or learning CLI commands. *(Built on a currency-agnostic core so additional countries can be added cleanly later.)*
 
-**Status:** V1.5 (`findet-v1.5.0`) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`30 / 30` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine` & opt-in `--ocr-trial` mocks, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`) for legacy `.xls`, digital `.pdf`, and `.xlsb`, plus strictly opt-in `--with-ocr-trial` local CPU OCR (`requirements-ocr-trial.txt`).
+**Status:** V1.5 (`findet-v1.5.0`) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`31 / 31` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
 
 ---
 
@@ -14,8 +14,9 @@ FinDet is an **India-first**, local-first AI skill for startup founders, small f
 ```powershell
 git clone https://github.com/eyeinthesky6/findet.git
 cd findet
-python scripts/install_skill.py                 # stdlib core (.csv, .xlsx/.xlsm, .ods, html/xml .xls, .json)
-python scripts/install_skill.py --with-doc-libs # also enable binary .xls (xlrd), digital .pdf (pdfplumber), and .xlsb/fast Excel (python-calamine)
+python scripts/install_skill.py                  # stdlib core (.csv, .xlsx/.xlsm, .ods, html/xml .xls, .json)
+python scripts/install_skill.py --with-doc-libs  # also enable binary .xls (xlrd), digital .pdf (pdfplumber), and .xlsb/fast Excel (python-calamine)
+python scripts/install_skill.py --with-scale-libs # optional SMB high-volume SQL (duckdb) + fast fuzzy matching (rapidfuzz)
 # Optional experimental local CPU OCR for simple scanned PDFs (ask user permission first):
 # python scripts/install_skill.py --with-ocr-trial
 ```
@@ -48,7 +49,8 @@ FinDet remembers your company setup across months (`profile_manager.py`), tracks
 | **Pre-audit, GL journals, SoD & 2024–2026 forensic fraud investigations** | **Yes (P2P, O2C, Payroll, GL)** | Checks BEC lookalike vendors (token-sorted multi-word similarity, blocking interstate same-PAN pairs), vendor RBI IFSC & vendor-employee bank/contact/PAN overlaps, Segregation of Duties (`self_approved_transaction_sod`), >30d backdated postings (`backdated_entry_anomaly`), ghost payroll, unbacked round sums, rapid onboarding / dormant spikes, round-trip flows, rolling 30d weekend clusters, First-Digit & `N>=300` First-Two-Digits Benford deviations (with range/floor-truncation guards), GL manual journal imbalance & period-end spikes (`--journals`), line math, PO/GRN overbilling, and tamper hashing. |
 | **Legacy spreadsheets, `.xlsb`, & PDFs without manual conversion** | **Yes** | Magic-byte auto-detection reads `.ods`, HTML-`.xls`, Excel 2003 XML `.xls`, `.xlsm` (including `date1904`), binary BIFF `.xls` (`xlrd`), `.xlsb` & `>= 2 MB` Excel acceleration (`python-calamine`), and digital `.pdf` (`pdfplumber` with `--pdf-password` or `FINDET_PDF_PASSWORD`); blocks XXE/zip-bombs, surfaces `conversion_notice` and exact save `locations`, exports Excel 2007+ compatible `.xlsx` (`xl/styles.xml`), and fails fast on scanned (`[SCANNED_PDF_UNSUPPORTED]`) PDFs unless the user opts in to `--ocr-trial`. |
 | **Bookkeeping entry, GSTR-3B/TDS portal filing, or statutory CA sign-off** | **No** | Read-only screening and investigation layer; your CA / Tally / Zoho Books remains the system of record and statutory filer. |
-| **Scanned PDFs without opt-in OCR or >100k-row ERPs** | **Limited** | Rejects scanned PDFs by default (`SCANNED_PDF_UNSUPPORTED`) until native CSV/XLSX is exported, `--with-ocr-trial` is explicitly authorized (`[TRIAL_OCR]`), or an external OCR-VLM is approved (`references/ocr-and-document-extraction.md`); multi-100k-row engines remain deferred. |
+| **High-volume SMB exports (`25k–500k+` rows, multi-month D2C/Razorpay/Tally)** | **Yes (Optional)** | `map_table.py inspect` emits `scale_advisory` at `>= 25,000` rows; installing MIT-licensed `--with-scale-libs` enables immediate `rapidfuzz` fuzzy acceleration inside `finmath` plus read-only `extract_optional.py duckdb-profile` & `duckdb-query` for fast SQL slicing/joins before deterministic `verify_checks.py` checks. |
+| **Scanned PDFs without opt-in OCR** | **Limited** | Rejects scanned PDFs by default (`SCANNED_PDF_UNSUPPORTED`) until native CSV/XLSX is exported, `--with-ocr-trial` is explicitly authorized (`[TRIAL_OCR]`), or an external OCR-VLM is approved (`references/ocr-and-document-extraction.md`). |
 
 ---
 
@@ -71,7 +73,7 @@ python scripts/verify_checks.py forensics --payments working\bank.csv --vendors 
 python scripts/case_manager.py check-gaps --case-dir C:\private\findet-cases\apr26 --json
 python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26 --xlsx
 
-# Run 30 unit tests and 6-case blinded synthetic evaluation
+# Run 31 unit tests and 6-case blinded synthetic evaluation
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```
@@ -82,10 +84,11 @@ python eval/run_blind_eval.py --seed 20261123
 - [Architecture](docs/ARCHITECTURE.md)
 - [User pain research & anti-gap memory](docs/USER-RESEARCH-AND-MEMORY.md)
 - [Build order & gates](docs/ROADMAP.md)
-- [Decisions & ADR-012](docs/DECISIONS.md)
+- [Decisions & ADR-013](docs/DECISIONS.md)
 - [CLI routing guide](references/cli-routing.md)
 - [India-first statutory guardrails](references/india-statutory-guardrails.md)
 - [OCR, `.xlsb`, & document extraction strategy](references/ocr-and-document-extraction.md)
+- [High-volume SMB scale & optional tools (`duckdb` + `rapidfuzz`)](references/scale-and-optional-tools.md)
 - [Fraud patterns & false-positive guardrails](references/fraud-patterns-and-false-positives.md)
 - [Blind evaluation results](docs/EVALUATION-RESULTS.md)
 - [Real-world pilot results & lessons](docs/REAL-WORLD-PILOT-AND-LESSONS.md)

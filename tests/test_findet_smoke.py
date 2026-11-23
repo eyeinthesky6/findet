@@ -43,6 +43,8 @@ from finmath import (  # noqa: E402
     compute_indian_gstin_checksum,
     extract_indian_pan,
     fmt_money,
+    fuzzy_backend,
+    id_similarity,
     indian_pan_entity_type,
     is_valid_indian_gstin,
     is_valid_indian_ifsc,
@@ -53,6 +55,7 @@ from finmath import (  # noqa: E402
     parse_decimal,
     read_text_auto,
 )
+import map_table  # noqa: E402
 from map_table import (  # noqa: E402
     _detect_input_format,
     _parse_amount_with_dr_cr,
@@ -61,6 +64,7 @@ from map_table import (  # noqa: E402
     _read_ods_rows,
     _read_scanned_pdf_ocr_trial,
     _read_xlsx_rows,
+    cmd_inspect,
 )
 from triage import _build_title, consolidate_check_results  # noqa: E402
 
@@ -2370,6 +2374,216 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         self.assertIn("ocr_trial_scanned_pdf", readiness)
         self.assertIn("enable_ocr_trial_command", readiness)
         self.assertTrue(readiness["ocr_trial_requirements_file"].endswith("requirements-ocr-trial.txt"))
+
+    def test_optional_scale_duckdb_rapidfuzz_and_inspect_advisory(self) -> None:
+        # 1. finmath auto-dispatches rapidfuzz when available and falls back to stdlib otherwise
+        with patch.dict(sys.modules, {"rapidfuzz": None}):
+            self.assertEqual(fuzzy_backend(), "stdlib_difflib")
+            self.assertGreaterEqual(name_similarity("Balaji Logistics", "Logistics Balaji"), 0.99)
+            self.assertGreater(id_similarity("INV-100", "INV-101"), 0.7)
+
+        rf_calls: list[str] = []
+
+        class _FakeFuzz:
+            @staticmethod
+            def ratio(a: str, b: str) -> float:
+                rf_calls.append(f"ratio:{a}:{b}")
+                return 80.0
+
+            @staticmethod
+            def token_sort_ratio(a: str, b: str) -> float:
+                rf_calls.append(f"token_sort:{a}:{b}")
+                return 100.0 if sorted(a.split()) == sorted(b.split()) else 50.0
+
+        with patch.dict(sys.modules, {"rapidfuzz": types.SimpleNamespace(fuzz=_FakeFuzz())}):
+            self.assertEqual(fuzzy_backend(), "rapidfuzz")
+            self.assertAlmostEqual(id_similarity("INV-100", "INV-101"), 0.80)
+            self.assertAlmostEqual(name_similarity("Balaji Logistics", "Logistics Balaji"), 1.00)
+            self.assertTrue(any(c.startswith("ratio:") for c in rf_calls))
+            self.assertTrue(any(c.startswith("token_sort:") for c in rf_calls))
+
+        # 2. Read-only DuckDB SQL gate blocks unsafe mutations & stacked queries
+        self.assertEqual(extract_optional._validate_readonly_duckdb_sql("SELECT * FROM t;"), "SELECT * FROM t")
+        self.assertIn("WITH cte", extract_optional._validate_readonly_duckdb_sql("/* hdr */ WITH cte AS (SELECT 1) SELECT * FROM cte"))
+        self.assertEqual(extract_optional._validate_readonly_duckdb_sql("SUMMARIZE t"), "SUMMARIZE t")
+        for bad_sql in (
+            "",
+            "DROP TABLE t",
+            "COPY t TO 'leak.csv'",
+            "ATTACH 'other.db' AS x",
+            "INSTALL httpfs",
+            "PRAGMA version",
+            "SELECT 1; SELECT 2",
+        ):
+            with self.assertRaises(FinDataError, msg=f"Expected UNSAFE_SQL for: {bad_sql!r}"):
+                extract_optional._validate_readonly_duckdb_sql(bad_sql)
+
+        # 3. Missing duckdb returns clean user-approval install guidance
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            csv_file = tpath / "large.csv"
+            csv_file.write_text("Date,Vendor,Invoice,Amount\n2026-04-01,Acme,INV-1,1000\n2026-05-02,Beta,INV-2,2000\n", encoding="utf-8")
+
+            with patch.dict(sys.modules, {"duckdb": None}):
+                rc_miss, err_miss = extract_optional.cmd_duckdb_profile(
+                    types.SimpleNamespace(
+                        input=[str(csv_file)],
+                        amount_col="",
+                        date_col="",
+                        vendor_col="",
+                        invoice_col="",
+                        out="",
+                        case_dir="",
+                        allow_non_private_dir=True,
+                    )
+                )
+                self.assertEqual(rc_miss, 2)
+                self.assertIn("requirements-scale.txt", err_miss["install_command_requires_user_approval"])
+
+            # 4. Mock duckdb for duckdb-profile and duckdb-query (CSV + JSON + truncated flag)
+            class _FakeCursor:
+                def __init__(self, rows: list[tuple[Any, ...]], desc: list[tuple[str, ...]] | None = None) -> None:
+                    self._rows = rows
+                    self.description = desc
+
+                def fetchall(self) -> list[tuple[Any, ...]]:
+                    return list(self._rows)
+
+                def fetchone(self) -> tuple[Any, ...]:
+                    return self._rows[0]
+
+                def fetchmany(self, n: int) -> list[tuple[Any, ...]]:
+                    return list(self._rows[:n])
+
+            class _FakeDuckCon:
+                def execute(self, sql: str) -> _FakeCursor:
+                    up = sql.strip().upper()
+                    if up.startswith("CREATE TEMP VIEW"):
+                        return _FakeCursor([])
+                    if up == "DESCRIBE _SRC":
+                        return _FakeCursor([("Date", "VARCHAR"), ("Vendor", "VARCHAR"), ("Invoice", "VARCHAR"), ("Amount", "DECIMAL(18,2)")])
+                    if "SELECT COUNT(*) FROM (" in up:
+                        return _FakeCursor([(1,)])
+                    if up.startswith("SELECT COUNT(DISTINCT"):
+                        return _FakeCursor([(2,)])
+                    if up == "SELECT COUNT(*) FROM _SRC":
+                        return _FakeCursor([(50000,)])
+                    if "MIN(" in up and "MAX(" in up:
+                        return _FakeCursor([(dt.date(2026, 4, 1), dt.date(2026, 5, 31))])
+                    if "AS YM," in up:
+                        return _FakeCursor([("2026-04", 20000, Decimal("5000000.00")), ("2026-05", 30000, Decimal("7500000.00"))])
+                    if "AS VENDOR," in up and "ORDER BY" in up:
+                        return _FakeCursor([("Acme", 30000, Decimal("7500000.00"))])
+                    return _FakeCursor(
+                        [("Acme", Decimal("7500000.00")), ("Beta", Decimal("5000000.00"))],
+                        desc=[("vendor",), ("total",)],
+                    )
+
+                def close(self) -> None:
+                    pass
+
+            fake_duckdb = types.SimpleNamespace(connect=lambda path: _FakeDuckCon())
+            with patch.dict(sys.modules, {"duckdb": fake_duckdb}):
+                prof_out = tpath / "prof.json"
+                rc_p, res_p = extract_optional.cmd_duckdb_profile(
+                    types.SimpleNamespace(
+                        input=[str(csv_file)],
+                        amount_col="Amount",
+                        date_col="Date",
+                        vendor_col="Vendor",
+                        invoice_col="Invoice",
+                        out=str(prof_out),
+                        case_dir="",
+                        allow_non_private_dir=True,
+                    )
+                )
+                self.assertEqual(rc_p, 0)
+                self.assertEqual(res_p["status"], "duckdb_profiled")
+                self.assertEqual(res_p["row_count"], 50000)
+                self.assertEqual(res_p["exact_duplicate_candidate_groups"], 1)
+                self.assertEqual(res_p["monthly_summary"][0]["total_amount"], "5000000.00")
+                self.assertTrue(prof_out.exists())
+
+                q_out = tpath / "slice.csv"
+                rc_q, res_q = extract_optional.cmd_duckdb_query(
+                    types.SimpleNamespace(
+                        table=[f"src={csv_file}"],
+                        sql="SELECT Vendor AS vendor, SUM(Amount) AS total FROM src GROUP BY 1",
+                        out=str(q_out),
+                        limit=1,
+                        case_dir="",
+                        allow_non_private_dir=True,
+                    )
+                )
+                self.assertEqual(rc_q, 0)
+                self.assertEqual(res_q["rows_returned"], 1)
+                self.assertTrue(res_q["truncated"])
+                self.assertIn("Acme,7500000.00", q_out.read_text(encoding="utf-8"))
+
+            # 5. cmd_inspect emits scale_advisory at >= 25,000 rows and None below threshold
+            big_parsed = {
+                "file": csv_file.name,
+                "format": "csv",
+                "detected_format": "csv",
+                "conversion_notice": None,
+                "encoding_detected": "utf-8",
+                "sheets": [],
+                "selected_sheet": "",
+                "skip_rows": 0,
+                "suggested_skip_rows": 0,
+                "hint_headers": ["Date", "Vendor", "Amount"],
+                "hint_records": [{"Date": "2026-04-01", "Vendor": "Acme", "Amount": "1000"}],
+                "headers": ["Date", "Vendor", "Amount"],
+                "total_rows": 30000,
+                "raw_top_rows": [],
+                "records": [{"Date": "2026-04-01", "Vendor": "Acme", "Amount": "1000"}],
+            }
+            with patch.object(map_table, "_read_raw_table", return_value=big_parsed):
+                insp_big = cmd_inspect(
+                    types.SimpleNamespace(
+                        input=str(csv_file),
+                        sheet="",
+                        skip_rows=0,
+                        preview_rows=15,
+                        rows=5,
+                        pdf_password="",
+                        ocr_trial=False,
+                    )
+                )
+                self.assertIsNotNone(insp_big["scale_advisory"])
+                self.assertEqual(insp_big["scale_advisory"]["threshold_rows"], 25000)
+                self.assertIn("duckdb-profile", insp_big["scale_advisory"]["recommended_profile_command"])
+
+            small_parsed = dict(big_parsed, total_rows=500)
+            with patch.object(map_table, "_read_raw_table", return_value=small_parsed):
+                insp_small = cmd_inspect(
+                    types.SimpleNamespace(
+                        input=str(csv_file),
+                        sheet="",
+                        skip_rows=0,
+                        preview_rows=15,
+                        rows=5,
+                        pdf_password="",
+                        ocr_trial=False,
+                    )
+                )
+                self.assertIsNone(insp_small["scale_advisory"])
+
+        # 6. extract_optional check & install_skill.py --dry-run expose scale keys
+        chk = extract_optional.cmd_check(types.SimpleNamespace())
+        self.assertEqual(set(chk["scale_packages"].keys()), {"duckdb", "rapidfuzz"})
+        self.assertTrue(chk["scale_requirements_file"].endswith("requirements-scale.txt"))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "install_skill.py"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        readiness = json.loads(proc.stdout)["document_format_readiness"]
+        self.assertIn("duckdb_scale_analytics", readiness)
+        self.assertIn("rapidfuzz_fast_matching", readiness)
+        self.assertIn("enable_scale_libs_command", readiness)
+        self.assertTrue(readiness["scale_requirements_file"].endswith("requirements-scale.txt"))
 
 
 if __name__ == "__main__":

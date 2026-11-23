@@ -249,12 +249,29 @@ def normalize_name(value: Any) -> str:
     return text.rstrip(".,;")
 
 
+def _get_rapidfuzz_fuzz() -> Any | None:
+    try:
+        from rapidfuzz import fuzz  # type: ignore
+
+        return fuzz
+    except ImportError:
+        return None
+
+
+def fuzzy_backend() -> str:
+    """Return active fuzzy similarity backend ('rapidfuzz' when installed, else 'stdlib_difflib')."""
+    return "rapidfuzz" if _get_rapidfuzz_fuzz() is not None else "stdlib_difflib"
+
+
 def id_similarity(a: str, b: str) -> float:
     na, nb = normalize_id(a), normalize_id(b)
     if not na or not nb:
         return 0.0
     if na == nb:
         return 1.0
+    rf = _get_rapidfuzz_fuzz()
+    if rf is not None:
+        return float(rf.ratio(na, nb)) / 100.0
     return SequenceMatcher(None, na, nb).ratio()
 
 
@@ -264,6 +281,9 @@ def name_similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
+    rf = _get_rapidfuzz_fuzz()
+    if rf is not None:
+        return float(max(rf.ratio(na, nb), rf.token_sort_ratio(na, nb))) / 100.0
     base = SequenceMatcher(None, na, nb).ratio()
     toks_a, toks_b = na.split(), nb.split()
     if len(toks_a) >= 2 and len(toks_b) >= 2:

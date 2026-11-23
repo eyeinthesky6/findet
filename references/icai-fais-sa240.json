@@ -60,8 +60,21 @@
         "gap_and_reporting_tools": [
           "scripts/case_manager.py check-gaps --json",
           "scripts/case_manager.py report --xlsx",
+          "scripts/review_report.py",
           "scripts/triage.py"
-        ]
+        ],
+        "pre_presentation_review_gate": {
+          "script": "scripts/review_report.py",
+          "enforces": [
+            "sha256_evidence_integrity",
+            "anti_gap_completeness_or_disclosed_blockers",
+            "findings_to_markdown_and_xlsx_decimal_parity",
+            "tracked_source_file_row_citations",
+            "non_accusatory_terminology",
+            "coverage_honesty_no_false_all_clear",
+            "optional_draft_summary_monetary_grounding"
+          ]
+        }
       }
     },
     {

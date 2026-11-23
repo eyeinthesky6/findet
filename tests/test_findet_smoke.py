@@ -2758,5 +2758,308 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             )
 
 
+class TestPrePresentationReviewGate(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def _build_complete_case(self, tmp_path: Path) -> tuple[Path, Path, Path, Path]:
+        auth_dir = tmp_path / "authorized"
+        case_dir = tmp_path / "case_review"
+        auth_dir.mkdir()
+
+        inv_file = auth_dir / "invoices.csv"
+        inv_file.write_text("invoice_id,vendor,amount\nINV-101,Alpha Traders,125000.00\n", encoding="utf-8")
+        grn_file = auth_dir / "grn.csv"
+        grn_file.write_text("grn_id,invoice_id,qty\nGRN-1,INV-101,0\n", encoding="utf-8")
+
+        r = self._run_script(
+            "case_manager.py",
+            "init",
+            "--case-dir", str(case_dir),
+            "--case-id", "REV-001",
+            "--title", "Pre-Presentation Review Test",
+            "--concern", "Overbilling check",
+            "--period", "2026-06",
+            "--business", "Distribution",
+            "--objective", "Verify billed vs delivered",
+            "--authorized-root", str(auth_dir),
+            "--cloud-disclosure-acked",
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+        for ev_path, ind in ((inv_file, "internal_accounting"), (grn_file, "independent_operational")):
+            r_ev = self._run_script(
+                "case_manager.py",
+                "add-evidence",
+                "--case-dir", str(case_dir),
+                "--file", str(ev_path),
+                "--source-owner", "AP",
+                "--period", "2026-06",
+                "--independence", ind,
+            )
+            self.assertEqual(r_ev.returncode, 0, r_ev.stderr)
+            r_log = self._run_script(
+                "case_manager.py",
+                "log",
+                "--case-dir", str(case_dir),
+                "--action", "map_table",
+                "--summary", f"Mapped {ev_path.name}",
+                "--outputs-json", json.dumps([str(ev_path.resolve())]),
+            )
+            self.assertEqual(r_log.returncode, 0, r_log.stderr)
+
+        r_task = self._run_script(
+            "case_manager.py",
+            "upsert-task",
+            "--case-dir", str(case_dir),
+            "--id", "T-001",
+            "--title", "Reconcile invoices against GRN",
+            "--status", "done",
+        )
+        self.assertEqual(r_task.returncode, 0, r_task.stderr)
+
+        r_hyp = self._run_script(
+            "case_manager.py",
+            "add-hypothesis",
+            "--case-dir", str(case_dir),
+            "--id", "H-001",
+            "--statement", "Invoice billed without matching goods receipt",
+            "--alternative", "Direct drop-ship delivery outside warehouse GRN log",
+            "--required-evidence", "Signed delivery proof or carrier waybill",
+            "--status", "supported",
+        )
+        self.assertEqual(r_hyp.returncode, 0, r_hyp.stderr)
+
+        r_find = self._run_script(
+            "case_manager.py",
+            "upsert-finding",
+            "--case-dir", str(case_dir),
+            "--id", "F-001",
+            "--rank", "1",
+            "--title", "Invoice billed with zero delivered quantity",
+            "--status", "verified_discrepancy",
+            "--confidence", "high",
+            "--impact", "125000.00",
+            "--currency", "INR",
+            "--summary", "INV-101 billed INR 125,000.00 against 0 received units in GRN-1.",
+            "--citations-json", json.dumps([{"file": "invoices.csv", "row": 2, "record_id": "INV-101"}]),
+            "--calculations-json", json.dumps(["125000.00 - 0.00 = 125000.00"]),
+            "--alternatives-json", json.dumps(["Direct drop-ship delivery logged outside warehouse GRN register"]),
+        )
+        self.assertEqual(r_find.returncode, 0, r_find.stderr)
+
+        r_rep = self._run_script(
+            "case_manager.py",
+            "report",
+            "--case-dir", str(case_dir),
+            "--xlsx",
+        )
+        self.assertEqual(r_rep.returncode, 0, r_rep.stderr)
+        rep_data = json.loads(r_rep.stdout)
+        return case_dir, Path(rep_data["report_path"]), Path(rep_data["xlsx_path"]), inv_file
+
+    def test_clean_report_xlsx_and_grounded_summary_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            case_dir, _rep_md, _rep_xlsx, _inv = self._build_complete_case(tmp_path)
+
+            draft = tmp_path / "draft_summary.md"
+            draft.write_text(
+                "Verified variance of INR 125,000.00 (₹1.25 lakh) on `invoices.csv:2`.\n"
+                "No 'all clear' conclusion is claimed for unverified areas.\n",
+                encoding="utf-8",
+            )
+            r_rev = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--summary-file", str(draft),
+                "--json",
+            )
+            self.assertEqual(r_rev.returncode, 0, r_rev.stdout + r_rev.stderr)
+            res = json.loads(r_rev.stdout)
+            self.assertTrue(res["passed"])
+            self.assertEqual(res["error_count"], 0)
+            self.assertEqual(res["checked"]["summary_amounts"], 2)
+            self.assertEqual(res["checked"]["summary_citations"], 1)
+
+            log_lines = (case_dir / "investigation-log.jsonl").read_text(encoding="utf-8").splitlines()
+            actions = [json.loads(line).get("action") for line in log_lines if line.strip()]
+            self.assertIn("review_report", actions)
+
+    def test_tampered_report_markdown_and_xlsx_fail_parity(self) -> None:
+        import zipfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            case_dir, rep_md, rep_xlsx, _inv = self._build_complete_case(tmp_path)
+
+            orig_md = rep_md.read_text(encoding="utf-8")
+            tampered_total_md = orig_md.replace("INR 125,000.00", "INR 125,999.00", 1)
+            tampered_total_path = tmp_path / "tampered_total.md"
+            tampered_total_path.write_text(tampered_total_md, encoding="utf-8")
+
+            r_bad_total = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--report", str(tampered_total_path),
+                "--xlsx", str(rep_xlsx),
+                "--no-log",
+            )
+            self.assertEqual(r_bad_total.returncode, 1)
+            kinds_total = {e["kind"] for e in json.loads(r_bad_total.stdout)["errors"]}
+            self.assertIn("report_total_mismatch", kinds_total)
+
+            tampered_block_md = orig_md.replace(
+                "### F-001: Invoice billed with zero delivered quantity\n- **Classification:** `verified_discrepancy` | **Evidence confidence:** `high` | **Quantified impact:** INR 125,000.00",
+                "### F-001: Invoice billed with zero delivered quantity\n- **Classification:** `verified_discrepancy` | **Evidence confidence:** `high` | **Quantified impact:** INR 125,888.00",
+                1,
+            )
+            self.assertNotEqual(tampered_block_md, orig_md)
+            tampered_md_path = tmp_path / "tampered.md"
+            tampered_md_path.write_text(tampered_block_md, encoding="utf-8")
+
+            r_bad_md = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--report", str(tampered_md_path),
+                "--xlsx", str(rep_xlsx),
+                "--no-log",
+            )
+            self.assertEqual(r_bad_md.returncode, 1)
+            kinds_md = {e["kind"] for e in json.loads(r_bad_md.stdout)["errors"]}
+            self.assertIn("report_impact_mismatch", kinds_md)
+
+            tampered_xlsx = tmp_path / "tampered.xlsx"
+            with zipfile.ZipFile(rep_xlsx, "r") as zin, zipfile.ZipFile(tampered_xlsx, "w") as zout:
+                for info in zin.infolist():
+                    data = zin.read(info.filename)
+                    if info.filename == "xl/worksheets/sheet2.xml":
+                        text_xml = data.decode("utf-8").replace("<v>125000.00</v>", "<v>126000.00</v>").replace("<v>125000</v>", "<v>126000</v>")
+                        data = text_xml.encode("utf-8")
+                    zout.writestr(info, data)
+
+            r_bad_xlsx = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--report", str(rep_md),
+                "--xlsx", str(tampered_xlsx),
+                "--no-log",
+            )
+            self.assertEqual(r_bad_xlsx.returncode, 1)
+            kinds_xlsx = {e["kind"] for e in json.loads(r_bad_xlsx.stdout)["errors"]}
+            self.assertIn("xlsx_parity_mismatch", kinds_xlsx)
+
+    def test_ungrounded_summary_false_clearance_and_open_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            case_dir, _rep_md, _rep_xlsx, inv_file = self._build_complete_case(tmp_path)
+
+            # 1. Ungrounded amount, bad citation, accusatory phrasing
+            bad_draft = tmp_path / "bad_draft.md"
+            bad_draft.write_text(
+                "The fraudster extracted INR 9,99,999.00 on `ghost.csv:99`.\n",
+                encoding="utf-8",
+            )
+            r_bad = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--summary-file", str(bad_draft),
+                "--no-log",
+            )
+            self.assertEqual(r_bad.returncode, 1)
+            bad_kinds = {e["kind"] for e in json.loads(r_bad.stdout)["errors"]}
+            self.assertTrue({"accusatory_language", "ungrounded_summary_amount", "ungrounded_summary_citation"} <= bad_kinds)
+
+            # 2. Pending task creates coverage limit & gap: blocks without flag, requires disclosure with flag, blocks false 'all clear'
+            pre_gap_report = tmp_path / "pre_gap_report.md"
+            pre_gap_report.write_text((case_dir / "reports" / "REV-001-report.md").read_text(encoding="utf-8"), encoding="utf-8")
+            self.assertEqual(
+                self._run_script(
+                    "case_manager.py",
+                    "upsert-task",
+                    "--case-dir", str(case_dir),
+                    "--id", "T-002",
+                    "--title", "Obtain customs clearance copy",
+                    "--status", "pending",
+                ).returncode,
+                0,
+            )
+
+            undisclosed = tmp_path / "undisclosed.md"
+            undisclosed.write_text("Lead F-001 quantifies INR 125,000.00 (`invoices.csv:2`).\n", encoding="utf-8")
+            r_undisc = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--report", str(pre_gap_report),
+                "--summary-file", str(undisclosed),
+                "--allow-open-tasks",
+                "--no-log",
+            )
+            self.assertEqual(r_undisc.returncode, 1)
+            self.assertIn("undisclosed_open_gap", {e["kind"] for e in json.loads(r_undisc.stdout)["errors"]})
+
+            self.assertEqual(
+                self._run_script("case_manager.py", "report", "--case-dir", str(case_dir), "--xlsx").returncode,
+                0,
+            )
+
+            false_clear = tmp_path / "false_clear.md"
+            false_clear.write_text("Everything matches perfectly; no issues found overall.\n", encoding="utf-8")
+            r_fc = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--summary-file", str(false_clear),
+                "--allow-open-tasks",
+                "--no-log",
+            )
+            self.assertEqual(r_fc.returncode, 1)
+            fc_kinds = {e["kind"] for e in json.loads(r_fc.stdout)["errors"]}
+            self.assertIn("false_clearance_with_gaps", fc_kinds)
+
+            r_no_flag = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--summary-file", str(undisclosed),
+                "--no-log",
+            )
+            self.assertEqual(r_no_flag.returncode, 1)
+            self.assertIn("unresolved_gap", {e["kind"] for e in json.loads(r_no_flag.stdout)["errors"]})
+
+            disclosed = tmp_path / "disclosed.md"
+            disclosed.write_text(
+                "Lead F-001 quantifies INR 125,000.00 (`invoices.csv:2`). Open item T-002 remains pending customs docs.\n",
+                encoding="utf-8",
+            )
+            r_ok_disc = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--summary-file", str(disclosed),
+                "--allow-open-tasks",
+                "--no-log",
+            )
+            self.assertEqual(r_ok_disc.returncode, 0, r_ok_disc.stdout)
+            ok_data = json.loads(r_ok_disc.stdout)
+            self.assertTrue(ok_data["passed"])
+            self.assertTrue(any(w["kind"] == "disclosed_open_gap" for w in ok_data["warnings"]))
+
+            # 3. Source evidence tampering fails integrity gate
+            inv_file.write_text("invoice_id,vendor,amount\nINV-101,Alpha Traders,1.00\n", encoding="utf-8")
+            r_tamper = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--allow-open-tasks",
+                "--summary-file", str(disclosed),
+                "--no-log",
+            )
+            self.assertEqual(r_tamper.returncode, 1)
+            tamper_kinds = {e["kind"] for e in json.loads(r_tamper.stdout)["errors"]}
+            self.assertIn("evidence_integrity", tamper_kinds)
+
+
 if __name__ == "__main__":
     unittest.main()

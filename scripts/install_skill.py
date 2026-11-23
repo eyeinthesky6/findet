@@ -134,7 +134,22 @@ def _swap_staged_into_dest(staged: Path, dest: Path) -> None:
             shutil.rmtree(backup, ignore_errors=True)
 
 
+def _assert_safe_dest(dest: Path) -> None:
+    if _is_reparse_or_junction(dest):
+        return
+    repo_real = REPO_ROOT.resolve()
+    dest_real = dest.parent.resolve() / dest.name
+    repo_key = os.path.normcase(str(repo_real))
+    dest_key = os.path.normcase(str(dest_real))
+    sep = os.sep
+    if dest_key == repo_key or dest_key.startswith(repo_key + sep) or repo_key.startswith(dest_key + sep):
+        raise RuntimeError(
+            f"Refusing to overwrite or nest skill install destination '{dest}' intersecting source repo '{REPO_ROOT}'."
+        )
+
+
 def _install_copy(dest: Path) -> None:
+    _assert_safe_dest(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=str(dest.parent)))
     try:
@@ -147,6 +162,7 @@ def _install_copy(dest: Path) -> None:
 
 
 def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
+    _assert_safe_dest(dest)
     if force_copy:
         _install_copy(dest)
         return "copied"

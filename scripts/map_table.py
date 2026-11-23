@@ -516,6 +516,19 @@ def _format_calamine_cell(val: Any) -> str:
     return clean_text_cell(val)
 
 
+def _read_xlsx_date1904_flag(path: Path) -> bool:
+    """Read date1904 workbook attribute from an XLSX/XLSM zip without full sheet parse."""
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            if "xl/workbook.xml" not in zf.namelist():
+                return False
+            wb_xml = _safe_read_zip_member(zf, "xl/workbook.xml")
+        wb_root = _safe_parse_xml(wb_xml, "xl/workbook.xml")
+        return _xlsx_is_date1904(wb_root)
+    except Exception:
+        return False
+
+
 def _read_calamine_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     """Read .xlsb or large .xlsx/.xlsm workbooks via optional MIT-licensed python-calamine."""
     try:
@@ -866,6 +879,7 @@ def _read_raw_table(
             if use_calamine:
                 try:
                     sheets, selected_sheet, raw_non_empty = _read_calamine_rows(path, sheet_name=sheet)
+                    date1904 = _read_xlsx_date1904_flag(path)
                     src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
                     conversion_notice = "Read large Excel workbook fast read-only via optional python-calamine (original file untouched)."
                 except Exception:
@@ -1360,11 +1374,20 @@ def _parse_amount_with_dr_cr(
         text = m.group(1).strip()
         inline_tag = m.group(2).lower()
 
-    drcr_raw = raw_drcr.strip().lower().rstrip(".") if raw_drcr.strip() else inline_tag
-    if drcr_raw not in _DR_CR_ALIASES:
+    sep_raw = raw_drcr.strip().lower().rstrip(".")
+    if sep_raw and sep_raw not in _DR_CR_ALIASES:
         raise FinDataError(
             f"Unrecognized Dr/Cr polarity token {raw_drcr!r} for amount column '{col_label}'."
         )
+    if inline_tag and inline_tag not in _DR_CR_ALIASES:
+        raise FinDataError(
+            f"Unrecognized inline Dr/Cr polarity token {inline_tag!r} for amount column '{col_label}'."
+        )
+    if inline_tag and sep_raw and _DR_CR_ALIASES[inline_tag] != _DR_CR_ALIASES[sep_raw]:
+        raise FinDataError(
+            f"Conflicting Dr/Cr polarity tokens ({inline_tag!r} vs {raw_drcr!r}) for amount column '{col_label}'."
+        )
+    drcr_raw = sep_raw or inline_tag
     drcr = _DR_CR_ALIASES[drcr_raw]
     val = parse_decimal(text, col_label)
     if drcr and val < Decimal("0"):
@@ -1412,8 +1435,23 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     detected_formats: dict[str, str] = {}
     conversion_notices: dict[str, str] = {}
     multi_file = len(paths) > 1
+    name_counts: dict[str, int] = {}
+    for p in paths:
+        name_counts[p.name] = name_counts.get(p.name, 0) + 1
+    used_labels: set[str] = set()
+    path_labels: list[str] = []
+    for p in paths:
+        lbl = p.name if name_counts[p.name] == 1 else f"{p.parent.name}/{p.name}"
+        if lbl in used_labels:
+            seq_idx = 2
+            base_lbl = lbl
+            while f"{base_lbl}#{seq_idx}" in used_labels:
+                seq_idx += 1
+            lbl = f"{base_lbl}#{seq_idx}"
+        used_labels.add(lbl)
+        path_labels.append(lbl)
 
-    for path in paths:
+    for path, path_lbl in zip(paths, path_labels):
         parsed = _read_raw_table(
             path,
             sheet=opts["sheet"],
@@ -1423,16 +1461,17 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         )
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         date1904 = bool(parsed.get("date1904", False))
-        encodings_detected[path.name] = parsed["encoding_detected"]
-        detected_formats[path.name] = parsed["detected_format"]
+        encodings_detected[path_lbl] = parsed["encoding_detected"]
+        detected_formats[path_lbl] = parsed["detected_format"]
         if parsed["conversion_notice"]:
-            conversion_notices[path.name] = parsed["conversion_notice"]
+            conversion_notices[path_lbl] = parsed["conversion_notice"]
         if parsed["selected_sheet"]:
             selected_sheets.append(parsed["selected_sheet"])
 
+        has_colliding_name = name_counts[path.name] > 1
         for row in parsed["records"]:
             if _should_skip_raw_row(row, drop_pattern=drop_pattern, opts=opts):
-                skipped_row_numbers.append(f"{path.name}:{row['_source_row']}" if multi_file else row["_source_row"])
+                skipped_row_numbers.append(f"{path_lbl}:{row['_source_row']}" if multi_file else row["_source_row"])
                 continue
 
             out: dict[str, Any] = {}
@@ -1457,7 +1496,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                 if c
             )
             if not has_mapped_val and not has_amt_val:
-                skipped_row_numbers.append(f"{path.name}:{row['_source_row']}" if multi_file else row["_source_row"])
+                skipped_row_numbers.append(f"{path_lbl}:{row['_source_row']}" if multi_file else row["_source_row"])
                 continue
 
             for k, v in static_vals.items():
@@ -1480,7 +1519,12 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             if default_cur and not str(out.get("currency") or "").strip():
                 out["currency"] = default_cur
 
-            out["source_file"] = row["_source_file"]
+            raw_src_file = str(row["_source_file"])
+            out["source_file"] = (
+                raw_src_file.replace(path.name, path_lbl, 1)
+                if has_colliding_name and raw_src_file.startswith(path.name)
+                else raw_src_file
+            )
             out["source_row"] = row["_source_row"]
             mapped_rows.append(out)
 
@@ -1498,7 +1542,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     writer.writerows(mapped_rows)
     atomic_write_text(out_path, buf.getvalue())
 
-    sha_map = {p.name: sha256_file(p) for p in paths}
+    sha_map = {lbl: sha256_file(p) for p, lbl in zip(paths, path_labels)}
     top_notice = (
         next(iter(conversion_notices.values()))
         if len(conversion_notices) == 1 and len(paths) == 1
@@ -1508,9 +1552,9 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "status": "mapped",
         "input_file": str(paths[0]),
         "input_files": [str(p) for p in paths],
-        "input_sha256": sha_map[paths[0].name],
+        "input_sha256": sha_map[path_labels[0]],
         "input_sha256_map": sha_map,
-        "detected_format": detected_formats[paths[0].name] if len(paths) == 1 else detected_formats,
+        "detected_format": detected_formats[path_labels[0]] if len(paths) == 1 else detected_formats,
         "conversion_notice": top_notice,
         "conversion_notices": conversion_notices,
         "encodings_detected": encodings_detected,

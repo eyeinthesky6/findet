@@ -293,9 +293,11 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
+    max_cols = max((len(vals) for _, vals in raw_rows), default=0)
     rows_written = 0
     for idx, (r_num, vals) in enumerate(raw_rows):
-        row_out = list(vals) + (["source_file", "source_row"] if idx == 0 else [f"{src.name}#{sel_sheet}", str(r_num)])
+        padded = list(vals) + [""] * (max_cols - len(vals))
+        row_out = padded + (["source_file", "source_row"] if idx == 0 else [f"{src.name}#{sel_sheet}", str(r_num)])
         writer.writerow(row_out)
         rows_written += 1
     atomic_write_text(out_path, buf.getvalue())
@@ -454,6 +456,15 @@ def _duckdb_read_expr(path: Path) -> str:
     return f"read_csv_auto('{esc}', header=true, normalize_names=false)"
 
 
+def _duckdb_parsed_amount_expr(acol_quoted: str) -> str:
+    """SQL expression normalizing commas, INR/FX prefixes, trailing /-, and (neg) into DECIMAL(18, 2) or NULL."""
+    cur_re = r"^([+-]?)\s*(?i)(?:INR|USD|EUR|GBP|Rs\.?|[$€£₹])\s*"
+    s1 = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(CAST({acol_quoted} AS VARCHAR)), '{cur_re}', '\\1'), '/-$', ''))"
+    inner = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(SUBSTR({s1}, 2, LENGTH({s1}) - 2)), '{cur_re}', '\\1'), '/-$', ''))"
+    paren_norm = f"CASE WHEN LEFT({s1}, 1) = '(' AND RIGHT({s1}, 1) = ')' THEN '-' || {inner} ELSE {s1} END"
+    return f"TRY_CAST(REPLACE(REPLACE({paren_norm}, ',', ''), ' ', '') AS DECIMAL(18, 2))"
+
+
 def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
         import duckdb  # type: ignore
@@ -489,6 +500,15 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 raise FinDataError(f"Column '{col_val}' passed to {flag} not found. Available: {sorted(col_names)}")
 
         row_count = int(con.execute("SELECT COUNT(*) FROM _src").fetchone()[0])
+        unparseable_amount_rows: int | None = None
+        if args.amount_col:
+            acol_q = _quote_ident(args.amount_col)
+            p_expr = _duckdb_parsed_amount_expr(acol_q)
+            unparseable_amount_rows = int(
+                con.execute(
+                    f"SELECT COUNT(*) FROM _src WHERE {acol_q} IS NOT NULL AND TRIM(CAST({acol_q} AS VARCHAR)) <> '' AND {p_expr} IS NULL"
+                ).fetchone()[0]
+            )
         date_range: dict[str, Any] | None = None
         monthly_summary: list[dict[str, Any]] = []
         if args.date_col:
@@ -498,7 +518,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             month_expr = f"SUBSTR(CAST({dcol} AS VARCHAR), 1, 7)"
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
-                amt_expr = f"COALESCE(TRY_CAST(REPLACE(CAST({acol} AS VARCHAR), ',', '') AS DECIMAL(18, 2)), CAST(0 AS DECIMAL(18, 2)))"
+                amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
                 mrows = con.execute(
                     f"SELECT {month_expr} AS ym, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
                     "FROM _src GROUP BY 1 ORDER BY 1"
@@ -520,7 +540,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             distinct_vendors = int(con.execute(f"SELECT COUNT(DISTINCT {vcol}) FROM _src").fetchone()[0])
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
-                amt_expr = f"COALESCE(TRY_CAST(REPLACE(CAST({acol} AS VARCHAR), ',', '') AS DECIMAL(18, 2)), CAST(0 AS DECIMAL(18, 2)))"
+                amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
                 vrows = con.execute(
                     f"SELECT {vcol} AS vendor, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
                     f"FROM _src GROUP BY 1 ORDER BY ABS(SUM({amt_expr})) DESC, COUNT(*) DESC LIMIT 10"
@@ -556,6 +576,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "status": "duckdb_profiled",
         "inputs": [{"file": str(p), "sha256": sha256_file(p)} for p in paths],
         "row_count": row_count,
+        "unparseable_amount_rows": unparseable_amount_rows,
         "columns": columns,
         "date_range": date_range,
         "monthly_summary": monthly_summary,

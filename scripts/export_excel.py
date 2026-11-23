@@ -208,13 +208,17 @@ def _parse_case_md_meta(case_md: Path) -> dict[str, str]:
 
 
 def _parse_decimal_or_none(val: Any) -> Decimal | None:
-    if val in (None, ""):
+    if isinstance(val, bool) or val in (None, ""):
         return None
     if isinstance(val, Decimal):
-        return val
+        return val if val.is_finite() else None
     try:
-        return Decimal(str(val))
-    except InvalidOperation:
+        cleaned = str(val).strip().replace(",", "")
+        if not cleaned:
+            return None
+        parsed = Decimal(cleaned)
+        return parsed if parsed.is_finite() else None
+    except (InvalidOperation, ValueError):
         return None
 
 
@@ -320,9 +324,9 @@ def export_case_workbook(
                 f.get("title", ""),
                 f.get("summary", ""),
                 "; ".join(cit_strs),
-                "; ".join(f.get("calculations") or []),
-                "; ".join(f.get("alternative_explanations") or []),
-                "; ".join(f.get("missing_evidence") or []),
+                "; ".join(str(x) for x in (f.get("calculations") or [])),
+                "; ".join(str(x) for x in (f.get("alternative_explanations") or [])),
+                "; ".join(str(x) for x in (f.get("missing_evidence") or [])),
             ]
         )
 
@@ -365,7 +369,7 @@ def export_case_workbook(
                 t.get("id", ""),
                 t.get("status", ""),
                 t.get("title", ""),
-                ", ".join(t.get("linked_ids") or []),
+                ", ".join(str(x) for x in (t.get("linked_ids") or [])),
                 t.get("blocker", ""),
                 t.get("updated_at", ""),
             ]
@@ -397,8 +401,8 @@ def export_case_workbook(
             isum = doc.get("input_summary") or {}
             for vf in isum.get("vendor_followup_summary") or []:
                 gstin_k = str(vf.get("gstin") or "").upper()
-                missing_str = ", ".join(vf.get("missing_invoices") or [])
-                docs_str = ", ".join(vf.get("issue_docs") or vf.get("missing_invoices") or [])
+                missing_str = ", ".join(str(x) for x in (vf.get("missing_invoices") or []))
+                docs_str = ", ".join(str(x) for x in (vf.get("issue_docs") or vf.get("missing_invoices") or []))
                 fkey = (gstin_k, missing_str, docs_str)
                 if fkey in seen_followup:
                     continue
@@ -412,7 +416,7 @@ def export_case_workbook(
                         vf.get("issue_count", vf.get("missing_invoice_count", 0)),
                         missing_str,
                         docs_str,
-                        ", ".join(vf.get("issue_types") or []),
+                        ", ".join(str(x) for x in (vf.get("issue_types") or [])),
                         risk if risk is not None else "",
                     ]
                 )
@@ -535,7 +539,7 @@ def main(argv: list[str] | None = None) -> int:
             out_p,
             allow_non_private=bool(args.allow_non_private_dir),
         )
-    except (FileNotFoundError, OSError, ValueError, KeyError, CaseError) as exc:
+    except (FileNotFoundError, OSError, ValueError, KeyError, TypeError, CaseError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(res, indent=2, ensure_ascii=False))

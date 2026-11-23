@@ -212,7 +212,7 @@ def check_finance_ops_summary(
                 )
 
         # 2b. Structured cash splitting / smurfing just below Sec 40A(3) daily limit (>=3 days in rolling 14d window)
-        cash_band_by_vendor_cur: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        cash_band_by_vendor_cur: dict[tuple[str, str, Decimal], list[dict[str, Any]]] = defaultdict(list)
         for (vkey, dt, cur), items in sorted(cash_by_day.items()):
             if not vkey:
                 continue
@@ -221,7 +221,7 @@ def check_finance_ops_summary(
             eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
             band_floor = eff_limit * Decimal("0.75")
             if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
-                cash_band_by_vendor_cur[(vkey, cur)].append(
+                cash_band_by_vendor_cur[(vkey, cur, eff_limit)].append(
                     {
                         "date": dt,
                         "amount": day_sum,
@@ -231,7 +231,7 @@ def check_finance_ops_summary(
                     }
                 )
 
-        for (vkey, cur), day_entries in sorted(cash_band_by_vendor_cur.items()):
+        for (vkey, cur, _), day_entries in sorted(cash_band_by_vendor_cur.items()):
             day_entries.sort(key=lambda d: d["date"])
             idx = 0
             while idx < len(day_entries):
@@ -337,7 +337,8 @@ def check_finance_ops_summary(
         for item in parsed_open:
             overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
-            buckets[item["currency"]][bkey] += item["amount"]
+            bucket_amt = -abs(item["amount"]) if item["is_credit"] else item["amount"]
+            buckets[item["currency"]][bkey] += bucket_amt
             if item["is_credit"] or item["amount"] <= Decimal("0"):
                 continue
             if overdue >= overdue_alert_days:
@@ -745,10 +746,13 @@ def check_declarative_rules(
 def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: bool) -> Decimal:
     credit_raw = row.get("credit_amount")
     debit_raw = row.get("debit_amount")
-    if credit_raw not in (None, "") or debit_raw not in (None, ""):
-        cr = parse_optional_decimal(credit_raw, "credit_amount")
-        dr = parse_optional_decimal(debit_raw, "debit_amount")
-        return cr - dr
+    cr_txt = str(credit_raw if credit_raw is not None else "").strip()
+    dr_txt = str(debit_raw if debit_raw is not None else "").strip()
+    if cr_txt or dr_txt:
+        cr = parse_optional_decimal(cr_txt, "credit_amount")
+        dr = parse_optional_decimal(dr_txt, "debit_amount")
+        if cr != Decimal("0") or dr != Decimal("0") or str(row.get("amount") or "").strip() == "":
+            return cr - dr
     amt = parse_decimal(row.get("amount"), field_name="amount")
     direction = (
         str(
@@ -762,15 +766,17 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
         .strip()
         .lower()
     )
+    rtype_norm = re.sub(r"[\s-]+", "_", str(row.get("record_type") or row.get("doc_type") or "").strip().lower())
+    is_rev_doc = rtype_norm in {"credit_note", "cn", "reversal", "refund"}
     if direction in {"inflow", "in", "receipt", "collection", "cr", "credit", "deposit", "ar_receipt"}:
-        return abs(amt)
+        return -abs(amt) if is_rev_doc else abs(amt)
     if direction in {"outflow", "out", "disbursement", "payment", "dr", "debit", "withdrawal", "ap_payment", "expense", "payroll", "tax"}:
-        return -abs(amt)
+        return abs(amt) if is_rev_doc else -abs(amt)
     side = str(row.get("ledger_side") or "").strip().upper()
     if side == "AR":
-        return abs(amt)
+        return -abs(amt) if is_rev_doc else abs(amt)
     if side == "AP":
-        return -abs(amt)
+        return abs(amt) if is_rev_doc else -abs(amt)
     if default_all_outflows and amt > Decimal("0") and not is_credit_or_reversal(row, amt):
         return -amt
     return amt
@@ -792,7 +798,7 @@ def _simulate_cashflow_schedule(
     """Run direct-method weekly closing cash simulation with optional AR delay/haircut stress parameters."""
     running_cash = start_cash
     schedule: list[dict[str, Any]] = []
-    min_bal = start_cash
+    min_bal: Decimal | None = None
     min_week: dict[str, Any] | None = None
     first_neg_week: dict[str, Any] | None = None
     min_week_rows: list[dict[str, Any]] = []
@@ -835,17 +841,14 @@ def _simulate_cashflow_schedule(
             "closing_cash": fmt_money(close_w),
         }
         schedule.append(w_entry)
-        if close_w < min_bal or min_week is None:
-            if close_w < min_bal:
-                min_bal = close_w
-                min_week = w_entry
-                min_week_rows = list(w_rows)
-            elif min_week is None:
-                min_week = w_entry
+        if min_bal is None or close_w < min_bal:
+            min_bal = close_w
+            min_week = w_entry
+            min_week_rows = list(w_rows)
         if close_w < Decimal("0") and first_neg_week is None:
             first_neg_week = w_entry
 
-    return min_bal, min_week, first_neg_week, min_week_rows, schedule
+    return (min_bal if min_bal is not None else start_cash), min_week, first_neg_week, min_week_rows, schedule
 
 
 def check_cfo_cashflow_forecast(
@@ -882,8 +885,17 @@ def check_cfo_cashflow_forecast(
                 or r.get("ledger_side")
                 or ""
             ).strip()
-            or r.get("credit_amount") not in (None, "")
-            or r.get("debit_amount") not in (None, "")
+            or (
+                (
+                    str(r.get("credit_amount") if r.get("credit_amount") is not None else "").strip() != ""
+                    or str(r.get("debit_amount") if r.get("debit_amount") is not None else "").strip() != ""
+                )
+                and (
+                    parse_optional_decimal(r.get("credit_amount"), "credit_amount") != Decimal("0")
+                    or parse_optional_decimal(r.get("debit_amount"), "debit_amount") != Decimal("0")
+                    or str(r.get("amount") or "").strip() == ""
+                )
+            )
             or parse_optional_decimal(r.get("amount"), "amount") < Decimal("0")
         )
         for r in transactions
@@ -956,10 +968,20 @@ def check_cfo_cashflow_forecast(
             }
         )
 
-    currencies = sorted(
-        {t["currency"] for t in parsed_txns} | {o["currency"] for o in parsed_open}
-    ) or [str(default_currency or "INR").upper()]
-    primary_cur = currencies[0]
+    cur_counts: dict[str, int] = defaultdict(int)
+    cur_volume: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    for t in parsed_txns:
+        cur_counts[t["currency"]] += 1
+        cur_volume[t["currency"]] += abs(t["signed_amt"])
+    for o in parsed_open:
+        cur_counts[o["currency"]] += 1
+        cur_volume[o["currency"]] += abs(o["amount"])
+    def_cur_up = str(default_currency or "INR").strip().upper() or "INR"
+    currencies = sorted(cur_counts.keys()) or [def_cur_up]
+    primary_cur = max(
+        currencies,
+        key=lambda c: (cur_counts.get(c, 0), cur_volume.get(c, Decimal("0")), 1 if c == def_cur_up else 0),
+    )
     min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
     cash_buffer = parse_decimal(min_cash_buffer, "min_cash_buffer") if min_cash_buffer not in (None, "") else Decimal("0")
 
@@ -1130,7 +1152,8 @@ def check_cfo_cashflow_forecast(
             },
         }
 
-        if (opening_cash is not None or use_open_schedule) and first_neg_week is not None and min_week is not None:
+        has_balance_basis = (opening_cash is not None and cur == primary_cur) or use_open_schedule
+        if has_balance_basis and first_neg_week is not None and min_week is not None:
             finding_seq += 1
             crunch_drivers = min_week_rows or [t["row"] for t in cur_txns[-5:]]
             findings.append(
@@ -1156,7 +1179,8 @@ def check_cfo_cashflow_forecast(
                 }
             )
         elif (
-            (opening_cash is not None or use_open_schedule)
+            has_balance_basis
+            and cur == primary_cur
             and cash_buffer > Decimal("0")
             and Decimal("0") <= min_bal < cash_buffer
             and min_week is not None
@@ -1187,7 +1211,7 @@ def check_cfo_cashflow_forecast(
             )
 
         if (
-            (opening_cash is not None or use_open_schedule)
+            has_balance_basis
             and use_open_schedule
             and upcoming_ar > Decimal("0")
             and first_neg_week is None

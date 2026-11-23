@@ -157,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfo.add_argument("--as-of-date", default="")
     p_cfo.add_argument("--horizon-weeks", type=int, default=13)
     p_cfo.add_argument("--min-runway-weeks", default="12")
-    p_cfo.add_argument("--min-cash-buffer", default="0", help="Minimum operating safety cash buffer in primary currency.")
+    p_cfo.add_argument("--min-cash-buffer", default="", help="Minimum operating safety cash buffer in primary currency.")
     _add_common_flags(p_cfo)
 
     p_rul = sub.add_parser("custom-rules", help="Run a saved declarative JSON rule recipe.")
@@ -317,7 +317,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
             raw_cash_bal = str(profile["cash_balance"])
         raw_buf = args.min_cash_buffer
-        if raw_buf in ("", "0") and profile and profile.get("min_cash_buffer") not in (None, ""):
+        if raw_buf == "" and profile and profile.get("min_cash_buffer") not in (None, ""):
             raw_buf = str(profile["min_cash_buffer"])
         return check_cfo_cashflow_forecast(
             load_records(args.input) if args.input else [],

@@ -1,0 +1,8 @@
+# Security-sensitive and core review ownership
+/SECURITY.md @eyeinthesky6
+/.github/ @eyeinthesky6
+/scripts/security_guard.py @eyeinthesky6
+/scripts/extract_optional.py @eyeinthesky6
+/scripts/map_table.py @eyeinthesky6
+/scripts/review_report.py @eyeinthesky6
+/scripts/case_manager.py @eyeinthesky6

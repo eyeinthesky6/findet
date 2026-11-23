@@ -29,6 +29,12 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
 from finmath import FinDataError, atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
+from security_guard import (  # noqa: E402
+    DEFAULT_MAX_DUCKDB_FILE_BYTES,
+    scan_pdf_safety,
+    scan_xls_ole2_safety,
+    validate_safe_input_file,
+)
 
 
 def _install_cmd() -> str:
@@ -101,8 +107,12 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 2, _missing_pkg_error("xlrd", "legacy binary .xls spreadsheets")
 
     src = Path(args.input).expanduser().resolve()
-    if not src.exists():
-        return 2, {"error": f"Input .xls file not found: {src}"}
+    validate_safe_input_file(src, error_cls=FinDataError)
+    security_warnings = scan_xls_ole2_safety(
+        src,
+        allow_macro_readonly=bool(getattr(args, "allow_macro_readonly", False)),
+        error_cls=FinDataError,
+    )
 
     wb = xlrd.open_workbook(str(src))
     sheet_names = wb.sheet_names()
@@ -148,6 +158,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "input_sha256": sha256_file(src),
         "selected_sheet": ws.name,
         "rows_written": rows_written,
+        "security_warnings": security_warnings,
         "out_file": str(out_path),
     }
     if args.case_dir:
@@ -171,8 +182,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 2, _missing_pkg_error("pdfplumber", "digital text PDF table/line extraction")
 
     src = Path(args.input).expanduser().resolve()
-    if not src.exists():
-        return 2, {"error": f"Input .pdf file not found: {src}"}
+    security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = Path(args.out).expanduser().resolve()
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
@@ -260,6 +270,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "input_sha256": sha256_file(src),
         "pages": page_count,
         "records_extracted": len(records),
+        "security_warnings": security_warnings,
         "out_file": str(out_path),
     }
     if args.case_dir:
@@ -326,8 +337,7 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     src = Path(args.input).expanduser().resolve()
-    if not src.exists():
-        return 2, {"error": f"Input .pdf file not found: {src}"}
+    security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = Path(args.out).expanduser().resolve()
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
@@ -394,9 +404,27 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 _SQL_TOKEN_MASK_RE = re.compile(r"'(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/")
 _FORBIDDEN_SQL_KW_RE = re.compile(
     r"\b(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|ATTACH|DETACH|COPY|EXPORT|IMPORT|"
-    r"INSTALL|LOAD|PRAGMA|SET|CALL|TRUNCATE|MERGE|VACUUM|CHECKPOINT|EXECUTE|PREPARE|FORCE)\b",
+    r"INSTALL|LOAD|PRAGMA|SET|CALL|TRUNCATE|MERGE|VACUUM|CHECKPOINT|EXECUTE|PREPARE|FORCE|"
+    r"READ_CSV|READ_CSV_AUTO|READ_PARQUET|READ_JSON|READ_JSON_AUTO|READ_NDJSON|READ_NDJSON_AUTO|"
+    r"READ_TEXT|READ_BLOB|SNIFF_CSV|GLOB|GETENV|CURRENT_SETTING|DUCKDB_SECRETS|DUCKDB_SETTINGS|"
+    r"DUCKDB_EXTENSIONS|DUCKDB_DATABASES|PRAGMA_[A-Z0-9_]*|HTTP_[A-Z0-9_]*|"
+    r"SQLITE_[A-Z0-9_]*|POSTGRES_[A-Z0-9_]*|MYSQL_[A-Z0-9_]*|ICEBERG_[A-Z0-9_]*|DELTA_[A-Z0-9_]*)\b",
     re.IGNORECASE,
 )
+
+
+def _harden_duckdb_pre_load(con: Any) -> None:
+    """Disable DuckDB network/community extension autoloading before reading local tables."""
+    con.execute("SET allow_community_extensions = false")
+    con.execute("SET allow_unsigned_extensions = false")
+    con.execute("SET autoinstall_known_extensions = false")
+    con.execute("SET autoload_known_extensions = false")
+
+
+def _seal_duckdb_sandbox(con: Any) -> None:
+    """Block all DuckDB external filesystem/network access and lock configuration before SQL runs."""
+    con.execute("SET enable_external_access = false")
+    con.execute("SET lock_configuration = true")
 _ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -471,10 +499,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     except ImportError:
         return 2, _missing_scale_pkg_error("duckdb", "high-volume local SQL profiling")
 
-    paths = [Path(p).expanduser().resolve() for p in args.input]
-    for src in paths:
-        if not src.exists():
-            return 2, {"error": f"Input file not found: {src}"}
+    paths = [validate_safe_input_file(Path(p).expanduser().resolve(), max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=FinDataError) for p in args.input]
 
     out_path: Path | None = None
     if args.out:
@@ -483,8 +508,10 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     con = duckdb.connect(":memory:")
     try:
+        _harden_duckdb_pre_load(con)
         union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p)}" for p in paths)
-        con.execute(f"CREATE TEMP VIEW _src AS {union_sql}")
+        con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")
+        _seal_duckdb_sandbox(con)
 
         desc_rows = con.execute("DESCRIBE _src").fetchall()
         columns = [{"name": str(r[0]), "type": str(r[1])} for r in desc_rows]
@@ -623,9 +650,11 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if alias in seen_aliases:
             raise FinDataError(f"Duplicate --table alias '{alias}'.")
         seen_aliases.add(alias)
-        src = Path(raw_path.strip()).expanduser().resolve()
-        if not src.exists():
-            return 2, {"error": f"Input file for alias '{alias}' not found: {src}"}
+        src = validate_safe_input_file(
+            Path(raw_path.strip()).expanduser().resolve(),
+            max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES,
+            error_cls=FinDataError,
+        )
         tables.append((alias, src))
 
     out_path = Path(args.out).expanduser().resolve()
@@ -633,8 +662,10 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     con = duckdb.connect(":memory:")
     try:
+        _harden_duckdb_pre_load(con)
         for alias, src in tables:
-            con.execute(f"CREATE TEMP VIEW {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}")
+            con.execute(f"CREATE TEMP TABLE {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}")
+        _seal_duckdb_sandbox(con)
         cur = con.execute(clean_sql)
         headers = [str(d[0]) for d in (cur.description or [])]
         fetched = cur.fetchmany(args.limit + 1)
@@ -693,6 +724,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_xls.add_argument("--input", required=True)
     p_xls.add_argument("--out", required=True)
     p_xls.add_argument("--sheet", default="")
+    p_xls.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell extraction via xlrd when an OLE2 .xls contains VBA macro streams.")
     p_xls.add_argument("--case-dir", default="")
     p_xls.add_argument("--allow-non-private-dir", action="store_true")
 

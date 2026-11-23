@@ -24,17 +24,18 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto  # noqa: E402
+from security_guard import strip_bidi_controls  # noqa: E402
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|")
 _BAD_SHEET_CHARS_RE = re.compile(r"[\[\]\*\?/\\:]")
 _ILLEGAL_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def sanitize_excel_text(value: Any) -> str:
-    """Clean whitespace, strip illegal XML 1.0 chars, and neutralize formula prefixes in text cells."""
+    """Clean whitespace, strip illegal XML/bidi chars, and neutralize formula prefixes in text cells."""
     if value is None:
         return ""
-    text = _ILLEGAL_XML_CTRL_RE.sub("", str(value)).replace("\xa0", " ").strip()
+    text = strip_bidi_controls(_ILLEGAL_XML_CTRL_RE.sub("", str(value))).replace("\xa0", " ").strip()
     if text and text[0] in _FORMULA_PREFIXES:
         return f"'{text}"
     return text

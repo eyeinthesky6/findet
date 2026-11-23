@@ -42,6 +42,7 @@ from finmath import (
     read_text_auto,
     sha256_file,
 )
+from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 
 SCHEMA_VERSION = "1.0"
 VALID_INDEPENDENCE = (
@@ -525,9 +526,12 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
     target = Path(args.file).expanduser()
-    if not target.exists() or not target.is_file():
+    validate_safe_input_file(target, max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=CaseError)
+    if not target.is_file():
         raise CaseError(f"Evidence file does not exist or is not a file: {target}")
     resolved = target.resolve()
+    if resolved.is_dir():
+        raise CaseError(f"Evidence path resolves to a directory, not a file: {resolved}")
 
     with dir_lock(case_dir):
         manifest = _read_json(case_dir / "evidence-manifest.json")

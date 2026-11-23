@@ -185,6 +185,7 @@ def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
 
 def _self_check(skill_dir: Path) -> None:
     for script_name in (
+        "security_guard.py",
         "case_manager.py",
         "profile_manager.py",
         "verify_checks.py",

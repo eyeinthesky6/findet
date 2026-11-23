@@ -41,6 +41,14 @@ from finmath import (
     read_text_auto,
     sha256_file,
 )
+from security_guard import (
+    compile_safe_regex,
+    scan_html_safety,
+    scan_pdf_safety,
+    scan_xls_ole2_safety,
+    scan_zip_archive_safety,
+    validate_safe_input_file,
+)
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EMPTY_NUM_TOKENS = {"", "-", "--", "—", "nil", "n/a", "na"}
@@ -203,6 +211,7 @@ def _parse_cell_coord(ref: str) -> tuple[int, int] | None:
 
 def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]], bool]:
     """Read raw rows plus workbook date1904 metadata from .xlsx/.xlsm archive."""
+    scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError)
     with zipfile.ZipFile(path, "r") as zf:
         if "xl/workbook.xml" not in zf.namelist():
             raise FinDataError(f"Workbook '{path}' is missing xl/workbook.xml.")
@@ -307,6 +316,7 @@ def _doc_lib_error(pkg: str, fmt_label: str) -> FinDataError:
 
 def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     """Read OpenDocument Spreadsheet (.ods) via Python stdlib zipfile + ElementTree."""
+    scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError)
     with zipfile.ZipFile(path, "r") as zf:
         if "content.xml" not in zf.namelist():
             raise FinDataError(f"Invalid .ods file '{path.name}': missing content.xml.")
@@ -443,6 +453,7 @@ class _TableHTMLParser(HTMLParser):
 
 
 def _read_html_table_rows(text: str, filename: str) -> list[tuple[int, list[str]]]:
+    scan_html_safety(text.encode("utf-8", errors="ignore"), filename, error_cls=FinDataError)
     parser = _TableHTMLParser()
     parser.feed(text)
     parser.close()
@@ -563,6 +574,7 @@ def _read_scanned_pdf_ocr_trial(
     pdf_password: str = "",
 ) -> tuple[str, list[tuple[Any, list[str]]], str]:
     """Run opt-in local offline CPU OCR (pypdfium2 + rapidocr-onnxruntime) on scanned PDFs."""
+    scan_pdf_safety(path, error_cls=FinDataError)
     try:
         import numpy as np  # type: ignore
         import pypdfium2 as pdfium  # type: ignore
@@ -654,12 +666,18 @@ def _read_scanned_pdf_ocr_trial(
     return "pdf_ocr_trial", [(1, ["Page", "Line", "Text", "Confidence"])] + line_rows, notice
 
 
-def _read_xls_binary_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+def _read_xls_binary_rows(
+    path: Path,
+    sheet_name: str = "",
+    *,
+    allow_macro_readonly: bool = False,
+) -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     try:
         import xlrd  # type: ignore
     except ImportError as exc:
         raise _doc_lib_error("xlrd", f"Legacy binary .xls file '{path.name}'") from exc
 
+    scan_xls_ole2_safety(path, allow_macro_readonly=allow_macro_readonly, error_cls=FinDataError)
     wb = xlrd.open_workbook(str(path))
     sheet_names = wb.sheet_names()
     if not sheet_names:
@@ -698,6 +716,8 @@ def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[
         import pdfplumber  # type: ignore
     except ImportError as exc:
         raise _doc_lib_error("pdfplumber", f"PDF document '{path.name}'") from exc
+
+    scan_pdf_safety(path, error_cls=FinDataError)
 
     table_rows: list[tuple[Any, list[str]]] = []
     line_rows: list[tuple[Any, list[str]]] = []
@@ -837,12 +857,15 @@ def _read_raw_table(
     preview_rows: int = 15,
     pdf_password: str = "",
     ocr_trial: bool = False,
+    allow_macro_readonly: bool = False,
 ) -> dict[str, Any]:
     """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, XLSB, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
-    if not path.exists() or not path.is_file():
+    validate_safe_input_file(path, error_cls=FinDataError)
+    if not path.is_file():
         raise FileNotFoundError(f"Input file not found: {path}")
 
     detected_fmt = _detect_input_format(path)
+    security_warnings: list[str] = []
     sheets: list[str] = []
     selected_sheet = ""
     date1904 = False
@@ -872,6 +895,7 @@ def _read_raw_table(
     elif detected_fmt in {"xlsx", "xlsm", "xlsb", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
         src_label = path.name
         if detected_fmt in {"xlsx", "xlsm"}:
+            security_warnings.extend(scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError))
             use_calamine = (
                 importlib.util.find_spec("python_calamine") is not None
                 and path.stat().st_size >= 2 * 1024 * 1024
@@ -894,11 +918,15 @@ def _read_raw_table(
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
             conversion_notice = "Converted Excel binary (.xlsb) workbook read-only via optional python-calamine (original file untouched)."
         elif detected_fmt == "ods":
+            security_warnings.extend(scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError))
             sheets, selected_sheet, raw_non_empty = _read_ods_rows(path, sheet_name=sheet)
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
             conversion_notice = "Converted OpenDocument (.ods) spreadsheet read-only in memory (original file untouched)."
         elif detected_fmt == "xls_binary":
-            sheets, selected_sheet, raw_non_empty = _read_xls_binary_rows(path, sheet_name=sheet)
+            security_warnings.extend(scan_xls_ole2_safety(path, allow_macro_readonly=allow_macro_readonly, error_cls=FinDataError))
+            sheets, selected_sheet, raw_non_empty = _read_xls_binary_rows(
+                path, sheet_name=sheet, allow_macro_readonly=allow_macro_readonly
+            )
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
             conversion_notice = "Converted legacy binary Excel (.xls) workbook read-only via xlrd (original file untouched)."
         elif detected_fmt == "xls_xml_2003":
@@ -910,7 +938,8 @@ def _read_raw_table(
             text, encoding_detected = read_text_auto(path)
             raw_non_empty = _read_html_table_rows(text, path.name)
             conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
-        else:
+        elif detected_fmt == "pdf":
+            security_warnings.extend(scan_pdf_safety(path, error_cls=FinDataError))
             try:
                 pdf_mode, raw_non_empty = _read_pdf_rows(path, pdf_password=pdf_password)
                 detected_fmt = pdf_mode
@@ -984,6 +1013,7 @@ def _read_raw_table(
         "format": detected_fmt,
         "detected_format": detected_fmt,
         "conversion_notice": conversion_notice,
+        "security_warnings": security_warnings,
         "encoding_detected": encoding_detected,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
@@ -1199,6 +1229,7 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         preview_rows=args.preview_rows,
         pdf_password=pdf_password,
         ocr_trial=bool(getattr(args, "ocr_trial", False)),
+        allow_macro_readonly=bool(getattr(args, "allow_macro_readonly", False)),
     )
     sample = parsed["records"][: args.rows]
     hint_headers = parsed["hint_headers"]
@@ -1233,6 +1264,7 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         "format": parsed["format"],
         "detected_format": parsed["detected_format"],
         "conversion_notice": parsed["conversion_notice"],
+        "security_warnings": parsed.get("security_warnings", []),
         "encoding_detected": parsed["encoding_detected"],
         "sheets": parsed["sheets"],
         "selected_sheet": parsed["selected_sheet"],
@@ -1307,6 +1339,7 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         "drop_row_regex": drop_row_regex,
         "pdf_password": str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or ""),
         "ocr_trial": bool(getattr(args, "ocr_trial", False)),
+        "allow_macro_readonly": bool(getattr(args, "allow_macro_readonly", False)),
     }
 
 
@@ -1414,7 +1447,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     credit_col = opts["credit_col"]
     amount_col = opts["amount_col"]
     dr_cr_col = opts["dr_cr_col"]
-    drop_pattern = re.compile(opts["drop_row_regex"], re.IGNORECASE) if opts["drop_row_regex"] else None
+    drop_pattern = compile_safe_regex(opts["drop_row_regex"], label="--drop-row-regex", error_cls=FinDataError) if opts["drop_row_regex"] else None
 
     target_cols = list(col_map.keys())
     for k in static_vals:
@@ -1434,6 +1467,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     encodings_detected: dict[str, str] = {}
     detected_formats: dict[str, str] = {}
     conversion_notices: dict[str, str] = {}
+    security_warnings_all: list[str] = []
     multi_file = len(paths) > 1
     name_counts: dict[str, int] = {}
     for p in paths:
@@ -1458,11 +1492,15 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             skip_rows=opts["skip_rows"],
             pdf_password=opts["pdf_password"],
             ocr_trial=opts["ocr_trial"],
+            allow_macro_readonly=opts["allow_macro_readonly"],
         )
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         date1904 = bool(parsed.get("date1904", False))
         encodings_detected[path_lbl] = parsed["encoding_detected"]
         detected_formats[path_lbl] = parsed["detected_format"]
+        for sw in parsed.get("security_warnings") or []:
+            if sw not in security_warnings_all:
+                security_warnings_all.append(sw)
         if parsed["conversion_notice"]:
             conversion_notices[path_lbl] = parsed["conversion_notice"]
         if parsed["selected_sheet"]:
@@ -1557,6 +1595,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "detected_format": detected_formats[path_labels[0]] if len(paths) == 1 else detected_formats,
         "conversion_notice": top_notice,
         "conversion_notices": conversion_notices,
+        "security_warnings": security_warnings_all,
         "encodings_detected": encodings_detected,
         "selected_sheet": selected_sheets[0] if len(selected_sheets) == 1 else (selected_sheets or None),
         "preset": args.preset or None,
@@ -1608,6 +1647,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--preview-rows", type=int, default=15)
     p_insp.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
     p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
+    p_insp.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell inspection via xlrd when an OLE2 .xls contains VBA macro streams.")
 
     p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
     p_map.add_argument("--input", action="append", required=True, help="Input file path (pass multiple times to merge monthly files).")
@@ -1631,6 +1671,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
     p_map.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
     p_map.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
+    p_map.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell mapping via xlrd when an OLE2 .xls contains VBA macro streams.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
     p_map.add_argument("--allow-non-private-dir", action="store_true", help="Allow writing --out inside Git or cloud-synced directories.")
 

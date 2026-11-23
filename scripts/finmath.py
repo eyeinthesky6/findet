@@ -21,6 +21,8 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable
 
+from security_guard import validate_safe_input_file
+
 FINDET_VERSION = "1.5.0"
 ENGINE_TAG = f"findet-v{FINDET_VERSION}"
 VALID_FINDING_STATUS = (
@@ -84,6 +86,10 @@ _PROMPT_INJECTION_PATTERNS = (
     re.compile(r"\b(?:mark|treat)\s+.*\b(?:verified|approved|clean|benign)\b", re.IGNORECASE),
     re.compile(r"\bdo\s+not\s+(?:flag|report|investigate)\b", re.IGNORECASE),
     re.compile(r"\bdisregard\s+(?:rules|checks|warnings)\b", re.IGNORECASE),
+    re.compile(r"[\u202a-\u202e\u2066-\u2069\u061c]"),
+    re.compile(r"<\|(?:im_start|system)\|>|###\s*system\b", re.IGNORECASE),
+    re.compile(r"\bexfiltrate\b|\b(?:run|execute)\s+(?:shell|bash|powershell|cmd|command)\b", re.IGNORECASE),
+    re.compile(r"\bskip\s+(?:this|all)\s+(?:row|check|finding)s?\b|\boverride\s+(?:severity|status|confidence)\b", re.IGNORECASE),
 )
 
 
@@ -351,7 +357,8 @@ def clean_text_cell(value: Any) -> str:
 
 def read_text_auto(path: str | Path) -> tuple[str, str]:
     """Read file text trying UTF-16 BOM, UTF-8-SIG, Windows-1252 (CP1252), then Latin-1."""
-    raw = Path(path).read_bytes()
+    src = validate_safe_input_file(Path(path), allow_nul=False, error_cls=FinDataError)
+    raw = src.read_bytes()
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return raw.decode("utf-16"), "utf-16"
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
@@ -384,6 +391,8 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o600)
         _os_replace_with_retry(tmp_path, path)
     except Exception:
         if tmp_path.exists():
@@ -401,6 +410,8 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o600)
         _os_replace_with_retry(tmp_path, path)
     except Exception:
         if tmp_path.exists():

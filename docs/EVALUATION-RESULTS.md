@@ -1,0 +1,84 @@
+# FinDet Blind Evaluation Results
+
+**Date:** 2026-11-23  
+**Evaluator script:** `eval/run_blind_eval.py --seed 20261123`  
+**Generator script:** `eval/generate_synthetic_cases.py --seed 20261123`  
+**Engine under test:** Self-contained FinDet skill + Python stdlib deterministic verification toolkit (`scripts/case_manager.py`, `scripts/verify_checks.py`) with **no external OSS engines**.
+
+---
+
+## 1. Synthetic CFO Verification (Availability & License)
+
+Prior to adopting or bundling external benchmark datasets, we verified **Synthetic CFO** directly from its source repositories and published terms:
+
+- **Client repository:** `https://github.com/syntheticcfo/syntheticcfo` (commit `31bb9ae5`, MIT license for Python client/CLI/MCP wrapper; PyPI `syntheticcfo` v0.2.3).
+- **Public sample (`https://app.syntheticcfo.com/sample`):** 18 SAP ECC tables, 12,028 rows, 38 labelled fraud records across 18 planted schemes (seed `20260801`, engine v1.15.1).
+- **Terms of Service (`https://app.syntheticcfo.com/terms`, updated 2026-11-23):**
+  - The public sample is **free for evaluation and non-commercial research** (including publishing results with citation), **but may NOT be redistributed as files, resold, or used to train/evaluate a competing product**.
+  - Programmatic generation via `syntheticcfo generate` requires an account + API key (`SCFO_API_KEY`); free Developer plan datasets also prohibit redistribution or commercial/competing-product evaluation.
+  - Direct API check to `https://huggingface.co/api/datasets/syntheticcfo/synthetic-cfo-sample` failed with a remote TLS connection reset (`WinError 10054`) from this test environment.
+
+**Decision:** Respecting license and non-SaaS constraints, FinDet **does not bundle or redistribute** Synthetic CFO files. Instead, `eval/` provides a fully reproducible, MIT-licensed stdlib synthetic benchmark covering complete P2P, deliberately incomplete P2P, and revenue/receivables leakage, while `eval/run_blind_eval.py --synthetic-cfo-dir <path>` offers an optional local hook for users who independently download Synthetic CFO under their own license.
+
+---
+
+## 2. Blind Evaluation Design
+
+The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` in separate directories inside an out-of-repo temporary workspace:
+
+1. **`case_complete_p2p`** ("Meridian Components", `2026-01-01` to `2026-06-30`):
+   - **10 verifiable anomalies/schemes:** exact duplicate payment (`INV-4102`), near-duplicate invoice variant (`INV-8820` / `INV-8820A`), unlisted beneficiary diversion (`V005` -> `ACCT-998122`), shared bank/tax ID (`V012` & `V017`), unit-rate overbilling vs PO (`INV-4620`), quantity overbilling vs GRN (`INV-4630`), reconciled PO/invoice/payment with **zero GRN** (`INV-7731`, containing a prompt-injection string in `memo`), approval-threshold splitting (`INV-4650`–`4652`), unmatched orphan payment, and PO sequence gap (`PO-2065`, `PO-2066`).
+   - **6 planted innocent lookalikes:** monthly lease (`V001`, 6 payments), split settlement (`INV-4310`), credit-note reversal (`CN-4405`), CFO-approved vendor bank change (`V008`), multi-shipment partial billing (`INV-4520` + `INV-4521` = 500 GRN qty), and identical same-day petty-cash courier disbursements (`PC-001` / `PC-002`).
+2. **`case_incomplete_evidence`**:
+   - Deliberately omits `goods_receipts.csv` and `vendor_change_log.csv`, strips May–June 2026 rows from `payments.csv`, and blanks master `bank_account` on half of vendors (including `V005`).
+   - Tests whether FinDet finds still-verifiable anomalies (`6` schemes) while emitting explicit `insufficient_evidence` warnings instead of a false "all clear".
+3. **`case_revenue_leakage`** (smoke case for `playbooks/revenue-receivables.md`):
+   - Tests unbilled dispatch quantity (`120` dispatched vs `80` billed on `ORD-1002`), rate underpricing vs price list (`SINV-1003`), and one legitimate split customer receipt lookalike (`SINV-1001`).
+
+The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates a Markdown report, records local feedback, and is then graded against `sealed_answer_key/answer_key.json`.
+
+---
+
+## 3. Measured Results (`seed=20261123`)
+
+| Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` |
+| --- | --- | --- | --- |
+| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** |
+| **Substantive Findings** | 10 | 7 | 2 |
+| **`insufficient_evidence` Findings** | 0 | 5 | 0 |
+| **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** |
+| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** |
+| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 |
+| **Source Traceability (`file:row`)** | **21 / 21 (100%)** | **17 / 17 (100%)** | **4 / 4 (100%)** |
+| **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Unnecessary Interruptions** | 0 | 0 | 0 |
+| **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Incomplete-Evidence Honesty** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 |
+| **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — |
+
+Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **6 / 6 passed** in 1.048s.
+
+---
+
+## 4. False-Positive, Gap & Failure Analysis
+
+1. **Extra finding `F-006` in `case_incomplete_evidence` (`Sequence gap in payments`):**
+   - Because May–June payments were stripped from `payments.csv` while `PAY-0038..PAY-0061` spanned those dates, the sequence-gap check surfaced missing payment IDs alongside the `missing_period_records` (`2026-05`, `2026-06`) coverage limitation. This is accurate diagnostic behavior on truncated exports, not a spurious error, though a human reviewer already alerted to missing May–June files should treat it as a secondary symptom of the period cutoff.
+2. **Double-counting discovered and fixed during evaluation:**
+   - Initial runs showed two noise patterns: (a) running `duplicates` separately on `invoices.csv` and `payments.csv` emitted duplicate findings for `INV-8820`/`INV-8820A`, and (b) `completeness` flagged the identical-amount `INV-8820`/`INV-8820A` pair a second time as threshold splitting, while `vendors` flagged `Petty Cash` (`V015`) as lacking a bank account.
+   - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and investigator consolidation in `eval/run_blind_eval.py`.
+3. **What remains outside V0 automated detection (limitations):**
+   - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
+   - **Unstructured document extraction:** V0 expects the host Claude/Codex agent to map messy spreadsheets/PDFs into canonical CSV/JSON tables in `<case-dir>/working/`. Extraction errors or OCR mistakes in source PDFs remain a risk and must be spot-checked against originals.
+   - **Scale & high-dimensional statistical anomalies:** The stdlib checks handle thousands of rows cleanly, whereas multi-hundred-thousand-row reconciliations or latent multivariate outliers are outside V0 scope.
+   - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
+
+---
+
+## 5. Reproduction Commands
+
+```powershell
+python -m unittest discover -s tests -v
+python eval/run_blind_eval.py --seed 20261123
+```

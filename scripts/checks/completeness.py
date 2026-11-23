@@ -256,6 +256,14 @@ def check_completeness_and_controls(
                     window.append(items[j])
                     j += 1
                 if len(window) >= 2:
+                    # Do not misclassify an identical-amount prefix-variant duplicate (e.g. INV-8820 / INV-8820A) as split approvals.
+                    distinct_amounts = {w["amount"] for w in window}
+                    if len(window) == 2 and len(distinct_amounts) == 1:
+                        id_a = normalize_id(window[0]["id"])
+                        id_b = normalize_id(window[1]["id"])
+                        if id_a and id_b and (id_a.startswith(id_b) or id_b.startswith(id_a)):
+                            i += 1
+                            continue
                     total_amt = sum((w["amount"] for w in window), Decimal("0"))
                     if total_amt >= thresh:
                         finding_seq += 1

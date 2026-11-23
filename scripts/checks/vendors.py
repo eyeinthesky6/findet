@@ -10,6 +10,7 @@ from typing import Any
 from finmath import (
     detect_prompt_injection_markers,
     fmt_money,
+    is_petty_cash,
     make_check_result,
     make_citation,
     normalize_account,
@@ -103,6 +104,20 @@ def check_vendor_beneficiaries(
         vname = str(row.get("vendor_name") or "").strip()
         ben = normalize_account(row.get("beneficiary_account") or "")
         raw_ben = str(row.get("beneficiary_account") or "").strip()
+
+        if is_petty_cash(vname, row.get("memo")):
+            lookalikes.append(
+                {
+                    "kind": "petty_cash_excluded",
+                    "payment_id": record_id_of(row),
+                    "vendor_name": vname,
+                    "amount": fmt_money(amt),
+                    "currency": cur,
+                    "reason": "Petty cash disbursement excluded from bank-account beneficiary validation.",
+                    "citations": [make_citation(row)],
+                }
+            )
+            continue
 
         v_entry = by_id.get(vid) if vid else by_name.get(normalize_name(vname))
         effective_vid = v_entry["vendor_id"] if v_entry else (vid or normalize_name(vname))

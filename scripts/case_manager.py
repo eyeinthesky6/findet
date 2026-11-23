@@ -18,11 +18,14 @@ import json
 import os
 import re
 import sys
-import tempfile
+import threading
+import time
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -30,8 +33,10 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from finmath import (
     ENGINE_TAG,
+    FinDataError,
     VALID_CONFIDENCE,
     VALID_FINDING_STATUS,
+    atomic_write_text,
     parse_decimal,
     read_text_auto,
     sha256_file,
@@ -60,11 +65,19 @@ _SYNCED_DIR_NAMES = {
     "dropbox",
     "google drive",
     "googledrive",
+    "my drive",
+    "shared drives",
     "iclouddrive",
     "icloud drive",
     "box",
     "box sync",
+    "nextcloud",
+    "owncloud",
+    "proton drive",
+    "protondrive",
 }
+
+_CASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 _ACCUSATORY_RE = re.compile(
     r"\b("
@@ -72,8 +85,14 @@ _ACCUSATORY_RE = re.compile(
     r"criminal\s+intent|"
     r"guilty\s+of\s+fraud|"
     r"embezzl(?:e|ed|ing|ement)|"
-    r"stole(?:\s+funds)?|"
+    r"stole(?:\s+funds)?|steal(?:s|ing)?|"
     r"committed\s+fraud|"
+    r"defraud(?:s|ed|ing)?|"
+    r"fraudulent|"
+    r"forg(?:e|ed|ing|ery)|"
+    r"falsif(?:y|ied|ies|ying)|"
+    r"kickbacks?|"
+    r"brib(?:e|es|ed|ery|ing)|"
     r"thief|thieves|"
     r"perpetrators?"
     r")\b",
@@ -90,6 +109,65 @@ def utc_now() -> str:
 
 
 _utc_now = utc_now
+_LOCK_TLS = threading.local()
+
+
+@contextmanager
+def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.0) -> Iterator[None]:
+    """Cross-process advisory directory lock with thread-local reentrancy."""
+    depths: dict[str, int] = getattr(_LOCK_TLS, "depths", None)  # type: ignore[assignment]
+    if depths is None:
+        depths = {}
+        _LOCK_TLS.depths = depths
+    resolved = target_dir.expanduser().resolve()
+    key = os.path.normcase(str(resolved)) if os.name == "nt" else str(resolved)
+    depth = depths.get(key, 0)
+    if depth > 0:
+        depths[key] = depth + 1
+        try:
+            yield
+        finally:
+            depths[key] -= 1
+            if depths[key] == 0:
+                depths.pop(key, None)
+        return
+
+    resolved.mkdir(parents=True, exist_ok=True)
+    lock_path = resolved / ".findet.lock"
+    deadline = time.monotonic() + timeout_sec
+    while True:
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+            finally:
+                os.close(fd)
+            break
+        except FileExistsError:
+            try:
+                if time.time() - lock_path.stat().st_mtime > stale_sec:
+                    lock_path.unlink(missing_ok=True)
+                    continue
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                raise CaseError(f"Timed out waiting for workspace lock '{lock_path}'.")
+            time.sleep(0.05)
+    depths[key] = 1
+    try:
+        yield
+    finally:
+        depths.pop(key, None)
+        lock_path.unlink(missing_ok=True)
+
+
+def _validate_case_id(raw_id: Any) -> str:
+    cid = str(raw_id or "").strip()
+    if not _CASE_ID_RE.match(cid) or ".." in cid:
+        raise CaseError(
+            f"Invalid case_id '{raw_id}'. Use 1-64 alphanumeric, '.', '_' or '-' characters without '..' or path separators."
+        )
+    return cid
 
 
 def _json_default(obj: Any) -> Any:
@@ -98,25 +176,12 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"Object of type {type(obj).__name__} is not JSON serializable")
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    tmp_path = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+_atomic_write_text = atomic_write_text
 
 
 def atomic_write_json(path: Path, payload: Any) -> None:
     text = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False, default=_json_default) + "\n"
-    _atomic_write_text(path, text)
+    atomic_write_text(path, text)
 
 
 _atomic_write_json = atomic_write_json
@@ -220,11 +285,15 @@ def _locations_summary(
     xlsx_path: Path | None = None,
 ) -> dict[str, Any]:
     resolved = case_dir.expanduser().resolve()
+    roots = list(manifest.get("authorized_roots", []))
+    reports_dir = str(resolved / "reports")
     info: dict[str, Any] = {
         "case_dir": str(resolved),
-        "authorized_source_roots": manifest.get("authorized_roots", []),
+        "authorized_source_roots": roots,
+        "evidence_dir_read_only": roots,
         "working_dir": str(resolved / "working"),
-        "reports_dir": str(resolved / "reports"),
+        "reports_dir": reports_dir,
+        "outputs_dir": reports_dir,
     }
     if report_path is not None:
         info["report_md"] = str(report_path.resolve())
@@ -331,10 +400,12 @@ def _ensure_case_exists(case_dir: Path) -> None:
 def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
     """Validate case directory and append a structured entry to investigation-log.jsonl."""
     _ensure_case_exists(case_dir)
-    _append_jsonl(case_dir / "investigation-log.jsonl", record)
+    with dir_lock(case_dir):
+        _append_jsonl(case_dir / "investigation-log.jsonl", record)
 
 
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
+    case_id = _validate_case_id(args.case_id)
     case_dir = Path(args.case_dir).expanduser()
     warnings = check_safe_private_dir(case_dir, allow_non_private=args.allow_non_private_dir)
     if (case_dir / "evidence-manifest.json").exists():
@@ -344,79 +415,84 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
 
     authorized_roots = [str(Path(r).expanduser().resolve()) for r in args.authorized_root]
     now = _utc_now()
-    case_dir.mkdir(parents=True, exist_ok=True)
-    (case_dir / "working").mkdir(exist_ok=True)
-    (case_dir / "reports").mkdir(exist_ok=True)
+    with dir_lock(case_dir):
+        if (case_dir / "evidence-manifest.json").exists():
+            raise CaseError(
+                f"Case already exists at '{case_dir}'. Use 'resume' or choose a new case directory."
+            )
+        case_dir.mkdir(parents=True, exist_ok=True)
+        (case_dir / "working").mkdir(exist_ok=True)
+        (case_dir / "reports").mkdir(exist_ok=True)
 
-    meta = {
-        "schema_version": SCHEMA_VERSION,
-        "case_id": args.case_id,
-        "title": args.title,
-        "concern": args.concern,
-        "period": args.period,
-        "business": args.business,
-        "objective": args.objective,
-        "observations": args.observations or "",
-        "open_questions": args.open_question or [],
-        "authorized_roots": authorized_roots,
-        "cloud_disclosure_acked": bool(args.cloud_disclosure_acked),
-        "allow_non_private_dir": bool(args.allow_non_private_dir),
-        "created_at": now,
-    }
-
-    _atomic_write_text(case_dir / "CASE.md", _render_case_md(meta))
-    _atomic_write_text(case_dir / "plan.md", _render_plan_md(args.case_id, []))
-    _atomic_write_json(
-        case_dir / "evidence-manifest.json",
-        {
+        meta = {
             "schema_version": SCHEMA_VERSION,
-            "case_id": args.case_id,
-            "case_meta": meta,
-            "authorized_roots": authorized_roots,
-            "evidence": [],
-        },
-    )
-    _atomic_write_json(
-        case_dir / "hypotheses.json",
-        {"schema_version": SCHEMA_VERSION, "case_id": args.case_id, "hypotheses": []},
-    )
-    _atomic_write_json(
-        case_dir / "findings.json",
-        {"schema_version": SCHEMA_VERSION, "case_id": args.case_id, "findings": []},
-    )
-    _atomic_write_json(
-        case_dir / "tasks.json",
-        {"schema_version": SCHEMA_VERSION, "case_id": args.case_id, "tasks": []},
-    )
-    if not (case_dir / "feedback.jsonl").exists():
-        _atomic_write_text(case_dir / "feedback.jsonl", "")
-    _append_jsonl(
-        case_dir / "user-inputs.jsonl",
-        {
-            "id": "INP-001",
-            "kind": "concern",
-            "source": "user",
-            "text": args.concern,
+            "case_id": case_id,
+            "title": args.title,
+            "concern": args.concern,
             "period": args.period,
             "business": args.business,
             "objective": args.objective,
-        },
-    )
-
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "init",
-            "case_id": args.case_id,
-            "summary": f"Initialized case '{args.title}' covering period {args.period}.",
+            "observations": args.observations or "",
+            "open_questions": args.open_question or [],
             "authorized_roots": authorized_roots,
-            "warnings": warnings,
-        },
-    )
+            "cloud_disclosure_acked": bool(args.cloud_disclosure_acked),
+            "allow_non_private_dir": bool(args.allow_non_private_dir),
+            "created_at": now,
+        }
+
+        _atomic_write_text(case_dir / "CASE.md", _render_case_md(meta))
+        _atomic_write_text(case_dir / "plan.md", _render_plan_md(case_id, []))
+        _atomic_write_json(
+            case_dir / "evidence-manifest.json",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "case_id": case_id,
+                "case_meta": meta,
+                "authorized_roots": authorized_roots,
+                "evidence": [],
+            },
+        )
+        _atomic_write_json(
+            case_dir / "hypotheses.json",
+            {"schema_version": SCHEMA_VERSION, "case_id": case_id, "hypotheses": []},
+        )
+        _atomic_write_json(
+            case_dir / "findings.json",
+            {"schema_version": SCHEMA_VERSION, "case_id": case_id, "findings": []},
+        )
+        _atomic_write_json(
+            case_dir / "tasks.json",
+            {"schema_version": SCHEMA_VERSION, "case_id": case_id, "tasks": []},
+        )
+        if not (case_dir / "feedback.jsonl").exists():
+            _atomic_write_text(case_dir / "feedback.jsonl", "")
+        _append_jsonl(
+            case_dir / "user-inputs.jsonl",
+            {
+                "id": "INP-001",
+                "kind": "concern",
+                "source": "user",
+                "text": args.concern,
+                "period": args.period,
+                "business": args.business,
+                "objective": args.objective,
+            },
+        )
+
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "init",
+                "case_id": case_id,
+                "summary": f"Initialized case '{args.title}' covering period {args.period}.",
+                "authorized_roots": authorized_roots,
+                "warnings": warnings,
+            },
+        )
     return {
         "status": "initialized",
         "case_dir": str(case_dir.resolve()),
-        "case_id": args.case_id,
+        "case_id": case_id,
         "authorized_roots": authorized_roots,
         "locations": _locations_summary(case_dir, {"authorized_roots": authorized_roots}),
         "warnings": warnings,
@@ -426,122 +502,128 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
 def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-
     target = Path(args.file).expanduser()
     if not target.exists() or not target.is_file():
         raise CaseError(f"Evidence file does not exist or is not a file: {target}")
     resolved = target.resolve()
 
-    roots: list[str] = manifest.get("authorized_roots", [])
-    if not _is_within_roots(resolved, roots):
-        if not args.authorize_root:
-            raise CaseError(
-                f"Unauthorized path '{resolved}'. It is outside authorized_roots={roots}. "
-                "Obtain user permission and pass --authorize-root."
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        roots: list[str] = manifest.get("authorized_roots", [])
+        if not _is_within_roots(resolved, roots):
+            if not args.authorize_root:
+                raise CaseError(
+                    f"Unauthorized path '{resolved}'. It is outside authorized_roots={roots}. "
+                    "Obtain user permission and pass --authorize-root."
+                )
+            new_root = str(resolved.parent)
+            roots.append(new_root)
+            manifest["authorized_roots"] = roots
+            _append_jsonl(
+                case_dir / "investigation-log.jsonl",
+                {
+                    "action": "authorize_root",
+                    "root": new_root,
+                    "summary": f"Authorized additional root '{new_root}' for {resolved.name}.",
+                },
             )
-        new_root = str(resolved.parent)
-        roots.append(new_root)
-        manifest["authorized_roots"] = roots
+
+        sha256 = sha256_file(resolved)
+        stat = resolved.stat()
+        row_count = _count_rows(resolved)
+        now = _utc_now()
+
+        evidence_list: list[dict[str, Any]] = manifest.get("evidence", [])
+        existing = next((e for e in evidence_list if e.get("resolved_path") == str(resolved)), None)
+        ev_id = args.evidence_id or (existing["evidence_id"] if existing else f"EV-{len(evidence_list) + 1:03d}")
+
+        entry = {
+            "evidence_id": ev_id,
+            "filename": resolved.name,
+            "resolved_path": str(resolved),
+            "sha256": sha256,
+            "size_bytes": stat.st_size,
+            "mtime_utc": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z"),
+            "row_count": row_count,
+            "source_owner": args.source_owner,
+            "period": args.period,
+            "independence": args.independence,
+            "description": args.description or "",
+            "coverage_gaps": args.coverage_gaps or "",
+            "registered_at": existing["registered_at"] if existing else now,
+            "updated_at": now,
+        }
+
+        if existing is not None:
+            idx = evidence_list.index(existing)
+            evidence_list[idx] = entry
+        else:
+            evidence_list.append(entry)
+
+        manifest["evidence"] = evidence_list
+        _atomic_write_json(case_dir / "evidence-manifest.json", manifest)
         _append_jsonl(
             case_dir / "investigation-log.jsonl",
             {
-                "action": "authorize_root",
-                "root": new_root,
-                "summary": f"Authorized additional root '{new_root}' for {resolved.name}.",
+                "action": "add_evidence",
+                "evidence_id": ev_id,
+                "path": str(resolved),
+                "sha256": sha256,
+                "independence": args.independence,
+                "summary": f"Registered read-only evidence {ev_id} ({resolved.name}, rows={row_count}).",
             },
         )
-
-    sha256 = sha256_file(resolved)
-    stat = resolved.stat()
-    row_count = _count_rows(resolved)
-    now = _utc_now()
-
-    evidence_list: list[dict[str, Any]] = manifest.get("evidence", [])
-    existing = next((e for e in evidence_list if e.get("resolved_path") == str(resolved)), None)
-    ev_id = args.evidence_id or (existing["evidence_id"] if existing else f"EV-{len(evidence_list) + 1:03d}")
-
-    entry = {
-        "evidence_id": ev_id,
-        "filename": resolved.name,
-        "resolved_path": str(resolved),
-        "sha256": sha256,
-        "size_bytes": stat.st_size,
-        "mtime_utc": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z"),
-        "row_count": row_count,
-        "source_owner": args.source_owner,
-        "period": args.period,
-        "independence": args.independence,
-        "description": args.description or "",
-        "coverage_gaps": args.coverage_gaps or "",
-        "registered_at": existing["registered_at"] if existing else now,
-        "updated_at": now,
-    }
-
-    if existing is not None:
-        idx = evidence_list.index(existing)
-        evidence_list[idx] = entry
-    else:
-        evidence_list.append(entry)
-
-    manifest["evidence"] = evidence_list
-    _atomic_write_json(case_dir / "evidence-manifest.json", manifest)
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "add_evidence",
-            "evidence_id": ev_id,
-            "path": str(resolved),
-            "sha256": sha256,
-            "independence": args.independence,
-            "summary": f"Registered read-only evidence {ev_id} ({resolved.name}, rows={row_count}).",
-        },
-    )
-    return entry
+        return entry
 
 
 def cmd_add_hypothesis(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
-    hyp_data = _read_json(case_dir / "hypotheses.json")
-    hypotheses: list[dict[str, Any]] = hyp_data.get("hypotheses", [])
+    _check_non_accusatory(args.statement, "hypothesis statement")
+    _check_non_accusatory(args.notes or "", "hypothesis notes")
+    for alt in args.alternative:
+        _check_non_accusatory(str(alt), "hypothesis alternative")
 
-    now = _utc_now()
-    existing = next((h for h in hypotheses if h.get("id") == args.id), None)
-    entry = {
-        "id": args.id,
-        "statement": args.statement,
-        "alternative_explanations": list(args.alternative),
-        "required_evidence": list(args.required_evidence),
-        "playbook": args.playbook or "",
-        "status": args.status,
-        "notes": args.notes or "",
-        "created_at": existing["created_at"] if existing else now,
-        "updated_at": now,
-    }
-    if existing is not None:
-        hypotheses[hypotheses.index(existing)] = entry
-        action = "update_hypothesis"
-    else:
-        hypotheses.append(entry)
-        action = "add_hypothesis"
+    with dir_lock(case_dir):
+        hyp_data = _read_json(case_dir / "hypotheses.json")
+        hypotheses: list[dict[str, Any]] = hyp_data.get("hypotheses", [])
 
-    hyp_data["hypotheses"] = hypotheses
-    _atomic_write_json(case_dir / "hypotheses.json", hyp_data)
-    _atomic_write_text(case_dir / "plan.md", _render_plan_md(hyp_data["case_id"], hypotheses))
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": action,
-            "hypothesis_id": args.id,
+        now = _utc_now()
+        existing = next((h for h in hypotheses if h.get("id") == args.id), None)
+        entry = {
+            "id": args.id,
+            "statement": args.statement,
+            "alternative_explanations": list(args.alternative),
+            "required_evidence": list(args.required_evidence),
+            "playbook": args.playbook or "",
             "status": args.status,
-            "summary": f"{action} {args.id}: {args.statement}",
-        },
-    )
-    return entry
+            "notes": args.notes or "",
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        if existing is not None:
+            hypotheses[hypotheses.index(existing)] = entry
+            action = "update_hypothesis"
+        else:
+            hypotheses.append(entry)
+            action = "add_hypothesis"
+
+        hyp_data["hypotheses"] = hypotheses
+        _atomic_write_json(case_dir / "hypotheses.json", hyp_data)
+        _atomic_write_text(case_dir / "plan.md", _render_plan_md(hyp_data["case_id"], hypotheses))
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": action,
+                "hypothesis_id": args.id,
+                "status": args.status,
+                "summary": f"{action} {args.id}: {args.statement}",
+            },
+        )
+        return entry
 
 
 def cmd_log(args: argparse.Namespace) -> dict[str, Any]:
@@ -557,7 +639,8 @@ def cmd_log(args: argparse.Namespace) -> dict[str, Any]:
         record["inputs"] = json.loads(args.inputs_json, parse_float=Decimal)
     if args.outputs_json:
         record["outputs"] = json.loads(args.outputs_json, parse_float=Decimal)
-    _append_jsonl(case_dir / "investigation-log.jsonl", record)
+    with dir_lock(case_dir):
+        _append_jsonl(case_dir / "investigation-log.jsonl", record)
     return record
 
 
@@ -592,6 +675,13 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     for alt in alternatives:
         _check_non_accusatory(str(alt), "alternative_explanations")
 
+    calcs = [str(c) for c in (raw.get("calculations") or [])]
+    for c in calcs:
+        _check_non_accusatory(c, "finding calculations")
+    missing_ev = [str(m) for m in (raw.get("missing_evidence") or [])]
+    for m in missing_ev:
+        _check_non_accusatory(m, "finding missing_evidence")
+
     impact_dec = _parse_impact(raw.get("financial_impact"))
     currency = str(raw.get("currency") or "").strip()
     if impact_dec is not None and not currency:
@@ -615,7 +705,7 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "citations": citations,
         "calculations": raw.get("calculations") or [],
         "alternative_explanations": [str(a) for a in alternatives],
-        "missing_evidence": [str(m) for m in (raw.get("missing_evidence") or [])],
+        "missing_evidence": missing_ev,
         "hypothesis_ids": [str(h) for h in (raw.get("hypothesis_ids") or [])],
         "playbook": str(raw.get("playbook") or ""),
     }
@@ -625,33 +715,34 @@ def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[s
     """Validate and atomically persist a single finding into findings.json and the journal."""
     _ensure_case_exists(case_dir)
     validated = _validate_finding_payload(raw_payload)
-    findings_doc = _read_json(case_dir / "findings.json")
-    findings: list[dict[str, Any]] = findings_doc.get("findings", [])
+    with dir_lock(case_dir):
+        findings_doc = _read_json(case_dir / "findings.json")
+        findings: list[dict[str, Any]] = findings_doc.get("findings", [])
 
-    now = _utc_now()
-    existing = next((f for f in findings if f.get("id") == validated["id"]), None)
-    validated["created_at"] = existing["created_at"] if existing else now
-    validated["updated_at"] = now
+        now = _utc_now()
+        existing = next((f for f in findings if f.get("id") == validated["id"]), None)
+        validated["created_at"] = existing["created_at"] if existing else now
+        validated["updated_at"] = now
 
-    if existing is not None:
-        findings[findings.index(existing)] = validated
-    else:
-        findings.append(validated)
+        if existing is not None:
+            findings[findings.index(existing)] = validated
+        else:
+            findings.append(validated)
 
-    findings.sort(key=lambda f: (f.get("rank", 999), f.get("id", "")))
-    findings_doc["findings"] = findings
-    _atomic_write_json(case_dir / "findings.json", findings_doc)
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "upsert_finding",
-            "finding_id": validated["id"],
-            "status": validated["status"],
-            "evidence_confidence": validated["evidence_confidence"],
-            "summary": f"Recorded finding {validated['id']} ({validated['status']}): {validated['title']}",
-        },
-    )
-    return validated
+        findings.sort(key=lambda f: (f.get("rank", 999), f.get("id", "")))
+        findings_doc["findings"] = findings
+        _atomic_write_json(case_dir / "findings.json", findings_doc)
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "upsert_finding",
+                "finding_id": validated["id"],
+                "status": validated["status"],
+                "evidence_confidence": validated["evidence_confidence"],
+                "summary": f"Recorded finding {validated['id']} ({validated['status']}): {validated['title']}",
+            },
+        )
+        return validated
 
 
 def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
@@ -697,25 +788,26 @@ def record_user_input(
     clean = str(text or "").strip()
     if not clean:
         raise CaseError("User input text cannot be empty.")
-    existing = _read_jsonl(case_dir / "user-inputs.jsonl")
-    entry = {
-        "id": f"INP-{len(existing) + 1:03d}",
-        "timestamp": _utc_now(),
-        "kind": kind,
-        "source": source,
-        "text": clean,
-    }
-    _append_jsonl(case_dir / "user-inputs.jsonl", entry)
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "record_input",
-            "input_id": entry["id"],
+    with dir_lock(case_dir):
+        existing = _read_jsonl(case_dir / "user-inputs.jsonl")
+        entry = {
+            "id": f"INP-{len(existing) + 1:03d}",
+            "timestamp": _utc_now(),
             "kind": kind,
-            "summary": f"Recorded user {kind} {entry['id']}: {clean[:120]}",
-        },
-    )
-    return entry
+            "source": source,
+            "text": clean,
+        }
+        _append_jsonl(case_dir / "user-inputs.jsonl", entry)
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "record_input",
+                "input_id": entry["id"],
+                "kind": kind,
+                "summary": f"Recorded user {kind} {entry['id']}: {clean[:120]}",
+            },
+        )
+        return entry
 
 
 def cmd_record_input(args: argparse.Namespace) -> dict[str, Any]:
@@ -750,41 +842,45 @@ def upsert_task_record(
         raise CaseError(f"Invalid task status '{status}'. Must be one of {VALID_TASK_STATUS}.")
     tid = str(task_id or "").strip()
     clean_title = str(title or "").strip()
+    clean_blocker = str(blocker or "").strip()
     if not tid or not clean_title:
         raise CaseError("Task requires non-empty id and title.")
+    _check_non_accusatory(clean_title, "task title")
+    _check_non_accusatory(clean_blocker, "task blocker")
 
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
-    tasks: list[dict[str, Any]] = tasks_doc.get("tasks", [])
-    now = _utc_now()
-    existing = next((t for t in tasks if t.get("id") == tid), None)
-    entry = {
-        "id": tid,
-        "title": clean_title,
-        "status": status,
-        "request_ref": str(request_ref or "").strip(),
-        "linked_ids": [str(x) for x in (linked_ids or [])],
-        "blocker": str(blocker or "").strip(),
-        "created_at": existing["created_at"] if existing else now,
-        "updated_at": now,
-    }
-    if existing is not None:
-        tasks[tasks.index(existing)] = entry
-    else:
-        tasks.append(entry)
-
-    tasks_doc["tasks"] = tasks
-    _atomic_write_json(case_dir / "tasks.json", tasks_doc)
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "upsert_task",
-            "task_id": tid,
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+        tasks: list[dict[str, Any]] = tasks_doc.get("tasks", [])
+        now = _utc_now()
+        existing = next((t for t in tasks if t.get("id") == tid), None)
+        entry = {
+            "id": tid,
+            "title": clean_title,
             "status": status,
-            "summary": f"Task {tid} [{status}]: {clean_title}",
-        },
-    )
-    return entry
+            "request_ref": str(request_ref or "").strip(),
+            "linked_ids": [str(x) for x in (linked_ids or [])],
+            "blocker": clean_blocker,
+            "created_at": existing["created_at"] if existing else now,
+            "updated_at": now,
+        }
+        if existing is not None:
+            tasks[tasks.index(existing)] = entry
+        else:
+            tasks.append(entry)
+
+        tasks_doc["tasks"] = tasks
+        _atomic_write_json(case_dir / "tasks.json", tasks_doc)
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "upsert_task",
+                "task_id": tid,
+                "status": status,
+                "summary": f"Task {tid} [{status}]: {clean_title}",
+            },
+        )
+        return entry
 
 
 def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
@@ -857,31 +953,31 @@ def _compute_case_gaps(
             )
 
     # Check if every registered evidence file appeared in at least one analysis/mapping journal step
-    non_analysis_actions = {
-        "init",
-        "add_evidence",
-        "authorize_root",
-        "record_input",
-        "upsert_task",
-        "report",
-        "generate_report",
-        "feedback",
-        "record_feedback",
-    }
-    touched_strings = [
-        s.strip().replace("\\", "/").lower()
-        for entry in journal
-        if entry.get("action") not in non_analysis_actions
-        for s in _collect_strings(entry)
-        if s.strip()
-    ]
+    _analysis_actions = {"map_table", "map", "extract_xls", "extract_pdf", "triage", "analyze", "analysis", "custom_check"}
+    touched_strings: list[str] = []
+    for entry in journal:
+        act = str(entry.get("action") or "").strip().lower()
+        if not (act.startswith("verify_") or act in _analysis_actions):
+            continue
+        for s in _collect_strings(entry):
+            clean_s = s.strip().replace("\\", "/").lower()
+            if clean_s:
+                touched_strings.append(clean_s.split("#", 1)[0])
+
+    evidence_list = manifest.get("evidence", [])
+    fname_counts = Counter(
+        str(ev.get("filename") or "").strip().lower()
+        for ev in evidence_list
+        if str(ev.get("filename") or "").strip()
+    )
     uninspected: list[dict[str, Any]] = []
-    for ev in manifest.get("evidence", []):
+    for ev in evidence_list:
         fname = str(ev.get("filename") or "").strip().lower()
         rpath_fwd = str(ev.get("resolved_path") or "").strip().replace("\\", "/").lower()
+        unique_name = bool(fname) and fname_counts[fname] == 1
         touched = any(
             (rpath_fwd and s == rpath_fwd)
-            or (fname and (s == fname or s.endswith("/" + fname) or s.startswith(fname + "#")))
+            or (unique_name and (s == fname or s.endswith("/" + fname)))
             for s in touched_strings
         )
         if not touched:
@@ -1207,13 +1303,19 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             lines.append(f"- **{g['kind']}** (`{g['id']}`): {g['detail']}")
     lines.append("")
 
+    allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
     out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
+    check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
     _atomic_write_text(out_path, "\n".join(lines))
     xlsx_path_str: str | None = None
     if getattr(args, "xlsx", False):
         from export_excel import export_case_workbook
 
-        xlsx_res = export_case_workbook(case_dir, out_path.with_suffix(".xlsx"))
+        xlsx_res = export_case_workbook(
+            case_dir,
+            out_path.with_suffix(".xlsx"),
+            allow_non_private=allow_non_private,
+        )
         xlsx_path_str = xlsx_res["xlsx_path"]
 
     _append_jsonl(
@@ -1246,32 +1348,34 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
 def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
-    find_doc = _read_json(case_dir / "findings.json")
-    known_ids = {f["id"] for f in find_doc.get("findings", [])}
-    if args.finding_id not in known_ids:
-        raise CaseError(f"Unknown finding_id '{args.finding_id}'. Known IDs: {sorted(known_ids)}")
+    _check_non_accusatory(args.explanation, "feedback explanation")
+    with dir_lock(case_dir):
+        find_doc = _read_json(case_dir / "findings.json")
+        known_ids = {f["id"] for f in find_doc.get("findings", [])}
+        if args.finding_id not in known_ids:
+            raise CaseError(f"Unknown finding_id '{args.finding_id}'. Known IDs: {sorted(known_ids)}")
 
-    entry = {
-        "timestamp": _utc_now(),
-        "case_id": find_doc["case_id"],
-        "finding_id": args.finding_id,
-        "outcome": args.outcome,
-        "explanation": args.explanation,
-        "verification_basis": args.verification_basis,
-        "engine_version": args.engine_version,
-        "shared_externally": False,
-    }
-    _append_jsonl(case_dir / "feedback.jsonl", entry)
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "record_feedback",
+        entry = {
+            "timestamp": _utc_now(),
+            "case_id": find_doc["case_id"],
             "finding_id": args.finding_id,
             "outcome": args.outcome,
-            "summary": f"Recorded local feedback for {args.finding_id}: {args.outcome}",
-        },
-    )
-    return entry
+            "explanation": args.explanation,
+            "verification_basis": args.verification_basis,
+            "engine_version": args.engine_version,
+            "shared_externally": False,
+        }
+        _append_jsonl(case_dir / "feedback.jsonl", entry)
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "record_feedback",
+                "finding_id": args.finding_id,
+                "outcome": args.outcome,
+                "summary": f"Recorded local feedback for {args.finding_id}: {args.outcome}",
+            },
+        )
+        return entry
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1347,6 +1451,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--case-dir", required=True)
     p_rep.add_argument("--out", default="")
     p_rep.add_argument("--xlsx", action="store_true", help="Also generate a formula-safe multi-sheet .xlsx workbook beside the Markdown report.")
+    p_rep.add_argument("--allow-non-private-dir", action="store_true")
 
     p_fb = sub.add_parser("feedback", help="Record local outcome feedback on a finding.")
     p_fb.add_argument("--case-dir", required=True)
@@ -1396,7 +1501,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         result = dispatch[args.command](args)
-    except CaseError as exc:
+    except (CaseError, FinDataError, FileNotFoundError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

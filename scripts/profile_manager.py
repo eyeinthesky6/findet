@@ -28,6 +28,7 @@ from case_manager import (
     CaseError,
     atomic_write_json,
     check_safe_private_dir,
+    dir_lock,
     read_json,
     utc_now,
 )
@@ -42,6 +43,7 @@ VALID_RULE_TYPES = (
     "fee_ratio_bounds",
 )
 VALID_WEEKDAYS = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"}
+VALID_SIGN_MODES = {"debit_positive", "credit_positive"}
 _SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 
 
@@ -59,6 +61,16 @@ def _ensure_profile(profile_dir: Path) -> Path:
     return pfile
 
 
+def load_profile(profile_dir: Path) -> dict[str, Any]:
+    """Load and validate an initialized company profile from profile_dir."""
+    resolved = Path(profile_dir).expanduser()
+    pfile = _ensure_profile(resolved)
+    doc = read_json(pfile)
+    if not isinstance(doc, dict):
+        raise CaseError(f"Profile at '{pfile}' must be a JSON object.")
+    return doc
+
+
 def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
     """Strictly validate declarative custom rules (never executes arbitrary code)."""
     raw_rules = doc.get("rules")
@@ -66,6 +78,7 @@ def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
         raise CaseError("Recipe JSON must contain a non-empty 'rules' list.")
 
     validated: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
     for idx, rule in enumerate(raw_rules):
         if not isinstance(rule, dict):
             raise CaseError(f"Rule[{idx}] must be an object.")
@@ -73,15 +86,22 @@ def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
         if rtype not in VALID_RULE_TYPES:
             raise CaseError(f"Rule[{idx}] invalid type '{rtype}'. Must be one of {VALID_RULE_TYPES}.")
         rid = str(rule.get("id") or f"R-{idx + 1:02d}").strip()
+        if not rid or rid in seen_ids:
+            raise CaseError(f"Rule[{idx}] duplicate or empty rule id '{rid}'.")
+        seen_ids.add(rid)
         out = dict(rule)
         out["id"] = rid
         out["type"] = rtype
 
         if rtype == "max_amount":
             limit = parse_decimal(rule.get("limit"), f"rule[{idx}].limit")
+            if limit < Decimal("0"):
+                raise CaseError(f"Rule[{idx}] max_amount limit cannot be negative.")
             out["limit"] = format(limit, "f")
         elif rtype == "max_daily_per_group":
             limit = parse_decimal(rule.get("limit"), f"rule[{idx}].limit")
+            if limit < Decimal("0"):
+                raise CaseError(f"Rule[{idx}] max_daily_per_group limit cannot be negative.")
             if not str(rule.get("group_field") or "").strip():
                 raise CaseError(f"Rule[{idx}] max_daily_per_group requires 'group_field'.")
             out["limit"] = format(limit, "f")
@@ -91,8 +111,8 @@ def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
                 raise CaseError(f"Rule[{idx}] disallowed_weekdays requires subset of {sorted(VALID_WEEKDAYS)}.")
         elif rtype == "required_fields":
             fields = rule.get("fields") or []
-            if not isinstance(fields, list) or not fields:
-                raise CaseError(f"Rule[{idx}] required_fields requires non-empty 'fields' list.")
+            if not isinstance(fields, list) or not fields or not all(isinstance(f, str) and f.strip() for f in fields):
+                raise CaseError(f"Rule[{idx}] required_fields requires non-empty list of non-empty field names.")
         elif rtype == "fee_ratio_bounds":
             max_ratio = parse_decimal(rule.get("max_ratio"), f"rule[{idx}].max_ratio")
             if max_ratio <= Decimal("0") or max_ratio >= Decimal("1"):
@@ -104,31 +124,45 @@ def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
+    company = str(args.company or "").strip()
+    currency = str(args.currency or "").strip().upper()
+    if not company:
+        raise CaseError("Company name cannot be empty.")
+    if not currency:
+        raise CaseError("Currency cannot be empty.")
+    if not (1 <= int(args.fy_start_month) <= 12):
+        raise CaseError(f"Invalid fy_start_month '{args.fy_start_month}'. Must be 1..12.")
+
     profile_dir = Path(args.profile_dir).expanduser()
     warnings = check_safe_private_dir(profile_dir, allow_non_private=args.allow_non_private_dir)
     if (profile_dir / "profile.json").exists():
         raise CaseError(f"Profile already exists at '{profile_dir}'.")
 
     thresh = parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None
+    if thresh is not None and thresh <= Decimal("0"):
+        raise CaseError("approval_threshold must be greater than 0.")
     now = utc_now()
-    profile_dir.mkdir(parents=True, exist_ok=True)
-    (profile_dir / "recipes").mkdir(exist_ok=True)
+    with dir_lock(profile_dir):
+        if (profile_dir / "profile.json").exists():
+            raise CaseError(f"Profile already exists at '{profile_dir}'.")
+        profile_dir.mkdir(parents=True, exist_ok=True)
+        (profile_dir / "recipes").mkdir(exist_ok=True)
 
-    payload = {
-        "schema_version": SCHEMA_VERSION,
-        "company": args.company,
-        "currency": args.currency.strip().upper(),
-        "fy_start_month": args.fy_start_month,
-        "accounting_system": args.accounting_system,
-        "approval_threshold": format(thresh, "f") if thresh is not None else None,
-        "allow_non_private_dir": bool(args.allow_non_private_dir),
-        "mappings": {},
-        "benign_exceptions": [],
-        "recipes": [],
-        "created_at": now,
-        "updated_at": now,
-    }
-    atomic_write_json(profile_dir / "profile.json", payload)
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "company": company,
+            "currency": currency,
+            "fy_start_month": int(args.fy_start_month),
+            "accounting_system": str(args.accounting_system or "").strip() or "Unknown",
+            "approval_threshold": format(thresh, "f") if thresh is not None else None,
+            "allow_non_private_dir": bool(args.allow_non_private_dir),
+            "mappings": {},
+            "benign_exceptions": [],
+            "recipes": [],
+            "created_at": now,
+            "updated_at": now,
+        }
+        atomic_write_json(profile_dir / "profile.json", payload)
     return {
         "status": "initialized",
         "profile_dir": str(profile_dir.resolve()),
@@ -138,80 +172,106 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _validate_mapping_preset(cfg: dict[str, Any]) -> None:
+    if not isinstance(cfg.get("columns"), dict) or not cfg["columns"]:
+        raise CaseError("Mapping preset config must include non-empty 'columns' dictionary.")
+    if "pdf_password" in cfg:
+        raise CaseError("Refusing to store plaintext 'pdf_password' inside profile preset.")
+    if "skip_rows" in cfg and cfg["skip_rows"] is not None:
+        sr = cfg["skip_rows"]
+        if isinstance(sr, bool) or not isinstance(sr, int) or sr < 0:
+            raise CaseError("Preset 'skip_rows' must be a non-negative integer.")
+    if "debit_credit_sign" in cfg and cfg["debit_credit_sign"]:
+        if str(cfg["debit_credit_sign"]).strip() not in VALID_SIGN_MODES:
+            raise CaseError(f"Preset 'debit_credit_sign' must be one of {sorted(VALID_SIGN_MODES)}.")
+    for list_key in ("date_col", "excel_date_col", "require_cols"):
+        if list_key in cfg and cfg[list_key] is not None:
+            vals = cfg[list_key]
+            if not isinstance(vals, list) or not all(isinstance(x, str) and x.strip() for x in vals):
+                raise CaseError(f"Preset '{list_key}' must be a list of non-empty strings.")
+
+
 def cmd_save_mapping(args: argparse.Namespace) -> dict[str, Any]:
     profile_dir = Path(args.profile_dir).expanduser()
     pfile = _ensure_profile(profile_dir)
-    profile = read_json(pfile)
     preset_name = _validate_slug(args.name, "preset name")
     cfg = load_json_object(args.config_json)
-    if not isinstance(cfg.get("columns"), dict) or not cfg["columns"]:
-        raise CaseError("Mapping preset config must include non-empty 'columns' dictionary.")
+    _validate_mapping_preset(cfg)
 
-    mappings = profile.setdefault("mappings", {})
-    cfg_entry = dict(cfg)
-    cfg_entry["updated_at"] = utc_now()
-    mappings[preset_name] = cfg_entry
-    profile["updated_at"] = utc_now()
-    atomic_write_json(pfile, profile)
-    return {"status": "saved_mapping", "preset": preset_name, "config": cfg_entry}
+    with dir_lock(profile_dir):
+        profile = read_json(pfile)
+        mappings = profile.setdefault("mappings", {})
+        cfg_entry = dict(cfg)
+        cfg_entry["updated_at"] = utc_now()
+        mappings[preset_name] = cfg_entry
+        profile["updated_at"] = utc_now()
+        atomic_write_json(pfile, profile)
+        return {"status": "saved_mapping", "preset": preset_name, "config": cfg_entry}
 
 
 def cmd_add_exception(args: argparse.Namespace) -> dict[str, Any]:
     profile_dir = Path(args.profile_dir).expanduser()
     pfile = _ensure_profile(profile_dir)
-    profile = read_json(pfile)
-    ex_list: list[dict[str, Any]] = profile.setdefault("benign_exceptions", [])
-    entry = {
-        "id": f"EX-{len(ex_list) + 1:03d}",
-        "kind": args.kind,
-        "subject": args.subject,
-        "reason": args.reason,
-        "approved_by": args.approved_by,
-        "recorded_at": utc_now(),
-    }
-    ex_list.append(entry)
-    profile["updated_at"] = utc_now()
-    atomic_write_json(pfile, profile)
-    return entry
+    subject = str(args.subject or "").strip()
+    reason = str(args.reason or "").strip()
+    approved_by = str(args.approved_by or "").strip()
+    if not subject or not reason or not approved_by:
+        raise CaseError("Exception requires non-empty --subject, --reason, and --approved-by.")
+    with dir_lock(profile_dir):
+        profile = read_json(pfile)
+        ex_list: list[dict[str, Any]] = profile.setdefault("benign_exceptions", [])
+        entry = {
+            "id": f"EX-{len(ex_list) + 1:03d}",
+            "kind": args.kind,
+            "subject": subject,
+            "reason": reason,
+            "approved_by": approved_by,
+            "recorded_at": utc_now(),
+        }
+        ex_list.append(entry)
+        profile["updated_at"] = utc_now()
+        atomic_write_json(pfile, profile)
+        return entry
 
 
 def cmd_save_recipe(args: argparse.Namespace) -> dict[str, Any]:
     profile_dir = Path(args.profile_dir).expanduser()
     pfile = _ensure_profile(profile_dir)
-    profile = read_json(pfile)
     recipe_name = _validate_slug(args.name, "recipe name")
     raw_doc = load_json_object(args.rule_json)
     rules = validate_recipe_doc(raw_doc)
 
-    now = utc_now()
-    recipe_doc = {
-        "schema_version": SCHEMA_VERSION,
-        "name": recipe_name,
-        "description": args.description,
-        "approved_by": args.approved_by or "",
-        "created_at": now,
-        "rules": rules,
-    }
-    recipe_path = profile_dir / "recipes" / f"{recipe_name}.json"
-    atomic_write_json(recipe_path, recipe_doc)
+    with dir_lock(profile_dir):
+        profile = read_json(pfile)
+        now = utc_now()
+        recipe_doc = {
+            "schema_version": SCHEMA_VERSION,
+            "name": recipe_name,
+            "description": args.description,
+            "approved_by": args.approved_by or "",
+            "created_at": now,
+            "rules": rules,
+        }
+        recipe_path = profile_dir / "recipes" / f"{recipe_name}.json"
+        atomic_write_json(recipe_path, recipe_doc)
 
-    meta_list: list[dict[str, Any]] = profile.setdefault("recipes", [])
-    meta_entry = {
-        "name": recipe_name,
-        "description": args.description,
-        "approved_by": args.approved_by or "",
-        "rule_count": len(rules),
-        "path": str(recipe_path.resolve()),
-        "updated_at": now,
-    }
-    existing = next((r for r in meta_list if r.get("name") == recipe_name), None)
-    if existing is not None:
-        meta_list[meta_list.index(existing)] = meta_entry
-    else:
-        meta_list.append(meta_entry)
-    profile["updated_at"] = now
-    atomic_write_json(pfile, profile)
-    return {"status": "saved_recipe", "recipe_path": str(recipe_path.resolve()), "rule_count": len(rules)}
+        meta_list: list[dict[str, Any]] = profile.setdefault("recipes", [])
+        meta_entry = {
+            "name": recipe_name,
+            "description": args.description,
+            "approved_by": args.approved_by or "",
+            "rule_count": len(rules),
+            "path": str(recipe_path.resolve()),
+            "updated_at": now,
+        }
+        existing = next((r for r in meta_list if r.get("name") == recipe_name), None)
+        if existing is not None:
+            meta_list[meta_list.index(existing)] = meta_entry
+        else:
+            meta_list.append(meta_entry)
+        profile["updated_at"] = now
+        atomic_write_json(pfile, profile)
+        return {"status": "saved_recipe", "recipe_path": str(recipe_path.resolve()), "rule_count": len(rules)}
 
 
 def cmd_show(args: argparse.Namespace) -> dict[str, Any]:
@@ -283,7 +343,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         res = dispatch[args.command](args)
-    except (CaseError, FinDataError, FileNotFoundError, TypeError, ValueError, json.JSONDecodeError) as exc:
+    except (CaseError, FinDataError, FileNotFoundError, OSError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(res, indent=2, ensure_ascii=False))

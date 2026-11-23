@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections import defaultdict
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -19,8 +20,9 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, upsert_finding_record
-from finmath import FinDataError, normalize_id, parse_decimal
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, upsert_finding_record
+from finmath import FinDataError, atomic_write_text, normalize_account, normalize_id, normalize_name, parse_decimal, read_text_auto
+from profile_manager import load_profile
 
 _STATUS_ORDER = {
     "verified_discrepancy": 0,
@@ -51,7 +53,7 @@ def _merge_citations(existing: list[dict[str, Any]], incoming: list[dict[str, An
 
 
 def _build_title(raw: dict[str, Any], fid: str) -> str:
-    kind = raw["kind"]
+    kind = str(raw.get("kind") or "unknown")
     if kind == "exact_duplicate_invoice_or_payment":
         refs = [x for x in raw.get("invoice_numbers", []) if x] or raw.get("record_ids", [])
         return f"Duplicate payment/invoice on {', '.join(refs)}"
@@ -79,6 +81,9 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Line arithmetic mismatch on {raw.get('invoice_id')}"
     if kind == "invoice_footing_discrepancy":
         return f"Invoice header footing mismatch on {raw.get('invoice_id')}"
+    if kind == "currency_mismatch":
+        ref = raw.get("invoice_id") or raw.get("invoice_no") or raw.get("po_id") or raw.get("vendor_name") or fid
+        return f"Currency mismatch on {ref}"
     if kind == "missing_independent_delivery_proof":
         return f"Paid PO invoice {raw.get('invoice_id')} lacks GRN delivery proof"
     if kind == "possible_approval_threshold_splitting":
@@ -91,6 +96,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Sequence gap in {raw.get('table')} ({', '.join(raw.get('missing_ids', []))})"
     if kind == "gst_value_or_tax_mismatch":
         return f"GSTR-2B vs books mismatch on {raw.get('invoice_no')} ({raw.get('gstin')})"
+    if kind == "underclaimed_itc":
+        return f"Potential underclaimed ITC on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "in_books_missing_in_gstr2b":
         return f"ITC in books missing in GSTR-2B on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "in_gstr2b_missing_in_books":
@@ -99,6 +106,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"GSTR-2B flags ITC ineligible (itcavl=N) on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "gstr2b_credit_note_missing_in_books":
         return f"GSTR-2B credit note {raw.get('invoice_no')} missing in books ({raw.get('vendor_name') or raw.get('gstin')})"
+    if kind == "credit_note_in_books_missing_in_gstr2b":
+        return f"Credit note in books missing in GSTR-2B on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "gst_tax_head_mismatch":
         return f"IGST vs CGST/SGST tax-head mismatch on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "invalid_gstin_format":
@@ -138,15 +147,17 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
 
 
 def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) -> dict[str, Any]:
+    kind = str(raw.get("kind") or "unknown")
     impact = raw.get("excess_amount")
     cur = raw.get("currency") if impact is not None else None
-    summary = raw.get("calculation") or f"Detected {raw['kind']}."
+    summary = raw.get("calculation") or f"Detected {kind}."
     return {
         "id": fid,
+        "check_kind": kind,
         "rank": rank,
         "title": _build_title(raw, fid),
-        "status": raw["status"],
-        "evidence_confidence": raw["evidence_confidence"],
+        "status": str(raw.get("status") or "unexplained_anomaly"),
+        "evidence_confidence": str(raw.get("evidence_confidence") or "low"),
         "financial_impact": str(impact) if impact is not None else None,
         "currency": cur,
         "summary": summary,
@@ -159,14 +170,129 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
     }
 
 
+_EXCEPTION_SCOPE: dict[str, set[str] | None] = {
+    "recurring_vendor": {
+        "exact_duplicate_invoice_or_payment",
+        "near_duplicate_invoice_variant",
+        "vendor_spend_spike",
+        "round_sum_high_value_anomalies",
+        "rapid_onboarding_or_dormant_spike",
+        "possible_approval_threshold_splitting",
+        "weekend_disbursement_cluster",
+    },
+    "approved_shared_bank": {
+        "shared_beneficiary_or_tax_id",
+        "beneficiary_account_mismatch",
+        "vendor_employee_bank_overlap",
+        "vendor_impersonation_lookalike",
+    },
+    "approved_rate": {
+        "rate_overbilling",
+        "rate_underpricing_vs_price_list",
+    },
+    "other": None,
+}
+
+
+def _collect_finding_match_tokens(item: dict[str, Any], ex_kind: str) -> tuple[set[str], set[str], set[str]]:
+    """Collect normalized name, ID, and bank tokens from a raw check finding for exception matching."""
+    name_tokens: set[str] = set()
+    id_tokens: set[str] = set()
+    bank_tokens: set[str] = set()
+
+    for nk in ("vendor_name", "party", "inflow_party"):
+        nm = normalize_name(str(item.get(nk) or ""))
+        if nm:
+            name_tokens.add(nm)
+    for nk in ("vendor_names",):
+        for val in item.get(nk) or []:
+            nm = normalize_name(str(val or ""))
+            if nm:
+                name_tokens.add(nm)
+
+    vkey = str(item.get("vendor_key") or "").strip()
+    if vkey:
+        if vkey.upper().startswith("NAME:"):
+            nm = normalize_name(vkey[5:])
+            if nm:
+                name_tokens.add(nm)
+        else:
+            id_tokens.add(vkey.upper())
+            nid = normalize_id(vkey)
+            if nid:
+                id_tokens.add(nid)
+
+    vendor_id_fields = ("vendor_id", "gstin")
+    doc_id_fields = ("invoice_id", "invoice_no", "po_id", "payment_id", "record_id", "item_code")
+    list_id_fields = ("vendor_ids", "invoice_ids", "invoice_numbers", "record_ids")
+
+    fields_to_scan = vendor_id_fields if ex_kind == "recurring_vendor" else (vendor_id_fields + doc_id_fields)
+    for fk in fields_to_scan:
+        raw_v = str(item.get(fk) or "").strip()
+        if raw_v:
+            id_tokens.add(raw_v.upper())
+            nid = normalize_id(raw_v)
+            if nid:
+                id_tokens.add(nid)
+
+    list_to_scan = ("vendor_ids",) if ex_kind == "recurring_vendor" else list_id_fields
+    for lk in list_to_scan:
+        for val in item.get(lk) or []:
+            raw_v = str(val or "").strip()
+            if raw_v:
+                id_tokens.add(raw_v.upper())
+                nid = normalize_id(raw_v)
+                if nid:
+                    id_tokens.add(nid)
+
+    if ex_kind in {"approved_shared_bank", "other"}:
+        for bk in ("bank_account", "payment_beneficiary_account", "master_bank_account"):
+            bval = normalize_account(item.get(bk) or "")
+            if bval:
+                bank_tokens.add(bval)
+
+    return name_tokens, id_tokens, bank_tokens
+
+
+def _match_benign_exception(item: dict[str, Any], exceptions: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not exceptions:
+        return None
+    fkind = str(item.get("kind") or "")
+    for ex in exceptions:
+        if not isinstance(ex, dict):
+            continue
+        subject = str(ex.get("subject") or "").strip()
+        if not subject:
+            continue
+        ex_kind = str(ex.get("kind") or "other").strip()
+        allowed_kinds = _EXCEPTION_SCOPE.get(ex_kind, None)
+        if allowed_kinds is not None and fkind not in allowed_kinds:
+            continue
+        name_tokens, id_tokens, bank_tokens = _collect_finding_match_tokens(item, ex_kind)
+        sub_norm_name = normalize_name(subject)
+        sub_upper = subject.upper()
+        sub_norm_id = normalize_id(subject)
+        sub_norm_bank = normalize_account(subject)
+        if (
+            (sub_norm_name and sub_norm_name in name_tokens)
+            or (sub_upper in id_tokens)
+            or (sub_norm_id and sub_norm_id in id_tokens)
+            or (ex_kind in {"approved_shared_bank", "other"} and sub_norm_bank and sub_norm_bank in bank_tokens)
+        ):
+            return ex
+    return None
+
+
 def consolidate_check_results(
     results: list[dict[str, Any]],
     *,
     playbook: str = "",
+    profile: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Deduplicate overlapping findings across checks, rank leads, and surface coverage gaps."""
-    dup_by_sig: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
-    dup_exact_inv_norms: dict[str, dict[str, Any]] = {}
+    """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
+    dup_by_sig: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
+    dup_exact_inv_norms: dict[tuple[str, str, str], dict[str, Any]] = {}
+    dup_exact_by_cur_inv: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     consolidated_raw: list[dict[str, Any]] = []
     deferred_matches: list[dict[str, Any]] = []
     coverage_seen: set[tuple[str, str]] = set()
@@ -185,10 +311,12 @@ def consolidate_check_results(
                 coverage_items.append(cov)
 
         for f in res.get("findings", []):
-            kind = f.get("kind", "")
+            kind = str(f.get("kind") or "")
             if check_name == "duplicates":
+                vkey = str(f.get("vendor_key") or "").strip().upper()
+                cur = str(f.get("currency") or "").strip().upper()
                 inv_nums = tuple(sorted(normalize_id(x) for x in f.get("invoice_numbers", []) if x))
-                sig_key = (kind, inv_nums if inv_nums else tuple(sorted(str(x) for x in f.get("record_ids", []))))
+                sig_key = (kind, vkey, cur, inv_nums if inv_nums else tuple(sorted(str(x) for x in f.get("record_ids", []))))
                 if sig_key in dup_by_sig:
                     dup_by_sig[sig_key]["citations"] = _merge_citations(
                         dup_by_sig[sig_key].get("citations", []), f.get("citations", [])
@@ -200,7 +328,8 @@ def consolidate_check_results(
                     consolidated_raw.append(copy)
                     if kind == "exact_duplicate_invoice_or_payment":
                         for inv in inv_nums:
-                            dup_exact_inv_norms[inv] = copy
+                            dup_exact_inv_norms[(vkey, cur, inv)] = copy
+                            dup_exact_by_cur_inv[(cur, inv)].append(copy)
             elif check_name == "match" and kind == "overpayment":
                 deferred_matches.append(f)
             else:
@@ -208,11 +337,20 @@ def consolidate_check_results(
 
     for mf in deferred_matches:
         matched_dup = None
+        mf_vkey = str(mf.get("vendor_key") or "").strip().upper()
+        mf_cur = str(mf.get("currency") or "").strip().upper()
         for iid in mf.get("invoice_ids", []):
             norm = normalize_id(iid)
-            if norm in dup_exact_inv_norms:
-                matched_dup = dup_exact_inv_norms[norm]
+            if not norm:
+                continue
+            if (mf_vkey, mf_cur, norm) in dup_exact_inv_norms:
+                matched_dup = dup_exact_inv_norms[(mf_vkey, mf_cur, norm)]
                 break
+            if not mf_vkey:
+                cands = dup_exact_by_cur_inv.get((mf_cur, norm), [])
+                if len(cands) == 1:
+                    matched_dup = cands[0]
+                    break
         if matched_dup is not None:
             matched_dup["citations"] = _merge_citations(
                 matched_dup.get("citations", []), mf.get("citations", [])
@@ -220,33 +358,58 @@ def consolidate_check_results(
         else:
             consolidated_raw.append(mf)
 
-    consolidated_raw.sort(key=_rank_key)
+    profile_exceptions = list((profile or {}).get("benign_exceptions") or [])
+    active_raw: list[dict[str, Any]] = []
+    exceptions_applied: list[dict[str, Any]] = []
+    for item in consolidated_raw:
+        matched_ex = _match_benign_exception(item, profile_exceptions)
+        if matched_ex is not None:
+            exceptions_applied.append(
+                {
+                    "exception_id": matched_ex.get("id", ""),
+                    "exception_kind": matched_ex.get("kind", "other"),
+                    "subject": matched_ex.get("subject", ""),
+                    "approved_by": matched_ex.get("approved_by", ""),
+                    "reason": matched_ex.get("reason", ""),
+                    "suppressed_finding_kind": str(item.get("kind") or "unknown"),
+                    "suppressed_finding_id": str(item.get("id") or ""),
+                    "citations": list(item.get("citations", [])),
+                }
+            )
+            lookalikes_count += 1
+        else:
+            active_raw.append(item)
+
+    active_raw.sort(key=_rank_key)
 
     substantive_findings: list[dict[str, Any]] = []
     seq = 0
-    for item in consolidated_raw:
+    for item in active_raw:
         seq += 1
         substantive_findings.append(_to_case_finding(item, seq, f"F-{seq:03d}", playbook))
 
     insufficient_findings: list[dict[str, Any]] = []
     for cov in coverage_items:
         seq += 1
+        ckind = str(cov.get("kind") or "coverage_gap")
+        cdetail = str(cov.get("detail") or f"Coverage limitation recorded ({ckind}).")
         insufficient_findings.append(
             {
                 "id": f"F-{seq:03d}",
+                "check_kind": ckind,
                 "rank": 100 + seq,
-                "title": f"Insufficient evidence: {cov['kind']}",
+                "title": f"Insufficient evidence: {ckind}",
                 "status": "insufficient_evidence",
                 "evidence_confidence": "low",
                 "financial_impact": None,
                 "currency": None,
-                "summary": cov["detail"],
+                "summary": cdetail,
                 "citations": [],
                 "calculations": [],
                 "alternative_explanations": [
                     "Records may exist in source ERP or banking systems outside the supplied extract."
                 ],
-                "missing_evidence": [cov["detail"]],
+                "missing_evidence": [cdetail],
                 "hypothesis_ids": [],
                 "playbook": playbook,
             }
@@ -258,6 +421,8 @@ def consolidate_check_results(
         "substantive_count": len(substantive_findings),
         "insufficient_evidence_count": len(insufficient_findings),
         "lookalikes_filtered_count": lookalikes_count,
+        "profile_exceptions_applied_count": len(exceptions_applied),
+        "profile_exceptions_applied": exceptions_applied,
         "untrusted_text_warnings_count": len(prompt_warnings),
         "untrusted_text_warnings": prompt_warnings,
         "findings": all_findings,
@@ -269,7 +434,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--input", action="append", required=True, help="Path to JSON output from verify_checks.py.")
     parser.add_argument("--playbook", default="", help="Playbook name to attach to findings.")
     parser.add_argument("--case-dir", default="", help="Optional case directory to persist findings and log triage.")
+    parser.add_argument("--profile-dir", default="", help="Optional company profile directory to apply benign exceptions.")
     parser.add_argument("--out", default="", help="Optional path to write consolidated triage JSON.")
+    parser.add_argument(
+        "--allow-non-private-dir",
+        action="store_true",
+        help="Allow --out paths inside git/cloud-synced folders after explicit user acknowledgement.",
+    )
     return parser
 
 
@@ -277,14 +448,16 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        profile = load_profile(Path(args.profile_dir)) if args.profile_dir else None
         loaded: list[dict[str, Any]] = []
         for raw_path in args.input:
             p = Path(raw_path).expanduser()
             if not p.exists():
                 raise FileNotFoundError(f"Check output file not found: {p}")
-            loaded.append(json.loads(p.read_text(encoding="utf-8"), parse_float=Decimal))
+            text, _ = read_text_auto(p)
+            loaded.append(json.loads(text, parse_float=Decimal))
 
-        triaged = consolidate_check_results(loaded, playbook=args.playbook)
+        triaged = consolidate_check_results(loaded, playbook=args.playbook, profile=profile)
 
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
@@ -301,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
                         "substantive_count": triaged["substantive_count"],
                         "insufficient_evidence_count": triaged["insufficient_evidence_count"],
                         "lookalikes_filtered_count": triaged["lookalikes_filtered_count"],
+                        "profile_exceptions_applied_count": triaged["profile_exceptions_applied_count"],
                         "untrusted_text_warnings_count": triaged["untrusted_text_warnings_count"],
                     },
                     "summary": (
@@ -314,9 +488,9 @@ def main(argv: list[str] | None = None) -> int:
         serialized = json.dumps(triaged, indent=2, ensure_ascii=False, default=str) + "\n"
         if args.out:
             out_p = Path(args.out).expanduser()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(serialized, encoding="utf-8", newline="\n")
-    except (FinDataError, CaseError, FileNotFoundError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            check_safe_private_dir(out_p.parent, allow_non_private=args.allow_non_private_dir)
+            atomic_write_text(out_p, serialized)
+    except (FinDataError, CaseError, FileNotFoundError, OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

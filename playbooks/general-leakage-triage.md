@@ -11,8 +11,8 @@ Do **not** dump or blindly scan every file in a shared drive. Spend one short pa
 
 ## Incomplete-evidence discipline
 - Never issue an "all clear" when major sources (bank statements, vendor masters, delivery logs, or specific months) are absent.
-- Use `python "<SKILL_DIR>/scripts/verify_checks.py" completeness --expected-start YYYY-MM-DD --expected-end YYYY-MM-DD --default-currency <CUR>` to surface missing calendar periods and missing operational proof explicitly.
-- Run `"<SKILL_DIR>/scripts/triage.py"` so `coverage_limitations` persist as `insufficient_evidence` findings paired with the exact minimum document needed next.
+- Use `python "<SKILL_DIR>/scripts/verify_checks.py" completeness --invoices "<working/invoices.csv>" --expected-start YYYY-MM-DD --expected-end YYYY-MM-DD --default-currency <CUR>` to surface missing calendar periods and missing operational proof explicitly.
+- Run `"<SKILL_DIR>/scripts/triage.py"` (passing `--profile-dir "<dir>"` when configured) so approved company exceptions filter cleanly and `coverage_limitations` persist as `insufficient_evidence` findings paired with the exact minimum document needed next.
 
 ## Stopping rule
 Stop at the first meaningful checkpoint once either:

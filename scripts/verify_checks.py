@@ -3,10 +3,13 @@
 
 Subcommands:
   duplicates     - exact and near-duplicate invoices/payments (lookalike-aware)
-  match          - invoice-to-payment matching (credit-netted & bounded subset-sum)
-  vendors        - beneficiary mismatches, approved changes, shared bank/tax IDs
+  match          - invoice-to-payment matching (credit/TDS/PG netted & subset-sum)
+  vendors        - beneficiary mismatches, approved changes, shared bank/tax/PAN IDs
   completeness   - sequence gaps, calendar gaps, missing GRNs, split approvals
   discrepancies  - line math, footing, unit-rate and quantity-vs-delivery checks
+  gst-itc        - GSTR-2B (JSON/XLSX/CSV) vs purchase register ITC reconciliation
+  spend-summary  - monthly burn/spend spikes, AR/AP ageing (43B(h)), cash limits
+  custom-rules   - deterministic execution of saved declarative JSON recipes
   forensics      - 2024-2026 forensic fraud patterns with false-positive guardrails
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
@@ -27,7 +30,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir
 from checks.completeness import check_completeness_and_controls
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
@@ -36,14 +39,21 @@ from checks.forensics import check_forensic_red_flags
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
 from checks.matching import check_invoice_payment_matching
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, load_json_object, load_records, parse_decimal
+from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_decimal
+from profile_manager import load_profile
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", default="", help="Optional path to write deterministic JSON output.")
     p.add_argument("--case-dir", default="", help="Optional FinDet case dir to log tool run.")
+    p.add_argument("--profile-dir", default="", help="Optional company profile dir to inherit currency/limits/recipes.")
     p.add_argument("--default-currency", default="", help="Fallback ISO currency when rows omit currency.")
     p.add_argument("--date-format", default="%Y-%m-%d", help="Expected strptime date format (default: %%Y-%%m-%%d).")
+    p.add_argument(
+        "--allow-non-private-dir",
+        action="store_true",
+        help="Allow --out paths inside git/cloud-synced folders after explicit user acknowledgement.",
+    )
     p.add_argument(
         "--max-stdout-findings",
         type=int,
@@ -90,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--goods-receipts", default="")
     p_cmp.add_argument("--approval-threshold", default="")
     p_cmp.add_argument("--split-window-days", type=int, default=7)
-    p_cmp.add_argument("--split-lower-ratio", default="0.65")
+    p_cmp.add_argument("--split-lower-ratio", default="0.45")
     p_cmp.add_argument("--expected-start", default="")
     p_cmp.add_argument("--expected-end", default="")
     _add_common_flags(p_cmp)
@@ -120,6 +130,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ops.add_argument("--min-spike-amount", default="10000")
     p_ops.add_argument("--cash-daily-limit", default="")
     p_ops.add_argument("--overdue-alert-days", type=int, default=60)
+    p_ops.add_argument(
+        "--ageing-basis",
+        choices=("due_date", "invoice_date"),
+        default="due_date",
+        help="Date basis for overdue AR/AP ageing checks (use invoice_date for MSME Sec 43B(h)).",
+    )
     _add_common_flags(p_ops)
 
     p_rul = sub.add_parser("custom-rules", help="Run a saved declarative JSON rule recipe.")
@@ -143,8 +159,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_recipe_path(raw_recipe: str, profile_dir: str) -> str:
+    recipe_arg = Path(raw_recipe).expanduser()
+    if (not recipe_arg.exists()) and profile_dir:
+        slug_name = raw_recipe.strip()
+        if not slug_name.endswith(".json"):
+            slug_name = f"{slug_name}.json"
+        candidate = Path(profile_dir).expanduser() / "recipes" / slug_name
+        if candidate.exists():
+            return str(candidate)
+    return raw_recipe
+
+
 def _run_command(args: argparse.Namespace) -> dict[str, Any]:
-    default_cur = args.default_currency.strip() or None
+    profile: dict[str, Any] | None = load_profile(Path(args.profile_dir)) if getattr(args, "profile_dir", "") else None
+    default_cur = (
+        (args.default_currency or "").strip()
+        or (str(profile.get("currency") or "").strip() if profile else "")
+        or None
+    )
     date_fmt = args.date_format
     if args.command == "duplicates":
         records = load_records(args.input)
@@ -186,7 +219,14 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "completeness":
-        thresh = parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None
+        if not any((args.invoices, args.payments, args.purchase_orders, args.goods_receipts)):
+            raise FinDataError(
+                "Supply at least one input (--invoices, --payments, --purchase-orders, or --goods-receipts) for completeness check."
+            )
+        raw_thresh = args.approval_threshold
+        if (not raw_thresh) and profile and profile.get("approval_threshold") not in (None, ""):
+            raw_thresh = str(profile["approval_threshold"])
+        thresh = parse_decimal(raw_thresh, "approval_threshold") if raw_thresh else None
         return check_completeness_and_controls(
             invoices=load_records(args.invoices) if args.invoices else None,
             payments=load_records(args.payments) if args.payments else None,
@@ -221,7 +261,10 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur or "INR",
         )
     if args.command == "spend-summary":
-        cash_lim = parse_decimal(args.cash_daily_limit, "cash_daily_limit") if args.cash_daily_limit else None
+        raw_cash_lim = args.cash_daily_limit
+        if (not raw_cash_lim) and profile and profile.get("cash_daily_limit") not in (None, ""):
+            raw_cash_lim = str(profile["cash_daily_limit"])
+        cash_lim = parse_decimal(raw_cash_lim, "cash_daily_limit") if raw_cash_lim else None
         return check_finance_ops_summary(
             load_records(args.input),
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
@@ -230,13 +273,15 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             min_spike_amount=parse_decimal(args.min_spike_amount, "min_spike_amount"),
             cash_daily_limit=cash_lim,
             overdue_alert_days=args.overdue_alert_days,
+            ageing_basis=args.ageing_basis,
             default_currency=default_cur,
             date_format=date_fmt,
         )
     if args.command == "custom-rules":
+        recipe_path = _resolve_recipe_path(args.recipe, getattr(args, "profile_dir", ""))
         return check_declarative_rules(
             load_records(args.input),
-            load_json_object(args.recipe),
+            load_json_object(recipe_path),
             default_currency=default_cur,
             date_format=date_fmt,
         )
@@ -263,13 +308,17 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     path_attrs = (
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
         "inflows", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
-        "rate_cards", "books", "gstr2b", "open_invoices", "recipe",
+        "rate_cards", "books", "gstr2b", "open_invoices",
     )
     resolved: list[str] = []
     for attr in path_attrs:
         val = getattr(args, attr, "")
         if val:
             resolved.append(str(Path(val).expanduser().resolve()))
+    recipe_val = getattr(args, "recipe", "")
+    if recipe_val:
+        resolved_recipe = _resolve_recipe_path(recipe_val, getattr(args, "profile_dir", ""))
+        resolved.append(str(Path(resolved_recipe).expanduser().resolve()))
     return resolved
 
 
@@ -281,8 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         if args.out:
             out_path = Path(args.out).expanduser()
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(serialized, encoding="utf-8", newline="\n")
+            check_safe_private_dir(out_path.parent, allow_non_private=args.allow_non_private_dir)
+            atomic_write_text(out_path, serialized)
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
             append_journal_entry(
@@ -306,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                 },
             )
-    except (FinDataError, CaseError, FileNotFoundError, TypeError, ValueError) as exc:
+    except (FinDataError, CaseError, FileNotFoundError, OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

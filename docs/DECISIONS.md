@@ -39,8 +39,8 @@ The agent may reason about many leakage categories but only claim verified detec
 - **Synthetic CFO:** Do not bundle or redistribute (dataset terms prohibit redistribution/competing-product eval); FinDet ships an MIT deterministic generator under `eval/`.
 
 ## ADR-011 — Anti-gap task ledger, company profiles & declarative recipes (2026-11-23)
-**Chosen:** Persist verbatim user inputs (`user-inputs.jsonl`), a structured task ledger (`tasks.json`), a deterministic `check-gaps` gate in `scripts/case_manager.py`, cross-month company memory (`scripts/profile_manager.py`), and typed declarative JSON rule recipes evaluated by `scripts/checks/finance_ops.py`.
-**Rejected:** Relying purely on LLM context compaction to remember constraints/tasks, or letting agents dynamically generate new `SKILL.md` / Python rule files on the fly (which risks hallucinated tax rules, skill-routing bloat, and unverified float math).
+**Chosen:** Persist verbatim user inputs (`user-inputs.jsonl`), a structured task ledger (`tasks.json`), a deterministic exact-boundary `check-gaps` gate in `scripts/case_manager.py`, cross-month company memory (`scripts/profile_manager.py`, wired into `map_table.py`, `verify_checks.py --profile-dir`, and `triage.py --profile-dir` for `benign_exceptions`), and typed declarative JSON rule recipes evaluated by `scripts/checks/finance_ops.py`.
+**Rejected:** Relying purely on LLM context compaction to remember constraints/tasks, storing PDF passwords in reusable presets, or letting agents dynamically generate new `SKILL.md` / Python rule files on the fly (which risks hallucinated tax rules, skill-routing bloat, and unverified float math).
 
 ## Open decisions
 Exact skill distribution packaging; offline case-directory encryption; minimum supported unstructured file types (PDF/XLSX extraction boundaries); performance and context budgets above 50k rows; commercial distribution terms.

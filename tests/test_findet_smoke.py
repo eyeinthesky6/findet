@@ -4,14 +4,16 @@
 from __future__ import annotations
 
 import csv
+import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -29,9 +31,28 @@ from checks.forensics import check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
-from export_excel import sanitize_excel_text  # noqa: E402
-from finmath import FinDataError, clean_text_cell, extract_indian_pan, fmt_money, load_records, parse_date, parse_decimal, read_text_auto  # noqa: E402
-from map_table import _detect_input_format, _read_xlsx_rows  # noqa: E402
+from export_excel import _safe_sheet_name, sanitize_excel_text  # noqa: E402
+from finmath import (  # noqa: E402
+    FINDET_VERSION,
+    FinDataError,
+    clean_text_cell,
+    extract_indian_pan,
+    fmt_money,
+    is_valid_indian_gstin,
+    load_records,
+    normalize_name,
+    parse_date,
+    parse_decimal,
+    read_text_auto,
+)
+from map_table import (  # noqa: E402
+    _detect_input_format,
+    _parse_amount_with_dr_cr,
+    _read_html_table_rows,
+    _read_ods_rows,
+    _read_xlsx_rows,
+)
+from triage import consolidate_check_results  # noqa: E402
 
 
 class TestFinMath(unittest.TestCase):
@@ -1396,6 +1417,476 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
         self.assertIn("same_pan_interstate_branch_vendor", lk_kinds)
         self.assertIn("shared_employee_address_only", lk_kinds)
         self.assertIn("bank_reversal_or_refund_excluded", lk_kinds)
+
+
+class TestV14AuditHardeningAndIntegration(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_untested_finding_kinds_and_rule_types(self) -> None:
+        # 1. line_arithmetic_discrepancy, invoice_footing_discrepancy, quantity_overbilling_vs_po, currency_mismatch
+        dsc = check_amount_qty_rate(
+            invoice_lines=[
+                {"invoice_id": "I-MATH", "line_no": 1, "vendor_id": "V1", "po_id": "PO-1", "item_code": "X1", "qty": "10", "unit_price": "100.00", "tax_amount": "0", "line_total": "1050.00", "currency": "INR", "_source_file": "l.csv", "_source_row": 2},
+                {"invoice_id": "I-PO", "line_no": 1, "vendor_id": "V1", "po_id": "PO-2", "item_code": "X2", "qty": "12", "unit_price": "50.00", "tax_amount": "0", "line_total": "600.00", "currency": "INR", "_source_file": "l.csv", "_source_row": 3},
+                {"invoice_id": "I-CUR", "line_no": 1, "vendor_id": "V1", "po_id": "PO-3", "item_code": "X3", "qty": "2", "unit_price": "10.00", "tax_amount": "0", "line_total": "20.00", "currency": "USD", "_source_file": "l.csv", "_source_row": 4},
+            ],
+            invoices=[
+                {"invoice_id": "I-MATH", "vendor_id": "V1", "amount": "1200.00", "currency": "INR", "_source_file": "i.csv", "_source_row": 2},
+                {"invoice_id": "I-CUR", "vendor_id": "V1", "amount": "20.00", "currency": "INR", "_source_file": "i.csv", "_source_row": 3},
+            ],
+            po_lines=[
+                {"po_id": "PO-2", "item_code": "X2", "qty": "10", "unit_price": "50.00", "currency": "INR", "_source_file": "po.csv", "_source_row": 2},
+            ],
+            goods_receipts=[
+                {"grn_id": "GRN-2", "po_id": "PO-2", "item_code": "X2", "received_qty": "12", "currency": "INR", "_source_file": "gr.csv", "_source_row": 2},
+            ],
+            default_currency="INR",
+        )
+        dsc_kinds = {f["kind"] for f in dsc["findings"]}
+        self.assertEqual(
+            dsc_kinds,
+            {"line_arithmetic_discrepancy", "invoice_footing_discrepancy", "quantity_overbilling_vs_po", "currency_mismatch"},
+        )
+
+        # 2. unregistered_or_inactive_vendor_payment
+        v_res = check_vendor_beneficiaries(
+            vendors=[{"vendor_id": "V-OFF", "vendor_name": "Closed Co", "bank_account": "BA-1", "status": "inactive", "_source_file": "v.csv", "_source_row": 2}],
+            payments=[
+                {"payment_id": "P-INACT", "vendor_id": "V-OFF", "vendor_name": "Closed Co", "date": "2026-04-10", "amount": "4200.00", "currency": "INR", "beneficiary_account": "BA-1", "_source_file": "p.csv", "_source_row": 2},
+                {"payment_id": "P-UNREG", "vendor_id": "V-GHOST", "vendor_name": "Ghost Co", "date": "2026-04-11", "amount": "3100.00", "currency": "INR", "beneficiary_account": "BA-2", "_source_file": "p.csv", "_source_row": 3},
+            ],
+        )
+        self.assertEqual([f["kind"] for f in v_res["findings"]], ["unregistered_or_inactive_vendor_payment", "unregistered_or_inactive_vendor_payment"])
+
+        # 3. dormant_vendor_spike (even-length prior baseline)
+        f_dorm = check_forensic_red_flags(
+            payments=[
+                {"payment_id": "D1", "vendor_id": "VD", "vendor_name": "Dormant Supply", "po_id": "P1", "date": "2025-10-01", "amount": "10000.00", "currency": "INR", "_source_file": "p.csv", "_source_row": 2},
+                {"payment_id": "D2", "vendor_id": "VD", "vendor_name": "Dormant Supply", "po_id": "P2", "date": "2025-10-15", "amount": "20000.00", "currency": "INR", "_source_file": "p.csv", "_source_row": 3},
+                {"payment_id": "D3", "vendor_id": "VD", "vendor_name": "Dormant Supply", "po_id": "P3", "date": "2026-03-01", "amount": "60000.00", "currency": "INR", "_source_file": "p.csv", "_source_row": 4},
+            ],
+            default_currency="INR",
+        )
+        dorm_spikes = [f for f in f_dorm["findings"] if f["kind"] == "rapid_onboarding_or_dormant_spike" and f.get("subtype") == "dormant_vendor_spike"]
+        self.assertEqual(len(dorm_spikes), 1)
+        self.assertEqual(dorm_spikes[0]["excess_amount"], "60000.00")
+
+        # 4. Untested declarative rules: max_amount, required_fields, fee_ratio_bounds
+        rule_doc = {
+            "rules": [
+                {"id": "R-MAX", "type": "max_amount", "limit": "5000"},
+                {"id": "R-REQ", "type": "required_fields", "fields": ["gstin", "cost_center"]},
+                {"id": "R-FEE", "type": "fee_ratio_bounds", "gross_field": "gross_amt", "fee_field": "fee_amt", "max_ratio": "0.025"},
+            ]
+        }
+        r_rows = [
+            {"record_id": "OK-1", "date": "2026-05-01", "amount": "1000.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "1000.00", "fee_amt": "20.00"},
+            # Tiny 1p rounding above 2.5% stays within fee_tol rounding guard
+            {"record_id": "OK-ROUND", "date": "2026-05-02", "amount": "100.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "100.00", "fee_amt": "2.51"},
+            # Blank gross_field safely skipped; violates max_amount and required_fields
+            {"record_id": "BAD-1", "date": "2026-05-03", "amount": "7500.00", "currency": "INR", "gstin": "", "cost_center": "ENG", "gross_amt": "", "fee_amt": "10.00"},
+            # Violates fee_ratio_bounds (>2.5% + tolerance)
+            {"record_id": "BAD-FEE", "date": "2026-05-04", "amount": "2000.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "2000.00", "fee_amt": "95.00"},
+        ]
+        rule_res = check_declarative_rules(r_rows, rule_doc, default_currency="INR")
+        violated_ids = {(f["rule_id"], f["citations"][0]["record_id"]) for f in rule_res["findings"]}
+        self.assertEqual(violated_ids, {("R-MAX", "BAD-1"), ("R-REQ", "BAD-1"), ("R-FEE", "BAD-FEE")})
+
+    def test_intake_xml_ods_html_date1904_drcr_and_gstin_hardening(self) -> None:
+        self.assertEqual(FINDET_VERSION, "1.4.0")
+        self.assertEqual(parse_decimal("(1,25,000)/-"), Decimal("-125000"))
+        self.assertEqual(parse_decimal("1250-"), Decimal("-1250"))
+        self.assertEqual(parse_decimal("INR1250"), Decimal("1250"))
+        self.assertEqual(normalize_name("Acme Pvt. Ltd."), "acme")
+        self.assertTrue(is_valid_indian_gstin("97AABCU9603R1ZM"))
+        self.assertTrue(is_valid_indian_gstin("99AABCU9603R1ZM"))
+        self.assertEqual(_parse_amount_with_dr_cr("2500", "Cr", col_label="Amt", sign_mode="credit_positive"), Decimal("2500"))
+        with self.assertRaises(FinDataError):
+            _parse_amount_with_dr_cr("-2500", "Cr", col_label="Amt", sign_mode="debit_positive")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            # UTF-16 LE BOM reading
+            u16 = tpath / "utf16.csv"
+            u16.write_bytes("vendor,amount\nAcme,100\n".encode("utf-16"))
+            txt, enc = read_text_auto(u16)
+            self.assertEqual(enc, "utf-16")
+            self.assertIn("Acme,100", txt)
+
+            # Nested HTML table with colspan (no outer/inner bleed)
+            html_xls = tpath / "nested.xls"
+            html_xls.write_text(
+                "<table><tr><td colspan='2'><table><tr><td>Sub</td><td>1</td></tr></table></td>"
+                "<td>Header</td></tr><tr><td colspan='2'>SpanCell</td><td>Val</td></tr></table>",
+                encoding="utf-8",
+            )
+            self.assertEqual(_detect_input_format(html_xls), "xls_html")
+            hrows = _read_html_table_rows(html_xls.read_text(encoding="utf-8"), html_xls.name)
+            self.assertGreaterEqual(len(hrows[0][1]), 2)
+            self.assertEqual(hrows[1][1], ["SpanCell", "", "Val"])
+
+            # XXE / DOCTYPE rejection in XLSX
+            xxe_xlsx = tpath / "xxe.xlsx"
+            with zipfile.ZipFile(xxe_xlsx, "w") as zf:
+                zf.writestr("xl/workbook.xml", '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY x SYSTEM "file:///etc/passwd">]><workbook/>')
+            with self.assertRaises(FinDataError):
+                _read_xlsx_rows(xxe_xlsx)
+
+            # XLSX with date1904="1"
+            serial_1904 = str((date(2026, 1, 2) - date(1904, 1, 1)).days)
+            x1904 = tpath / "mac1904.xlsx"
+            with zipfile.ZipFile(x1904, "w") as zf:
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    '<workbookPr date1904="1"/><sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>',
+                )
+                zf.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet1.xml"/>'
+                    "</Relationships>",
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                    '<row r="1"><c r="A1" t="inlineStr"><is><t>Date</t></is></c></row>'
+                    f'<row r="2"><c r="A2"><v>{serial_1904}</v></c></row>'
+                    "</sheetData></worksheet>",
+                )
+            _, _, xrows = _read_xlsx_rows(x1904)
+            # 1904 epoch serial 1 -> 1904-01-02 (44562 -> 2026-01-02)
+            xmap = self._run_script(
+                "map_table.py", "map",
+                "--input", str(x1904),
+                "--out", str(tpath / "m1904.csv"),
+                "--columns-json", json.dumps({"date": "Date"}),
+                "--excel-date-col", "date",
+            )
+            self.assertEqual(xmap.returncode, 0, xmap.stderr)
+            self.assertEqual(load_records(tpath / "m1904.csv")[0]["date"], "2026-01-02")
+
+            # ODS prefers exact office:value over rounded text:p
+            ods = tpath / "exact.ods"
+            with zipfile.ZipFile(ods, "w") as zf:
+                zf.writestr(
+                    "content.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                    'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+                    'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+                    '<office:body><office:spreadsheet><table:table table:name="Sheet1">'
+                    '<table:table-row><table:table-cell office:value-type="string"><text:p>Amt</text:p></table:table-cell></table:table-row>'
+                    '<table:table-row><table:table-cell office:value-type="currency" office:value="1234.56"><text:p>₹1,235</text:p></table:table-cell></table:table-row>'
+                    '</table:table></office:spreadsheet></office:body></office:document-content>',
+                )
+            _, _, orows = _read_ods_rows(ods)
+            self.assertEqual(orows[1][1][0], "1234.56")
+
+            # Preset rejects plaintext pdf_password
+            pdir = tpath / "prof"
+            self._run_script("profile_manager.py", "init", "--profile-dir", str(pdir), "--company", "Acme", "--currency", "INR")
+            bad_preset = self._run_script(
+                "profile_manager.py", "save-mapping", "--profile-dir", str(pdir), "--name", "pw-bad",
+                "--config-json", json.dumps({"columns": {"a": "A"}, "pdf_password": "secret"}),
+            )
+            self.assertEqual(bad_preset.returncode, 2)
+
+            # FINDET_PDF_PASSWORD forwarded when pdfplumber installed
+            if importlib.util.find_spec("pdfplumber") is not None:
+                from types import SimpleNamespace
+                from unittest.mock import patch
+                import map_table as _mt
+
+                seen_pw: list[Any] = []
+
+                class _DummyPDF:
+                    pages: list[Any] = []
+                    def __enter__(self) -> "_DummyPDF":
+                        return self
+                    def __exit__(self, *args: Any) -> None:
+                        return None
+
+                def _fake_open(path: Any, password: str | None = None) -> _DummyPDF:
+                    seen_pw.append(password)
+                    return _DummyPDF()
+
+                dummy_pdf = tpath / "pw.pdf"
+                dummy_pdf.write_bytes(b"%PDF-1.4\n")
+                ns = SimpleNamespace(input=str(dummy_pdf), sheet="", skip_rows=0, preview_rows=5, rows=5, pdf_password="")
+                with patch.dict(os.environ, {"FINDET_PDF_PASSWORD": "env-pass-42"}):
+                    with patch("pdfplumber.open", side_effect=_fake_open):
+                        with self.assertRaises(FinDataError):
+                            _mt.cmd_inspect(ns)
+                self.assertEqual(seen_pw, ["env-pass-42"])
+
+    def test_state_export_gst_matching_ops_and_check_edge_cases(self) -> None:
+        # Export sheet dedup & XML control char sanitization
+        self.assertEqual(sanitize_excel_text("Bad\x00Text\x0bLine\nOK"), "BadTextLine\nOK")
+        used_sheets: set[str] = set()
+        s1 = _safe_sheet_name("SummaryReport", used_sheets)
+        s2 = _safe_sheet_name("summaryreport", used_sheets)
+        self.assertNotEqual(s1.lower(), s2.lower())
+
+        # GST: B2BA supersedes original + CN missing in GSTR-2B + underclaimed_itc
+        grows = [
+            {"gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "invoice_no": "INV-1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False, "is_amendment": False, "original_invoice_no": ""},
+            {"gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "invoice_no": "INV-1A", "date": "2026-04-06", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "15000", "igst": "2700", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "2700", "invoice_value": "17700", "currency": "INR", "is_rcm": False, "is_amendment": True, "original_invoice_no": "INV-1"},
+        ]
+        brows = [
+            {"invoice_no": "INV-1A", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "doc_type": "Purchase", "taxable_value": "15000", "igst": "2700", "currency": "INR"},
+            {"invoice_no": "CN-BOOK-1", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "doc_type": "Credit Note", "taxable_value": "2000", "igst": "360", "currency": "INR"},
+        ]
+        gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
+        self.assertEqual([f["kind"] for f in gres["findings"]], ["credit_note_in_books_missing_in_gstr2b"])
+
+        # Underclaimed ITC check
+        g_under = check_gst_itc_reconciliation(
+            books=[{"invoice_no": "INV-U1", "supplier_gstin": "29AABCS1234E1Z5", "taxable_value": "10000", "igst": "1200", "currency": "INR"}],
+            gstr2b=[{"gstin": "29AABCS1234E1Z5", "invoice_no": "INV-U1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False}],
+            tolerance=Decimal("1.00"),
+        )
+        self.assertEqual(g_under["findings"][0]["kind"], "gst_value_or_tax_mismatch")
+        self.assertEqual(g_under["findings"][0]["underclaimed_itc"], "600.00")
+        self.assertEqual(g_under["findings"][0]["excess_amount"], "0.00")
+
+        # Matching: partial credit reduction + payment reversal netting
+        m_partial = check_invoice_payment_matching(
+            invoices=[
+                {"invoice_id": "INV-1", "invoice_no": "INV-1", "vendor_id": "V1", "date": "2026-04-01", "amount": "1000.00", "currency": "INR"},
+                {"invoice_id": "CN-1", "invoice_no": "CN-1", "invoice_ref": "INV-1", "vendor_id": "V1", "date": "2026-04-02", "amount": "-200.00", "currency": "INR", "record_type": "credit_note"},
+            ],
+            payments=[
+                {"payment_id": "P-1", "vendor_id": "V1", "invoice_ref": "INV-1", "date": "2026-04-05", "amount": "800.00", "currency": "INR"},
+                {"payment_id": "P-REV-POS", "vendor_id": "V1", "invoice_ref": "", "date": "2026-04-06", "amount": "500.00", "currency": "INR"},
+                {"payment_id": "P-REV-NEG", "vendor_id": "V1", "invoice_ref": "", "date": "2026-04-07", "amount": "-500.00", "currency": "INR", "record_type": "reversal"},
+            ],
+            default_currency="INR",
+        )
+        self.assertEqual(m_partial["findings"], [])
+        self.assertTrue(any(l["kind"] == "payment_reversal_netted" for l in m_partial["lookalikes_filtered"]))
+
+        # Finance ops: credit-netted monthly totals + MSME ageing_basis="invoice_date"
+        ops = check_finance_ops_summary(
+            transactions=[
+                {"record_id": "E1", "vendor_id": "V1", "vendor_name": "Cloud", "date": "2026-01-10", "amount": "10000", "currency": "INR"},
+                {"record_id": "E2", "vendor_id": "V1", "vendor_name": "Cloud", "date": "2026-02-10", "amount": "10000", "currency": "INR"},
+                {"record_id": "E2-CN", "vendor_id": "V1", "vendor_name": "Cloud", "date": "2026-02-12", "amount": "-5000", "currency": "INR", "record_type": "credit_note"},
+            ],
+            open_invoices=[
+                {"invoice_id": "MSME-1", "vendor_id": "VM1", "party_name": "Micro Parts", "date": "2026-03-01", "due_date": "2026-05-01", "amount": "15000", "currency": "INR"},
+            ],
+            as_of_date="2026-04-20",
+            overdue_alert_days=45,
+            ageing_basis="invoice_date",
+            default_currency="INR",
+        )
+        self.assertEqual(ops["input_summary"]["monthly_totals"]["INR"]["2026-02"], "5000.00")
+        self.assertEqual([f["kind"] for f in ops["findings"]], ["overdue_receivable_or_payable"])
+        self.assertEqual(ops["findings"][0]["days_overdue"], 50)
+
+        # Duplicates sequential INV-001 vs INV-002 on different days not flagged
+        d_seq = check_duplicates(
+            [
+                {"record_id": "S1", "vendor_id": "V1", "invoice_no": "INV-001", "date": "2026-04-01", "amount": "5000", "currency": "INR"},
+                {"record_id": "S2", "vendor_id": "V1", "invoice_no": "INV-002", "date": "2026-04-03", "amount": "5000", "currency": "INR"},
+            ]
+        )
+        self.assertEqual(d_seq["findings"], [])
+
+        # Multi-hop bank change supersedes intermediate account
+        v_hop = check_vendor_beneficiaries(
+            vendors=[{"vendor_id": "V1", "vendor_name": "Hop Co", "bank_account": "ACCT-3", "status": "active"}],
+            vendor_changes=[
+                {"vendor_id": "V1", "field": "bank_account", "old_value": "ACCT-1", "new_value": "ACCT-2", "change_date": "2026-02-01", "approved_by": "CFO"},
+                {"vendor_id": "V1", "field": "bank_account", "old_value": "ACCT-2", "new_value": "ACCT-3", "change_date": "2026-03-01", "approved_by": "CFO"},
+            ],
+            payments=[
+                {"payment_id": "P-OLD", "vendor_id": "V1", "date": "2026-03-10", "amount": "1000", "currency": "INR", "beneficiary_account": "ACCT-2"},
+            ],
+        )
+        self.assertEqual([f["kind"] for f in v_hop["findings"]], ["beneficiary_account_mismatch"])
+
+        # Completeness: numeric Tally IDs, sparse sequence coverage note, INV-1 vs INV-10 NOT suppressed
+        c_edge = check_completeness_and_controls(
+            invoices=[
+                {"invoice_id": "101", "date": "2026-04-01", "amount": "100", "currency": "INR"},
+                {"invoice_id": "102", "date": "2026-04-02", "amount": "100", "currency": "INR"},
+                {"invoice_id": "104", "date": "2026-04-03", "amount": "100", "currency": "INR"},
+                {"invoice_id": "105", "date": "2026-04-04", "amount": "100", "currency": "INR"},
+                {"invoice_id": "106", "date": "2026-04-05", "amount": "100", "currency": "INR"},
+                {"invoice_id": "INV-1", "vendor_id": "VS", "date": "2026-04-06", "amount": "6000", "currency": "INR"},
+                {"invoice_id": "INV-10", "vendor_id": "VS", "date": "2026-04-07", "amount": "6000", "currency": "INR"},
+            ],
+            payments=[
+                {"payment_id": f"PAY-{n}", "date": "2026-04-01", "amount": "100", "currency": "INR"}
+                for n in (1, 10, 50, 100, 200)
+            ],
+            goods_receipts=[],
+            approval_threshold=Decimal("10000"),
+            default_currency="INR",
+        )
+        self.assertEqual({f["kind"] for f in c_edge["findings"]}, {"document_sequence_gap", "possible_approval_threshold_splitting"})
+        self.assertTrue(any(c["kind"] == "sequence_gap_span_too_sparse" for c in c_edge["coverage_limitations"]))
+
+        # Forensics: blank-name RT is low confidence, scattered weekends >30d do not cluster
+        f_edge = check_forensic_red_flags(
+            payments=[
+                {"payment_id": "W1", "vendor_id": "VW", "vendor_name": "Sat Co", "date": "2026-01-03", "amount": "15000", "currency": "INR"},
+                {"payment_id": "W2", "vendor_id": "VW", "vendor_name": "Sat Co", "date": "2026-03-07", "amount": "15000", "currency": "INR"},
+                {"payment_id": "W3", "vendor_id": "VW", "vendor_name": "Sat Co", "date": "2026-05-02", "amount": "15000", "currency": "INR"},
+                {"payment_id": "OUT1", "vendor_id": "VO", "vendor_name": "", "date": "2026-05-01", "amount": "50000", "currency": "INR"},
+            ],
+            inflows=[
+                {"inflow_id": "IN1", "date": "2026-05-04", "amount": "50000", "currency": "INR", "party_name": ""},
+            ],
+            default_currency="INR",
+        )
+        self.assertFalse(any(f["kind"] == "weekend_disbursement_cluster" for f in f_edge["findings"]))
+        rt_low = [f for f in f_edge["findings"] if f["kind"] == "potential_round_trip_flow"]
+        self.assertEqual(len(rt_low), 1)
+        self.assertEqual(rt_low[0]["evidence_confidence"], "low")
+
+    def test_profile_cli_integration_and_case_guards(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            pdir = tpath / "profile"
+            cdir = tpath / "case"
+            auth = tpath / "auth"
+            auth.mkdir()
+
+            # Profile with currency, approval_threshold, exception, and recipe
+            r_pi = self._run_script(
+                "profile_manager.py", "init",
+                "--profile-dir", str(pdir), "--company", "Bharat Tech Pvt Ltd",
+                "--currency", "INR", "--approval-threshold", "10000",
+            )
+            self.assertEqual(r_pi.returncode, 0, r_pi.stderr)
+            self._run_script(
+                "profile_manager.py", "add-exception",
+                "--profile-dir", str(pdir), "--kind", "recurring_vendor",
+                "--subject", "CloudHosting Ltd", "--reason", "Approved annual server surge",
+                "--approved-by", "Founder",
+            )
+            self._run_script(
+                "profile_manager.py", "save-recipe",
+                "--profile-dir", str(pdir), "--name", "cap_rule", "--description", "Cap 5k",
+                "--rule-json", json.dumps({"rules": [{"id": "C1", "type": "max_amount", "limit": "5000"}]}),
+            )
+
+            # Invalid case-id rejected
+            bad_case = self._run_script(
+                "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "../bad",
+                "--title", "T", "--concern", "C", "--period", "2026", "--business", "B", "--objective", "O",
+                "--authorized-root", str(auth),
+            )
+            self.assertEqual(bad_case.returncode, 2)
+
+            # End-to-end verify_checks --profile-dir + custom-rules by slug + triage --profile-dir
+            exp_csv = auth / "expenses.csv"
+            exp_csv.write_text(
+                "record_id,vendor_id,vendor_name,date,amount\n"
+                "E1,VC,CloudHosting Ltd,2026-01-10,10000\n"
+                "E2,VC,CloudHosting Ltd,2026-02-10,50000\n"
+                "E3,V9,Courier,2026-02-15,6500\n",
+                encoding="utf-8",
+            )
+            self._run_script(
+                "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "V14-INT",
+                "--title", "Integration", "--concern", "Profile ops", "--period", "2026-02",
+                "--business", "SaaS", "--objective", "Verify", "--authorized-root", str(auth),
+                "--cloud-disclosure-acked",
+            )
+            ops_json = cdir / "working" / "ops.json"
+            rule_json = cdir / "working" / "rules.json"
+            r_ops = self._run_script("verify_checks.py", "spend-summary", "--input", str(exp_csv), "--profile-dir", str(pdir), "--out", str(ops_json))
+            self.assertEqual(r_ops.returncode, 0, r_ops.stderr)
+            r_cmp = self._run_script("verify_checks.py", "completeness", "--invoices", str(exp_csv), "--profile-dir", str(pdir))
+            self.assertEqual(r_cmp.returncode, 0, r_cmp.stderr)
+            self.assertEqual(json.loads(r_cmp.stdout)["parameters"]["approval_threshold"], "10000.00")
+            r_rul = self._run_script("verify_checks.py", "custom-rules", "--input", str(exp_csv), "--recipe", "cap_rule", "--profile-dir", str(pdir), "--out", str(rule_json))
+            self.assertEqual(r_rul.returncode, 0, r_rul.stderr)
+            r_tri = self._run_script("triage.py", "--input", str(ops_json), "--input", str(rule_json), "--profile-dir", str(pdir), "--playbook", "monthly-founder-review", "--case-dir", str(cdir))
+            self.assertEqual(r_tri.returncode, 0, r_tri.stderr)
+            tri_doc = json.loads(r_tri.stdout)
+            self.assertGreaterEqual(tri_doc["profile_exceptions_applied_count"], 1)
+            self.assertFalse(any("CloudHosting Ltd" in f["title"] for f in tri_doc["findings"]))
+
+        # Vendor-scoped duplicate dedup must NOT merge INV-001 across V1 and V2
+        tri_dup = consolidate_check_results(
+            [
+                {
+                    "check": "duplicates",
+                    "findings": [
+                        {"id": "D1", "kind": "exact_duplicate_invoice_or_payment", "status": "verified_discrepancy", "evidence_confidence": "high", "vendor_key": "V1", "vendor_name": "Alpha", "invoice_numbers": ["INV-001"], "excess_amount": "100.00", "currency": "INR", "citations": []},
+                        {"id": "D2", "kind": "exact_duplicate_invoice_or_payment", "status": "verified_discrepancy", "evidence_confidence": "high", "vendor_key": "V2", "vendor_name": "Beta", "invoice_numbers": ["INV-001"], "excess_amount": "200.00", "currency": "INR", "citations": []},
+                    ],
+                    "lookalikes_filtered": [], "coverage_limitations": [], "untrusted_text_warnings": [],
+                }
+            ]
+        )
+        self.assertEqual(tri_dup["substantive_count"], 2)
+
+    def test_scaling_5000_rows_under_budget(self) -> None:
+        base_d = date(2026, 1, 1)
+        vendors = [
+            {
+                "vendor_id": f"V{i:04d}",
+                "vendor_name": f"K{(i * 7919) % 997:03d} Supplier {i:04d} Private Limited",
+                "bank_account": f"ACCT-{i:06d}",
+                "tax_id": f"29ABCDE{i % 9000 + 1000:04d}Z1",
+                "status": "active",
+                "_source_file": "v.csv",
+                "_source_row": i + 2,
+            }
+            for i in range(5000)
+        ]
+        invoices = [
+            {
+                "invoice_id": f"INV-{i:05d}",
+                "invoice_no": f"INV-{i:05d}",
+                "vendor_id": f"V{i % 5000:04d}",
+                "vendor_name": vendors[i % 5000]["vendor_name"],
+                "date": (base_d + timedelta(days=i % 150)).isoformat(),
+                "amount": f"{1000 + (i * 37) % 85000}.00",
+                "currency": "INR",
+                "_source_file": "inv.csv",
+                "_source_row": i + 2,
+            }
+            for i in range(5000)
+        ]
+        payments = [
+            {
+                "payment_id": f"PAY-{i:05d}",
+                "vendor_id": f"V{i % 5000:04d}",
+                "vendor_name": vendors[i % 5000]["vendor_name"],
+                "invoice_ref": f"INV-{i:05d}",
+                "po_id": f"PO-{i:05d}",
+                "date": (base_d + timedelta(days=(i % 150) + 5)).isoformat(),
+                "amount": invoices[i]["amount"],
+                "currency": "INR",
+                "beneficiary_account": vendors[i % 5000]["bank_account"],
+                "_source_file": "pay.csv",
+                "_source_row": i + 2,
+            }
+            for i in range(5000)
+        ]
+        t0 = time.monotonic()
+        check_duplicates(payments, default_currency="INR")
+        check_vendor_beneficiaries(vendors, payments, default_currency="INR")
+        check_invoice_payment_matching(invoices, payments, default_currency="INR")
+        check_forensic_red_flags(payments=payments, vendors=vendors, default_currency="INR")
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 10.0, f"5,000-row scaling smoke test exceeded budget: {elapsed:.2f}s")
 
 
 if __name__ == "__main__":

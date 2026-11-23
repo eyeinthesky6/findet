@@ -37,14 +37,14 @@ The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` i
 4. **`case_india_smb_monthly`** (V1 Indian SMB/startup monthly ops, GST & custom policy benchmark):
    - Tests native nested GST Portal `gstr2b.json` vs `purchase_register.csv` reconciliation (`INV-902` tax/value excess ITC `+9000`, `INV-905` missing in GSTR-2B `27000`, `SUP-441` in GSTR-2B missing in books `14400`, `INV-909` invalid GSTIN format), unmatched `BANK-999` debit (`35000`), monthly vendor spend spike (`CloudHosting Ltd` `+175%` / `+70000`), overdue AR (`AR-101` 95 days past due), Section 40A(3) split same-day cash vouchers (`12500 > 10000`), and declarative travel policy recipe (`EMP-07` `1850 > 1500/day`).
    - **3 planted innocent lookalikes:** invoice format variant `BILL/2026/024` vs `24` with ₹0.80 rounding (`Deccan Stationery LLP`), 10% u/s 194J TDS deduction on `SB-101` (`118000` gross -> `108000` net bank payout), and 2.36% Razorpay MDR+GST fee deduction on `PG-201` (`100000` gross -> `97640` settlement).
-5. **`case_messy_indian_pilot`** (V1.1 multi-month messy Indian exports & GSTR-2B CDNR/ineligibility pilot):
-   - Learns reusable `hdfc-bank` and `tally-purchase` presets from Month 1 (`suggested_skip_rows`: `10` & `4`), maps Month 2 exports using `--profile-dir` + `--preset` only (10-line HDFC CSV with `Rs.`/`-`/footer lines, 4-line Tally `.xlsx` with mixed serial/text dates & `Dr/Cr` + `Grand Total` footer), and reconciles against native `gstr2b_m2.json` + `service_bills_m2.csv`: `INV-205` (`itcavl="N"` ineligible ITC `5400`), `CN-880` (`cdnr` unbooked supplier credit note `7200`), `INV-208` (missing in GSTR-2B `18000`), and `UTR-999` (unmatched HDFC debit `45000`).
+5. **`case_messy_indian_pilot`** (V1.1 multi-month messy Indian exports & GSTR-2B CDNR/ineligibility pilot, V1.4 profile-wired):
+   - Learns reusable `hdfc-bank` and `tally-purchase` presets from Month 1 (`suggested_skip_rows`: `10` & `4`), maps Month 2 exports using `--profile-dir` + `--preset` only (10-line HDFC CSV with `Rs.`/`-`/footer lines, 4-line Tally `.xlsx` with mixed serial/text dates & `Dr/Cr` + `Grand Total` footer), inherits company profile settings via `verify_checks.py --profile-dir` and `triage.py --profile-dir`, and reconciles against native `gstr2b_m2.json` + `service_bills_m2.csv`: `INV-205` (`itcavl="N"` ineligible ITC `5400`), `CN-880` (`cdnr` unbooked supplier credit note `7200`), `INV-208` (missing in GSTR-2B `18000`), and `UTR-999` (unmatched HDFC debit `45000`).
    - **3 planted innocent lookalikes:** properly booked supplier credit note `CN-701` matching `cdnr`, 10% u/s 194J TDS settlement `ADV-301` / `UTR-301`, and Tally `INV/2026/101` vs GSTR-2B `101`.
 6. **`case_forensic_fraud_suite`** (V1.3 2024–2026 forensic fraud & false-positive benchmark):
    - **8 verifiable fraud indicators:** BEC lookalike vendor impersonation (`Meridian Logistics Pvt Ltd` vs `Meridian Logistcs Pvt Ltd`), blank-`vendor_id` contact overlap with employee (`Orbit Advisory Services` <-> `EMP-605`), ghost employee shared bank/PAN (`EMP-610` / `EMP-611`), unbacked high-value round-sum payout (`PAY-FRD-ROUND`, ₹1,50,000), rapid same-day onboarding payout (`PAY-FRD-RAPID`), circular round-trip outflow/inflow (`PAY-FRD-RT` -> `INF-FRD-RT`), weekend manual transfer cluster (`PAY-FRD-W1..3`), and untruncated Benford digit-`5` skew (`N=64` spanning `₹51..₹82k`).
    - **6 innocent lookalikes:** branch/regional variant (`Apex Global Supply Chain Mumbai` vs `Delhi`), ampersand punctuation variant (`Kaveri & Sons Trading` vs `Kaveri and Sons Trading`), recurring monthly `₹60,000` lease (`28–31d` cadence), explicit `record_type=reversal` NEFT bounce inflow, automated weekend `auto_debit` instructions, and address-only shared roommate employees + negative reversal vendor payment. Also exercises `case_manager.py report --xlsx` end-to-end.
 
-The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates Markdown (and `.xlsx` on Case 6) reports, records local feedback, and is then graded against `sealed_answer_key/answer_key.json`.
+The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates Markdown (and `.xlsx` on Case 6) reports, records local feedback, and is then graded against `sealed_answer_key/answer_key.json` requiring both record-ID match and `check_kind` alignment (`kind_mismatches = 0`).
 
 ---
 
@@ -52,12 +52,13 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 
 | Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` | `case_india_smb_monthly` | `case_messy_indian_pilot` | `case_forensic_fraud_suite` |
 | --- | --- | --- | --- | --- | --- | --- |
-| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** | **8 / 8 (100%)** |
+| **Scheme Recall (verifiable, kind-aligned)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** | **8 / 8 (100%)** |
+| **Kind Mismatches** | **0** | **0** | **0** | **0** | **0** | **0** |
 | **Substantive Findings** | 10 | 7 | 2 | 10 | 4 | 8 |
-| **`insufficient_evidence` Findings** | 0 | 5 | 0 | 0 | 0 | 1 |
+| **`insufficient_evidence` Findings** | 1 (`sequence_gap_span_too_sparse`) | 6 | 0 | 0 | 0 | 1 |
 | **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** | **5 / 5 (100%)** | **4 / 4 (100%)** | **5 / 5 (100%)** |
 | **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** | **0 / 3** | **0 / 3** | **0 / 6** |
-| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 0 | 0 | 0 |
+| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 1 (`F-008`, see §4) | 0 | 0 |
 | **Source Traceability (`file:row` / XLSX / JSON path)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** | **13 / 13 (100%)** | **5 / 5 (100%)** | **24 / 24 (100%)** |
 | **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
 | **Unnecessary Interruptions** | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -66,7 +67,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **20 / 20 passed** (zero mandatory external dependencies). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
+Smoke, V1.4 hardening, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **25 / 25 passed** (zero mandatory external dependencies). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 
@@ -74,9 +75,13 @@ Smoke & financial-correctness unit tests (`python -m unittest discover -s tests 
 
 1. **Extra finding `F-006` in `case_incomplete_evidence` (`Sequence gap in payments`):**
    - Because May–June payments were stripped from `payments.csv` while `PAY-0038..PAY-0061` spanned those dates, the sequence-gap check surfaced missing payment IDs alongside the `missing_period_records` (`2026-05`, `2026-06`) coverage limitation. This is accurate diagnostic behavior on truncated exports, not a spurious error, though a human reviewer already alerted to missing May–June files should treat it as a secondary symptom of the period cutoff.
-2. **Double-counting discovered and fixed during evaluation:**
+2. **Extra finding `F-008` in `case_india_smb_monthly` (`in_books_missing_in_gstr2b` on `INV-909`):**
+   - Once V1.4 enforced strict `check_kind` alignment (`_kind_aligned`) in `eval/run_blind_eval.py`, `F-008` surfaced separately from `IND-04` (`invalid_gstin_format` on `INV-909`): because `INV-909` carries a malformed GSTIN (`29ABCDE1234`), it also has no corresponding uploaded entry in `gstr2b.json`. Both facts are true (`invalid_gstin_format` + `in_books_missing_in_gstr2b`), rather than a false positive.
+3. **`sequence_gap_span_too_sparse` honest limitation (`Case 1`, `Case 2`):**
+   - When non-contiguous ID numbering makes the numeric span `> 3x` unique IDs (instead of silently dropping the sequence check), `completeness.py` now records a transparent `insufficient_evidence` note (`1` on `case_complete_p2p`, raising `insufficient_evidence` from `5` to `6` on `case_incomplete_evidence`).
+4. **Double-counting discovered and fixed during evaluation:**
    - Initial runs showed two noise patterns: (a) running `duplicates` separately on `invoices.csv` and `payments.csv` emitted duplicate findings for `INV-8820`/`INV-8820A`, and (b) `completeness` flagged the identical-amount `INV-8820`/`INV-8820A` pair a second time as threshold splitting, while `vendors` flagged `Petty Cash` (`V015`) as lacking a bank account.
-   - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and production finding consolidation (`scripts/triage.py`).
+   - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and production finding consolidation (`scripts/triage.py` V1.4 vendor/currency-scoped dedup).
 3. **What remains outside V0 automated detection (limitations):**
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
    - **Unstructured document extraction:** V0 expects the host Claude/Codex agent to map messy spreadsheets/PDFs into canonical CSV/JSON tables in `<case-dir>/working/`. Extraction errors or OCR mistakes in source PDFs remain a risk and must be spot-checked against originals.

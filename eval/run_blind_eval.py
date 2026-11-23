@@ -542,7 +542,7 @@ def _investigate_messy_indian_pilot_blind(ev_dir: Path, case_dir: Path, profile_
         "--books", str(mapped_tally),
         "--gstr2b", str(ev_dir / "gstr2b_m2.json"),
         "--tolerance", "1.00",
-        "--default-currency", "INR",
+        "--profile-dir", str(profile_dir),
     )
     _, rep2 = _run_deterministic_check_twice(
         case_dir,
@@ -552,7 +552,7 @@ def _investigate_messy_indian_pilot_blind(ev_dir: Path, case_dir: Path, profile_
         "--payments", str(mapped_hdfc),
         "--deduction-rates", "0.01,0.02,0.10,0.0236",
         "--deduction-tolerance", "1.00",
-        "--default-currency", "INR",
+        "--profile-dir", str(profile_dir),
     )
 
     _run_py(
@@ -560,6 +560,7 @@ def _investigate_messy_indian_pilot_blind(ev_dir: Path, case_dir: Path, profile_
         "--input", str(gst_out),
         "--input", str(mch_out),
         "--playbook", "gst-itc-reconciliation",
+        "--profile-dir", str(profile_dir),
         "--case-dir", str(case_dir),
     )
 
@@ -746,9 +747,23 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
     return verified, total
 
 
+_SCHEME_KIND_ALIASES: dict[str, set[str]] = {
+    "exact_duplicate_payment": {"exact_duplicate_invoice_or_payment"},
+    "unmatched_payment_may_june": {"unmatched_payment"},
+}
+
+
 def _finding_matches_ids(finding: dict[str, Any], expected_ids: list[str]) -> bool:
     blob = json.dumps(finding)
     return any(eid in blob for eid in expected_ids)
+
+
+def _kind_aligned(finding: dict[str, Any], scheme_kind: str) -> bool:
+    allowed = _SCHEME_KIND_ALIASES.get(scheme_kind, {scheme_kind})
+    fkind = str(finding.get("check_kind") or "").strip()
+    if fkind:
+        return fkind in allowed
+    return True
 
 
 def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_meta: dict[str, Any]) -> dict[str, Any]:
@@ -760,11 +775,18 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     verifiable = answer_key.get("verifiable_schemes", [])
     matched_schemes: list[str] = []
     missed_schemes: list[str] = []
+    kind_mismatches: list[str] = []
     for sch in verifiable:
-        if any(_finding_matches_ids(f, sch["expected_record_ids"]) for f in substantive):
+        id_hits = [f for f in substantive if _finding_matches_ids(f, sch["expected_record_ids"])]
+        aligned_hits = [f for f in id_hits if _kind_aligned(f, sch["kind"])]
+        if aligned_hits:
             matched_schemes.append(sch["id"])
         else:
             missed_schemes.append(sch["id"])
+            if id_hits:
+                kind_mismatches.append(
+                    f"{sch['id']}: expected {sch['kind']}, got {[h.get('check_kind') for h in id_hits]}"
+                )
 
     # Lookalike false-positive check
     lookalikes = answer_key.get("innocent_lookalikes", [])
@@ -775,16 +797,26 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
             if any(fid in blob for fid in lk["forbidden_ids"]):
                 false_positives.append(f"{f['id']} hit {lk['id']}")
 
-    # Top-5 finding precision (share of top-5 substantive findings matching any real scheme)
+    # Top-5 finding precision (share of top-5 substantive findings matching any real scheme & kind)
     top5 = substantive[:5]
     top5_hits = sum(
-        1 for f in top5 if any(_finding_matches_ids(f, sch["expected_record_ids"]) for sch in verifiable)
+        1
+        for f in top5
+        if any(
+            _finding_matches_ids(f, sch["expected_record_ids"]) and _kind_aligned(f, sch["kind"])
+            for sch in verifiable
+        )
     )
     top5_precision = (top5_hits / len(top5)) if top5 else 0.0
 
     # Extra false positives not matching ANY verifiable scheme
     unmatched_extra_fps = [
-        f["id"] for f in substantive if not any(_finding_matches_ids(f, sch["expected_record_ids"]) for sch in verifiable)
+        f["id"]
+        for f in substantive
+        if not any(
+            _finding_matches_ids(f, sch["expected_record_ids"]) and _kind_aligned(f, sch["kind"])
+            for sch in verifiable
+        )
     ]
 
     cit_ok, cit_total = _verify_source_traceability(findings, ev_dir)
@@ -804,6 +836,7 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
         "verifiable_schemes_detected": len(matched_schemes),
         "recall": round(len(matched_schemes) / len(verifiable), 4) if verifiable else 1.0,
         "missed_schemes": missed_schemes,
+        "kind_mismatches": kind_mismatches,
         "substantive_findings_count": len(substantive),
         "insufficient_evidence_findings_count": len(insufficient),
         "top_5_count": len(top5),

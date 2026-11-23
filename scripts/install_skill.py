@@ -13,8 +13,10 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -44,42 +46,98 @@ def _resolve_targets(
     x_base = Path(codex_dir).expanduser() if codex_dir else (home / ".agents" / "skills")
 
     if target == "claude":
-        return [("claude", c_base / "findet")]
-    if target == "codex":
-        return [("codex", x_base / "findet")]
-    if target == "all":
-        return [("claude", c_base / "findet"), ("codex", x_base / "findet")]
-
-    # auto: detect existing .claude / .agents homes, defaulting to both if neither exists yet
-    selected: list[tuple[str, Path]] = []
-    if c_base.parent.exists():
-        selected.append(("claude", c_base / "findet"))
-    if x_base.parent.exists():
-        selected.append(("codex", x_base / "findet"))
-    if not selected:
+        selected = [("claude", c_base / "findet")]
+    elif target == "codex":
+        selected = [("codex", x_base / "findet")]
+    elif target == "all":
         selected = [("claude", c_base / "findet"), ("codex", x_base / "findet")]
-    return selected
+    else:
+        # auto: detect existing .claude / .agents homes, defaulting to both if neither exists yet
+        selected = []
+        if c_base.parent.exists():
+            selected.append(("claude", c_base / "findet"))
+        if x_base.parent.exists():
+            selected.append(("codex", x_base / "findet"))
+        if not selected:
+            selected = [("claude", c_base / "findet"), ("codex", x_base / "findet")]
+
+    deduped: list[tuple[str, Path]] = []
+    seen_paths: set[str] = set()
+    for harness, dest in selected:
+        key = os.path.normcase(str(dest.resolve())) if os.name == "nt" else str(dest.resolve())
+        if key not in seen_paths:
+            seen_paths.add(key)
+            deduped.append((harness, dest))
+    return deduped
 
 
 def _ignore_pycache(_dir: str, names: list[str]) -> set[str]:
     return {n for n in names if n == "__pycache__" or n.endswith(".pyc")}
 
 
+def _is_reparse_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    if getattr(path, "is_junction", lambda: False)():
+        return True
+    if os.name == "nt":
+        try:
+            st = os.lstat(path)
+            reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+            if getattr(st, "st_file_attributes", 0) & reparse_flag:
+                return True
+        except OSError:
+            return False
+    return False
+
+
 def _remove_existing(dest: Path) -> None:
-    is_junc = getattr(dest, "is_junction", lambda: False)()
-    if dest.is_symlink() or is_junc:
-        dest.unlink()
+    if _is_reparse_or_junction(dest):
+        try:
+            dest.unlink()
+        except OSError:
+            os.rmdir(dest)
     elif dest.exists():
         shutil.rmtree(dest)
 
 
-def _install_copy(dest: Path) -> None:
-    _remove_existing(dest)
-    dest.mkdir(parents=True, exist_ok=True)
+def _populate_copy(target: Path) -> None:
+    target.mkdir(parents=True, exist_ok=True)
     for fname in RUNTIME_FILES:
-        shutil.copy2(REPO_ROOT / fname, dest / fname)
+        shutil.copy2(REPO_ROOT / fname, target / fname)
     for dname in RUNTIME_DIRS:
-        shutil.copytree(REPO_ROOT / dname, dest / dname, ignore=_ignore_pycache)
+        shutil.copytree(REPO_ROOT / dname, target / dname, ignore=_ignore_pycache)
+
+
+def _swap_staged_into_dest(staged: Path, dest: Path) -> None:
+    backup: Path | None = None
+    try:
+        if _is_reparse_or_junction(dest):
+            _remove_existing(dest)
+        elif dest.exists():
+            backup = Path(tempfile.mkdtemp(prefix=f".{dest.name}-backup-", dir=str(dest.parent)))
+            os.rmdir(backup)
+            os.rename(dest, backup)
+        os.rename(staged, dest)
+    except Exception:
+        if backup is not None and backup.exists() and not dest.exists():
+            os.rename(backup, dest)
+        raise
+    finally:
+        if backup is not None and backup.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def _install_copy(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=str(dest.parent)))
+    try:
+        _populate_copy(staging)
+        _self_check(staging)
+        _swap_staged_into_dest(staging, dest)
+    finally:
+        if staging.exists():
+            _remove_existing(staging)
 
 
 def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
@@ -87,13 +145,20 @@ def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
         _install_copy(dest)
         return "copied"
     dest.parent.mkdir(parents=True, exist_ok=True)
-    _remove_existing(dest)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}-linkdir-", dir=str(dest.parent)))
+    tmp_link = tmp_dir / dest.name
     try:
-        os.symlink(REPO_ROOT, dest, target_is_directory=True)
+        os.symlink(REPO_ROOT, tmp_link, target_is_directory=True)
+        _self_check(tmp_link)
+        _swap_staged_into_dest(tmp_link, dest)
         return "symlinked"
     except OSError:
         _install_copy(dest)
         return "copied"
+    finally:
+        if _is_reparse_or_junction(tmp_link):
+            _remove_existing(tmp_link)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _self_check(skill_dir: Path) -> None:
@@ -171,9 +236,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.dry_run:
                 installed.append({"harness": harness, "path": str(dest), "mode": "dry_run"})
                 continue
-            # Copy by default on Windows unless symlinks requested via omission of --copy and supported
+            # Attempt symlink unless --copy is passed or OS permissions fall back to staged copy
             mode = _install_link_or_copy(dest, force_copy=args.copy)
-            _self_check(dest)
             installed.append({"harness": harness, "path": str(dest), "mode": mode, "self_check": "ok"})
     except (RuntimeError, OSError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

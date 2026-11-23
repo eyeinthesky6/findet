@@ -23,31 +23,33 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from finmath import clean_text_cell, read_text_auto  # noqa: E402
+from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto  # noqa: E402
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 _BAD_SHEET_CHARS_RE = re.compile(r"[\[\]\*\?/\\:]")
+_ILLEGAL_XML_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
 
 def sanitize_excel_text(value: Any) -> str:
-    """Clean whitespace and neutralize spreadsheet formula prefixes in text cells."""
+    """Clean whitespace, strip illegal XML 1.0 chars, and neutralize formula prefixes in text cells."""
     if value is None:
         return ""
-    text = str(value).replace("\xa0", " ").strip()
+    text = _ILLEGAL_XML_CTRL_RE.sub("", str(value)).replace("\xa0", " ").strip()
     if text and text[0] in _FORMULA_PREFIXES:
         return f"'{text}"
     return text
 
 
 def _safe_sheet_name(name: str, existing: set[str]) -> str:
-    base = _BAD_SHEET_CHARS_RE.sub("_", name).strip() or "Sheet"
-    cand = base[:31]
+    base = _BAD_SHEET_CHARS_RE.sub("_", _ILLEGAL_XML_CTRL_RE.sub("", name)).strip().strip("'") or "Sheet"
+    cand = base[:31].strip("'") or "Sheet"
     idx = 2
-    while cand in existing:
+    while cand.lower() in existing:
         suffix = f"_{idx}"
-        cand = f"{base[: 31 - len(suffix)]}{suffix}"
+        stem = base[: 31 - len(suffix)].rstrip("'") or "Sheet"
+        cand = f"{stem}{suffix}"
         idx += 1
-    existing.add(cand)
+    existing.add(cand.lower())
     return cand
 
 
@@ -176,7 +178,7 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
             zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
             for idx, (_, rows) in enumerate(normalized_sheets, start=1):
                 zf.writestr(f"xl/worksheets/sheet{idx}.xml", _sheet_to_xml(rows))
-        os.replace(tmp_name, out_path)
+        _os_replace_with_retry(Path(tmp_name), out_path)
     finally:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
@@ -197,7 +199,9 @@ def _parse_case_md_meta(case_md: Path) -> dict[str, str]:
         return meta
     text, _ = read_text_auto(case_md)
     for line in text.splitlines():
-        if line.startswith("- **") and ":**" in line:
+        if line.startswith("# Case Brief — ") and "(`" in line:
+            meta["Title"] = clean_text_cell(line[len("# Case Brief — ") :].split("(`", 1)[0])
+        elif line.startswith("- **") and ":**" in line:
             k, _, v = line[4:].partition(":**")
             meta[clean_text_cell(k)] = clean_text_cell(v)
     return meta
@@ -214,7 +218,12 @@ def _parse_decimal_or_none(val: Any) -> Decimal | None:
         return None
 
 
-def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[str, Any]:
+def export_case_workbook(
+    case_dir: Path,
+    out_path: Path | None = None,
+    *,
+    allow_non_private: bool = False,
+) -> dict[str, Any]:
     """Export findings, coverage gaps, task ledger, and GST follow-up to a multi-sheet .xlsx workbook."""
     cdir = case_dir.expanduser().resolve()
     manifest = _read_json_safe(cdir / "evidence-manifest.json", {})
@@ -222,7 +231,13 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
         raise FileNotFoundError(f"Case workspace not initialized in '{cdir}' (missing evidence-manifest.json).")
 
     case_id = str(manifest.get("case_id") or cdir.name)
-    meta = _parse_case_md_meta(cdir / "CASE.md")
+    case_meta = manifest.get("case_meta") or {}
+    md_meta = _parse_case_md_meta(cdir / "CASE.md")
+    title_val = str(case_meta.get("title") or md_meta.get("Title") or case_id)
+    business_val = str(case_meta.get("business") or md_meta.get("Business / Process") or md_meta.get("Business") or "N/A")
+    period_val = str(case_meta.get("period") or md_meta.get("Period in Scope") or md_meta.get("Period") or "N/A")
+    concern_val = str(case_meta.get("concern") or md_meta.get("Concern") or "")
+
     find_doc = _read_json_safe(cdir / "findings.json", {"findings": []})
     tasks_doc = _read_json_safe(cdir / "tasks.json", {"tasks": []})
     hyp_doc = _read_json_safe(cdir / "hypotheses.json", {"hypotheses": []})
@@ -230,7 +245,12 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
     tasks = tasks_doc.get("tasks", [])
 
     # Also compute lightweight anti-gap view via case_manager helper if available
-    from case_manager import _compute_case_gaps, _read_jsonl, _verify_evidence_integrity  # noqa: E402
+    from case_manager import (  # noqa: E402
+        _compute_case_gaps,
+        _read_jsonl,
+        _verify_evidence_integrity,
+        check_safe_private_dir,
+    )
 
     integrity_rows = _verify_evidence_integrity(manifest)
     journal = _read_jsonl(cdir / "investigation-log.jsonl")
@@ -253,10 +273,10 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
     summary_rows: list[list[Any]] = [
         ["Metric", "Value"],
         ["Case ID", case_id],
-        ["Title", meta.get("Title", case_id)],
-        ["Business / Process", meta.get("Business", "N/A")],
-        ["Period in Scope", meta.get("Period", "N/A")],
-        ["Concern", meta.get("Concern", "")],
+        ["Title", title_val],
+        ["Business / Process", business_val],
+        ["Period in Scope", period_val],
+        ["Concern", concern_val],
         ["Total Findings", len(findings)],
         ["Quantified Exposure (non-additive across overlapping checks)", totals_str],
         ["Registered Evidence Files", len(integrity_rows)],
@@ -358,17 +378,31 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
         ("Task_Ledger", task_rows),
     ]
 
-    # Collect Vendor_Followup and RCM schedule from any gst_itc working JSONs
+    # Collect Vendor_Followup and RCM schedule from gst_itc working JSONs (newest first, deduplicated)
     followup_rows: list[list[Any]] = []
     rcm_rows: list[list[Any]] = []
+    seen_followup: set[tuple[str, str, str]] = set()
+    seen_rcm: set[tuple[str, str]] = set()
     working_dir = cdir / "working"
     if working_dir.is_dir():
-        for jpath in sorted(working_dir.glob("*.json")):
+        gst_candidates = sorted(
+            working_dir.glob("*.json"),
+            key=lambda p: (p.stat().st_mtime, p.name),
+            reverse=True,
+        )
+        for jpath in gst_candidates:
             doc = _read_json_safe(jpath, {})
             if not isinstance(doc, dict) or doc.get("check") != "gst_itc":
                 continue
             isum = doc.get("input_summary") or {}
             for vf in isum.get("vendor_followup_summary") or []:
+                gstin_k = str(vf.get("gstin") or "").upper()
+                missing_str = ", ".join(vf.get("missing_invoices") or [])
+                docs_str = ", ".join(vf.get("issue_docs") or vf.get("missing_invoices") or [])
+                fkey = (gstin_k, missing_str, docs_str)
+                if fkey in seen_followup:
+                    continue
+                seen_followup.add(fkey)
                 risk = _parse_decimal_or_none(vf.get("itc_at_risk"))
                 followup_rows.append(
                     [
@@ -376,13 +410,19 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
                         vf.get("gstin", ""),
                         vf.get("vendor_name", ""),
                         vf.get("issue_count", vf.get("missing_invoice_count", 0)),
-                        ", ".join(vf.get("missing_invoices") or []),
-                        ", ".join(vf.get("issue_docs") or vf.get("missing_invoices") or []),
+                        missing_str,
+                        docs_str,
                         ", ".join(vf.get("issue_types") or []),
                         risk if risk is not None else "",
                     ]
                 )
             for rcm in isum.get("rcm_entries") or []:
+                rgstin = str(rcm.get("gstin") or "").upper()
+                rinv = str(rcm.get("invoice_no") or "")
+                rkey = (rgstin, rinv)
+                if rkey in seen_rcm:
+                    continue
+                seen_rcm.add(rkey)
                 rtax = _parse_decimal_or_none(rcm.get("total_tax"))
                 cits = ", ".join(f"{c.get('file', '?')}:{c.get('row', '?')}" for c in (rcm.get("citations") or []))
                 rcm_rows.append(
@@ -416,6 +456,7 @@ def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[s
         sheets.append(("Vendor_Followup", vf_sheet))
 
     dest = out_path.expanduser().resolve() if out_path else (cdir / "reports" / f"{case_id}-report.xlsx")
+    check_safe_private_dir(dest.parent, allow_non_private=allow_non_private or bool(case_meta.get("allow_non_private_dir", False)))
     written_sheets = write_multi_sheet_xlsx(dest, sheets)
     return {
         "status": "exported_xlsx",
@@ -429,6 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Export FinDet case state to a formula-safe multi-sheet .xlsx workbook.")
     parser.add_argument("--case-dir", required=True)
     parser.add_argument("--out", default="", help="Optional output .xlsx path (defaults to <case-dir>/reports/<case-id>-report.xlsx).")
+    parser.add_argument("--allow-non-private-dir", action="store_true")
     return parser
 
 
@@ -436,9 +478,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        from case_manager import CaseError
+
         out_p = Path(args.out).expanduser() if args.out else None
-        res = export_case_workbook(Path(args.case_dir), out_p)
-    except (FileNotFoundError, OSError, ValueError) as exc:
+        res = export_case_workbook(
+            Path(args.case_dir),
+            out_p,
+            allow_non_private=bool(args.allow_non_private_dir),
+        )
+    except (FileNotFoundError, OSError, ValueError, KeyError, CaseError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(res, indent=2, ensure_ascii=False))

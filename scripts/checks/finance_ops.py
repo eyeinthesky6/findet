@@ -33,10 +33,13 @@ def check_finance_ops_summary(
     min_spike_amount: Decimal = Decimal("10000"),
     cash_daily_limit: Decimal | None = None,
     overdue_alert_days: int = 60,
+    ageing_basis: str = "due_date",
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Compute monthly burn rollups, vendor spikes, AR/AP ageing, and daily cash limit checks."""
+    if ageing_basis not in {"due_date", "invoice_date"}:
+        raise ValueError(f"Invalid ageing_basis '{ageing_basis}'. Must be 'due_date' or 'invoice_date'.")
     all_rows = transactions + (open_invoices or [])
     warnings = detect_prompt_injection_markers(all_rows)
     findings: list[dict[str, Any]] = []
@@ -54,61 +57,67 @@ def check_finance_ops_summary(
         amt = parse_decimal(row.get("amount"), field_name="amount")
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
-        if is_credit_or_reversal(row, amt):
-            continue
+        is_rev = is_credit_or_reversal(row, amt)
+        signed_amt = -abs(amt) if is_rev else amt
         ym = dt.strftime("%Y-%m")
         seen_months.add(ym)
         vkey = vendor_key(row)
         vname = str(row.get("vendor_name") or vkey).strip()
-        monthly_totals[cur][ym] += amt
-        vendor_totals[(cur, vname)] += amt
-        vendor_monthly[(cur, vkey)][ym].append({"row": row, "amount": amt, "date": dt, "vendor_name": vname})
+        monthly_totals[cur][ym] += signed_amt
+        vendor_totals[(cur, vname)] += signed_amt
+        vendor_monthly[(cur, vkey)][ym].append({"row": row, "amount": signed_amt, "date": dt, "vendor_name": vname})
 
         pmode = str(row.get("payment_mode") or "").strip().lower()
-        if cash_daily_limit is not None and (
-            pmode == "cash" or is_petty_cash(vname, row.get("memo"), row.get("record_type"))
-        ):
+        is_cash_mode = ("cash" in pmode) or (
+            not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
+        )
+        if cash_daily_limit is not None and not is_rev and amt > Decimal("0") and is_cash_mode:
             cash_by_day[(vkey, dt, cur)].append({"row": row, "amount": amt, "vendor_name": vname})
 
-    # 1. Vendor spend spike check comparing latest dataset month vs prior average
+    # 1. Vendor spend spike check across every month with a positive prior average baseline
     if len(seen_months) >= 2:
-        latest_month = max(seen_months)
+        sorted_months = sorted(seen_months)
         spike_mult = Decimal("1") + (spike_pct / Decimal("100"))
         for (cur, vkey), months_map in sorted(vendor_monthly.items()):
-            if latest_month not in months_map:
-                continue
-            prior_months = [m for m in months_map if m < latest_month]
-            if not prior_months:
-                continue
-            latest_items = months_map[latest_month]
-            latest_amt = sum((x["amount"] for x in latest_items), Decimal("0"))
-            prior_sum = sum((x["amount"] for m in prior_months for x in months_map[m]), Decimal("0"))
-            prior_avg = prior_sum / Decimal(len(prior_months))
-            delta = latest_amt - prior_avg
-            if latest_amt >= prior_avg * spike_mult and delta >= min_spike_amount:
-                finding_seq += 1
-                vname = latest_items[0]["vendor_name"]
-                findings.append(
-                    {
-                        "id": f"OPS-{finding_seq:03d}",
-                        "kind": "vendor_spend_spike",
-                        "status": "unexplained_anomaly",
-                        "evidence_confidence": "medium",
-                        "vendor_key": vkey,
-                        "vendor_name": vname,
-                        "currency": cur,
-                        "month": latest_month,
-                        "excess_amount": fmt_money(delta),
-                        "calculation": (
-                            f"{vname} spend in {latest_month} is {cur} {fmt_money(latest_amt)} vs prior "
-                            f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(delta)})."
-                        ),
-                        "citations": [make_citation(x["row"], f"{ym}={fmt_money(x['amount'])}") for ym in [latest_month] for x in latest_items],
-                        "alternative_explanations": [
-                            "Annual SaaS/insurance renewal, seasonal inventory stock-up, or approved expansion.",
-                        ],
-                    }
-                )
+            for cur_month in sorted_months:
+                if cur_month not in months_map:
+                    continue
+                prior_months = [m for m in months_map if m < cur_month]
+                if not prior_months:
+                    continue
+                cur_items = months_map[cur_month]
+                cur_amt = sum((x["amount"] for x in cur_items), Decimal("0"))
+                if cur_amt <= Decimal("0"):
+                    continue
+                prior_sum = sum((x["amount"] for m in prior_months for x in months_map[m]), Decimal("0"))
+                prior_avg = prior_sum / Decimal(len(prior_months))
+                if prior_avg <= Decimal("0"):
+                    continue
+                delta = cur_amt - prior_avg
+                if cur_amt >= prior_avg * spike_mult and delta >= min_spike_amount:
+                    finding_seq += 1
+                    vname = cur_items[0]["vendor_name"]
+                    findings.append(
+                        {
+                            "id": f"OPS-{finding_seq:03d}",
+                            "kind": "vendor_spend_spike",
+                            "status": "unexplained_anomaly",
+                            "evidence_confidence": "medium",
+                            "vendor_key": vkey,
+                            "vendor_name": vname,
+                            "currency": cur,
+                            "month": cur_month,
+                            "excess_amount": fmt_money(delta),
+                            "calculation": (
+                                f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
+                                f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(delta)})."
+                            ),
+                            "citations": [make_citation(x["row"], f"{cur_month}={fmt_money(x['amount'])}") for x in cur_items],
+                            "alternative_explanations": [
+                                "Annual SaaS/insurance renewal, seasonal inventory stock-up, or approved expansion.",
+                            ],
+                        }
+                    )
 
     # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day per vendor)
     if cash_daily_limit is not None:
@@ -158,21 +167,33 @@ def check_finance_ops_summary(
                     "id": record_id_of(row),
                     "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
                     "side": str(row.get("ledger_side") or "AR").strip().upper(),
+                    "inv_date": inv_dt,
                     "due_date": due_dt,
+                    "anchor_date": inv_dt if ageing_basis == "invoice_date" else due_dt,
+                    "is_credit": amt <= Decimal("0") or is_credit_or_reversal(row, amt),
                     "amount": amt,
                     "currency": cur,
                 }
             )
-        ref_date = parse_date(as_of_date, "as_of_date") if as_of_date else (max_seen_dt or date.today())
+        if as_of_date:
+            try:
+                ref_date = parse_date(as_of_date, "as_of_date", fmt=date_format)
+            except Exception:
+                ref_date = parse_date(as_of_date, "as_of_date", fmt="%Y-%m-%d")
+        else:
+            ref_date = max_seen_dt or date.today()
         buckets: dict[str, dict[str, Decimal]] = defaultdict(
             lambda: {"current": Decimal("0"), "1_30": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "90_plus": Decimal("0")}
         )
         for item in parsed_open:
-            overdue = (ref_date - item["due_date"]).days
+            overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
             buckets[item["currency"]][bkey] += item["amount"]
+            if item["is_credit"] or item["amount"] <= Decimal("0"):
+                continue
             if overdue >= overdue_alert_days:
                 finding_seq += 1
+                basis_lbl = "invoice date" if ageing_basis == "invoice_date" else "due date"
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
@@ -187,9 +208,9 @@ def check_finance_ops_summary(
                         "excess_amount": fmt_money(item["amount"]),
                         "calculation": (
                             f"Open {item['side']} item {item['id']} ({item['party']}) for "
-                            f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past due date {item['due_date'].isoformat()}."
+                            f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
                         ),
-                        "citations": [make_citation(item["row"], f"due={item['due_date'].isoformat()}, overdue={overdue}d")],
+                        "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
                         "alternative_explanations": [
                             "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
                         ],
@@ -216,6 +237,7 @@ def check_finance_ops_summary(
             "min_spike_amount": fmt_money(min_spike_amount),
             "cash_daily_limit": fmt_money(cash_daily_limit) if cash_daily_limit is not None else None,
             "overdue_alert_days": overdue_alert_days,
+            "ageing_basis": ageing_basis,
             "default_currency": default_currency,
             "date_format": date_format,
         },
@@ -253,6 +275,7 @@ def check_declarative_rules(
     *,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    tolerance: Decimal = Decimal("0.01"),
 ) -> dict[str, Any]:
     """Safely evaluate user-approved declarative JSON rules against tabular records."""
     rules = validate_recipe_doc(recipe)
@@ -331,10 +354,12 @@ def check_declarative_rules(
             for row in records:
                 if not _matches_rule_filter(row, rule):
                     continue
+                amt = parse_decimal(row.get("amount"), "amount")
+                if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
+                    continue
                 dt = parse_date(row.get("date"), "date", fmt=date_format)
                 wd = dt.strftime("%a")
                 if wd in bad_days:
-                    amt = parse_decimal(row.get("amount"), "amount")
                     cur = resolve_currency(row, default_currency)
                     finding_seq += 1
                     findings.append(
@@ -377,17 +402,21 @@ def check_declarative_rules(
 
         elif rtype == "fee_ratio_bounds":
             max_ratio = Decimal(str(rule["max_ratio"]))
+            fee_tol = parse_optional_decimal(rule.get("tolerance"), "rule.tolerance", default=tolerance)
             gross_col = str(rule.get("gross_field") or "gross_amount")
             fee_col = str(rule.get("fee_field") or "fee_amount")
             for row in records:
                 if not _matches_rule_filter(row, rule):
                     continue
-                gross = parse_decimal(row.get(gross_col), gross_col)
+                raw_gross = row.get(gross_col)
+                if raw_gross is None or not str(raw_gross).strip():
+                    continue
+                gross = parse_decimal(raw_gross, gross_col)
                 fee = parse_optional_decimal(row.get(fee_col), fee_col)
-                if gross > Decimal("0") and (fee / gross) > max_ratio:
+                allowed_fee = gross * max_ratio
+                excess = fee - allowed_fee
+                if gross > Decimal("0") and excess > fee_tol:
                     cur = resolve_currency(row, default_currency)
-                    allowed_fee = gross * max_ratio
-                    excess = fee - allowed_fee
                     finding_seq += 1
                     findings.append(
                         {

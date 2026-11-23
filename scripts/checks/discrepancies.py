@@ -112,7 +112,8 @@ def check_amount_qty_rate(
     derived_unit_price_count = 0
 
     for row in invoice_lines:
-        inv_id = str(row.get("invoice_id") or "").strip()
+        inv_id = str(row.get("invoice_id") or row.get("invoice_no") or "").strip()
+        inv_norm = normalize_id(inv_id)
         po_norm = normalize_id(row.get("po_id") or "")
         item_norm = normalize_id(row.get("item_code") or "")
         vkey = vendor_key(row)
@@ -122,10 +123,14 @@ def check_amount_qty_rate(
         line_total = parse_decimal(row.get("line_total"), field_name="line.line_total")
         raw_up = row.get("unit_price")
         unit_price_derived = False
-        if (raw_up is None or str(raw_up).strip() == "") and qty != Decimal("0"):
-            unit_price = (line_total - tax) / qty
-            unit_price_derived = True
-            derived_unit_price_count += 1
+        if raw_up is None or str(raw_up).strip() == "":
+            if qty != Decimal("0"):
+                unit_price = (line_total - tax) / qty
+                unit_price_derived = True
+                derived_unit_price_count += 1
+            else:
+                unit_price = Decimal("0")
+                unit_price_derived = True
         else:
             unit_price = parse_decimal(raw_up, field_name="line.unit_price")
         line_date = parse_date(row["date"], field_name="line.date", fmt=date_format) if str(row.get("date") or "").strip() else None
@@ -133,6 +138,7 @@ def check_amount_qty_rate(
         parsed_line = {
             "row": row,
             "inv_id": inv_id,
+            "inv_norm": inv_norm,
             "po_norm": po_norm,
             "po_raw": str(row.get("po_id") or "").strip(),
             "item_norm": item_norm,
@@ -145,9 +151,9 @@ def check_amount_qty_rate(
             "line_total": line_total,
             "date": line_date,
         }
-        if inv_id:
-            lines_by_invoice[inv_id].append(parsed_line)
-        if po_norm and qty > Decimal("0"):
+        if inv_norm:
+            lines_by_invoice[inv_norm].append(parsed_line)
+        if po_norm and qty != Decimal("0"):
             lines_by_po_item[(po_norm, item_norm)].append(parsed_line)
 
         # 1. Line arithmetic check (skipped when unit_price was derived algebraically from line_total)
@@ -194,11 +200,38 @@ def check_amount_qty_rate(
                 ref_source = "contract rate card"
                 break
 
-        if ref_entry is not None and ref_entry["currency"] == cur:
+        if ref_entry is not None and ref_entry["currency"] != cur:
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"DSC-{finding_seq:03d}",
+                    "kind": "currency_mismatch",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "invoice_id": inv_id,
+                    "po_id": parsed_line["po_raw"],
+                    "item_code": parsed_line["item_raw"],
+                    "vendor_key": vkey,
+                    "currency": cur,
+                    "calculation": (
+                        f"Invoice line currency {cur} disagrees with {ref_source} currency "
+                        f"{ref_entry['currency']} for {parsed_line['item_raw']}."
+                    ),
+                    "citations": [
+                        make_citation(row, f"line currency={cur}"),
+                        make_citation(ref_entry["row"], f"{ref_source} currency={ref_entry['currency']}"),
+                    ],
+                    "alternative_explanations": [
+                        "Foreign-currency billing conversion applied outside line currency column.",
+                    ],
+                }
+            )
+        elif ref_entry is not None and ref_entry["currency"] == cur:
             contracted_price = ref_entry["unit_price"]
             rate_diff = unit_price - contracted_price
-            if rate_diff > amount_tolerance:
-                overbill = qty * rate_diff
+            line_impact = qty * rate_diff
+            if line_impact > amount_tolerance:
+                overbill = line_impact
                 finding_seq += 1
                 findings.append(
                     {
@@ -226,10 +259,10 @@ def check_amount_qty_rate(
                         ],
                     }
                 )
-            elif rate_diff < -amount_tolerance:
+            elif line_impact < -amount_tolerance:
                 discounts_observed += 1
                 if flag_underpricing:
-                    underbill = qty * abs(rate_diff)
+                    underbill = abs(line_impact)
                     finding_seq += 1
                     findings.append(
                         {
@@ -260,12 +293,41 @@ def check_amount_qty_rate(
     # 2. Invoice header footing check
     if invoices is not None:
         for inv_row in invoices:
-            inv_id = str(inv_row.get("invoice_id") or "").strip()
-            if not inv_id or inv_id not in lines_by_invoice:
+            raw_inv_id = str(inv_row.get("invoice_id") or inv_row.get("invoice_no") or "").strip()
+            inv_norm = normalize_id(raw_inv_id)
+            if not inv_norm or inv_norm not in lines_by_invoice:
+                alt_norm = normalize_id(inv_row.get("invoice_no") or "")
+                inv_norm = alt_norm if (alt_norm and alt_norm in lines_by_invoice) else ""
+            if not inv_norm:
                 continue
+            inv_id = raw_inv_id or str(inv_row.get("invoice_no") or "").strip()
+            inv_line_list = lines_by_invoice[inv_norm]
             header_total = parse_decimal(inv_row.get("amount"), field_name="invoice.amount")
             cur = resolve_currency(inv_row, default_currency)
-            lines_sum = sum((ln["line_total"] for ln in lines_by_invoice[inv_id]), Decimal("0"))
+            mismatched_cur_lines = [ln for ln in inv_line_list if ln["currency"] != cur]
+            if mismatched_cur_lines:
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"DSC-{finding_seq:03d}",
+                        "kind": "currency_mismatch",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "invoice_id": inv_id,
+                        "currency": cur,
+                        "calculation": (
+                            f"Invoice {inv_id} header currency {cur} differs from line currency "
+                            f"{mismatched_cur_lines[0]['currency']} across {len(mismatched_cur_lines)} line(s)."
+                        ),
+                        "citations": [make_citation(inv_row, f"header currency={cur}")]
+                        + [make_citation(ln["row"], f"line currency={ln['currency']}") for ln in mismatched_cur_lines],
+                        "alternative_explanations": [
+                            "Multi-currency invoice exported using unconverted transaction-line currency codes.",
+                        ],
+                    }
+                )
+                continue
+            lines_sum = sum((ln["line_total"] for ln in inv_line_list), Decimal("0"))
             diff = header_total - lines_sum
             if abs(diff) > amount_tolerance:
                 finding_seq += 1
@@ -283,7 +345,7 @@ def check_amount_qty_rate(
                             f"{fmt_money(lines_sum)} by {fmt_money(diff)}."
                         ),
                         "citations": [make_citation(inv_row, "header total")]
-                        + [make_citation(ln["row"], f"line_total={fmt_money(ln['line_total'])}") for ln in lines_by_invoice[inv_id]],
+                        + [make_citation(ln["row"], f"line_total={fmt_money(ln['line_total'])}") for ln in inv_line_list],
                         "alternative_explanations": [
                             "Header-level freight, handling charge, or tax rounding not broken out as a line item.",
                         ],
@@ -298,17 +360,49 @@ def check_amount_qty_rate(
         grn_rows = grn_index.get((po_key, item_key), [])
         po_rows = po_index.get((po_key, item_key), [])
 
+        # Currency consistency check across matched PO/GRN/invoice records
+        seen_curs = {
+            r["currency"]
+            for grp in (inv_lines, po_rows, grn_rows)
+            for r in grp
+            if r.get("currency") and r["currency"] != "UNSPECIFIED"
+        }
+        if len(seen_curs) > 1 and (inv_lines or grn_rows):
+            rep_any = (inv_lines or po_rows or grn_rows)[0]
+            cur_list = ", ".join(sorted(seen_curs))
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"DSC-{finding_seq:03d}",
+                    "kind": "currency_mismatch",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "po_id": rep_any.get("po_raw") or po_key,
+                    "item_code": rep_any.get("item_raw") or item_key,
+                    "currency": next(iter(sorted(seen_curs))),
+                    "calculation": (
+                        f"PO/GRN/invoice records for ({po_key}, {item_key}) mix multiple currencies: {cur_list}."
+                    ),
+                    "citations": [make_citation(r["row"], f"currency={r['currency']}") for grp in (inv_lines, po_rows, grn_rows) for r in grp[:2]],
+                    "alternative_explanations": [
+                        "Purchase order issued in foreign currency while domestic freight or local invoicing used INR.",
+                    ],
+                }
+            )
+            continue
+
         billed_qty = sum((ln["qty"] for ln in inv_lines), Decimal("0"))
         recv_qty = sum((gr["qty"] for gr in grn_rows), Decimal("0"))
         po_qty = sum((pr["qty"] for pr in po_rows), Decimal("0"))
+        rep_inv = next((ln for ln in inv_lines if ln["qty"] > Decimal("0")), inv_lines[0]) if inv_lines else None
 
-        if grn_rows and inv_lines:
+        if grn_rows and inv_lines and rep_inv is not None:
             if abs(billed_qty - recv_qty) <= qty_tol and (len(inv_lines) > 1 or len(grn_rows) > 1):
                 lookalikes.append(
                     {
                         "kind": "multi_shipment_partial_billing",
-                        "po_id": inv_lines[0]["po_raw"],
-                        "item_code": inv_lines[0]["item_raw"],
+                        "po_id": rep_inv["po_raw"],
+                        "item_code": rep_inv["item_raw"],
                         "total_qty": fmt_decimal(billed_qty),
                         "invoice_line_count": len(inv_lines),
                         "grn_count": len(grn_rows),
@@ -318,8 +412,8 @@ def check_amount_qty_rate(
                 )
             elif billed_qty > recv_qty + qty_tol:
                 excess_qty = billed_qty - recv_qty
-                ref_price = po_rows[0]["unit_price"] if po_rows else inv_lines[0]["unit_price"]
-                cur = inv_lines[0]["currency"]
+                ref_price = po_rows[0]["unit_price"] if po_rows else rep_inv["unit_price"]
+                cur = rep_inv["currency"]
                 impact = excess_qty * ref_price
                 finding_seq += 1
                 findings.append(
@@ -328,14 +422,14 @@ def check_amount_qty_rate(
                         "kind": "quantity_overbilling_vs_delivery",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
-                        "po_id": inv_lines[0]["po_raw"],
-                        "item_code": inv_lines[0]["item_raw"],
-                        "vendor_key": inv_lines[0]["vendor_key"],
+                        "po_id": rep_inv["po_raw"],
+                        "item_code": rep_inv["item_raw"],
+                        "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "excess_qty": fmt_decimal(excess_qty),
                         "excess_amount": fmt_money(impact),
                         "calculation": (
-                            f"PO {inv_lines[0]['po_raw']} item {inv_lines[0]['item_raw']}: cumulative billed qty "
+                            f"PO {rep_inv['po_raw']} item {rep_inv['item_raw']}: cumulative billed qty "
                             f"{fmt_decimal(billed_qty)} exceeds delivered GRN qty {fmt_decimal(recv_qty)} by "
                             f"{fmt_decimal(excess_qty)} units * {cur} {fmt_money(ref_price)} = {fmt_money(impact)}."
                         ),
@@ -349,8 +443,8 @@ def check_amount_qty_rate(
                 )
             elif flag_underbilled_delivery and recv_qty > billed_qty + qty_tol:
                 unbilled_qty = recv_qty - billed_qty
-                ref_price = inv_lines[0]["unit_price"]
-                cur = inv_lines[0]["currency"]
+                ref_price = rep_inv["unit_price"]
+                cur = rep_inv["currency"]
                 impact = unbilled_qty * ref_price
                 finding_seq += 1
                 findings.append(
@@ -359,14 +453,14 @@ def check_amount_qty_rate(
                         "kind": "unbilled_delivered_quantity",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
-                        "po_id": inv_lines[0]["po_raw"],
-                        "item_code": inv_lines[0]["item_raw"],
-                        "vendor_key": inv_lines[0]["vendor_key"],
+                        "po_id": rep_inv["po_raw"],
+                        "item_code": rep_inv["item_raw"],
+                        "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "unbilled_qty": fmt_decimal(unbilled_qty),
                         "excess_amount": fmt_money(impact),
                         "calculation": (
-                            f"Order {inv_lines[0]['po_raw']} item {inv_lines[0]['item_raw']}: delivered qty "
+                            f"Order {rep_inv['po_raw']} item {rep_inv['item_raw']}: delivered qty "
                             f"{fmt_decimal(recv_qty)} exceeds billed qty {fmt_decimal(billed_qty)} by "
                             f"{fmt_decimal(unbilled_qty)} units * {cur} {fmt_money(ref_price)} = {fmt_money(impact)}."
                         ),
@@ -413,34 +507,32 @@ def check_amount_qty_rate(
                 }
             )
 
-        if po_rows and inv_lines and billed_qty > po_qty + qty_tol:
-            # Emit PO-overbilling only if not already explained or if goods_receipts absent
-            if not grn_rows:
-                excess_qty = billed_qty - po_qty
-                ref_price = po_rows[0]["unit_price"]
-                cur = inv_lines[0]["currency"]
-                impact = excess_qty * ref_price
-                finding_seq += 1
-                findings.append(
-                    {
-                        "id": f"DSC-{finding_seq:03d}",
-                        "kind": "quantity_overbilling_vs_po",
-                        "status": "verified_discrepancy",
-                        "evidence_confidence": "high",
-                        "po_id": inv_lines[0]["po_raw"],
-                        "item_code": inv_lines[0]["item_raw"],
-                        "currency": cur,
-                        "excess_amount": fmt_money(impact),
-                        "calculation": (
-                            f"PO {inv_lines[0]['po_raw']} item {inv_lines[0]['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
-                            f"> PO qty {fmt_decimal(po_qty)} by {fmt_decimal(excess_qty)} units = {cur} {fmt_money(impact)}."
-                        ),
-                        "citations": [make_citation(ln["row"]) for ln in inv_lines] + [make_citation(pr["row"]) for pr in po_rows],
-                        "alternative_explanations": [
-                            "Approved PO quantity amendment not exported in the original PO table.",
-                        ],
-                    }
-                )
+        if po_rows and inv_lines and rep_inv is not None and billed_qty > po_qty + qty_tol:
+            excess_qty = billed_qty - po_qty
+            ref_price = po_rows[0]["unit_price"]
+            cur = rep_inv["currency"]
+            impact = excess_qty * ref_price
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"DSC-{finding_seq:03d}",
+                    "kind": "quantity_overbilling_vs_po",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "po_id": rep_inv["po_raw"],
+                    "item_code": rep_inv["item_raw"],
+                    "currency": cur,
+                    "excess_amount": fmt_money(impact),
+                    "calculation": (
+                        f"PO {rep_inv['po_raw']} item {rep_inv['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
+                        f"> PO qty {fmt_decimal(po_qty)} by {fmt_decimal(excess_qty)} units = {cur} {fmt_money(impact)}."
+                    ),
+                    "citations": [make_citation(ln["row"]) for ln in inv_lines] + [make_citation(pr["row"]) for pr in po_rows],
+                    "alternative_explanations": [
+                        "Approved PO quantity amendment not exported in the original PO table.",
+                    ],
+                }
+            )
 
     if goods_receipts is None:
         coverage.append(

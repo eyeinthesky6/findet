@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -22,6 +23,24 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+
+
+_SEQ_TAIL_RE = re.compile(r"^(.*?)(\d+)$")
+
+
+def _are_strictly_sequential_ids(inv_a: str, inv_b: str) -> bool:
+    """Return True when two IDs share the same prefix and differ only by sequential integer tail (e.g. INV-001 vs INV-002)."""
+    ma = _SEQ_TAIL_RE.match(inv_a.strip())
+    mb = _SEQ_TAIL_RE.match(inv_b.strip())
+    if not ma or not mb:
+        return False
+    pa, na = ma.group(1), ma.group(2)
+    pb, nb = mb.group(1), mb.group(2)
+    if pa.upper() != pb.upper():
+        return False
+    if na == nb:
+        return False
+    return abs(int(na) - int(nb)) == 1
 
 
 def check_duplicates(
@@ -116,31 +135,42 @@ def check_duplicates(
             parsed.append(item)
 
     # Neutralize reversed duplicates when a matching credit note exists.
+    parsed_by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for p_idx, pos in enumerate(parsed):
+        parsed_by_vc[(pos["vendor_key"], pos["currency"])].append(p_idx)
+
     cancelled_indices: set[int] = set()
     used_credit_indices: set[int] = set()
     for c_idx, cred in enumerate(credits):
         abs_c = abs(cred["amount"])
         cred_ref = normalize_id(cred["row"].get("invoice_ref") or cred["invoice_no"])
         candidates: list[int] = []
-        for p_idx, pos in enumerate(parsed):
+        for p_idx in parsed_by_vc.get((cred["vendor_key"], cred["currency"]), []):
             if p_idx in cancelled_indices:
                 continue
-            if pos["vendor_key"] != cred["vendor_key"] or pos["currency"] != cred["currency"]:
-                continue
+            pos = parsed[p_idx]
             if abs(pos["amount"] - abs_c) > amount_tolerance:
                 continue
             if pos["date"] > cred["date"] and (pos["date"] - cred["date"]).days > date_window_days:
                 continue
-            # Prefer matching invoice_no/reference or identical amount group with >=2 positives
             candidates.append(p_idx)
 
         if not candidates:
             continue
-        # Only cancel an entry if there are >=2 positive counterparts or direct ref match
-        same_ref = [i for i in candidates if parsed[i]["norm_inv"] and parsed[i]["norm_inv"] in cred_ref]
+        # Only cancel an entry if there are >=2 positive counterparts or exact normalized invoice reference match
+        same_ref = [i for i in candidates if cred_ref and parsed[i]["norm_inv"] and parsed[i]["norm_inv"] == cred_ref]
         target_pool = same_ref if same_ref else candidates
         if len(candidates) >= 2 or same_ref:
-            chosen_idx = target_pool[-1]
+            chosen_idx = min(
+                target_pool,
+                key=lambda i: (
+                    abs((cred["date"] - parsed[i]["date"]).days),
+                    0 if parsed[i]["date"] <= cred["date"] else 1,
+                    parsed[i]["date"],
+                    parsed[i]["id"],
+                    i,
+                ),
+            )
             cancelled_indices.add(chosen_idx)
             used_credit_indices.add(c_idx)
             lookalikes.append(
@@ -171,9 +201,14 @@ def check_duplicates(
         if len(idxs) < 3:
             continue
         ordered = sorted(idxs, key=lambda i: active[i]["date"])
-        norm_ids = [active[i]["norm_inv"] for i in ordered if active[i]["norm_inv"]]
-        if len(norm_ids) != len(set(norm_ids)):
-            continue
+        non_empty_invs = [active[i]["norm_inv"] for i in ordered if active[i]["norm_inv"]]
+        if non_empty_invs:
+            if len(non_empty_invs) != len(ordered) or len(non_empty_invs) != len(set(non_empty_invs)):
+                continue
+        else:
+            rec_ids = [active[i]["id"] for i in ordered if active[i]["id"]]
+            if len(rec_ids) != len(ordered) or len(rec_ids) != len(set(rec_ids)):
+                continue
         gaps = [(active[ordered[k + 1]]["date"] - active[ordered[k]]["date"]).days for k in range(len(ordered) - 1)]
         is_monthly = all(24 <= g <= 37 for g in gaps)
         is_quarterly = all(85 <= g <= 95 for g in gaps)
@@ -270,16 +305,20 @@ def check_duplicates(
 
                 sim = id_similarity(a["invoice_no"], b["invoice_no"])
                 norm_equal = bool(a["norm_inv"] and a["norm_inv"] == b["norm_inv"])
-                close_same_amt = day_gap <= 7 and a["amount"] == b["amount"] and (not a["po_id"] or not b["po_id"])
-                if norm_equal or sim >= id_similarity_threshold or close_same_amt:
+                sequential_diff_dates = day_gap > 0 and _are_strictly_sequential_ids(a["invoice_no"], b["invoice_no"])
+                close_same_amt = (
+                    day_gap <= 7
+                    and a["amount"] == b["amount"]
+                    and (not a["po_id"] or not b["po_id"])
+                    and not sequential_diff_dates
+                )
+                sim_match = sim >= id_similarity_threshold and not sequential_diff_dates
+                if norm_equal or sim_match or close_same_amt:
                     adj[ia].add(ib)
                     adj[ib].add(ia)
-                    reason_tag = (
-                        ""
-                        if (norm_equal or sim >= id_similarity_threshold)
-                        else "same_vendor_same_amount_within_7d; "
-                    )
-                    pair_reasons[(ia, ib)] = (
+                    reason_tag = "" if (norm_equal or sim_match) else "same_vendor_same_amount_within_7d; "
+                    pair_key = (ia, ib) if ia < ib else (ib, ia)
+                    pair_reasons[pair_key] = (
                         f"{reason_tag}day_gap={day_gap}, amount_diff={fmt_money(amt_diff)}, id_similarity={sim:.2f}"
                     )
 
@@ -300,43 +339,61 @@ def check_duplicates(
         if len(comp) < 2:
             continue
         comp.sort(key=lambda i: (active[i]["date"], active[i]["id"]))
-        first = active[comp[0]]
-        total_amt = sum((active[i]["amount"] for i in comp), Decimal("0"))
-        excess_amt = total_amt - first["amount"]
-        finding_seq += 1
-        reasons = [
-            pair_reasons[k]
-            for k in sorted(pair_reasons.keys())
-            if k[0] in comp and k[1] in comp
-        ]
-        findings.append(
-            {
-                "id": f"DUP-{finding_seq:03d}",
-                "kind": "near_duplicate_invoice_variant",
-                "status": "corroborated_suspicion",
-                "evidence_confidence": "medium",
-                "vendor_key": first["vendor_key"],
-                "vendor_name": first["vendor_name"],
-                "currency": first["currency"],
-                "record_ids": [active[i]["id"] for i in comp],
-                "invoice_numbers": [active[i]["invoice_no"] for i in comp],
-                "excess_amount": fmt_money(excess_amt),
-                "match_signals": reasons,
-                "calculation": (
-                    f"{len(comp)} near-duplicate entries within {date_window_days} days sum to "
-                    f"{first['currency']} {fmt_money(total_amt)}; potential excess over 1 charge = {fmt_money(excess_amt)}"
-                ),
-                "citations": [
-                    make_citation(active[i]["row"], f"inv={active[i]['invoice_no']} date={active[i]['date'].isoformat()}")
-                    for i in comp
-                ],
-                "alternative_explanations": [
-                    "Split shipment or back-to-back orders of identical value (check distinct POs and Goods Receipts).",
-                    "Re-issued invoice suffix variant where the original was cancelled outside the extracted period.",
-                    "Multi-period batch settlement of fixed recurring contract invoices paid on the same date.",
-                ],
-            }
-        )
+
+        # Bound component diameter by date_window_days so transitive chains don't span months.
+        sub_comps: list[list[int]] = []
+        cur_group: list[int] = [comp[0]]
+        for nxt_idx in comp[1:]:
+            if (active[nxt_idx]["date"] - active[cur_group[0]]["date"]).days <= date_window_days:
+                cur_group.append(nxt_idx)
+            else:
+                if len(cur_group) >= 2:
+                    sub_comps.append(cur_group)
+                cur_group = [nxt_idx]
+        if len(cur_group) >= 2:
+            sub_comps.append(cur_group)
+
+        for sub in sub_comps:
+            sub_set = set(sub)
+            reasons = [
+                pair_reasons[k]
+                for k in sorted(pair_reasons.keys())
+                if k[0] in sub_set and k[1] in sub_set
+            ]
+            if not reasons:
+                continue
+            first = active[sub[0]]
+            total_amt = sum((active[i]["amount"] for i in sub), Decimal("0"))
+            excess_amt = total_amt - first["amount"]
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"DUP-{finding_seq:03d}",
+                    "kind": "near_duplicate_invoice_variant",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "medium",
+                    "vendor_key": first["vendor_key"],
+                    "vendor_name": first["vendor_name"],
+                    "currency": first["currency"],
+                    "record_ids": [active[i]["id"] for i in sub],
+                    "invoice_numbers": [active[i]["invoice_no"] for i in sub],
+                    "excess_amount": fmt_money(excess_amt),
+                    "match_signals": reasons,
+                    "calculation": (
+                        f"{len(sub)} near-duplicate entries within {date_window_days} days sum to "
+                        f"{first['currency']} {fmt_money(total_amt)}; potential excess over 1 charge = {fmt_money(excess_amt)}"
+                    ),
+                    "citations": [
+                        make_citation(active[i]["row"], f"inv={active[i]['invoice_no']} date={active[i]['date'].isoformat()}")
+                        for i in sub
+                    ],
+                    "alternative_explanations": [
+                        "Split shipment or back-to-back orders of identical value (check distinct POs and Goods Receipts).",
+                        "Re-issued invoice suffix variant where the original was cancelled outside the extracted period.",
+                        "Multi-period batch settlement of fixed recurring contract invoices paid on the same date.",
+                    ],
+                }
+            )
 
     return make_check_result(
         check_name="duplicates",

@@ -13,12 +13,14 @@ import argparse
 import csv
 import io
 import json
+import os
+import posixpath
 import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -27,14 +29,49 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, read_json
-from finmath import FinDataError, clean_text_cell, load_json_object, parse_date, parse_decimal, read_text_auto, sha256_file
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json
+from finmath import (
+    FinDataError,
+    atomic_write_text,
+    clean_text_cell,
+    load_json_object,
+    parse_date,
+    parse_decimal,
+    read_text_auto,
+    sha256_file,
+)
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EMPTY_NUM_TOKENS = {"", "-", "--", "—", "nil", "n/a", "na"}
-_DR_CR_SUFFIX_RE = re.compile(r"^(.*?)\s*(dr|cr)\.?$", re.IGNORECASE)
+_DR_CR_SUFFIX_RE = re.compile(r"^(.*?)\s*(dr|cr|debit|credit)\.?$", re.IGNORECASE)
 _EXCEL_SERIAL_RE = re.compile(r"^\d{5}(?:\.\d+)?$")
 _PURE_NUM_SEP_RE = re.compile(r"^[\d,.\-+/:\s]+$")
+_MAX_XML_MEMBER_BYTES = 50 * 1024 * 1024
+_MAX_ODS_REPEAT_ROWS = 50000
+_MAX_MERGE_CELL_AREA = 1000
+_XML_UNSAFE_DECL_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
+def _safe_read_zip_member(zf: zipfile.ZipFile, member: str, max_bytes: int = _MAX_XML_MEMBER_BYTES) -> bytes:
+    info = zf.getinfo(member)
+    if info.file_size > max_bytes:
+        raise FinDataError(
+            f"Archive member '{member}' uncompressed size ({info.file_size} bytes) exceeds {max_bytes}-byte safety limit."
+        )
+    with zf.open(info, "r") as handle:
+        data = handle.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise FinDataError(
+            f"Archive member '{member}' exceeded {max_bytes}-byte decompression limit."
+        )
+    return data
+
+
+def _safe_parse_xml(raw: bytes | str, label: str = "XML") -> ET.Element:
+    raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
+    if _XML_UNSAFE_DECL_RE.search(raw_bytes[:65536]):
+        raise FinDataError(f"Rejected unsafe DOCTYPE/ENTITY declaration in {label}.")
+    return ET.fromstring(raw_bytes)
 
 
 def _suggest_header_skip_rows(non_empty: list[tuple[int, list[str]]]) -> int:
@@ -46,7 +83,7 @@ def _suggest_header_skip_rows(non_empty: list[tuple[int, list[str]]]) -> int:
         text_headers = [
             c for c in cells if any(ch.isalpha() for ch in c) and not _PURE_NUM_SEP_RE.match(c)
         ]
-        if len(text_headers) >= 2:
+        if len(set(text_headers)) >= 2:
             return idx
     return 0
 
@@ -62,32 +99,67 @@ def _col_letters_to_idx(letters: str) -> int:
     return idx - 1
 
 
+def _collect_xlsx_text(root_el: ET.Element) -> str:
+    """Collect text nodes inside XLSX shared-string/inlineStr elements, excluding <rPh> phonetic ruby."""
+    parts: list[str] = []
+
+    def _walk(node: ET.Element) -> None:
+        tag = _local_tag(node.tag)
+        if tag == "rPh":
+            return
+        if tag == "t" and node.text:
+            parts.append(node.text)
+        for child in node:
+            _walk(child)
+
+    _walk(root_el)
+    return "".join(parts)
+
+
 def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
     if "xl/sharedStrings.xml" not in zf.namelist():
         return []
-    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    root = _safe_parse_xml(_safe_read_zip_member(zf, "xl/sharedStrings.xml"), "xl/sharedStrings.xml")
     strings: list[str] = []
     for si in root:
         if _local_tag(si.tag) != "si":
             continue
-        parts = [el.text or "" for el in si.iter() if _local_tag(el.tag) == "t"]
-        strings.append("".join(parts))
+        strings.append(_collect_xlsx_text(si))
     return strings
 
 
-def _list_xlsx_sheets(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+def _xlsx_is_date1904(wb_root: ET.Element) -> bool:
+    for el in wb_root.iter():
+        if _local_tag(el.tag) == "workbookPr":
+            val = str(el.attrib.get("date1904") or "").strip().lower()
+            if val in {"1", "true"}:
+                return True
+    return False
+
+
+def _list_xlsx_sheets(zf: zipfile.ZipFile, wb_root: ET.Element | None = None) -> list[tuple[str, str]]:
     """Return ordered list of (sheet_name, zip_member_path) from an .xlsx archive."""
-    wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+    if wb_root is None:
+        if "xl/workbook.xml" not in zf.namelist():
+            raise FinDataError("Invalid .xlsx archive: missing xl/workbook.xml.")
+        wb_root = _safe_parse_xml(_safe_read_zip_member(zf, "xl/workbook.xml"), "xl/workbook.xml")
     rel_map: dict[str, str] = {}
     if "xl/_rels/workbook.xml.rels" in zf.namelist():
-        rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        rels_root = _safe_parse_xml(
+            _safe_read_zip_member(zf, "xl/_rels/workbook.xml.rels"),
+            "xl/_rels/workbook.xml.rels",
+        )
         for rel in rels_root:
             if _local_tag(rel.tag) != "Relationship":
                 continue
             rid = rel.attrib.get("Id", "")
-            target = rel.attrib.get("Target", "").lstrip("/")
-            if target and not target.startswith("xl/"):
-                target = f"xl/{target}"
+            raw_target = rel.attrib.get("Target", "").strip().replace("\\", "/")
+            if not raw_target:
+                continue
+            if raw_target.startswith("/"):
+                target = posixpath.normpath(raw_target.lstrip("/"))
+            else:
+                target = posixpath.normpath(posixpath.join("xl", raw_target))
             rel_map[rid] = target
 
     sheets: list[tuple[str, str]] = []
@@ -108,7 +180,7 @@ def _list_xlsx_sheets(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
 def _extract_xlsx_cell(cell: ET.Element, shared_strings: list[str]) -> str:
     ctype = cell.attrib.get("t", "n")
     if ctype == "inlineStr":
-        return "".join(el.text or "" for el in cell.iter() if _local_tag(el.tag) == "t")
+        return _collect_xlsx_text(cell)
     val_el = next((ch for ch in cell if _local_tag(ch.tag) == "v"), None)
     if val_el is None or val_el.text is None:
         return ""
@@ -121,10 +193,21 @@ def _extract_xlsx_cell(cell: ET.Element, shared_strings: list[str]) -> str:
     return raw
 
 
-def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
-    """Read raw rows as (all_sheets, selected_sheet, [(1_based_row_num, cells), ...])."""
+def _parse_cell_coord(ref: str) -> tuple[int, int] | None:
+    m = _CELL_REF_RE.match((ref or "").strip())
+    if not m:
+        return None
+    return int(m.group(2)), _col_letters_to_idx(m.group(1))
+
+
+def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]], bool]:
+    """Read raw rows plus workbook date1904 metadata from .xlsx/.xlsm archive."""
     with zipfile.ZipFile(path, "r") as zf:
-        sheets = _list_xlsx_sheets(zf)
+        if "xl/workbook.xml" not in zf.namelist():
+            raise FinDataError(f"Workbook '{path}' is missing xl/workbook.xml.")
+        wb_root = _safe_parse_xml(_safe_read_zip_member(zf, "xl/workbook.xml"), "xl/workbook.xml")
+        date1904 = _xlsx_is_date1904(wb_root)
+        sheets = _list_xlsx_sheets(zf, wb_root=wb_root)
         if not sheets:
             raise FinDataError(f"Workbook '{path}' contains no worksheets.")
         sheet_names = [s[0] for s in sheets]
@@ -140,16 +223,23 @@ def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, l
             raise FinDataError(f"Worksheet XML '{member}' missing in '{path}'.")
 
         shared = _read_xlsx_shared_strings(zf)
-        ws_root = ET.fromstring(zf.read(member))
-        rows: list[tuple[int, list[str]]] = []
+        ws_root = _safe_parse_xml(_safe_read_zip_member(zf, member), member)
+        row_map: dict[int, dict[int, str]] = {}
+        merge_ranges: list[str] = []
         seq_row = 0
         for el in ws_root.iter():
-            if _local_tag(el.tag) != "row":
+            tag = _local_tag(el.tag)
+            if tag == "mergeCell":
+                mref = el.attrib.get("ref", "")
+                if ":" in mref:
+                    merge_ranges.append(mref)
+                continue
+            if tag != "row":
                 continue
             seq_row += 1
             row_num = int(el.attrib.get("r", seq_row))
-            sparse: dict[int, str] = {}
-            max_col = -1
+            sparse = row_map.setdefault(row_num, {})
+            max_col = max(sparse.keys(), default=-1)
             for cell in el:
                 if _local_tag(cell.tag) != "c":
                     continue
@@ -158,12 +248,44 @@ def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, l
                 c_idx = _col_letters_to_idx(m.group(1)) if m else (max_col + 1)
                 max_col = max(max_col, c_idx)
                 sparse[c_idx] = _extract_xlsx_cell(cell, shared)
+
+        for mref in merge_ranges:
+            start_ref, _, end_ref = mref.partition(":")
+            p1 = _parse_cell_coord(start_ref)
+            p2 = _parse_cell_coord(end_ref)
+            if p1 is None or p2 is None:
+                continue
+            r1, c1 = p1
+            r2, c2 = p2
+            if r2 < r1 or c2 < c1 or (r2 - r1 + 1) * (c2 - c1 + 1) > _MAX_MERGE_CELL_AREA:
+                continue
+            top_val = row_map.get(r1, {}).get(c1, "")
+            if not top_val.strip():
+                continue
+            for rr in range(r1, r2 + 1):
+                if rr not in row_map:
+                    continue
+                target_sparse = row_map[rr]
+                for cc in range(c1, c2 + 1):
+                    if not target_sparse.get(cc, "").strip():
+                        target_sparse[cc] = top_val
+
+        rows: list[tuple[int, list[str]]] = []
+        for row_num in sorted(row_map.keys()):
+            sparse = row_map[row_num]
+            max_col = max(sparse.keys(), default=-1)
             if max_col < 0:
                 continue
             vals = [sparse.get(i, "") for i in range(max_col + 1)]
             if any(v.strip() for v in vals):
                 rows.append((row_num, vals))
-        return sheet_names, selected_name, rows
+        return sheet_names, selected_name, rows, date1904
+
+
+def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    """Read raw rows as (all_sheets, selected_sheet, [(1_based_row_num, cells), ...])."""
+    sheet_names, selected_name, rows, _ = _read_xlsx_rows_with_meta(path, sheet_name=sheet_name)
+    return sheet_names, selected_name, rows
 
 
 def _attr_local(el: ET.Element, attr_name: str) -> str:
@@ -187,7 +309,7 @@ def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, li
     with zipfile.ZipFile(path, "r") as zf:
         if "content.xml" not in zf.namelist():
             raise FinDataError(f"Invalid .ods file '{path.name}': missing content.xml.")
-        root = ET.fromstring(zf.read("content.xml"))
+        root = _safe_parse_xml(_safe_read_zip_member(zf, "content.xml"), "content.xml")
 
     tables: list[tuple[str, ET.Element]] = []
     for el in root.iter():
@@ -220,13 +342,24 @@ def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, li
                 continue
             vtype = _attr_local(c_el, "value-type").lower()
             raw_date_attr = clean_text_cell(_attr_local(c_el, "date-value"))
+            raw_val_attr = clean_text_cell(_attr_local(c_el, "value"))
             if vtype == "date" and raw_date_attr:
                 val = raw_date_attr[:10]
             else:
                 p_texts = [clean_text_cell("".join(p.itertext())) for p in c_el if _local_tag(p.tag) == "p"]
-                val = " ".join(p for p in p_texts if p).strip()
-                if not val:
-                    val = clean_text_cell(raw_date_attr or _attr_local(c_el, "value") or "")
+                disp = " ".join(p for p in p_texts if p).strip()
+                if vtype in {"float", "currency", "percentage"} and raw_val_attr:
+                    if not disp:
+                        val = raw_val_attr
+                    else:
+                        try:
+                            exact_dec = parse_decimal(raw_val_attr, "ods.value")
+                            disp_dec = parse_decimal(disp, "ods.text")
+                            val = disp if disp_dec == exact_dec else raw_val_attr
+                        except FinDataError:
+                            val = raw_val_attr
+                else:
+                    val = disp or raw_date_attr or raw_val_attr
             rep_c_str = _attr_local(c_el, "number-columns-repeated")
             rep_c = max(1, int(rep_c_str)) if rep_c_str.isdigit() else 1
             if val:
@@ -238,7 +371,11 @@ def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, li
         if not any(cells):
             seq_row += rep_r
             continue
-        for _ in range(min(rep_r, 500)):
+        if rep_r > _MAX_ODS_REPEAT_ROWS:
+            raise FinDataError(
+                f"ODS sheet '{selected_name}' row {seq_row + 1} repeats {rep_r} non-empty times (exceeds {_MAX_ODS_REPEAT_ROWS} safety limit)."
+            )
+        for _ in range(rep_r):
             seq_row += 1
             rows.append((seq_row, list(cells)))
     return sheet_names, selected_name, rows
@@ -248,45 +385,60 @@ class _TableHTMLParser(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.tables: list[list[list[str]]] = []
-        self._table_depth = 0
-        self._in_row = False
-        self._in_cell = False
-        self._cur_table: list[list[str]] = []
-        self._cur_row: list[str] = []
-        self._cell_parts: list[str] = []
+        self._table_stack: list[list[list[str]]] = []
+        self._row_stack: list[list[str] | None] = []
+        self._cell_stack: list[tuple[int, int, list[str]]] = []
+
+    def _close_cell_at_depth(self, depth: int) -> None:
+        while self._cell_stack and self._cell_stack[-1][0] == depth:
+            _, span, parts = self._cell_stack.pop()
+            if self._row_stack and self._row_stack[-1] is not None:
+                self._row_stack[-1].append(clean_text_cell("".join(parts)))
+                if span > 1:
+                    self._row_stack[-1].extend([""] * (span - 1))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
         if t == "table":
-            if self._table_depth == 0:
-                self._cur_table = []
-            self._table_depth += 1
-        elif t == "tr" and self._table_depth > 0:
-            self._in_row = True
-            self._cur_row = []
-        elif t in {"td", "th"} and self._in_row:
-            self._in_cell = True
-            self._cell_parts = []
-        elif t == "br" and self._in_cell:
-            self._cell_parts.append(" ")
+            self._table_stack.append([])
+            self._row_stack.append(None)
+        elif t == "tr" and self._table_stack:
+            self._close_cell_at_depth(len(self._table_stack))
+            self._row_stack[-1] = []
+        elif t in {"td", "th"} and self._row_stack and self._row_stack[-1] is not None:
+            depth = len(self._table_stack)
+            self._close_cell_at_depth(depth)
+            span = 1
+            for k, v in attrs:
+                if k.lower() == "colspan" and v and v.strip().isdigit():
+                    span = max(1, min(int(v.strip()), 64))
+                    break
+            self._cell_stack.append((depth, span, []))
+        elif t == "br" and self._cell_stack and self._cell_stack[-1][0] == len(self._table_stack):
+            self._cell_stack[-1][2].append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in {"td", "th"} and self._in_cell:
-            self._cur_row.append(clean_text_cell("".join(self._cell_parts)))
-            self._in_cell = False
-        elif t == "tr" and self._in_row:
-            if any(self._cur_row):
-                self._cur_table.append(self._cur_row)
-            self._in_row = False
-        elif t == "table" and self._table_depth > 0:
-            self._table_depth -= 1
-            if self._table_depth == 0 and self._cur_table:
-                self.tables.append(self._cur_table)
+        depth = len(self._table_stack)
+        if t in {"td", "th"}:
+            self._close_cell_at_depth(depth)
+        elif t == "tr" and self._row_stack and self._row_stack[-1] is not None:
+            self._close_cell_at_depth(depth)
+            cur_row = self._row_stack[-1]
+            if any(cur_row) and self._table_stack:
+                self._table_stack[-1].append(cur_row)
+            self._row_stack[-1] = None
+        elif t == "table" and self._table_stack:
+            while self._cell_stack and self._cell_stack[-1][0] >= depth:
+                self._cell_stack.pop()
+            cur_tbl = self._table_stack.pop()
+            self._row_stack.pop()
+            if cur_tbl:
+                self.tables.append(cur_tbl)
 
     def handle_data(self, data: str) -> None:
-        if self._in_cell:
-            self._cell_parts.append(data)
+        if self._cell_stack and self._cell_stack[-1][0] == len(self._table_stack):
+            self._cell_stack[-1][2].append(data)
 
 
 def _read_html_table_rows(text: str, filename: str) -> list[tuple[int, list[str]]]:
@@ -300,7 +452,7 @@ def _read_html_table_rows(text: str, filename: str) -> list[tuple[int, list[str]
 
 
 def _read_xml2003_rows(text: str, filename: str, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
-    root = ET.fromstring(text.lstrip("\ufeff\r\n\t "))
+    root = _safe_parse_xml(text.lstrip("\ufeff\r\n\t "), filename)
     worksheets = [el for el in root.iter() if _local_tag(el.tag) == "Worksheet"]
     if not worksheets:
         raise FinDataError(f"XML 2003 file '{filename}' contains no <Worksheet> elements.")
@@ -331,7 +483,9 @@ def _read_xml2003_rows(text: str, filename: str, sheet_name: str = "") -> tuple[
             data_el = next((ch for ch in cell_el if _local_tag(ch.tag) == "Data"), None)
             val = clean_text_cell("".join(data_el.itertext())) if data_el is not None else clean_text_cell("".join(cell_el.itertext()))
             sparse[col_ptr] = val
-            col_ptr += 1
+            merge_across = _attr_local(cell_el, "MergeAcross")
+            span = int(merge_across) if merge_across.isdigit() else 0
+            col_ptr += 1 + min(max(span, 0), 256)
         max_col = max(sparse.keys(), default=-1)
         vals = [sparse.get(i, "") for i in range(max_col + 1)]
         while vals and not vals[-1]:
@@ -389,6 +543,8 @@ def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[
     table_rows: list[tuple[Any, list[str]]] = []
     line_rows: list[tuple[Any, list[str]]] = []
     total_text_chars = 0
+    text_pages = 0
+    table_pages = 0
 
     try:
         pdf_ctx = pdfplumber.open(str(path), password=pdf_password or None)
@@ -405,12 +561,15 @@ def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[
         for p_idx, page in enumerate(pdf.pages, start=1):
             page_text = page.extract_text() or ""
             total_text_chars += len(page_text.strip())
+            if page_text.strip():
+                text_pages += 1
             for l_idx, line in enumerate(page_text.splitlines(), start=1):
                 cleaned_line = clean_text_cell(line)
                 if cleaned_line:
                     line_rows.append((f"p{p_idx}-l{l_idx}", [str(p_idx), str(l_idx), cleaned_line]))
             tables = page.extract_tables() or []
             r_seq = 0
+            page_has_table = False
             for tbl in tables:
                 for row in tbl or []:
                     r_seq += 1
@@ -418,10 +577,17 @@ def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[
                     while cleaned and not cleaned[-1]:
                         cleaned.pop()
                     if any(cleaned):
+                        page_has_table = True
                         table_rows.append((f"p{p_idx}-r{r_seq}", cleaned))
+            if page_has_table:
+                table_pages += 1
 
     multi_col_rows = sum(1 for _, r in table_rows if len([c for c in r if c]) >= 2)
-    if len(table_rows) >= 2 and multi_col_rows >= 2:
+    sparse_box_only = (
+        len(line_rows) > max(len(table_rows) * 2, 6)
+        and (len(table_rows) <= 4 or table_pages * 2 <= text_pages)
+    )
+    if len(table_rows) >= 2 and multi_col_rows >= 2 and not sparse_box_only:
         return "pdf_tables", table_rows
     if line_rows:
         return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows
@@ -435,12 +601,13 @@ def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[
 
 def _detect_input_format(path: Path) -> str:
     suffix = path.suffix.lower()
-    head = path.read_bytes()[:512]
-    if head.startswith(b"%PDF-"):
+    with open(path, "rb") as handle:
+        head_bytes = handle.read(65536)
+    if head_bytes.startswith(b"%PDF-"):
         return "pdf"
-    if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+    if head_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
         return "xls_binary"
-    if head.startswith(b"PK\x03\x04"):
+    if head_bytes.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(path, "r") as zf:
                 names = set(zf.namelist())
@@ -450,9 +617,20 @@ def _detect_input_format(path: Path) -> str:
                 return "xlsm" if suffix == ".xlsm" else "xlsx"
         except zipfile.BadZipFile:
             pass
-    text_sample, _ = read_text_auto(path)
-    low = text_sample[:4096].lstrip("\ufeff\r\n\t ").lower()
-    if low.startswith("<?xml") and ("<worksheet" in low or "schemas-microsoft-com:office:spreadsheet" in low):
+    if head_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text_sample = head_bytes.decode("utf-16", errors="ignore")
+    else:
+        text_sample = ""
+        for enc in ("utf-8-sig", "cp1252", "latin-1"):
+            try:
+                text_sample = head_bytes.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if not text_sample and head_bytes:
+            text_sample = head_bytes.decode("latin-1", errors="ignore")
+    low = text_sample.lstrip("\ufeff\r\n\t ").lower()
+    if "<worksheet" in low and ("schemas-microsoft-com:office:spreadsheet" in low or low.startswith(("<?xml", "<workbook"))):
         return "xls_xml_2003"
     if "<table" in low and ("<html" in low or "<!doctype" in low or "<tr" in low or low.startswith("<table")):
         return "xls_html"
@@ -505,6 +683,7 @@ def _read_raw_table(
     detected_fmt = _detect_input_format(path)
     sheets: list[str] = []
     selected_sheet = ""
+    date1904 = False
     raw_preview: list[dict[str, Any]] = []
     headers: list[str] = []
     records: list[dict[str, Any]] = []
@@ -531,7 +710,7 @@ def _read_raw_table(
     elif detected_fmt in {"xlsx", "xlsm", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
         src_label = path.name
         if detected_fmt in {"xlsx", "xlsm"}:
-            sheets, selected_sheet, raw_non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+            sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet)
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
             if detected_fmt == "xlsm":
                 conversion_notice = "Read macro-enabled .xlsm workbook data read-only ignoring macros (original file untouched)."
@@ -584,7 +763,14 @@ def _read_raw_table(
                 if line.strip():
                     enumerated.append((idx, json.loads(line, parse_float=Decimal)))
         if enumerated:
-            headers = [clean_text_cell(k) for k in enumerated[0][1].keys()]
+            header_seen: dict[str, None] = {}
+            for _, obj in enumerated:
+                if isinstance(obj, dict):
+                    for k in obj.keys():
+                        ck = clean_text_cell(k)
+                        if ck:
+                            header_seen.setdefault(ck, None)
+            headers = list(header_seen.keys())
         for rn, obj in enumerated:
             row_dict = {clean_text_cell(k): ("" if v is None else clean_text_cell(v)) for k, v in obj.items()}
             row_dict["_source_file"] = path.name
@@ -606,6 +792,7 @@ def _read_raw_table(
         "encoding_detected": encoding_detected,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
+        "date1904": date1904,
         "skip_rows": skip_rows,
         "suggested_skip_rows": suggested_skip,
         "headers": headers,
@@ -797,9 +984,11 @@ def _suggest_currency_hint(headers: list[str], records: list[dict[str, Any]]) ->
     return None
 
 
-def _excel_serial_to_iso(value: str) -> str:
+def _excel_serial_to_iso(value: str, *, date1904: bool = False) -> str:
     dec = parse_decimal(value, field_name="excel_serial_date")
     days = int(dec)
+    if date1904:
+        return (date(1904, 1, 1) + timedelta(days=days)).isoformat()
     # Excel 1900 date system treats 1900 as a leap year (serial 60 = 1900-02-29)
     base = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
     return (base + timedelta(days=days)).isoformat()
@@ -807,12 +996,13 @@ def _excel_serial_to_iso(value: str) -> str:
 
 def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     path = Path(args.input).expanduser().resolve()
+    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
     parsed = _read_raw_table(
         path,
         sheet=args.sheet,
         skip_rows=args.skip_rows,
         preview_rows=args.preview_rows,
-        pdf_password=getattr(args, "pdf_password", ""),
+        pdf_password=pdf_password,
     )
     sample = parsed["records"][: args.rows]
     hint_headers = parsed["hint_headers"]
@@ -880,6 +1070,8 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         else [str(c).strip() for c in (preset_cfg.get("require_cols") or []) if str(c).strip()]
     )
     drop_row_regex = args.drop_row_regex if args.drop_row_regex else str(preset_cfg.get("drop_row_regex") or "")
+    if skip_rows < 0:
+        raise FinDataError("--skip-rows must be >= 0.")
     return {
         "col_map": col_map,
         "static_vals": static_vals,
@@ -896,7 +1088,7 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         "default_cur": default_cur,
         "require_cols": require_cols,
         "drop_row_regex": drop_row_regex,
-        "pdf_password": str(getattr(args, "pdf_password", "") or preset_cfg.get("pdf_password") or ""),
+        "pdf_password": str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or ""),
     }
 
 
@@ -908,7 +1100,7 @@ def _should_skip_raw_row(
 ) -> bool:
     if drop_pattern is not None:
         raw_text = " | ".join(
-            str(v).strip() for k, v in row.items() if not k.startswith("_") and str(v).strip()
+            str(v).strip() for k, v in row.items() if isinstance(k, str) and not k.startswith("_") and str(v).strip()
         )
         if drop_pattern.search(raw_text):
             return True
@@ -924,6 +1116,9 @@ def _should_skip_raw_row(
             active_cols = [c for c in (debit_col, credit_col, amount_col) if c]
             if all(str(row.get(c, "")).strip().lower() in _EMPTY_NUM_TOKENS for c in active_cols):
                 return True
+        elif req == "amount" and "amount" in col_map:
+            if str(row.get(str(col_map["amount"]), "")).strip().lower() in _EMPTY_NUM_TOKENS:
+                return True
         elif req in col_map:
             if str(row.get(str(col_map[req]), "")).strip() == "":
                 return True
@@ -931,6 +1126,17 @@ def _should_skip_raw_row(
             if str(row.get(req, "")).strip() == "":
                 return True
     return False
+
+
+_DR_CR_ALIASES = {
+    "": "",
+    "dr": "dr",
+    "debit": "dr",
+    "d": "dr",
+    "cr": "cr",
+    "credit": "cr",
+    "c": "cr",
+}
 
 
 def _parse_amount_with_dr_cr(
@@ -950,12 +1156,21 @@ def _parse_amount_with_dr_cr(
         text = m.group(1).strip()
         inline_tag = m.group(2).lower()
 
-    drcr = raw_drcr.strip().lower().rstrip(".") if raw_drcr.strip() else inline_tag
+    drcr_raw = raw_drcr.strip().lower().rstrip(".") if raw_drcr.strip() else inline_tag
+    if drcr_raw not in _DR_CR_ALIASES:
+        raise FinDataError(
+            f"Unrecognized Dr/Cr polarity token {raw_drcr!r} for amount column '{col_label}'."
+        )
+    drcr = _DR_CR_ALIASES[drcr_raw]
     val = parse_decimal(text, col_label)
+    if drcr and val < Decimal("0"):
+        raise FinDataError(
+            f"Negative amount {raw_amt!r} paired with Dr/Cr token {raw_drcr or inline_tag!r} in '{col_label}'."
+        )
     if drcr == "dr":
-        return abs(val) if sign_mode == "debit_positive" else -abs(val)
+        return val if sign_mode == "debit_positive" else -val
     if drcr == "cr":
-        return -abs(val) if sign_mode == "debit_positive" else abs(val)
+        return -val if sign_mode == "debit_positive" else val
     return val
 
 
@@ -1002,6 +1217,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             pdf_password=opts["pdf_password"],
         )
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
+        date1904 = bool(parsed.get("date1904", False))
         encodings_detected[path.name] = parsed["encoding_detected"]
         detected_formats[path.name] = parsed["detected_format"]
         if parsed["conversion_notice"]:
@@ -1018,20 +1234,22 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             for dst_col, src_col in col_map.items():
                 val = clean_text_cell(row.get(str(src_col), ""))
                 if dst_col in excel_date_cols and val:
-                    val = _excel_serial_to_iso(val)
+                    val = _excel_serial_to_iso(val, date1904=date1904)
                 elif dst_col in date_cols and val:
                     try:
                         val = parse_date(val, field_name=dst_col, fmt=opts["date_format"]).isoformat()
                     except FinDataError:
                         if is_xlsx and _EXCEL_SERIAL_RE.match(val):
-                            val = _excel_serial_to_iso(val)
+                            val = _excel_serial_to_iso(val, date1904=date1904)
                         else:
                             raise
                 out[dst_col] = val
 
             has_mapped_val = any(str(v or "").strip() for v in out.values())
             has_amt_val = any(
-                clean_text_cell(row.get(c, "")) for c in (debit_col, credit_col, amount_col) if c
+                clean_text_cell(row.get(c, "")).lower() not in _EMPTY_NUM_TOKENS
+                for c in (debit_col, credit_col, amount_col)
+                if c
             )
             if not has_mapped_val and not has_amt_val:
                 skipped_row_numbers.append(f"{path.name}:{row['_source_row']}" if multi_file else row["_source_row"])
@@ -1061,12 +1279,19 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             out["source_row"] = row["_source_row"]
             mapped_rows.append(out)
 
+    allow_non_private = bool(getattr(args, "allow_non_private_dir", False))
+    if not allow_non_private and args.case_dir:
+        manifest_path = Path(args.case_dir).expanduser() / "evidence-manifest.json"
+        if manifest_path.exists():
+            allow_non_private = bool(read_json(manifest_path).get("case_meta", {}).get("allow_non_private_dir", False))
+
     out_path = Path(args.out).expanduser().resolve()
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_path, "w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=target_cols)
-        writer.writeheader()
-        writer.writerows(mapped_rows)
+    check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=target_cols, lineterminator="\n")
+    writer.writeheader()
+    writer.writerows(mapped_rows)
+    atomic_write_text(out_path, buf.getvalue())
 
     sha_map = {p.name: sha256_file(p) for p in paths}
     top_notice = (
@@ -1156,6 +1381,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
     p_map.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
+    p_map.add_argument("--allow-non-private-dir", action="store_true", help="Allow writing --out inside Git or cloud-synced directories.")
 
     return parser
 
@@ -1165,7 +1391,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         res = cmd_inspect(args) if args.command == "inspect" else cmd_map(args)
-    except (FinDataError, CaseError, FileNotFoundError, TypeError, ValueError, zipfile.BadZipFile, ET.ParseError) as exc:
+    except (
+        FinDataError,
+        CaseError,
+        FileNotFoundError,
+        TypeError,
+        ValueError,
+        KeyError,
+        OSError,
+        re.error,
+        DecimalException,
+        zipfile.BadZipFile,
+        ET.ParseError,
+    ) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     print(json.dumps(res, indent=2, ensure_ascii=False))

@@ -1,0 +1,55 @@
+# Indian Chartered Accountant & Forensic "Letter vs Spirit" Detective Playbook
+
+Grounds FinDet investigations in **ICAI Forensic Accounting & Investigation Standards (FAIS 410 / FAIS 510)**, **ICAI SA 240**, **Companies Act 2013 (Sec 143(12), CARO 2020, Schedule III)**, **CGST Act & Rules (DGGI circular patterns)**, **Income-tax Act 1961 (Sec 40A(3), 43B(h), 194C/194J)**, and real-world **TallyPrime / Zoho Books** SME controls.
+
+> **Core Detective Principle ("Letter vs Spirit"):** Machine-based matching verifies arithmetic and syntax (*letter of the rule*). Real-world deception passes syntax checks deliberately while violating commercial reality (*spirit of the law*). FinDet pairs deterministic scripts with cross-table correlation and external non-accounting proof to surface **objective behavioral and control indicators**—never asserting personal culpability or legal *mens rea* (FAIS 510).
+
+---
+
+## 1. Domain-by-Domain "Letter vs Spirit" Blind Spots & Agent Checks
+
+| Capability Area | What Passes Mechanical Checks ("Letter") | What a Forensic Indian CA Catches ("Spirit") | FinDet Automated Checks + Agent Follow-Up |
+| --- | --- | --- | --- |
+| **AP & Cash Disbursements** | Daily cash payouts to a vendor stay `<= ₹10,000` (Sec 40A(3)) on any single date; invoices stay just below PO/approval limits. | **Cash smurfing** (`₹8,500–₹9,900/day` for 3–5 consecutive days to one supplier) or **split POs** bypassing controller sign-off; manual weekend batches. | `structured_cash_splitting_smurfing`, `possible_approval_threshold_splitting`, `cash_daily_limit_exceeded` (GTA `₹35,000` protected), `weekend_disbursement_cluster`. **Agent:** inspect consecutive serial numbers on supplier cash bills & muster rolls. |
+| **Vendor Master & Bank Controls** | Change log shows an "approved" bank update; GSTIN passes Mod-36; invoice falls under a known vendor code. | **Bank-account ping-pong** (`A -> B -> A` flip before a payout and quick revert); self-approved bank changes; **category/scope drift** (stationery vendor suddenly bills `₹5L` `"Advisory"`); ghost vendor sharing PAN/phone/bank with staff. | `vendor_bank_account_ping_pong`, `self_approved_bank_change_payout`, `vendor_category_scope_drift`, `vendor_employee_bank_overlap`, `vendor_employee_contact_overlap`, `vendor_employee_pan_overlap`, `vendor_gstin_pan_mismatch`, `vendor_impersonation_lookalike`. |
+| **GST ITC & DGGI Paper-Bill Syndicates** | Valid Mod-36 15-char GSTIN; invoice appears in GSTR-2B; tax rate multiplies cleanly. | **Circular paper billing ("bogus ITC"):** vendor lacks transport/godown capacity; missing e-way bill/FASTag/weighbridge slip; supplier filed GSTR-1 (`2B` populated) but skipped GSTR-3B tax payment (**Rule 37A**); **>180d unpaid** ITC (**Rule 37**); **Sec 17(5)** blocked inputs disguised with vague descriptions; November-30 **Sec 16(4)** expiry. | `gst_rule37a_supplier_3b_unfiled_risk`, `gst_rule37_unpaid_180d_itc_risk`, `gst_sec17_5_blocked_credit_risk`, `gst_sec16_4_time_barred_itc`, `missing_independent_delivery_proof`, `in_books_missing_in_gstr2b`. **Agent:** demand e-way bills, transporter LRs, and FASTag toll logs for goods above `₹50,000`. |
+| **Bank / TDS / PG / Advances Matching** | Unmatched payment is glossed over as "prepayment/on-account" off the P&L; gross deduction roughly ties. | **Advance-to-vendor siphoning:** large "mobilisation/retainer advances" sitting unadjusted `>= 90 days` with zero GRN/invoice conversion; hidden credit notes exceeding invoice balance; wrong TDS Sec 194C 1% (individual) vs 2% (company) rate class. | `stale_unadjusted_vendor_advance`, `unmatched_payment`, `credit_note_exceeds_invoice`, `tds_pan_rate_class_mismatch`, `overpayment`. **Agent:** demand signed vendor balance confirmations & bank guarantees on stale advances. |
+| **Billing, AR & Credit-Note Washing** | Revenue/billings balance in Q4/March Trial Balance; credit note looks like routine post-quarter adjustment. | **Channel stuffing & credit-note washing:** heavy bills booked March 25–31 (or last 7 days of Q1–Q4) to inflate sales/bonuses or shift GST, then reversed `50–100%` via credit notes April 1–15 (first 15 days of next quarter). | `period_end_credit_note_washing`, `credit_note_netted` (audit log), `period_end_reversing_journal`. **Agent:** verify physical dispatch gate logs, e-way bills, and sales-return GRNs. |
+| **GL Journals & Period Close** | Debits equal credits; voucher narration says `"Rectification / Adjustment"`; passed month-end close. | Management override via manual top-side journals on Sat/Sun, **maker = checker** approvals, backdated postings >30 days, plug/override narrations, and unnatural **2-digit Benford spikes** (`48`, `49`, `98`, `99` right under `₹50k`/`₹1L` limits). | `journal_entry_sod_violation`, `suspicious_journal_narration`, `period_end_reversing_journal`, `backdated_entry_anomaly`, `weekend_manual_journal_entries`, `period_end_journal_spike`, `benford_first_two_digits_anomaly`. |
+| **Cash Flow, Layering & Siphoning** | Cash balance reconciles daily; customer receipt and vendor payment both match separate ledgers. | **High-velocity pass-through siphoning / mule layering:** inflow (loan drawdown, ICD, or customer receipt) is **85–100% drained out within `0–3` days** to an unrelated or newly onboarded vendor; circular **round-tripping**; dormant EMD/deposit accounts transferred out. | `pass_through_layering_siphoning`, `potential_round_trip_flow`, `rapid_onboarding_or_dormant_spike`, `projected_cash_crunch`, `cash_buffer_breach`, `cashflow_stress_vulnerability`. |
+| **Payroll & Attendance** | Total salary payout matches JV; unique employee codes exist. | Duplicate PAN/phone/bank across distinct employee IDs (**ghost employees**) or shared identifiers between employees and approved contractors. | `ghost_employee_shared_identifier`, `vendor_employee_bank_overlap`, `vendor_employee_contact_overlap`, `vendor_employee_pan_overlap`. |
+
+---
+
+## 2. Objective Classification: Mistake vs. Wilful Negligence vs. Active Concealment (FAIS 510)
+
+Under **ICAI FAIS 510**, FinDet **NEVER** adjudicates legal *mens rea* or labels any human a "fraudster". Instead, FinDet classifies findings and entity clusters using **objective structural observables**:
+
+| Pattern Tier (`triage.py`) | Observable Behavioral & Control Markers | Innocent Counter-Hypotheses Always Tested | Escalation Path for Human CA |
+| --- | --- | --- | --- |
+| **`isolated_clerical_or_reconciliation_indicator`** | Random/bidirectional arithmetic differences, single typo in invoice number (`O`/`0`), isolated missing GRN in an otherwise clean vendor, timing cut-off lag (`<= 7d`). Zero track-covering; no single recurring beneficiary. | Clerical keystroke error, bank clearing cutoff lag, unlinked ERP subledger batch. | Routine AP/AR reconciliation & vendor balance confirmation. |
+| **`systemic_control_negligence_indicator`** | Same actor or department repeatedly overrides SOPs without covering tracks: **`>= 3` control-bypass events** (`self_approved_transaction_sod`, `journal_entry_sod_violation`, `self_approved_bank_change_payout`), chronic unpaid >180d GST ITC (**Rule 37**), or unadjusted `>= 90d` vendor advances ignored across cycles. | Understaffed SME team, temporary leave cover without ERP role delegation, unconfigured Tally/Zoho approval matrix. | Management letter control-weakness note; check **CARO 2020** & internal-control testing scope (`repeat_actor_control_bypass`). |
+| **`active_concealment_or_siphoning_indicator`** | Asymmetric benefit flowing repeatedly alongside structural **camouflage**: `A -> B -> A` bank ping-pong, Sec 40A(3) cash smurfing right under limits, `0–3d` pass-through fund drains, period-end credit-note washing, category scope drift, shell-vendor identity overlap with employees, or **`>= 3` distinct check kinds converging on one counterparty**. | Complex documented escrow/agency pass-through, legitimate urgent contract restructuring, severe master-data migration defect on one large account. | Immediate independent operational corroboration ladder + CA statutory evaluation under **Companies Act Sec 143(12)** (Form ADT-4 materiality rules if auditor confirms fraud risk). |
+
+---
+
+## 3. Cross-Signal & Cross-Table Correlation Hypotheses (Detective Agent Playbook)
+
+Do **not** stop at running individual `verify_checks.py` subcommands. Always review `triage.py`'s **`detective_correlations`** output (`working/correlations.json` + Report Section `2b`) and actively test these 5 high-yield Indian cross-table hypotheses whenever reviewing a case:
+
+1. **Counterparty Convergence Join:** Does one vendor trigger alerts across **2+ independent subsystems** (e.g., `vendors` employee overlap + `completeness` missing GRN + `forensics` round-sum payout + `gst-itc` Rule 37A non-filing)? One alert can be noise; 3+ distinct check kinds converging on one party warrants full beneficial-ownership and physical-delivery audit.
+2. **Actor Bypass-to-Payout Link:** Does the user ID causing `journal_entry_sod_violation` or `self_approved_transaction_sod` match the `changed_by`/`approved_by` in `vendor_bank_account_ping_pong` or `vendor_category_scope_drift`?
+3. **Inflow-to-Outflow Liquidity Drain:** Trace every major bank credit/working-capital drawdown (`inflows`) into `payments` within `0–3` days; cross-check the recipient vendor's `onboarded_date`, HSN/category, and employee overlap.
+4. **Quarter-End Revenue / Bill Wash + GST Flip:** Join Q4/quarter-end high-value bills (Mar 25–31, Jun 24–30, Sep 24–30, Dec 25–31) against April/July/October/January credit notes and check whether e-way bills or goods returns exist.
+5. **Off-P&L Advance Park:** Cross-check `stale_unadjusted_vendor_advance` (`>= 90d`) against open POs, GST ITC claimed prematurely without receipt of goods (violating CGST Sec 16(2)(b)), and circular inflows.
+
+---
+
+## 4. Independent Non-Accounting Corroboration Ladder (India)
+
+Accounting vouchers and self-printed PDFs can be fabricated cleanly inside ERP tools. Before confirming or refuting a high-tier correlation hypothesis, require **independent third-party or physical evidence**:
+
+1. **Movement of Goods:** Government **E-Way Bill** portal IRN/validity records (`>= ₹50,000`), **FASTag** highway toll timestamps along claimed transport routes, factory gate **Inward Register**, **weighbridge slips**, and transporter Lorry Receipts (**LR**).
+2. **GST & Tax Authenticity:** Supplier **GSTR-1 vs GSTR-3B** actual tax-payment status (CGST Rule 37A), **HSN/SAC** nature-of-business on public GSTIN profile vs billed service, and Form 26AS / AIS TDS credits.
+3. **Corporate & Beneficial Ownership Links:** **MCA** Director Identification Numbers (**DIN**), shared registered office addresses, common authorized signatories across seemingly competing bid vendors or employee relatives.
+4. **Banking & IT Forensics:** **Bank-stamped UTR beneficiary account name & IFSC** confirmation (not editable ERP narration), out-of-band supplier callback on pre-existing phone numbers, and **ERP/Tally user-login IP & timestamp audit logs** (checking odd-hour / off-premise approvals).

@@ -61,7 +61,12 @@
           "scripts/case_manager.py check-gaps --json",
           "scripts/case_manager.py report --xlsx",
           "scripts/review_report.py",
-          "scripts/triage.py"
+          "scripts/triage.py (writes working/correlations.json with objective entity convergence, actor bypass patterns, and pattern tiers)"
+        ],
+        "objective_pattern_tiers": [
+          "active_concealment_or_siphoning_indicator",
+          "systemic_control_negligence_indicator",
+          "isolated_clerical_or_reconciliation_indicator"
         ],
         "pre_presentation_review_gate": {
           "script": "scripts/review_report.py",
@@ -98,10 +103,18 @@
             "period_end_journal_spike",
             "suspicious_journal_narration",
             "period_end_reversing_journal",
+            "period_end_credit_note_washing",
             "journal_entry_sod_violation",
             "weekend_manual_journal_entries",
             "self_approved_transaction_sod",
             "self_approved_bank_change_payout",
+            "vendor_bank_account_ping_pong",
+            "structured_cash_splitting_smurfing",
+            "pass_through_layering_siphoning",
+            "vendor_category_scope_drift",
+            "stale_unadjusted_vendor_advance",
+            "repeat_actor_control_bypass",
+            "multi_signal_entity_convergence",
             "backdated_entry_anomaly",
             "possible_approval_threshold_splitting"
           ]

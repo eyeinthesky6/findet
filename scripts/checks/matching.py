@@ -7,6 +7,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from itertools import combinations
+import re
 from typing import Any
 
 from finmath import (
@@ -26,6 +27,39 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+
+_ADVANCE_MARKER_RE = re.compile(
+    r"\b(?:advance|prepayment|prepaid|security\s+deposit|emd|earnest\s+money|mobilisation|mobilization|on\s+account)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_quarter_end_window(d: date) -> bool:
+    """True when date falls in the last 7 days of an Indian/calendar quarter (Mar/Jun/Sep/Dec)."""
+    if d.month == 3:
+        return 25 <= d.day <= 31
+    if d.month == 6:
+        return 24 <= d.day <= 30
+    if d.month == 9:
+        return 24 <= d.day <= 30
+    if d.month == 12:
+        return 25 <= d.day <= 31
+    return False
+
+
+def _is_following_quarter_opening_window(inv_date: date, cn_date: date) -> bool:
+    """True when credit note date falls within days 1..15 of the quarter immediately following inv_date."""
+    if cn_date <= inv_date or not (1 <= cn_date.day <= 15):
+        return False
+    if inv_date.month == 3:
+        return cn_date.year == inv_date.year and cn_date.month == 4
+    if inv_date.month == 6:
+        return cn_date.year == inv_date.year and cn_date.month == 7
+    if inv_date.month == 9:
+        return cn_date.year == inv_date.year and cn_date.month == 10
+    if inv_date.month == 12:
+        return cn_date.year == inv_date.year + 1 and cn_date.month == 1
+    return False
 
 
 def _check_194c_pan_rate_class(
@@ -202,12 +236,18 @@ def check_invoice_payment_matching(
     date_format: str = "%Y-%m-%d",
     deduction_rates: list[Decimal] | None = None,
     deduction_tolerance: Decimal = Decimal("1.00"),
+    as_of_date: str | date | None = None,
 ) -> dict[str, Any]:
     """Reconcile invoices against payments across exact, credit-netted, and split-settlement passes."""
     warnings = detect_prompt_injection_markers(invoices) + detect_prompt_injection_markers(payments)
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
+    parsed_as_of: date | None = None
+    if isinstance(as_of_date, date):
+        parsed_as_of = as_of_date
+    elif isinstance(as_of_date, str) and as_of_date.strip():
+        parsed_as_of = parse_date(as_of_date.strip(), field_name="as_of_date", fmt=date_format)
 
     if not invoices or not payments:
         if not invoices:
@@ -260,6 +300,7 @@ def check_invoice_payment_matching(
 
     # Apply full and partial credit notes against matching positive invoices before payment matching.
     cancelled_inv_ids: set[int] = set()
+    washing_credits_by_inv: dict[int, list[dict[str, Any]]] = defaultdict(list)
     unapplied_credit_notes_count = 0
     finding_seq = 0
     for cred in credit_invs:
@@ -293,6 +334,8 @@ def check_invoice_payment_matching(
             idx = cands[0][3]
             inv = pos_invs[idx]
             matched_credit = True
+            if _is_quarter_end_window(inv["date"]) and _is_following_quarter_opening_window(inv["date"], cred["date"]):
+                washing_credits_by_inv[idx].append(cred)
             if abs(inv["amount"] - rem_c) <= amount_tolerance:
                 cancelled_inv_ids.add(idx)
                 reason = "Credit note cancelled gross invoice obligation prior to payment matching."
@@ -319,6 +362,8 @@ def check_invoice_payment_matching(
             rem_inv_amt = Decimal("0") if idx in cancelled_inv_ids else inv["amount"]
             if rem_c > rem_inv_amt + amount_tolerance:
                 matched_credit = True
+                if _is_quarter_end_window(inv["date"]) and _is_following_quarter_opening_window(inv["date"], cred["date"]):
+                    washing_credits_by_inv[idx].append(cred)
                 excess_cn = rem_c - rem_inv_amt
                 finding_seq += 1
                 findings.append(
@@ -349,6 +394,52 @@ def check_invoice_payment_matching(
                 )
         if not matched_credit:
             unapplied_credit_notes_count += 1
+
+    # Flag period-end credit-note washing / channel stuffing (quarter-end bill >= 25k reversed >= 50% in first 15d of next quarter)
+    for idx, creds in sorted(washing_credits_by_inv.items()):
+        inv = pos_invs[idx]
+        if inv["original_amount"] < Decimal("25000"):
+            continue
+        washed_total = sum((abs(c["amount"]) for c in creds), Decimal("0"))
+        if washed_total >= (inv["original_amount"] * Decimal("0.50")):
+            ratio_pct = ((washed_total / inv["original_amount"]) * Decimal("100")).quantize(Decimal("0.01"))
+            cn_ids = [c["id"] for c in creds]
+            cn_dates = [c["date"].isoformat() for c in creds]
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"MCH-{finding_seq:03d}",
+                    "kind": "period_end_credit_note_washing",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "vendor_key": inv["vendor_key"],
+                    "vendor_name": inv["vendor_name"],
+                    "currency": inv["currency"],
+                    "invoice_id": inv["id"],
+                    "invoice_ids": [inv["id"]],
+                    "credit_note_ids": cn_ids,
+                    "record_ids": [inv["id"], *cn_ids],
+                    "invoice_date": inv["date"].isoformat(),
+                    "credit_note_dates": cn_dates,
+                    "reversal_ratio_pct": str(ratio_pct),
+                    "excess_amount": fmt_money(washed_total),
+                    "calculation": (
+                        f"Quarter-end invoice {inv['id']} ({inv['date'].isoformat()}, {inv['currency']} {fmt_money(inv['original_amount'])}) "
+                        f"was reversed {ratio_pct}% ({inv['currency']} {fmt_money(washed_total)}) via credit note(s) {', '.join(cn_ids)} "
+                        f"in the first 15 days of the following quarter ({', '.join(cn_dates)})."
+                    ),
+                    "citations": [make_citation(inv["row"], f"quarter_end_inv={fmt_money(inv['original_amount'])}")]
+                    + [make_citation(c["row"], f"next_q_cn={fmt_money(abs(c['amount']))}") for c in creds],
+                    "alternative_explanations": [
+                        "Genuine post-delivery quality rejection or short-supply return documented with physical return GRN and transporter e-way bill.",
+                        "Clerical duplicate billing generated at period close and reversed promptly upon reconciliation.",
+                    ],
+                    "recommended_corroboration": [
+                        "Inspect physical dispatch proof, e-way bill, transporter LR, and sales-return gate entry / GRN.",
+                        "Review incentive/sales-target cutoffs and credit-note GST reporting (GSTR-1 Table 9B / GSTR-2B ITC reversal).",
+                    ],
+                }
+            )
 
     active_invs = [inv for idx, inv in enumerate(pos_invs) if idx not in cancelled_inv_ids]
 
@@ -839,31 +930,73 @@ def check_invoice_payment_matching(
                 elif len(sols) > 1:
                     ambiguous_subsets += 1
 
-    # Residuals: unmatched payments are high-priority leads; unmatched invoices are open AP info.
+    # Residuals: unmatched payments are high-priority leads; classify long-aged unadjusted advances separately.
+    all_doc_dates = [i["date"] for i in pos_invs + credit_invs if isinstance(i.get("date"), date)] + [
+        p["date"] for p in pos_pays + rev_pays if isinstance(p.get("date"), date)
+    ]
+    ref_date = parsed_as_of or (max(all_doc_dates) if all_doc_dates else None)
     residual_payments = [p for p in range(len(parsed_pays)) if p not in matched_pay_idxs]
     for pidx in residual_payments:
         pay = parsed_pays[pidx]
-        finding_seq += 1
-        findings.append(
-            {
-                "id": f"MCH-{finding_seq:03d}",
-                "kind": "unmatched_payment",
-                "status": "corroborated_suspicion",
-                "evidence_confidence": "medium",
-                "vendor_key": pay["vendor_key"],
-                "vendor_name": pay["vendor_name"],
-                "currency": pay["currency"],
-                "payment_id": pay["id"],
-                "invoice_ref": pay["invoice_ref"],
-                "excess_amount": fmt_money(pay["amount"]),
-                "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} on {pay['date'].isoformat()} has no matching invoice.",
-                "citations": [make_citation(pay["row"], f"invoice_ref={pay['invoice_ref'] or 'blank'}")],
-                "alternative_explanations": [
-                    "Advance payment / prepayment for an invoice issued after the extract cutoff.",
-                    "Invoice missing from extracted AP subledger or recorded under a different vendor alias.",
-                ],
-            }
+        adv_text = " ".join(
+            str(pay["row"].get(k) or "") for k in ("memo", "category", "record_type", "description", "narration")
         )
+        age_days = (ref_date - pay["date"]).days if ref_date is not None else 0
+        is_stale_advance = bool(_ADVANCE_MARKER_RE.search(adv_text)) and pay["amount"] >= Decimal("10000") and age_days >= 90
+        finding_seq += 1
+        if is_stale_advance and ref_date is not None:
+            findings.append(
+                {
+                    "id": f"MCH-{finding_seq:03d}",
+                    "kind": "stale_unadjusted_vendor_advance",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "vendor_key": pay["vendor_key"],
+                    "vendor_name": pay["vendor_name"],
+                    "currency": pay["currency"],
+                    "payment_id": pay["id"],
+                    "record_ids": [pay["id"]],
+                    "invoice_ref": pay["invoice_ref"],
+                    "age_days": age_days,
+                    "as_of_date": ref_date.isoformat(),
+                    "excess_amount": fmt_money(pay["amount"]),
+                    "calculation": (
+                        f"Vendor advance/deposit {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} "
+                        f"paid on {pay['date'].isoformat()} remains unadjusted for {age_days} days as of "
+                        f"{ref_date.isoformat()} with no linked invoice or GRN."
+                    ),
+                    "citations": [make_citation(pay["row"], f"advance age={age_days}d as_of={ref_date.isoformat()}")],
+                    "alternative_explanations": [
+                        "Long-lead capital equipment or turnkey EPC milestone advance awaiting final commissioning.",
+                        "Active refundable security deposit or EMD held against an ongoing multi-year contract.",
+                    ],
+                    "recommended_corroboration": [
+                        "Obtain direct signed vendor balance confirmation, underlying PO/contract milestone schedule, and bank guarantee (if any).",
+                        "Confirm why advance has not converted to invoice/GRN within 90 days (note CGST/income-tax recoverability & write-off controls).",
+                    ],
+                }
+            )
+        else:
+            findings.append(
+                {
+                    "id": f"MCH-{finding_seq:03d}",
+                    "kind": "unmatched_payment",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "medium",
+                    "vendor_key": pay["vendor_key"],
+                    "vendor_name": pay["vendor_name"],
+                    "currency": pay["currency"],
+                    "payment_id": pay["id"],
+                    "invoice_ref": pay["invoice_ref"],
+                    "excess_amount": fmt_money(pay["amount"]),
+                    "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} on {pay['date'].isoformat()} has no matching invoice.",
+                    "citations": [make_citation(pay["row"], f"invoice_ref={pay['invoice_ref'] or 'blank'}")],
+                    "alternative_explanations": [
+                        "Advance payment / prepayment for an invoice issued after the extract cutoff.",
+                        "Invoice missing from extracted AP subledger or recorded under a different vendor alias.",
+                    ],
+                }
+            )
 
     residual_invoices = [active_invs[i] for i in range(len(active_invs)) if i not in matched_inv_idxs]
     partial_open_count = partial_multi_open_count + sum(
@@ -880,6 +1013,7 @@ def check_invoice_payment_matching(
             "max_subset_size": max_subset_size,
             "default_currency": default_currency,
             "date_format": date_format,
+            "as_of_date": ref_date.isoformat() if ref_date else None,
             "deduction_rates": [format(r, "f") for r in (deduction_rates or [])],
             "deduction_tolerance": fmt_money(deduction_tolerance),
         },

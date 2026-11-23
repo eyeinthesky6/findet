@@ -211,6 +211,78 @@ def check_finance_ops_summary(
                     }
                 )
 
+        # 2b. Structured cash splitting / smurfing just below Sec 40A(3) daily limit (>=3 days in rolling 14d window)
+        cash_band_by_vendor_cur: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for (vkey, dt, cur), items in sorted(cash_by_day.items()):
+            if not vkey:
+                continue
+            day_sum = sum((i["amount"] for i in items), Decimal("0"))
+            is_gta_group = any(i["is_gta"] for i in items)
+            eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+            band_floor = eff_limit * Decimal("0.75")
+            if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
+                cash_band_by_vendor_cur[(vkey, cur)].append(
+                    {
+                        "date": dt,
+                        "amount": day_sum,
+                        "eff_limit": eff_limit,
+                        "vendor_name": items[0]["vendor_name"],
+                        "items": items,
+                    }
+                )
+
+        for (vkey, cur), day_entries in sorted(cash_band_by_vendor_cur.items()):
+            day_entries.sort(key=lambda d: d["date"])
+            idx = 0
+            while idx < len(day_entries):
+                start_dt = day_entries[idx]["date"]
+                window = [d for d in day_entries[idx:] if (d["date"] - start_dt).days <= 14]
+                if len(window) >= 3:
+                    win_limit = max(d["eff_limit"] for d in window)
+                    cluster_total = sum((d["amount"] for d in window), Decimal("0"))
+                    if cluster_total >= (win_limit * Decimal("2.25")):
+                        span_days = (window[-1]["date"] - window[0]["date"]).days
+                        rec_ids = [record_id_of(i["row"]) for d in window for i in d["items"]]
+                        cits = [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for d in window for i in d["items"]]
+                        vname = window[0]["vendor_name"]
+                        band_floor = win_limit * Decimal("0.75")
+                        finding_seq += 1
+                        findings.append(
+                            {
+                                "id": f"OPS-{finding_seq:03d}",
+                                "kind": "structured_cash_splitting_smurfing",
+                                "status": "corroborated_suspicion",
+                                "evidence_confidence": "high",
+                                "vendor_key": vkey,
+                                "vendor_name": vname,
+                                "currency": cur,
+                                "record_ids": rec_ids,
+                                "qualifying_dates": [d["date"].isoformat() for d in window],
+                                "window_days": span_days,
+                                "daily_limit": fmt_money(win_limit),
+                                "structuring_band_floor": fmt_money(band_floor),
+                                "excess_amount": fmt_money(cluster_total),
+                                "calculation": (
+                                    f"{len(window)} separate cash-payment days to {vname} within {span_days} days "
+                                    f"({window[0]['date'].isoformat()} to {window[-1]['date'].isoformat()}) each stayed within "
+                                    f"[{fmt_money(band_floor)}, {fmt_money(win_limit)}], totaling {cur} {fmt_money(cluster_total)} "
+                                    f"while evading single-day Sec 40A(3) limit triggers."
+                                ),
+                                "citations": cits,
+                                "alternative_explanations": [
+                                    "Genuine staggered daily labour or petty-cash settlements supported by independent attendance muster rolls and distinct tax invoices/vouchers.",
+                                    "Multiple unrelated field crews settling small daily bills on consecutive days within statutory limits.",
+                                ],
+                                "recommended_corroboration": [
+                                    "Inspect physical cash vouchers, consecutive serial numbers on supplier cash receipts, and whether underlying single invoice exceeded daily threshold.",
+                                    "Verify whether payee qualifies under Income-tax Rule 6DD exemptions.",
+                                ],
+                            }
+                        )
+                        idx += len(window)
+                        continue
+                idx += 1
+
     # 3. AR / AP ageing buckets
     ageing_summary: dict[str, dict[str, str]] = {}
     if open_invoices:

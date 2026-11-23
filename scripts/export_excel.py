@@ -455,6 +455,55 @@ def export_case_workbook(
         vf_sheet.extend(rcm_rows)
         sheets.append(("Vendor_Followup", vf_sheet))
 
+    corr_path = working_dir / "correlations.json"
+    if corr_path.is_file():
+        corr_doc = _read_json_safe(corr_path, {})
+        if isinstance(corr_doc, dict):
+            ent_corrs = corr_doc.get("entity_convergence") or []
+            actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
+            if ent_corrs or actor_corrs:
+                dc_rows: list[list[Any]] = [
+                    [
+                        "Correlation Type",
+                        "Subject / Entity / Actor",
+                        "Pattern Tier",
+                        "Signal / Event Count",
+                        "Check Kinds",
+                        "Check Families",
+                        "Linked Findings",
+                        "Combined Exposure / Notes",
+                    ]
+                ]
+                for ec in ent_corrs:
+                    exp_map = ec.get("combined_exposure_by_currency") or {}
+                    exp_str = ", ".join(f"{c} {a}" for c, a in sorted(exp_map.items())) or "N/A"
+                    dc_rows.append(
+                        [
+                            "Entity Convergence",
+                            ec.get("display_name") or ec.get("entity_key", ""),
+                            ec.get("pattern_tier", ""),
+                            len(ec.get("distinct_check_kinds") or []),
+                            ", ".join(ec.get("distinct_check_kinds") or []),
+                            ", ".join(ec.get("distinct_check_families") or []),
+                            ", ".join(ec.get("finding_ids") or []),
+                            exp_str,
+                        ]
+                    )
+                for ac in actor_corrs:
+                    dc_rows.append(
+                        [
+                            "Repeat Actor Control Bypass",
+                            ac.get("actor", ""),
+                            ac.get("pattern_tier", ""),
+                            ac.get("bypass_event_count", 0),
+                            ", ".join(ac.get("distinct_check_kinds") or []),
+                            "controls",
+                            ", ".join(ac.get("finding_ids") or []),
+                            ", ".join(ac.get("record_ids") or []),
+                        ]
+                    )
+                sheets.append(("Detective_Correlations", dc_rows))
+
     dest = out_path.expanduser().resolve() if out_path else (cdir / "reports" / f"{case_id}-report.xlsx")
     check_safe_private_dir(dest.parent, allow_non_private=allow_non_private or bool(case_meta.get("allow_non_private_dir", False)))
     written_sheets = write_multi_sheet_xlsx(dest, sheets)

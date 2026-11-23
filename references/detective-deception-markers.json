@@ -1,0 +1,239 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.5.0",
+  "last_verified": "2026-11-23",
+  "title": "Indian CA Letter-vs-Spirit Deception Markers & Behavioral Pattern Tiers",
+  "disclaimer": "Strictly India-focused forensic pattern taxonomy grounded in ICAI FAIS 410/510, SA 240, Companies Act 2013 Sec 143(12), CGST Act, and Income-tax Act 1961. Markers guide independent corroboration and never establish legal intent.",
+  "pattern_tiers": {
+    "active_concealment_or_siphoning_indicator": {
+      "label": "Active Concealment / Siphoning Indicator",
+      "objective_criteria": "Structural track-covering, threshold smurfing, rapid pass-through fund drain, quarter-end reversal washing, category drift, identity overlap, or >=3 distinct check kinds across >=2 check families converging on one counterparty.",
+      "does_not_assert": "Personal culpability or legal mens rea (evaluate under ICAI FAIS 510 & Companies Act Sec 143(12) only after independent corroboration)."
+    },
+    "systemic_control_negligence_indicator": {
+      "label": "Systemic Control / Negligence Indicator",
+      "objective_criteria": "Repeated segregation-of-duties overrides (>=3 bypass events by same actor), chronic unadjusted >90d advances, uncollected >180d GST Rule 37 items, or persistent documentation gaps without active track-covering.",
+      "does_not_assert": "Deliberate embezzlement; may reflect SME understaffing or unconfigured ERP approval controls."
+    },
+    "isolated_clerical_or_reconciliation_indicator": {
+      "label": "Isolated Clerical / Reconciliation Indicator",
+      "objective_criteria": "Random arithmetic variance, probable GSTIN/invoice typo, isolated date cutoff difference, or single unmatched item with no single-beneficiary asymmetry.",
+      "does_not_assert": "Control override or deception."
+    }
+  },
+  "deception_patterns": [
+    {
+      "id": "bank_account_ping_pong_diversion",
+      "title": "Bank-Account Ping-Pong Diversion (A -> B -> A <= 30d)",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "ICAI SA 240 management/employee override",
+        "Companies Act 2013 Sec 143(12) internal control alert"
+      ],
+      "letter_compliance_illusion": "Each vendor change-log entry may contain an approval name and final vendor master shows normal bank account A.",
+      "spirit_red_flags": [
+        "Vendor bank account changed from A to B and reverted back to A within 30 calendar days.",
+        "Material payout(s) executed into temporary account B during the narrow flip window."
+      ],
+      "findet_check_kinds": [
+        "vendor_bank_account_ping_pong",
+        "self_approved_bank_change_payout",
+        "beneficiary_account_mismatch"
+      ],
+      "innocent_alternatives": [
+        "Temporary escrow or alternate collection mandate used during a short vendor bank freeze, rolled back once primary account resumed.",
+        "Mistaken master update rolled back after supplier confirmation before or after settlement."
+      ],
+      "independent_india_corroboration": [
+        "Obtain bank-stamped UTR beneficiary name & IFSC confirmation for temporary-window payouts.",
+        "Perform out-of-band callback on pre-change supplier phone numbers and inspect ERP user-login/IP audit logs."
+      ]
+    },
+    {
+      "id": "cash_structuring_smurfing_40a3",
+      "title": "Cash Structuring / Smurfing Just Below Sec 40A(3) Daily Cap",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "Income-tax Act 1961 Section 40A(3) (INR 10,000/day general cash cap; INR 35,000/day GTA proviso)",
+        "Rule 6DD cash payment exceptions"
+      ],
+      "letter_compliance_illusion": "Single-day cash total stays <= INR 10,000 so per-day disallowance checks pass individually.",
+      "spirit_red_flags": [
+        ">= 3 distinct days within any rolling 14-day window each pay 75%-100% of the daily limit to the same vendor.",
+        "Single commercial invoice or scope artificially fractured into consecutive daily cash vouchers."
+      ],
+      "findet_check_kinds": [
+        "structured_cash_splitting_smurfing",
+        "cash_daily_limit_exceeded"
+      ],
+      "innocent_alternatives": [
+        "Genuine daily casual labour or site petty-cash settlements supported by independent muster rolls and distinct daily bills.",
+        "Exempt Rule 6DD or bona fide GTA transport payments up to INR 35,000."
+      ],
+      "independent_india_corroboration": [
+        "Inspect consecutive serial numbers and handwriting/format of supplier cash receipts.",
+        "Cross-check original PO, attendance/site muster rolls, and verify whether a single tax invoice underlies split vouchers."
+      ]
+    },
+    {
+      "id": "pass_through_layering_and_siphoning",
+      "title": "High-Velocity Pass-Through Layering & Rapid Siphoning",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "ICAI FAIS 410/510 fund-trail tracing",
+        "SFIO / RBI forensic red flags for siphoning & layering after inflow or credit drawdown"
+      ],
+      "letter_compliance_illusion": "Inflow ledger and vendor payment ledger both balance independently with valid-looking NEFT/RTGS vouchers.",
+      "spirit_red_flags": [
+        "Material inflow (>= min_round_amount) drained 85%-101% within 0-3 days via 1 to 3 transfers to an unrelated counterparty.",
+        "Recipient vendor is newly onboarded or receives high-value round-sum payouts without physical GRNs."
+      ],
+      "findet_check_kinds": [
+        "pass_through_layering_siphoning",
+        "potential_round_trip_flow",
+        "rapid_onboarding_or_dormant_spike"
+      ],
+      "innocent_alternatives": [
+        "Contractually documented back-to-back project sub-contractor or nodal escrow pass-through settlement.",
+        "Scheduled vendor settlement coincidentally clearing shortly after an unrelated customer receipt."
+      ],
+      "independent_india_corroboration": [
+        "Check MCA DIN common directors, registered addresses, and PAN/family links between inflow payer and outflow payee.",
+        "Verify independent delivery proof (GRN, e-way bill, FASTag/LR, physical service logs) and customer remittance advice."
+      ]
+    },
+    {
+      "id": "paper_billing_and_scope_drift",
+      "title": "Paper Billing, DGGI Accommodation Markers & Vendor Category Drift",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "CGST Act Sec 16(2)(b) actual receipt of goods/services, Sec 17(5) blocked credits, Rule 37A",
+        "DGGI fake-invoice / accommodation-entry patterns"
+      ],
+      "letter_compliance_illusion": "GSTIN passes Mod-36 checksum, vendor exists in master with clean past tangible bills, and invoice appears in GSTR-2B.",
+      "spirit_red_flags": [
+        "Established supplier of routine goods (e.g., stationery, hardware) suddenly bills high-value intangible services (advisory, manpower, commission, liaison).",
+        "PO-backed goods invoices lack independent GRN delivery proof or supplier failed GSTR-3B filing."
+      ],
+      "findet_check_kinds": [
+        "vendor_category_scope_drift",
+        "missing_independent_delivery_proof",
+        "gst_rule37a_supplier_3b_unfiled_risk",
+        "gst_sec17_5_blocked_credit_risk"
+      ],
+      "innocent_alternatives": [
+        "Supplier formally expanded service scope under an amended contract.",
+        "ERP accounting head misclassified while physical supply occurred properly."
+      ],
+      "independent_india_corroboration": [
+        "Verify registered HSN/SAC nature of business on GST portal, signed Statement of Work, e-way bill, and FASTag/weighbridge records.",
+        "Check TDS section consistency (Sec 194J technical/professional vs Sec 194C contract)."
+      ]
+    },
+    {
+      "id": "unadjusted_advance_siphoning",
+      "title": "Chronic Unadjusted Vendor Advances Parked Outside P&L",
+      "pattern_tier": "systemic_control_negligence_indicator",
+      "india_regulatory_context": [
+        "CARO 2020 recoverability of advances & loans",
+        "CGST Sec 16(2)(b) prohibition on ITC prior to receipt of goods/services"
+      ],
+      "letter_compliance_illusion": "Cash/bank reconciliation balances and payment is parked cleanly as 'vendor advance' on Balance Sheet asset schedules.",
+      "spirit_red_flags": [
+        "Material vendor advance / deposit / prepayment remains unadjusted >= 90 days with zero linked invoice or GRN.",
+        "Advances roll over repeatedly or pay newly onboarded entities without PO milestones or bank guarantees."
+      ],
+      "findet_check_kinds": [
+        "stale_unadjusted_vendor_advance",
+        "unmatched_payment"
+      ],
+      "innocent_alternatives": [
+        "Long-lead capital equipment or turnkey EPC milestone advance backed by valid bank guarantee.",
+        "Refundable statutory/utility security deposit."
+      ],
+      "independent_india_corroboration": [
+        "Obtain direct external balance confirmation, signed EPC/capital milestone tracker, and valid bank guarantee copy.",
+        "Confirm no premature GST ITC was availed against advance vouchers for goods."
+      ]
+    },
+    {
+      "id": "period_end_credit_note_washing",
+      "title": "Quarter-End / FY-End Channel Stuffing & Credit-Note Washing",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "ICAI SA 240 revenue/cutoff override risks (Indian FY Mar 31 / Q1-Q4 closes)",
+        "CGST Act Sec 34 credit-note adjustment controls"
+      ],
+      "letter_compliance_illusion": "Period-end subledger ties cleanly before cutoff and subsequent-period reversal looks like routine quality credit.",
+      "spirit_red_flags": [
+        "Material invoice (>= INR 25,000) dated in final 7 days of quarter/FY (Mar/Jun/Sep/Dec) reversed >= 50% in first 15 days of following quarter.",
+        "Repeated period-end manual JVs reversed in early opening days."
+      ],
+      "findet_check_kinds": [
+        "period_end_credit_note_washing",
+        "credit_note_exceeds_invoice",
+        "period_end_reversing_journal"
+      ],
+      "innocent_alternatives": [
+        "Genuine post-delivery quality rejection supported by physical return GRN and return e-way bill.",
+        "Prompt correction of unintentional duplicate period-end billing."
+      ],
+      "independent_india_corroboration": [
+        "Inspect outbound & return gate-entry registers, e-way bills, transporter LR receipts, and GSTR-1 Table 9B credit note filings.",
+        "Review sales-target incentive cutoff sensitivity."
+      ]
+    },
+    {
+      "id": "wilful_control_negligence_and_sod_bypass",
+      "title": "Systemic Segregation-of-Duties Override & Wilful Control Negligence",
+      "pattern_tier": "systemic_control_negligence_indicator",
+      "india_regulatory_context": [
+        "Companies Act 2013 Sec 134(5)(e) Internal Financial Controls (IFC)",
+        "Audit Trail (Edit Log) Rules for accounting software (MCA Rule 11(g))"
+      ],
+      "letter_compliance_illusion": "Transactions contain approval strings or valid balancing JVs on paper without enforcing independent maker-checker separation.",
+      "spirit_red_flags": [
+        "Same actor appears across >= 3 control-bypass events (maker=checker JVs, self-approved invoices/payments, >30d backdated postings, weekend manual entries)."
+      ],
+      "findet_check_kinds": [
+        "repeat_actor_control_bypass",
+        "self_approved_transaction_sod",
+        "journal_entry_sod_violation",
+        "backdated_entry_anomaly",
+        "weekend_manual_journal_entries"
+      ],
+      "innocent_alternatives": [
+        "SME finance understaffing or leave cover where one supervisor held combined ERP credentials temporarily."
+      ],
+      "independent_india_corroboration": [
+        "Review TallyPrime / ERP user-role permission logs, MCA Audit Trail edit logs, and offline email approvals."
+      ]
+    },
+    {
+      "id": "multi_signal_entity_convergence_scheme",
+      "title": "Multi-Signal Counterparty Convergence Across Independent Check Families",
+      "pattern_tier": "active_concealment_or_siphoning_indicator",
+      "india_regulatory_context": [
+        "ICAI FAIS 410/510 holistic multi-source corroboration",
+        "Companies Act 2013 Sec 143(12) & CARO 2020 escalated inquiry triggers"
+      ],
+      "letter_compliance_illusion": "Each anomaly viewed in isolation could be rationalized as a small clerical exception.",
+      "spirit_red_flags": [
+        ">= 3 distinct FinDet check kinds spanning >= 2 independent verification modules converge on the exact same vendor/counterparty (e.g., bank mismatch + employee PAN overlap + missing GRN + round-sum payout)."
+      ],
+      "findet_check_kinds": [
+        "multi_signal_entity_convergence",
+        "vendor_employee_bank_overlap",
+        "vendor_employee_contact_overlap",
+        "vendor_employee_pan_overlap",
+        "vendor_impersonation_lookalike"
+      ],
+      "innocent_alternatives": [
+        "Comprehensive ERP master migration error impacting one major vendor across multiple subledgers."
+      ],
+      "independent_india_corroboration": [
+        "Escalate to full beneficial-ownership, MCA DIN, physical premise, bank UTR, and end-to-end PO-to-GRN trace before releasing any further payments."
+      ]
+    }
+  ]
+}

@@ -20,8 +20,10 @@
         "vendor_employee_contact_overlap",
         "vendor_employee_pan_overlap",
         "rapid_onboarding_or_dormant_spike",
+        "vendor_category_scope_drift",
         "missing_independent_delivery_proof",
-        "round_sum_high_value_anomalies"
+        "round_sum_high_value_anomalies",
+        "multi_signal_entity_convergence"
       ],
       "built_in_lookalike_guards": [
         "Petty cash entries excluded automatically via is_petty_cash().",
@@ -124,7 +126,8 @@
       "findet_check_kinds": [
         "possible_approval_threshold_splitting",
         "custom_rule_violation",
-        "cash_daily_limit_exceeded"
+        "cash_daily_limit_exceeded",
+        "structured_cash_splitting_smurfing"
       ],
       "built_in_lookalike_guards": [
         "Split-approval window excludes alphabetic credit/revision pairs of the same bill and filters lines under 45% of approval threshold.",
@@ -148,9 +151,11 @@
       ],
       "findet_check_kinds": [
         "unmatched_payment",
+        "stale_unadjusted_vendor_advance",
         "rate_underpricing_vs_price_list",
         "unbilled_delivered_quantity",
         "potential_round_trip_flow",
+        "pass_through_layering_siphoning",
         "weekend_disbursement_cluster"
       ],
       "built_in_lookalike_guards": [
@@ -175,6 +180,7 @@
       "findet_check_kinds": [
         "beneficiary_account_mismatch",
         "self_approved_bank_change_payout",
+        "vendor_bank_account_ping_pong",
         "vendor_impersonation_lookalike",
         "invalid_vendor_ifsc",
         "vendor_gstin_pan_mismatch"
@@ -201,9 +207,11 @@
         "period_end_journal_spike",
         "suspicious_journal_narration",
         "period_end_reversing_journal",
+        "period_end_credit_note_washing",
         "journal_entry_sod_violation",
         "weekend_manual_journal_entries",
         "self_approved_transaction_sod",
+        "repeat_actor_control_bypass",
         "backdated_entry_anomaly",
         "benford_first_digit_anomaly",
         "benford_first_two_digits_anomaly"

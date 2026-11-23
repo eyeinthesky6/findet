@@ -144,40 +144,56 @@ def check_vendor_beneficiaries(
 
     by_id, by_name, all_vendors = _build_vendor_directory(vendors)
 
-    # Approved bank account change history per vendor_id
+    # Approved bank account change history per vendor_id, plus full chronological bank-change log for ping-pong detection
     approved_changes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    all_bank_changes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     if vendor_changes is not None:
-        for row in vendor_changes:
+        for ch_idx, row in enumerate(vendor_changes):
             field = str(row.get("field") or "").strip().lower()
             approved_by = str(row.get("approved_by") or "").strip()
             vid = str(row.get("vendor_id") or "").strip().upper()
-            if not vid or not approved_by:
+            if not vid:
                 continue
             if field not in {"bank_account", "beneficiary_account", "iban", "account"}:
                 continue
             cdate = parse_date(row.get("change_date"), field_name="vendor_changes.change_date", fmt=date_format)
-            approved_changes[vid].append(
-                {
-                    "row": row,
-                    "change_date": cdate,
-                    "old_val": normalize_account(row.get("old_value") or ""),
-                    "new_val": normalize_account(row.get("new_value") or ""),
-                    "changed_by": str(
-                        row.get("changed_by")
-                        or row.get("created_by")
-                        or row.get("requested_by")
-                        or row.get("modified_by")
-                        or ""
-                    ).strip(),
-                    "approved_by": approved_by,
-                }
-            )
+            raw_old = str(row.get("old_value") or "").strip()
+            raw_new = str(row.get("new_value") or "").strip()
+            changed_by = str(
+                row.get("changed_by")
+                or row.get("created_by")
+                or row.get("requested_by")
+                or row.get("modified_by")
+                or ""
+            ).strip()
+            v_lookup = by_id.get(vid)
+            eff_ch_vid = v_lookup["effective_vendor_id"] if v_lookup else vid
+            ch_item = {
+                "idx": ch_idx,
+                "row": row,
+                "vendor_id": vid,
+                "effective_vendor_id": eff_ch_vid,
+                "vendor_name": v_lookup["vendor_name"] if v_lookup else str(row.get("vendor_name") or "").strip(),
+                "change_date": cdate,
+                "old_val": normalize_account(raw_old),
+                "new_val": normalize_account(raw_new),
+                "raw_old": raw_old,
+                "raw_new": raw_new,
+                "changed_by": changed_by,
+                "approved_by": approved_by,
+            }
+            all_bank_changes[eff_ch_vid].append(ch_item)
+            if approved_by:
+                approved_changes[vid].append(ch_item)
         for vid in approved_changes:
             approved_changes[vid].sort(key=lambda c: c["change_date"])
+        for eff_ch_vid in all_bank_changes:
+            all_bank_changes[eff_ch_vid].sort(key=lambda c: (c["change_date"], c["idx"]))
 
     # Spend & payment aggregation
     vendor_spend: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
     spend_by_vendor: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
+    valid_payments_by_vid: dict[str, list[dict[str, Any]]] = defaultdict(list)
     mismatch_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     sod_change_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     unregistered_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
@@ -226,6 +242,18 @@ def check_vendor_beneficiaries(
         vendor_spend[(effective_vid, cur)] += amt
         spend_by_vendor[effective_vid][cur] += amt
         active_paid_vendors.add(effective_vid)
+        valid_payments_by_vid[effective_vid].append(
+            {
+                "row": row,
+                "id": record_id_of(row),
+                "date": pdate,
+                "amount": amt,
+                "currency": cur,
+                "ben": ben,
+                "raw_ben": raw_ben,
+                "vendor_name": vname,
+            }
+        )
 
         if v_entry is None or v_entry["status"] in {"inactive", "blocked", "suspended", "closed"}:
             unregistered_groups[(effective_vid, cur)].append(
@@ -668,6 +696,93 @@ def check_vendor_beneficiaries(
                     ],
                 }
             )
+
+    # Check bank-account ping-pong cycles (A -> B -> A within <= 30 days)
+    seen_ping_pong: set[tuple[str, str, str, date, date]] = set()
+    for eff_vid, ch_list in sorted(all_bank_changes.items()):
+        for idx in range(len(ch_list) - 1):
+            ch1 = ch_list[idx]
+            ch2 = ch_list[idx + 1]
+            acc_a = ch1["old_val"]
+            acc_b = ch1["new_val"]
+            if not acc_a or not acc_b or acc_a == acc_b:
+                continue
+            if ch2["old_val"] != acc_b or ch2["new_val"] != acc_a:
+                continue
+            span_days = (ch2["change_date"] - ch1["change_date"]).days
+            if not (0 <= span_days <= 30):
+                continue
+            sig = (eff_vid, acc_a, acc_b, ch1["change_date"], ch2["change_date"])
+            if sig in seen_ping_pong:
+                continue
+            seen_ping_pong.add(sig)
+
+            temp_pays = [
+                p
+                for p in valid_payments_by_vid.get(eff_vid, [])
+                if ch1["change_date"] <= p["date"] <= ch2["change_date"] and p["ben"] == acc_b
+            ]
+            spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+            for p in temp_pays:
+                spend_by_cur[p["currency"]] += p["amount"]
+            primary_cur = next(iter(sorted(spend_by_cur.keys())), None) if len(spend_by_cur) == 1 else None
+            diverted_amt = spend_by_cur[primary_cur] if primary_cur else None
+            v_master = by_id.get(ch1["vendor_id"])
+            disp_vname = (
+                (v_master["vendor_name"] if v_master else "")
+                or ch1["vendor_name"]
+                or (temp_pays[0]["vendor_name"] if temp_pays else "")
+            )
+            cits = [
+                make_citation(ch1["row"], f"change {ch1['raw_old']}->{ch1['raw_new']} on {ch1['change_date'].isoformat()}"),
+                make_citation(ch2["row"], f"revert {ch2['raw_old']}->{ch2['raw_new']} on {ch2['change_date'].isoformat()}"),
+            ] + [make_citation(p["row"], f"paid {p['currency']} {fmt_money(p['amount'])} to temp {p['raw_ben']}") for p in temp_pays]
+
+            payout_summary = (
+                f" with {len(temp_pays)} payout(s) totaling {primary_cur} {fmt_money(diverted_amt)} routed to temporary account '{ch1['raw_new']}'"
+                if diverted_amt is not None
+                else (
+                    f" with {len(temp_pays)} payout(s) routed to temporary account '{ch1['raw_new']}'"
+                    if temp_pays
+                    else " with no observed disbursements during the reversal window"
+                )
+            )
+            finding_seq += 1
+            pp_finding: dict[str, Any] = {
+                "id": f"VND-{finding_seq:03d}",
+                "kind": "vendor_bank_account_ping_pong",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high" if temp_pays else "medium",
+                "vendor_id": (v_master["vendor_id"] if v_master else "") or ch1["vendor_id"] or eff_vid,
+                "vendor_name": disp_vname,
+                "original_account": ch1["raw_old"] or acc_a,
+                "temporary_account": ch1["raw_new"] or acc_b,
+                "change_date": ch1["change_date"].isoformat(),
+                "revert_date": ch2["change_date"].isoformat(),
+                "window_days": span_days,
+                "payout_ids_to_temp_account": [p["id"] for p in temp_pays],
+                "approved_by_change": ch1["approved_by"],
+                "approved_by_revert": ch2["approved_by"],
+                "currency": primary_cur,
+                "excess_amount": fmt_money(diverted_amt) if diverted_amt is not None else None,
+                "calculation": (
+                    f"Vendor '{disp_vname or eff_vid}' bank account switched '{ch1['raw_old']}' -> '{ch1['raw_new']}' "
+                    f"on {ch1['change_date'].isoformat()} and reverted back to '{ch2['raw_new']}' {span_days}d later "
+                    f"on {ch2['change_date'].isoformat()}{payout_summary}."
+                ),
+                "citations": cits,
+                "alternative_explanations": [
+                    "Temporary escrow or alternate bank mandate used during a short vendor bank freeze, reverted once primary account resumed.",
+                    "Mistaken master-data update caught and rolled back after confirmation (verify whether payouts hit the intended supplier).",
+                ],
+                "recommended_corroboration": [
+                    "Verify bank UTR beneficiary name/IFSC with bank for payouts during the temporary change window.",
+                    "Perform out-of-band callback verification using pre-change registered supplier telephone numbers and inspect ERP user/IP audit trail.",
+                ],
+            }
+            if len(spend_by_cur) > 1:
+                pp_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            findings.append(pp_finding)
 
     if vendor_changes is None:
         coverage.append(

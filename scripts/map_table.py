@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Inspect messy spreadsheets/exports and deterministically map them into FinDet working CSVs.
+
+Supports CSV, TSV, JSON, JSONL, and standard `.xlsx` workbooks using Python 3.9+
+standard library only (`zipfile` + `xml.etree.ElementTree`). Preserves exact
+`source_file` and 1-based `source_row` provenance on every mapped row so downstream
+checks cite the user's original document rather than temporary working files.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import re
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from case_manager import CaseError, append_journal_entry
+from finmath import FinDataError, parse_date, parse_decimal, sha256_file
+
+_CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+
+
+def _local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _col_letters_to_idx(letters: str) -> int:
+    idx = 0
+    for ch in letters.upper():
+        idx = idx * 26 + (ord(ch) - ord("A") + 1)
+    return idx - 1
+
+
+def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> list[str]:
+    if "xl/sharedStrings.xml" not in zf.namelist():
+        return []
+    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    strings: list[str] = []
+    for si in root:
+        if _local_tag(si.tag) != "si":
+            continue
+        parts = [el.text or "" for el in si.iter() if _local_tag(el.tag) == "t"]
+        strings.append("".join(parts))
+    return strings
+
+
+def _list_xlsx_sheets(zf: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """Return ordered list of (sheet_name, zip_member_path) from an .xlsx archive."""
+    wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+    rel_map: dict[str, str] = {}
+    if "xl/_rels/workbook.xml.rels" in zf.namelist():
+        rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        for rel in rels_root:
+            if _local_tag(rel.tag) != "Relationship":
+                continue
+            rid = rel.attrib.get("Id", "")
+            target = rel.attrib.get("Target", "").lstrip("/")
+            if target and not target.startswith("xl/"):
+                target = f"xl/{target}"
+            rel_map[rid] = target
+
+    sheets: list[tuple[str, str]] = []
+    for el in wb_root.iter():
+        if _local_tag(el.tag) != "sheet":
+            continue
+        name = el.attrib.get("name", "")
+        rid = ""
+        for k, v in el.attrib.items():
+            if _local_tag(k) == "id":
+                rid = v
+                break
+        target = rel_map.get(rid) or f"xl/worksheets/sheet{len(sheets) + 1}.xml"
+        sheets.append((name, target))
+    return sheets
+
+
+def _extract_xlsx_cell(cell: ET.Element, shared_strings: list[str]) -> str:
+    ctype = cell.attrib.get("t", "n")
+    if ctype == "inlineStr":
+        return "".join(el.text or "" for el in cell.iter() if _local_tag(el.tag) == "t")
+    val_el = next((ch for ch in cell if _local_tag(ch.tag) == "v"), None)
+    if val_el is None or val_el.text is None:
+        return ""
+    raw = val_el.text
+    if ctype == "s":
+        idx = int(raw)
+        return shared_strings[idx] if 0 <= idx < len(shared_strings) else raw
+    if ctype == "b":
+        return "TRUE" if raw == "1" else "FALSE"
+    return raw
+
+
+def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    """Read raw rows as (all_sheets, selected_sheet, [(1_based_row_num, cells), ...])."""
+    with zipfile.ZipFile(path, "r") as zf:
+        sheets = _list_xlsx_sheets(zf)
+        if not sheets:
+            raise FinDataError(f"Workbook '{path}' contains no worksheets.")
+        sheet_names = [s[0] for s in sheets]
+        if sheet_name:
+            match = [s for s in sheets if s[0] == sheet_name]
+            if not match:
+                raise FinDataError(f"Sheet '{sheet_name}' not found in '{path}'. Available: {sheet_names}")
+            selected_name, member = match[0]
+        else:
+            selected_name, member = sheets[0]
+
+        if member not in zf.namelist():
+            raise FinDataError(f"Worksheet XML '{member}' missing in '{path}'.")
+
+        shared = _read_xlsx_shared_strings(zf)
+        ws_root = ET.fromstring(zf.read(member))
+        rows: list[tuple[int, list[str]]] = []
+        seq_row = 0
+        for el in ws_root.iter():
+            if _local_tag(el.tag) != "row":
+                continue
+            seq_row += 1
+            row_num = int(el.attrib.get("r", seq_row))
+            sparse: dict[int, str] = {}
+            max_col = -1
+            for cell in el:
+                if _local_tag(cell.tag) != "c":
+                    continue
+                ref = cell.attrib.get("r", "")
+                m = _CELL_REF_RE.match(ref)
+                c_idx = _col_letters_to_idx(m.group(1)) if m else (max_col + 1)
+                max_col = max(max_col, c_idx)
+                sparse[c_idx] = _extract_xlsx_cell(cell, shared)
+            if max_col < 0:
+                continue
+            vals = [sparse.get(i, "") for i in range(max_col + 1)]
+            if any(v.strip() for v in vals):
+                rows.append((row_num, vals))
+        return sheet_names, selected_name, rows
+
+
+def _read_raw_table(
+    path: Path,
+    *,
+    sheet: str = "",
+    skip_rows: int = 0,
+) -> dict[str, Any]:
+    """Read CSV, TSV, JSON, JSONL, or XLSX into headers and provenance-tagged dicts."""
+    if not path.exists() or not path.is_file():
+        raise FileNotFoundError(f"Input file not found: {path}")
+
+    suffix = path.suffix.lower()
+    sheets: list[str] = []
+    selected_sheet = ""
+    raw_preview: list[dict[str, Any]] = []
+    headers: list[str] = []
+    records: list[dict[str, Any]] = []
+
+    if suffix in {".csv", ".tsv"}:
+        delim = "\t" if suffix == ".tsv" else ","
+        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            all_rows = list(enumerate(csv.reader(handle, delimiter=delim), start=1))
+        non_empty = [(rn, r) for rn, r in all_rows if any(c.strip() for c in r)]
+        for rn, r in non_empty[:5]:
+            raw_preview.append({"source_row": rn, "values": r})
+        if skip_rows >= len(non_empty):
+            raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
+        _, header_row = non_empty[skip_rows]
+        headers = [h.strip() for h in header_row]
+        for rn, r in non_empty[skip_rows + 1 :]:
+            row_dict = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
+            row_dict["_source_file"] = path.name
+            row_dict["_source_row"] = rn
+            records.append(row_dict)
+
+    elif suffix == ".xlsx":
+        sheets, selected_sheet, non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+        for rn, r in non_empty[:5]:
+            raw_preview.append({"source_row": rn, "values": r})
+        if skip_rows >= len(non_empty):
+            raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
+        _, header_row = non_empty[skip_rows]
+        headers = [h.strip() for h in header_row]
+        src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+        for rn, r in non_empty[skip_rows + 1 :]:
+            row_dict = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
+            row_dict["_source_file"] = src_label
+            row_dict["_source_row"] = rn
+            records.append(row_dict)
+
+    elif suffix in {".json", ".jsonl", ".ndjson"}:
+        if suffix == ".json":
+            loaded = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+            if not isinstance(loaded, list):
+                raise FinDataError(f"JSON file '{path}' must contain a list of row objects.")
+            enumerated = list(enumerate(loaded, start=1))
+        else:
+            enumerated = []
+            with open(path, "r", encoding="utf-8-sig") as handle:
+                for idx, line in enumerate(handle, start=1):
+                    if line.strip():
+                        enumerated.append((idx, json.loads(line, parse_float=Decimal)))
+        if enumerated:
+            headers = list(enumerated[0][1].keys())
+        for rn, obj in enumerated:
+            row_dict = {k: ("" if v is None else str(v)) for k, v in obj.items()}
+            row_dict["_source_file"] = path.name
+            row_dict["_source_row"] = rn
+            records.append(row_dict)
+        raw_preview = [{"source_row": r["_source_row"], "values": r} for r in records[:5]]
+
+    else:
+        raise FinDataError(f"Unsupported format '{suffix}'. Supported: CSV, TSV, JSON, JSONL, XLSX.")
+
+    return {
+        "file": path.name,
+        "format": suffix.lstrip("."),
+        "sheets": sheets,
+        "selected_sheet": selected_sheet,
+        "skip_rows": skip_rows,
+        "headers": headers,
+        "total_rows": len(records),
+        "raw_top_rows": raw_preview,
+        "records": records,
+    }
+
+
+def _load_json_arg(raw_arg: str) -> dict[str, Any]:
+    text = raw_arg.strip()
+    if text.startswith("@"):
+        text = Path(text[1:]).expanduser().read_text(encoding="utf-8-sig")
+    elif Path(text).exists() and Path(text).is_file():
+        text = Path(text).read_text(encoding="utf-8-sig")
+    data = json.loads(text, parse_float=Decimal)
+    if not isinstance(data, dict):
+        raise FinDataError("Mapping JSON argument must be an object.")
+    return data
+
+
+def _excel_serial_to_iso(value: str) -> str:
+    dec = parse_decimal(value, field_name="excel_serial_date")
+    days = int(dec)
+    # Excel 1900 date system treats 1900 as a leap year (serial 60 = 1900-02-29)
+    base = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
+    return (base + timedelta(days=days)).isoformat()
+
+
+def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
+    path = Path(args.input).expanduser().resolve()
+    parsed = _read_raw_table(path, sheet=args.sheet, skip_rows=args.skip_rows)
+    sample = parsed["records"][: args.rows]
+    return {
+        "file": parsed["file"],
+        "resolved_path": str(path),
+        "sha256": sha256_file(path),
+        "format": parsed["format"],
+        "sheets": parsed["sheets"],
+        "selected_sheet": parsed["selected_sheet"],
+        "skip_rows": parsed["skip_rows"],
+        "headers": parsed["headers"],
+        "total_rows": parsed["total_rows"],
+        "raw_top_rows": parsed["raw_top_rows"],
+        "sample_rows": sample,
+    }
+
+
+def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
+    path = Path(args.input).expanduser().resolve()
+    parsed = _read_raw_table(path, sheet=args.sheet, skip_rows=args.skip_rows)
+    col_map = _load_json_arg(args.columns_json)
+    static_vals = _load_json_arg(args.static_json) if args.static_json else {}
+    date_cols = set(args.date_col or [])
+    excel_date_cols = set(args.excel_date_col or [])
+    default_cur = args.default_currency.strip().upper()
+
+    target_cols = list(col_map.keys())
+    for k in static_vals:
+        if k not in target_cols:
+            target_cols.append(k)
+    if (args.debit_col or args.credit_col) and "amount" not in target_cols:
+        target_cols.append("amount")
+    if default_cur and "currency" not in target_cols:
+        target_cols.append("currency")
+    for prov_col in ("source_file", "source_row"):
+        if prov_col not in target_cols:
+            target_cols.append(prov_col)
+
+    mapped_rows: list[dict[str, Any]] = []
+    for row in parsed["records"]:
+        out: dict[str, Any] = {}
+        for dst_col, src_col in col_map.items():
+            val = str(row.get(str(src_col), "")).strip()
+            if dst_col in excel_date_cols and val:
+                val = _excel_serial_to_iso(val)
+            elif dst_col in date_cols and val:
+                val = parse_date(val, field_name=dst_col, fmt=args.date_format).isoformat()
+            out[dst_col] = val
+
+        for k, v in static_vals.items():
+            if not str(out.get(k) or "").strip():
+                out[k] = str(v)
+
+        if args.debit_col or args.credit_col:
+            debit_raw = str(row.get(args.debit_col, "")).strip() if args.debit_col else ""
+            credit_raw = str(row.get(args.credit_col, "")).strip() if args.credit_col else ""
+            debit = parse_decimal(debit_raw, args.debit_col) if debit_raw else Decimal("0")
+            credit = parse_decimal(credit_raw, args.credit_col) if credit_raw else Decimal("0")
+            net = (debit - credit) if args.debit_credit_sign == "debit_positive" else (credit - debit)
+            out["amount"] = format(net, "f")
+
+        if default_cur and not str(out.get("currency") or "").strip():
+            out["currency"] = default_cur
+
+        out["source_file"] = row["_source_file"]
+        out["source_row"] = row["_source_row"]
+        mapped_rows.append(out)
+
+    out_path = Path(args.out).expanduser().resolve()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=target_cols)
+        writer.writeheader()
+        writer.writerows(mapped_rows)
+
+    summary = {
+        "status": "mapped",
+        "input_file": str(path),
+        "input_sha256": sha256_file(path),
+        "selected_sheet": parsed["selected_sheet"] or None,
+        "rows_written": len(mapped_rows),
+        "out_file": str(out_path),
+        "columns": target_cols,
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "map_table",
+                "tool": "map_table.py",
+                "inputs": {
+                    "input_file": str(path),
+                    "sheet": parsed["selected_sheet"] or None,
+                    "skip_rows": args.skip_rows,
+                    "column_map": col_map,
+                    "date_format": args.date_format if date_cols else None,
+                    "default_currency": default_cur or None,
+                },
+                "outputs": {"out_file": str(out_path), "rows_written": len(mapped_rows)},
+                "summary": f"Mapped {len(mapped_rows)} rows from {path.name} into {out_path.name}.",
+            },
+        )
+    return summary
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Inspect and deterministically map CSV/XLSX/JSON files for FinDet.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_insp = sub.add_parser("inspect", help="Preview sheets, headers, and sample rows with provenance.")
+    p_insp.add_argument("--input", required=True)
+    p_insp.add_argument("--sheet", default="")
+    p_insp.add_argument("--skip-rows", type=int, default=0)
+    p_insp.add_argument("--rows", type=int, default=5)
+
+    p_map = sub.add_parser("map", help="Transform authorized table into canonical CSV with source provenance.")
+    p_map.add_argument("--input", required=True)
+    p_map.add_argument("--out", required=True)
+    p_map.add_argument("--columns-json", required=True, help="JSON object or @path/to/map.json mapping canonical->source.")
+    p_map.add_argument("--sheet", default="")
+    p_map.add_argument("--skip-rows", type=int, default=0)
+    p_map.add_argument("--date-col", action="append", default=[], help="Canonical date column(s) to parse to YYYY-MM-DD.")
+    p_map.add_argument("--date-format", default="%Y-%m-%d", help="Input strptime format for --date-col.")
+    p_map.add_argument("--excel-date-col", action="append", default=[], help="Canonical date column(s) stored as Excel serial numbers.")
+    p_map.add_argument("--debit-col", default="", help="Optional source debit column to combine with --credit-col.")
+    p_map.add_argument("--credit-col", default="", help="Optional source credit column to combine with --debit-col.")
+    p_map.add_argument("--debit-credit-sign", choices=("debit_positive", "credit_positive"), default="debit_positive")
+    p_map.add_argument("--default-currency", default="")
+    p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
+    p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        res = cmd_inspect(args) if args.command == "inspect" else cmd_map(args)
+    except (FinDataError, CaseError, FileNotFoundError, TypeError, ValueError, zipfile.BadZipFile, ET.ParseError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

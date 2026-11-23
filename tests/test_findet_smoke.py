@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -300,6 +302,247 @@ class TestCaseManagerLifecycle(unittest.TestCase):
             res_payload = json.loads(r_res.stdout)
             self.assertEqual(len(res_payload["integrity_alerts"]), 1)
             self.assertEqual(res_payload["integrity_alerts"][0]["integrity"], "modified_since_intake")
+
+
+class TestCurrencyRefundMapperTriageInstaller(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_currency_required_and_refund_consistency(self) -> None:
+        no_cur = [
+            {"record_id": "R1", "vendor_id": "V1", "invoice_no": "INV-1", "date": "2026-02-01", "amount": "500.00"},
+            {"record_id": "R2", "vendor_id": "V1", "invoice_no": "INV-1", "date": "2026-02-02", "amount": "500.00"},
+        ]
+        with self.assertRaises(FinDataError):
+            check_duplicates(no_cur)
+
+        res_inr = check_duplicates(no_cur, default_currency="inr")
+        self.assertEqual(res_inr["findings"][0]["currency"], "INR")
+
+        # "refund" treated consistently as credit/reversal in completeness and duplicates
+        refund_invs = [
+            {"invoice_id": "INV-1", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-01", "amount": "9000.00", "currency": "INR"},
+            {"invoice_id": "INV-2", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-02", "amount": "9000.00", "currency": "INR"},
+            {"invoice_id": "RF-1", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-03", "amount": "9000.00", "currency": "INR", "record_type": "refund"},
+        ]
+        cmp_res = check_completeness_and_controls(
+            invoices=refund_invs,
+            goods_receipts=[{"grn_id": "G1", "po_id": "PO-1", "received_qty": "1"}],
+            approval_threshold=Decimal("10000.00"),
+            default_currency="INR",
+        )
+        # Refund row RF-1 must NOT trigger missing GRN or threshold splitting with INV-1/INV-2 only?
+        # INV-1 + INV-2 alone still >= 10000, so make INV-2 0 or test RF-1 + INV-1 only:
+        refund_pair = [
+            {"invoice_id": "INV-1", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-01", "amount": "7000.00", "currency": "INR"},
+            {"invoice_id": "RF-1", "vendor_id": "V1", "po_id": "PO-99", "date": "2026-02-02", "amount": "7000.00", "currency": "INR", "record_type": "refund"},
+        ]
+        cmp_pair = check_completeness_and_controls(
+            invoices=refund_pair,
+            goods_receipts=[{"grn_id": "G1", "po_id": "PO-1", "received_qty": "1"}],
+            approval_threshold=Decimal("10000.00"),
+        )
+        self.assertEqual(cmp_pair["findings"], [])
+
+    def test_map_table_messy_csv_and_xlsx(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            # 1. Messy CSV with 2 title rows, DD/MM/YYYY dates, and Debit/Credit columns
+            messy_csv = tpath / "bank_export.csv"
+            messy_csv.write_text(
+                "Account Statement,,\nGenerated 2026-04-01,,\n"
+                "Ref,Txn Date,Party,Debit,Credit\n"
+                "TX-1,05/02/2026,Acme Corp,\"1,250.50\",\n"
+                "TX-2,06/02/2026,Acme Corp,,250.00\n",
+                encoding="utf-8",
+            )
+            insp = self._run_script("map_table.py", "inspect", "--input", str(messy_csv), "--skip-rows", "2", "--rows", "2")
+            self.assertEqual(insp.returncode, 0, insp.stderr)
+            insp_json = json.loads(insp.stdout)
+            self.assertEqual(insp_json["headers"], ["Ref", "Txn Date", "Party", "Debit", "Credit"])
+
+            mapped_csv = tpath / "mapped_bank.csv"
+            col_map = json.dumps({"payment_id": "Ref", "date": "Txn Date", "vendor_name": "Party"})
+            mp = self._run_script(
+                "map_table.py", "map",
+                "--input", str(messy_csv),
+                "--out", str(mapped_csv),
+                "--skip-rows", "2",
+                "--columns-json", col_map,
+                "--date-col", "date",
+                "--date-format", "%d/%m/%Y",
+                "--debit-col", "Debit",
+                "--credit-col", "Credit",
+                "--default-currency", "INR",
+            )
+            self.assertEqual(mp.returncode, 0, mp.stderr)
+            rows = load_records(mapped_csv)
+            self.assertEqual(rows[0]["date"], "2026-02-05")
+            self.assertEqual(rows[0]["amount"], "1250.50")
+            self.assertEqual(rows[0]["currency"], "INR")
+            self.assertEqual(rows[0]["_source_file"], "bank_export.csv")
+            self.assertEqual(rows[0]["_source_row"], 4)
+            self.assertEqual(rows[1]["amount"], "-250.00")
+            self.assertEqual(rows[1]["_source_row"], 5)
+
+            # 2. Minimal multi-sheet .xlsx workbook built with stdlib zipfile
+            xlsx_path = tpath / "ledger.xlsx"
+            serial_dt = str((date(2026, 2, 14) - date(1899, 12, 30)).days)
+            with zipfile.ZipFile(xlsx_path, "w") as zf:
+                zf.writestr(
+                    "[Content_Types].xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                    '<Default Extension="xml" ContentType="application/xml"/>'
+                    '</Types>',
+                )
+                zf.writestr(
+                    "xl/workbook.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    '<sheets><sheet name="Summary" sheetId="1" r:id="rId1"/>'
+                    '<sheet name="Bills" sheetId="2" r:id="rId2"/></sheets></workbook>',
+                )
+                zf.writestr(
+                    "xl/_rels/workbook.xml.rels",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+                    '</Relationships>',
+                )
+                zf.writestr(
+                    "xl/sharedStrings.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<si><t>BillNo</t></si><si><t>BillDate</t></si><si><t>Amount</t></si>'
+                    '<si><t>INV-X1</t></si>'
+                    '</sst>',
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Notes</t></is></c></row></sheetData></worksheet>',
+                )
+                zf.writestr(
+                    "xl/worksheets/sheet2.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    '<sheetData>'
+                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>'
+                    f'<row r="3"><c r="A3" t="s"><v>3</v></c><c r="B3"><v>{serial_dt}</v></c><c r="C3"><v>845.25</v></c></row>'
+                    '</sheetData></worksheet>',
+                )
+
+            x_insp = self._run_script("map_table.py", "inspect", "--input", str(xlsx_path), "--sheet", "Bills")
+            self.assertEqual(x_insp.returncode, 0, x_insp.stderr)
+            x_json = json.loads(x_insp.stdout)
+            self.assertEqual(x_json["sheets"], ["Summary", "Bills"])
+            self.assertEqual(x_json["sample_rows"][0]["_source_row"], 3)
+
+            x_out = tpath / "bills_mapped.csv"
+            x_map = self._run_script(
+                "map_table.py", "map",
+                "--input", str(xlsx_path),
+                "--sheet", "Bills",
+                "--out", str(x_out),
+                "--columns-json", json.dumps({"invoice_id": "BillNo", "date": "BillDate", "amount": "Amount"}),
+                "--excel-date-col", "date",
+                "--default-currency", "EUR",
+            )
+            self.assertEqual(x_map.returncode, 0, x_map.stderr)
+            x_rows = load_records(x_out)
+            self.assertEqual(x_rows[0]["invoice_id"], "INV-X1")
+            self.assertEqual(x_rows[0]["date"], "2026-02-14")
+            self.assertEqual(x_rows[0]["amount"], "845.25")
+            self.assertEqual(x_rows[0]["currency"], "EUR")
+            self.assertEqual(x_rows[0]["_source_file"], "ledger.xlsx#Bills")
+            self.assertEqual(x_rows[0]["_source_row"], 3)
+
+    def test_triage_dedup_and_installer_isolated(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            auth.mkdir()
+
+            dup_pay = tpath / "dup_pay.json"
+            dup_inv = tpath / "dup_inv.json"
+            match_f = tpath / "match.json"
+            dup_pay.write_text(json.dumps({
+                "check": "duplicates",
+                "findings": [{
+                    "id": "DUP-001", "kind": "exact_duplicate_invoice_or_payment",
+                    "status": "verified_discrepancy", "evidence_confidence": "high",
+                    "invoice_numbers": ["INV-10"], "excess_amount": "500.00", "currency": "USD",
+                    "calculation": "Double payment", "citations": [{"file": "payments.csv", "row": 2, "record_id": "P1"}],
+                    "alternative_explanations": ["Alt"],
+                }],
+                "lookalikes_filtered": [], "coverage_limitations": [], "untrusted_text_warnings": [],
+            }), encoding="utf-8")
+            dup_inv.write_text(json.dumps({
+                "check": "duplicates",
+                "findings": [{
+                    "id": "DUP-001", "kind": "exact_duplicate_invoice_or_payment",
+                    "status": "verified_discrepancy", "evidence_confidence": "high",
+                    "invoice_numbers": ["INV-10"], "excess_amount": "500.00", "currency": "USD",
+                    "calculation": "Double invoice", "citations": [{"file": "invoices.csv", "row": 2, "record_id": "INV-10"}],
+                    "alternative_explanations": ["Alt"],
+                }],
+                "lookalikes_filtered": [], "coverage_limitations": [], "untrusted_text_warnings": [],
+            }), encoding="utf-8")
+            match_f.write_text(json.dumps({
+                "check": "match",
+                "findings": [{
+                    "id": "MCH-001", "kind": "overpayment",
+                    "status": "verified_discrepancy", "evidence_confidence": "high",
+                    "invoice_ids": ["INV-10"], "excess_amount": "500.00", "currency": "USD",
+                    "calculation": "Overpaid", "citations": [{"file": "payments.csv", "row": 3, "record_id": "P2"}],
+                    "alternative_explanations": ["Alt"],
+                }],
+                "lookalikes_filtered": [],
+                "coverage_limitations": [{"kind": "no_goods_receipts_supplied", "detail": "Missing GRNs"}],
+                "untrusted_text_warnings": [],
+            }), encoding="utf-8")
+
+            r_init = self._run_script(
+                "case_manager.py", "init",
+                "--case-dir", str(cdir), "--case-id", "TRIAGE-1", "--title", "Triage",
+                "--concern", "Dup", "--period", "2026-01", "--business", "Ops", "--objective", "Verify",
+                "--authorized-root", str(auth), "--cloud-disclosure-acked",
+            )
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+
+            r_tri = self._run_script(
+                "triage.py",
+                "--input", str(dup_pay), "--input", str(dup_inv), "--input", str(match_f),
+                "--playbook", "vendor-payments", "--case-dir", str(cdir),
+            )
+            self.assertEqual(r_tri.returncode, 0, r_tri.stderr)
+            tri_json = json.loads(r_tri.stdout)
+            self.assertEqual(tri_json["substantive_count"], 1)
+            self.assertEqual(tri_json["insufficient_evidence_count"], 1)
+            self.assertEqual(len(tri_json["findings"][0]["citations"]), 3)
+
+            # Installer dry-run + isolated copy install
+            c_skills = tpath / "claude_skills"
+            x_skills = tpath / "codex_skills"
+            r_dry = self._run_script("install_skill.py", "--target", "all", "--dry-run", "--claude-dir", str(c_skills), "--codex-dir", str(x_skills))
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            r_inst = self._run_script("install_skill.py", "--target", "all", "--copy", "--claude-dir", str(c_skills), "--codex-dir", str(x_skills))
+            self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
+            inst_json = json.loads(r_inst.stdout)
+            self.assertEqual(len(inst_json["targets"]), 2)
+            self.assertTrue((c_skills / "findet" / "SKILL.md").exists())
+            self.assertTrue((x_skills / "findet" / "agents" / "openai.yaml").exists())
 
 
 if __name__ == "__main__":

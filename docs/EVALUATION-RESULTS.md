@@ -49,7 +49,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** |
 | **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** |
 | **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 |
-| **Source Traceability (`file:row`)** | **21 / 21 (100%)** | **17 / 17 (100%)** | **4 / 4 (100%)** |
+| **Source Traceability (`file:row`)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** |
 | **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
 | **Unnecessary Interruptions** | 0 | 0 | 0 |
 | **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
@@ -67,7 +67,7 @@ Smoke & financial-correctness unit tests (`python -m unittest discover -s tests 
    - Because May–June payments were stripped from `payments.csv` while `PAY-0038..PAY-0061` spanned those dates, the sequence-gap check surfaced missing payment IDs alongside the `missing_period_records` (`2026-05`, `2026-06`) coverage limitation. This is accurate diagnostic behavior on truncated exports, not a spurious error, though a human reviewer already alerted to missing May–June files should treat it as a secondary symptom of the period cutoff.
 2. **Double-counting discovered and fixed during evaluation:**
    - Initial runs showed two noise patterns: (a) running `duplicates` separately on `invoices.csv` and `payments.csv` emitted duplicate findings for `INV-8820`/`INV-8820A`, and (b) `completeness` flagged the identical-amount `INV-8820`/`INV-8820A` pair a second time as threshold splitting, while `vendors` flagged `Petty Cash` (`V015`) as lacking a bank account.
-   - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and investigator consolidation in `eval/run_blind_eval.py`.
+   - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and production finding consolidation (`scripts/triage.py`).
 3. **What remains outside V0 automated detection (limitations):**
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
    - **Unstructured document extraction:** V0 expects the host Claude/Codex agent to map messy spreadsheets/PDFs into canonical CSV/JSON tables in `<case-dir>/working/`. Extraction errors or OCR mistakes in source PDFs remain a risk and must be spot-checked against originals.

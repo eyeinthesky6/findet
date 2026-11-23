@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -32,6 +33,7 @@ from finmath import (
     VALID_CONFIDENCE,
     VALID_FINDING_STATUS,
     parse_decimal,
+    read_text_auto,
     sha256_file,
 )
 
@@ -210,19 +212,41 @@ def _is_within_roots(file_path: Path, authorized_roots: list[str]) -> bool:
     return False
 
 
+def _locations_summary(
+    case_dir: Path,
+    manifest: dict[str, Any],
+    *,
+    report_path: Path | None = None,
+    xlsx_path: Path | None = None,
+) -> dict[str, Any]:
+    resolved = case_dir.expanduser().resolve()
+    info: dict[str, Any] = {
+        "case_dir": str(resolved),
+        "authorized_source_roots": manifest.get("authorized_roots", []),
+        "working_dir": str(resolved / "working"),
+        "reports_dir": str(resolved / "reports"),
+    }
+    if report_path is not None:
+        info["report_md"] = str(report_path.resolve())
+    if xlsx_path is not None:
+        info["report_xlsx"] = str(xlsx_path.resolve())
+    return info
+
+
 def _count_rows(path: Path) -> int | None:
     suffix = path.suffix.lower()
     try:
         if suffix == ".csv":
-            with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-                reader = csv.reader(handle)
-                count = sum(1 for _ in reader)
+            text, _ = read_text_auto(path)
+            reader = csv.reader(io.StringIO(text, newline=""))
+            count = sum(1 for _ in reader)
             return max(0, count - 1)
         if suffix in {".jsonl", ".ndjson"}:
-            with open(path, "r", encoding="utf-8-sig") as handle:
-                return sum(1 for line in handle if line.strip())
+            text, _ = read_text_auto(path)
+            return sum(1 for line in text.splitlines() if line.strip())
         if suffix == ".json":
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            text, _ = read_text_auto(path)
+            data = json.loads(text)
             if isinstance(data, list):
                 return len(data)
     except Exception:
@@ -394,6 +418,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "case_dir": str(case_dir.resolve()),
         "case_id": args.case_id,
         "authorized_roots": authorized_roots,
+        "locations": _locations_summary(case_dir, {"authorized_roots": authorized_roots}),
         "warnings": warnings,
     }
 
@@ -969,6 +994,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "title": manifest.get("case_meta", {}).get("title", ""),
         "period": manifest.get("case_meta", {}).get("period", ""),
         "authorized_roots": manifest.get("authorized_roots", []),
+        "locations": _locations_summary(case_dir, manifest),
         "evidence_count": len(integrity_rows),
         "integrity_ok_count": sum(1 for r in integrity_rows if r["integrity"] == "ok"),
         "integrity_alerts": alerts,
@@ -1200,11 +1226,17 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "summary": f"Generated defensible report at {out_path.name}.",
         },
     )
-    out_res = {
+    out_res: dict[str, Any] = {
         "status": "reported",
         "report_path": str(out_path.resolve()),
         "findings_count": len(findings),
         "integrity_alerts": len(alerts),
+        "locations": _locations_summary(
+            case_dir,
+            manifest,
+            report_path=out_path,
+            xlsx_path=Path(xlsx_path_str) if xlsx_path_str else None,
+        ),
     }
     if xlsx_path_str:
         out_res["xlsx_path"] = xlsx_path_str

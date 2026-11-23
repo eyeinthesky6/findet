@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from datetime import date, timedelta
 from decimal import Decimal
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -165,12 +166,297 @@ def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, l
         return sheet_names, selected_name, rows
 
 
+def _attr_local(el: ET.Element, attr_name: str) -> str:
+    for k, v in el.attrib.items():
+        if _local_tag(k) == attr_name:
+            return v
+    return ""
+
+
+def _doc_lib_error(pkg: str, fmt_label: str) -> FinDataError:
+    installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
+    req_file = (_SCRIPTS_DIR.parent / "requirements-optional.txt").resolve()
+    return FinDataError(
+        f"{fmt_label} requires optional package '{pkg}'. Ask the user for approval, then run: "
+        f'python "{installer}" --with-doc-libs (or python -m pip install -r "{req_file}").'
+    )
+
+
+def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    """Read OpenDocument Spreadsheet (.ods) via Python stdlib zipfile + ElementTree."""
+    with zipfile.ZipFile(path, "r") as zf:
+        if "content.xml" not in zf.namelist():
+            raise FinDataError(f"Invalid .ods file '{path.name}': missing content.xml.")
+        root = ET.fromstring(zf.read("content.xml"))
+
+    tables: list[tuple[str, ET.Element]] = []
+    for el in root.iter():
+        if _local_tag(el.tag) == "table":
+            tname = _attr_local(el, "name") or f"Sheet{len(tables) + 1}"
+            tables.append((tname, el))
+    if not tables:
+        raise FinDataError(f"ODS workbook '{path.name}' contains no tables.")
+
+    sheet_names = [t[0] for t in tables]
+    if sheet_name:
+        matches = [t for t in tables if t[0] == sheet_name]
+        if not matches:
+            raise FinDataError(f"Sheet '{sheet_name}' not found in '{path.name}'. Available: {sheet_names}")
+        selected_name, table_el = matches[0]
+    else:
+        selected_name, table_el = tables[0]
+
+    rows: list[tuple[int, list[str]]] = []
+    seq_row = 0
+    for child in table_el:
+        if _local_tag(child.tag) != "table-row":
+            continue
+        rep_r_str = _attr_local(child, "number-rows-repeated")
+        rep_r = max(1, int(rep_r_str)) if rep_r_str.isdigit() else 1
+        cells: list[str] = []
+        for c_el in child:
+            ctag = _local_tag(c_el.tag)
+            if ctag not in {"table-cell", "covered-table-cell"}:
+                continue
+            p_texts = [clean_text_cell("".join(p.itertext())) for p in c_el if _local_tag(p.tag) == "p"]
+            val = " ".join(p for p in p_texts if p).strip()
+            if not val:
+                val = clean_text_cell(_attr_local(c_el, "date-value") or _attr_local(c_el, "value") or "")
+            rep_c_str = _attr_local(c_el, "number-columns-repeated")
+            rep_c = max(1, int(rep_c_str)) if rep_c_str.isdigit() else 1
+            if val:
+                cells.extend([val] * min(rep_c, 256))
+            else:
+                cells.extend([""] * min(rep_c, 256))
+        while cells and not cells[-1]:
+            cells.pop()
+        if not any(cells):
+            seq_row += rep_r
+            continue
+        for _ in range(min(rep_r, 500)):
+            seq_row += 1
+            rows.append((seq_row, list(cells)))
+    return sheet_names, selected_name, rows
+
+
+class _TableHTMLParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._table_depth = 0
+        self._in_row = False
+        self._in_cell = False
+        self._cur_table: list[list[str]] = []
+        self._cur_row: list[str] = []
+        self._cell_parts: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "table":
+            if self._table_depth == 0:
+                self._cur_table = []
+            self._table_depth += 1
+        elif t == "tr" and self._table_depth > 0:
+            self._in_row = True
+            self._cur_row = []
+        elif t in {"td", "th"} and self._in_row:
+            self._in_cell = True
+            self._cell_parts = []
+        elif t == "br" and self._in_cell:
+            self._cell_parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in {"td", "th"} and self._in_cell:
+            self._cur_row.append(clean_text_cell("".join(self._cell_parts)))
+            self._in_cell = False
+        elif t == "tr" and self._in_row:
+            if any(self._cur_row):
+                self._cur_table.append(self._cur_row)
+            self._in_row = False
+        elif t == "table" and self._table_depth > 0:
+            self._table_depth -= 1
+            if self._table_depth == 0 and self._cur_table:
+                self.tables.append(self._cur_table)
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._cell_parts.append(data)
+
+
+def _read_html_table_rows(text: str, filename: str) -> list[tuple[int, list[str]]]:
+    parser = _TableHTMLParser()
+    parser.feed(text)
+    parser.close()
+    if not parser.tables:
+        raise FinDataError(f"HTML-disguised file '{filename}' contains no extractable <table> rows.")
+    best = max(parser.tables, key=lambda tbl: sum(len([c for c in r if c]) for r in tbl))
+    return [(idx, r) for idx, r in enumerate(best, start=1)]
+
+
+def _read_xml2003_rows(text: str, filename: str, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    root = ET.fromstring(text.lstrip("\ufeff\r\n\t "))
+    worksheets = [el for el in root.iter() if _local_tag(el.tag) == "Worksheet"]
+    if not worksheets:
+        raise FinDataError(f"XML 2003 file '{filename}' contains no <Worksheet> elements.")
+    named = [(_attr_local(ws, "Name") or f"Sheet{i}", ws) for i, ws in enumerate(worksheets, start=1)]
+    sheet_names = [n for n, _ in named]
+    if sheet_name:
+        matches = [x for x in named if x[0] == sheet_name]
+        if not matches:
+            raise FinDataError(f"Sheet '{sheet_name}' not found in '{filename}'. Available: {sheet_names}")
+        sel_name, ws_el = matches[0]
+    else:
+        sel_name, ws_el = named[0]
+
+    rows: list[tuple[int, list[str]]] = []
+    seq_row = 0
+    for row_el in ws_el.iter():
+        if _local_tag(row_el.tag) != "Row":
+            continue
+        idx_attr = _attr_local(row_el, "Index")
+        seq_row = int(idx_attr) if idx_attr.isdigit() else (seq_row + 1)
+        sparse: dict[int, str] = {}
+        col_ptr = 0
+        for cell_el in row_el:
+            if _local_tag(cell_el.tag) != "Cell":
+                continue
+            c_idx_attr = _attr_local(cell_el, "Index")
+            col_ptr = (int(c_idx_attr) - 1) if c_idx_attr.isdigit() else col_ptr
+            data_el = next((ch for ch in cell_el if _local_tag(ch.tag) == "Data"), None)
+            val = clean_text_cell("".join(data_el.itertext())) if data_el is not None else clean_text_cell("".join(cell_el.itertext()))
+            sparse[col_ptr] = val
+            col_ptr += 1
+        max_col = max(sparse.keys(), default=-1)
+        vals = [sparse.get(i, "") for i in range(max_col + 1)]
+        while vals and not vals[-1]:
+            vals.pop()
+        if any(vals):
+            rows.append((seq_row, vals))
+    return sheet_names, sel_name, rows
+
+
+def _read_xls_binary_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    try:
+        import xlrd  # type: ignore
+    except ImportError as exc:
+        raise _doc_lib_error("xlrd", f"Legacy binary .xls file '{path.name}'") from exc
+
+    wb = xlrd.open_workbook(str(path))
+    sheet_names = wb.sheet_names()
+    if not sheet_names:
+        raise FinDataError(f"Legacy .xls workbook '{path.name}' contains no sheets.")
+    if sheet_name:
+        if sheet_name not in sheet_names:
+            raise FinDataError(f"Sheet '{sheet_name}' not found in '{path.name}'. Available: {sheet_names}")
+        ws = wb.sheet_by_name(sheet_name)
+    else:
+        ws = wb.sheet_by_index(0)
+
+    rows: list[tuple[int, list[str]]] = []
+    for r_idx in range(ws.nrows):
+        vals: list[str] = []
+        for c_idx in range(ws.ncols):
+            cell = ws.cell(r_idx, c_idx)
+            if cell.ctype == xlrd.XL_CELL_DATE:
+                dt = xlrd.xldate.xldate_as_datetime(cell.value, wb.datemode)
+                vals.append(dt.date().isoformat())
+            elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
+                vals.append("TRUE" if cell.value else "FALSE")
+            elif cell.ctype == xlrd.XL_CELL_NUMBER:
+                num = float(cell.value)
+                vals.append(str(int(num)) if num.is_integer() else str(cell.value))
+            else:
+                vals.append(clean_text_cell(cell.value))
+        while vals and not vals[-1]:
+            vals.pop()
+        if any(vals):
+            rows.append((r_idx + 1, vals))
+    return sheet_names, ws.name, rows
+
+
+def _read_pdf_rows(path: Path) -> tuple[str, list[tuple[Any, list[str]]]]:
+    try:
+        import pdfplumber  # type: ignore
+    except ImportError as exc:
+        raise _doc_lib_error("pdfplumber", f"PDF document '{path.name}'") from exc
+
+    table_rows: list[tuple[Any, list[str]]] = []
+    line_rows: list[tuple[Any, list[str]]] = []
+    total_text_chars = 0
+
+    with pdfplumber.open(str(path)) as pdf:
+        for p_idx, page in enumerate(pdf.pages, start=1):
+            page_text = page.extract_text() or ""
+            total_text_chars += len(page_text.strip())
+            for l_idx, line in enumerate(page_text.splitlines(), start=1):
+                cleaned_line = clean_text_cell(line)
+                if cleaned_line:
+                    line_rows.append((f"p{p_idx}-l{l_idx}", [str(p_idx), str(l_idx), cleaned_line]))
+            tables = page.extract_tables() or []
+            r_seq = 0
+            for tbl in tables:
+                for row in tbl or []:
+                    r_seq += 1
+                    cleaned = [clean_text_cell(c) for c in (row or [])]
+                    while cleaned and not cleaned[-1]:
+                        cleaned.pop()
+                    if any(cleaned):
+                        table_rows.append((f"p{p_idx}-r{r_seq}", cleaned))
+
+    multi_col_rows = sum(1 for _, r in table_rows if len([c for c in r if c]) >= 2)
+    if len(table_rows) >= 2 and multi_col_rows >= 2:
+        return "pdf_tables", table_rows
+    if line_rows:
+        return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows
+    if total_text_chars == 0:
+        raise FinDataError(
+            f"Scanned image-only PDF detected in '{path.name}' (0 selectable text characters). "
+            "Run OCR or provide a digital text-layer PDF/CSV/Excel export."
+        )
+    raise FinDataError(f"Could not extract any structured rows from PDF '{path.name}'.")
+
+
+def _detect_input_format(path: Path) -> str:
+    suffix = path.suffix.lower()
+    head = path.read_bytes()[:512]
+    if head.startswith(b"%PDF-"):
+        return "pdf"
+    if head.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
+        return "xls_binary"
+    if head.startswith(b"PK\x03\x04"):
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                names = set(zf.namelist())
+            if "content.xml" in names:
+                return "ods"
+            if "xl/workbook.xml" in names or any(n.startswith("xl/") for n in names):
+                return "xlsm" if suffix == ".xlsm" else "xlsx"
+        except zipfile.BadZipFile:
+            pass
+    text_sample, _ = read_text_auto(path)
+    low = text_sample[:4096].lstrip("\ufeff\r\n\t ").lower()
+    if low.startswith("<?xml") and ("<worksheet" in low or "schemas-microsoft-com:office:spreadsheet" in low):
+        return "xls_xml_2003"
+    if "<table" in low and ("<html" in low or "<!doctype" in low or "<tr" in low or low.startswith("<table")):
+        return "xls_html"
+    if suffix == ".json" or low.startswith("["):
+        return "json"
+    if suffix in {".jsonl", ".ndjson"} or low.startswith("{"):
+        return "jsonl"
+    if suffix == ".tsv":
+        return "tsv"
+    return "csv"
+
+
 def _build_tabular_records(
-    non_empty: list[tuple[int, list[str]]],
+    non_empty: list[tuple[Any, list[str]]],
     *,
     skip_rows: int,
     src_label: str,
 ) -> tuple[list[str], list[dict[str, Any]]]:
+    if not non_empty:
+        return [], []
     if skip_rows >= len(non_empty):
         raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
     _, header_row = non_empty[skip_rows]
@@ -195,11 +481,11 @@ def _read_raw_table(
     skip_rows: int = 0,
     preview_rows: int = 15,
 ) -> dict[str, Any]:
-    """Read CSV, TSV, JSON, JSONL, or XLSX into headers and provenance-tagged dicts."""
+    """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
     if not path.exists() or not path.is_file():
         raise FileNotFoundError(f"Input file not found: {path}")
 
-    suffix = path.suffix.lower()
+    detected_fmt = _detect_input_format(path)
     sheets: list[str] = []
     selected_sheet = ""
     raw_preview: list[dict[str, Any]] = []
@@ -208,38 +494,69 @@ def _read_raw_table(
     hint_headers: list[str] = []
     hint_records: list[dict[str, Any]] = []
     suggested_skip = 0
-    encoding_detected = "xlsx"
+    encoding_detected = detected_fmt
+    conversion_notice: str | None = None
 
-    if suffix in {".csv", ".tsv"}:
-        delim = "\t" if suffix == ".tsv" else ","
+    if detected_fmt in {"csv", "tsv"}:
+        delim = "\t" if detected_fmt == "tsv" else ","
         text, encoding_detected = read_text_auto(path)
         all_rows = list(enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=delim), start=1))
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)
-        for rn, r in non_empty[:preview_rows]:
-            raw_preview.append({"source_row": rn, "values": r})
+        raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
         headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=path.name)
-        if skip_rows == 0 and suggested_skip > 0:
-            hint_headers, hint_records = _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=path.name)
-        else:
-            hint_headers, hint_records = headers, records
+        hint_headers, hint_records = (
+            _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=path.name)
+            if (skip_rows == 0 and suggested_skip > 0)
+            else (headers, records)
+        )
 
-    elif suffix == ".xlsx":
-        sheets, selected_sheet, raw_non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+    elif detected_fmt in {"xlsx", "xlsm", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
+        src_label = path.name
+        if detected_fmt in {"xlsx", "xlsm"}:
+            sheets, selected_sheet, raw_non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+            src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+            if detected_fmt == "xlsm":
+                conversion_notice = "Read macro-enabled .xlsm workbook data read-only ignoring macros (original file untouched)."
+        elif detected_fmt == "ods":
+            sheets, selected_sheet, raw_non_empty = _read_ods_rows(path, sheet_name=sheet)
+            src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+            conversion_notice = "Converted OpenDocument (.ods) spreadsheet read-only in memory (original file untouched)."
+        elif detected_fmt == "xls_binary":
+            sheets, selected_sheet, raw_non_empty = _read_xls_binary_rows(path, sheet_name=sheet)
+            src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+            conversion_notice = "Converted legacy binary Excel (.xls) workbook read-only via xlrd (original file untouched)."
+        elif detected_fmt == "xls_xml_2003":
+            text, encoding_detected = read_text_auto(path)
+            sheets, selected_sheet, raw_non_empty = _read_xml2003_rows(text, path.name, sheet_name=sheet)
+            src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+            conversion_notice = "Converted Excel 2003 XML (.xls) spreadsheet read-only in memory (original file untouched)."
+        elif detected_fmt == "xls_html":
+            text, encoding_detected = read_text_auto(path)
+            raw_non_empty = _read_html_table_rows(text, path.name)
+            conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
+        else:
+            pdf_mode, raw_non_empty = _read_pdf_rows(path)
+            detected_fmt = pdf_mode
+            conversion_notice = (
+                "Extracted structured table(s) from digital PDF read-only via pdfplumber (original file untouched)."
+                if pdf_mode == "pdf_tables"
+                else "Extracted selectable text lines from digital PDF read-only via pdfplumber (no bordered tables detected; original file untouched)."
+            )
+
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in raw_non_empty]
         suggested_skip = _suggest_header_skip_rows(non_empty)
-        for rn, r in non_empty[:preview_rows]:
-            raw_preview.append({"source_row": rn, "values": r})
-        src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+        raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
         headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=src_label)
-        if skip_rows == 0 and suggested_skip > 0:
-            hint_headers, hint_records = _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=src_label)
-        else:
-            hint_headers, hint_records = headers, records
+        hint_headers, hint_records = (
+            _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=src_label)
+            if (skip_rows == 0 and suggested_skip > 0)
+            else (headers, records)
+        )
 
-    elif suffix in {".json", ".jsonl", ".ndjson"}:
+    elif detected_fmt in {"json", "jsonl"}:
         text, encoding_detected = read_text_auto(path)
-        if suffix == ".json":
+        if detected_fmt == "json":
             loaded = json.loads(text, parse_float=Decimal)
             if not isinstance(loaded, list):
                 raise FinDataError(f"JSON file '{path}' must contain a list of row objects.")
@@ -260,11 +577,15 @@ def _read_raw_table(
         hint_headers, hint_records = headers, records
 
     else:
-        raise FinDataError(f"Unsupported format '{suffix}'. Supported: CSV, TSV, JSON, JSONL, XLSX.")
+        raise FinDataError(
+            f"Unsupported format '{detected_fmt}'. Supported: CSV, TSV, JSON, JSONL, XLSX, XLSM, ODS, XLS, PDF."
+        )
 
     return {
         "file": path.name,
-        "format": suffix.lstrip("."),
+        "format": detected_fmt,
+        "detected_format": detected_fmt,
+        "conversion_notice": conversion_notice,
         "encoding_detected": encoding_detected,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
@@ -426,6 +747,8 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         "resolved_path": str(path),
         "sha256": sha256_file(path),
         "format": parsed["format"],
+        "detected_format": parsed["detected_format"],
+        "conversion_notice": parsed["conversion_notice"],
         "encoding_detected": parsed["encoding_detected"],
         "sheets": parsed["sheets"],
         "selected_sheet": parsed["selected_sheet"],
@@ -588,12 +911,17 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     skipped_row_numbers: list[Any] = []
     selected_sheets: list[str] = []
     encodings_detected: dict[str, str] = {}
+    detected_formats: dict[str, str] = {}
+    conversion_notices: dict[str, str] = {}
     multi_file = len(paths) > 1
 
     for path in paths:
         parsed = _read_raw_table(path, sheet=opts["sheet"], skip_rows=opts["skip_rows"])
-        is_xlsx = parsed["format"] == "xlsx"
+        is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         encodings_detected[path.name] = parsed["encoding_detected"]
+        detected_formats[path.name] = parsed["detected_format"]
+        if parsed["conversion_notice"]:
+            conversion_notices[path.name] = parsed["conversion_notice"]
         if parsed["selected_sheet"]:
             selected_sheets.append(parsed["selected_sheet"])
 
@@ -649,12 +977,20 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         writer.writerows(mapped_rows)
 
     sha_map = {p.name: sha256_file(p) for p in paths}
+    top_notice = (
+        next(iter(conversion_notices.values()))
+        if len(conversion_notices) == 1 and len(paths) == 1
+        else ("; ".join(f"{k}: {v}" for k, v in conversion_notices.items()) if conversion_notices else None)
+    )
     summary = {
         "status": "mapped",
         "input_file": str(paths[0]),
         "input_files": [str(p) for p in paths],
         "input_sha256": sha_map[paths[0].name],
         "input_sha256_map": sha_map,
+        "detected_format": detected_formats[paths[0].name] if len(paths) == 1 else detected_formats,
+        "conversion_notice": top_notice,
+        "conversion_notices": conversion_notices,
         "encodings_detected": encodings_detected,
         "selected_sheet": selected_sheets[0] if len(selected_sheets) == 1 else (selected_sheets or None),
         "preset": args.preset or None,
@@ -686,6 +1022,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                     "rows_written": len(mapped_rows),
                     "skipped_rows_count": len(skipped_row_numbers),
                     "skipped_row_numbers": skipped_row_numbers[:50],
+                    "conversion_notices": conversion_notices,
                 },
                 "summary": f"Mapped {len(mapped_rows)} rows from {src_desc} into {out_path.name} (skipped {len(skipped_row_numbers)} footer/blank rows).",
             },

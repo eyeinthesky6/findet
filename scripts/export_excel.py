@@ -103,7 +103,9 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
     rel_tags: list[str] = []
     override_tags = [
         '<Override PartName="/xl/workbook.xml" '
-        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>',
     ]
     for idx, (sname, _) in enumerate(normalized_sheets, start=1):
         sheet_tags.append(f'<sheet name="{xml_escape(sname)}" sheetId="{idx}" r:id="rId{idx}"/>')
@@ -115,6 +117,24 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
             f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
             'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
         )
+
+    styles_rid = f"rId{len(normalized_sheets) + 1}"
+    rel_tags.append(
+        f'<Relationship Id="{styles_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" '
+        'Target="styles.xml"/>'
+    )
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        '</styleSheet>'
+    )
 
     root_rels_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -152,6 +172,7 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
             zf.writestr("[Content_Types].xml", content_types_xml)
             zf.writestr("_rels/.rels", root_rels_xml)
             zf.writestr("xl/workbook.xml", workbook_xml)
+            zf.writestr("xl/styles.xml", styles_xml)
             zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
             for idx, (_, rows) in enumerate(normalized_sheets, start=1):
                 zf.writestr(f"xl/worksheets/sheet{idx}.xml", _sheet_to_xml(rows))

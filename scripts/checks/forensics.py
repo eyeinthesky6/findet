@@ -908,7 +908,7 @@ def check_forensic_red_flags(
                             make_citation(in_tx["row"], "returning inflow leg"),
                         ],
                         "alternative_explanations": [
-                            "Returned vendor security deposit, failed wire bounce not tagged as reversal, or two-way netting settlement.",
+                            "Returned vendor security deposit, failed NEFT/RTGS return bounce not tagged as reversal, or two-way netting settlement.",
                             "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
                         ],
                     }
@@ -967,7 +967,7 @@ def check_forensic_red_flags(
                         ),
                         "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in cluster[:12]],
                         "alternative_explanations": [
-                            "Scheduled Friday-evening RTGS/ACH payment batch stamped with weekend settlement date.",
+                            "Scheduled Friday-evening NEFT/RTGS payment batch stamped with weekend settlement date.",
                             "Urgent approved operational payments processed during off-hours close.",
                         ],
                     }
@@ -1319,7 +1319,7 @@ def check_forensic_red_flags(
                     }
                 )
 
-        # 8a. Suspicious / missing narration keywords on manual JEs >= min_round_amount (PCAOB AS 2401 / ICAI SA 240)
+        # 8a. Suspicious / missing narration keywords on manual JEs >= min_round_amount (ICAI SA 240 / CAATs)
         for je in all_manual_jes:
             if je["amount"] < min_round_amount:
                 continue

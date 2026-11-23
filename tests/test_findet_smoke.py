@@ -3301,6 +3301,34 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             }
             self.assertNotEqual(_build_title(sample, "F-001"), f"{kind} (X-1)")
 
+    def test_india_first_no_overseas_regulatory_contamination(self) -> None:
+        import re
+
+        forbidden_re = re.compile(
+            r"\b(?:PCAOB|AS\s*2401|Sarbanes|SOX|IRS|1099|W-2|HMRC|QuickBooks|Xero|Stripe|ACH)\b",
+            re.IGNORECASE,
+        )
+        scan_files: list[Path] = [
+            REPO_ROOT / "SKILL.md",
+            REPO_ROOT / "README.md",
+            REPO_ROOT / "docs" / "PRODUCT.md",
+            REPO_ROOT / "docs" / "V1.6-OPTIONAL-MODULES-ROADMAP.md",
+            *sorted((REPO_ROOT / "playbooks").glob("*.md")),
+            *sorted((REPO_ROOT / "references").glob("*")),
+            *sorted((REPO_ROOT / "scripts").rglob("*.py")),
+        ]
+        violations: list[str] = []
+        for path in scan_files:
+            if not path.is_file():
+                continue
+            for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+                match = forbidden_re.search(line)
+                if match:
+                    violations.append(
+                        f"{path.relative_to(REPO_ROOT)}:{lineno}: matched '{match.group(0)}' in {line.strip()[:90]}"
+                    )
+        self.assertEqual(violations, [], f"Overseas terms found in India-focused product files: {violations}")
+
 
 if __name__ == "__main__":
     unittest.main()

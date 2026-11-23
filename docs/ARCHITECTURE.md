@@ -4,11 +4,11 @@
 Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
 
 ## Layers
-1. **Agent skill:** concise entrypoint (`SKILL.md` + `agents/openai.yaml`); adaptive depth (quick check / pre-audit / deep forensic), one-command installer (`scripts/install_skill.py`).
-2. **Case workspace (`scripts/case_manager.py`):** durable local Case Brief, evidence inventory with read-only SHA-256 hashes, hypothesis register, tool-run journal, findings with non-accusation enforcement, and local feedback.
-3. **Playbooks (`playbooks/`):** demand-loaded investigative procedures (`vendor-payments.md`, `revenue-receivables.md`, `general-leakage-triage.md`).
-4. **Intake & verification tools (`scripts/map_table.py`, `scripts/finmath.py`, `scripts/verify_checks.py`, `scripts/triage.py`, `scripts/checks/`):** Python 3.9+ stdlib CSV/XLSX table inspection and deterministic mapping, decimal-safe arithmetic, duplicate/near-duplicate detection, invoice-to-payment matching with bounded subset-sum, vendor/beneficiary checks, completeness/control checks, rate/quantity discrepancies, and finding consolidation.
-5. **Reporting (`case_manager.py report`):** ranked evidence-backed leads, explicit uncertainty, coverage and missing-evidence map.
+1. **Agent skill:** concise entrypoint (`SKILL.md` + `agents/openai.yaml`); adaptive depth (quick check / monthly founder review / deep forensic), anti-gap protocol, one-command installer (`scripts/install_skill.py`).
+2. **Case & company memory (`scripts/case_manager.py`, `scripts/profile_manager.py`):** durable local Case Brief, verbatim `user-inputs.jsonl`, `tasks.json` request ledger with `check-gaps` gate, read-only SHA-256 evidence manifest, hypotheses, tool-run journal, findings, local feedback, and cross-month company profiles + declarative recipes (`recipes/*.json`).
+3. **Playbooks (`playbooks/`):** demand-loaded investigative procedures (`vendor-payments.md`, `revenue-receivables.md`, `gst-itc-reconciliation.md`, `monthly-founder-review.md`, `general-leakage-triage.md`).
+4. **Intake & verification tools (`scripts/map_table.py`, `scripts/finmath.py`, `scripts/verify_checks.py`, `scripts/triage.py`, `scripts/checks/`):** Python 3.9+ stdlib CSV/XLSX table inspection & profile-preset mapping, decimal-safe arithmetic, duplicate detection, invoice-to-payment matching (subset-sum + net-of-TDS/PG-fee), vendor/beneficiary checks, completeness/control checks, rate/quantity discrepancies, GSTR-2B ITC reconciliation, monthly spend/ageing/cash checks, declarative custom rules, and finding consolidation.
+5. **Reporting (`case_manager.py report`):** ranked evidence-backed leads, explicit uncertainty, coverage map, and full user-request task ledger.
 
 ## Local case layout (implemented)
 ```text

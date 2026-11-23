@@ -16,6 +16,8 @@ from finmath import (
     normalize_id,
     parse_date,
     parse_decimal,
+    parse_optional_decimal,
+    quantize_money,
     record_id_of,
     resolve_currency,
     vendor_key,
@@ -60,6 +62,57 @@ def _find_subsets(
     return solutions
 
 
+def _match_net_deduction(
+    inv_list: list[dict[str, Any]],
+    pay_list: list[dict[str, Any]],
+    *,
+    amount_tolerance: Decimal,
+    deduction_rates: list[Decimal] | None,
+    deduction_tolerance: Decimal,
+) -> dict[str, Any] | None:
+    """Test whether payments match invoice gross minus explicit TDS/fee or configured deduction rates."""
+    gross = sum((i["amount"] for i in inv_list), Decimal("0"))
+    paid = sum((p["amount"] for p in pay_list), Decimal("0"))
+    if paid <= Decimal("0") or paid >= gross - amount_tolerance:
+        return None
+
+    explicit_ded = sum((i["tds_amount"] + i["fee_amount"] for i in inv_list), Decimal("0")) + sum(
+        (p["tds_amount"] + p["fee_amount"] for p in pay_list), Decimal("0")
+    )
+    if explicit_ded > Decimal("0") and abs((gross - explicit_ded) - paid) <= deduction_tolerance:
+        return {
+            "mode": "explicit_deduction",
+            "gross": gross,
+            "paid": paid,
+            "implied_deduction": gross - paid,
+            "matched_rate": None,
+            "base_used": "explicit",
+        }
+
+    if not deduction_rates:
+        return None
+
+    taxable_sum = sum((i["taxable_amount"] for i in inv_list), Decimal("0"))
+    bases: list[tuple[str, Decimal]] = []
+    if Decimal("0") < taxable_sum <= gross:
+        bases.append(("taxable_amount", taxable_sum))
+    bases.append(("gross_amount", gross))
+
+    for base_label, base_val in bases:
+        for rate in deduction_rates:
+            expected_ded = quantize_money(base_val * rate)
+            if abs((gross - expected_ded) - paid) <= deduction_tolerance:
+                return {
+                    "mode": "rate_deduction",
+                    "gross": gross,
+                    "paid": paid,
+                    "implied_deduction": gross - paid,
+                    "matched_rate": format(rate, "f"),
+                    "base_used": base_label,
+                }
+    return None
+
+
 def check_invoice_payment_matching(
     invoices: list[dict[str, Any]],
     payments: list[dict[str, Any]],
@@ -71,6 +124,8 @@ def check_invoice_payment_matching(
     max_subset_size: int = 4,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    deduction_rates: list[Decimal] | None = None,
+    deduction_tolerance: Decimal = Decimal("1.00"),
 ) -> dict[str, Any]:
     """Reconcile invoices against payments across exact, credit-netted, and split-settlement passes."""
     warnings = detect_prompt_injection_markers(invoices) + detect_prompt_injection_markers(payments)
@@ -111,6 +166,9 @@ def check_invoice_payment_matching(
             "invoice_ref": normalize_id(row.get("invoice_ref") or ""),
             "date": dt,
             "amount": amt,
+            "taxable_amount": parse_optional_decimal(row.get("taxable_amount"), "invoice.taxable_amount"),
+            "tds_amount": parse_optional_decimal(row.get("tds_amount"), "invoice.tds_amount"),
+            "fee_amount": parse_optional_decimal(row.get("fee_amount"), "invoice.fee_amount"),
             "currency": cur,
         }
         if is_credit_or_reversal(row, amt):
@@ -162,6 +220,8 @@ def check_invoice_payment_matching(
                 "norm_ref": normalize_id(ref),
                 "date": dt,
                 "amount": amt,
+                "tds_amount": parse_optional_decimal(row.get("tds_amount"), "payment.tds_amount"),
+                "fee_amount": parse_optional_decimal(row.get("fee_amount"), "payment.fee_amount"),
                 "currency": cur,
             }
         )
@@ -170,6 +230,7 @@ def check_invoice_payment_matching(
     matched_pay_idxs: set[int] = set()
     matched_exact_count = 0
     matched_split_count = 0
+    matched_net_deduction_count = 0
     partial_open_count = 0
     early_payment_anomalies: list[dict[str, Any]] = []
     finding_seq = 0
@@ -252,10 +313,38 @@ def check_invoice_payment_matching(
                 }
             )
         else:
-            # Partial payment (< invoice amount): consume payments against invoice and mark partial open
-            matched_inv_idxs.update(i_idxs)
-            matched_pay_idxs.update(p_idxs)
-            partial_open_count += 1
+            net_match = _match_net_deduction(
+                [active_invs[i] for i in i_idxs],
+                [parsed_pays[p] for p in p_idxs],
+                amount_tolerance=amount_tolerance,
+                deduction_rates=deduction_rates,
+                deduction_tolerance=deduction_tolerance,
+            )
+            if net_match is not None:
+                matched_inv_idxs.update(i_idxs)
+                matched_pay_idxs.update(p_idxs)
+                matched_net_deduction_count += len(i_idxs)
+                lookalikes.append(
+                    {
+                        "kind": "matched_net_of_deduction",
+                        "invoice_ids": [active_invs[i]["id"] for i in i_idxs],
+                        "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
+                        "gross_amount": fmt_money(net_match["gross"]),
+                        "paid_amount": fmt_money(net_match["paid"]),
+                        "implied_deduction": fmt_money(net_match["implied_deduction"]),
+                        "matched_rate": net_match["matched_rate"],
+                        "base_used": net_match["base_used"],
+                        "currency": first_inv["currency"],
+                        "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
+                        "citations": [make_citation(active_invs[i]["row"]) for i in i_idxs]
+                        + [make_citation(parsed_pays[p]["row"]) for p in p_idxs],
+                    }
+                )
+            else:
+                # Partial payment (< invoice amount): consume payments against invoice and mark partial open
+                matched_inv_idxs.update(i_idxs)
+                matched_pay_idxs.update(p_idxs)
+                partial_open_count += 1
 
     # Pass 2: Unreferenced 1-to-1 exact amount match within date window.
     unmatched_invs_by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
@@ -292,6 +381,54 @@ def check_invoice_payment_matching(
                 matched_inv_idxs.add(chosen_iidx)
                 matched_pay_idxs.add(pidx)
                 matched_exact_count += 1
+
+    # Pass 2b: Unreferenced 1-to-1 net-of-deduction match (TDS / gateway fees) within date window
+    for vc_key, p_list in sorted(unmatched_pays_by_vc.items()):
+        i_list = unmatched_invs_by_vc.get(vc_key, [])
+        for pidx in p_list:
+            if pidx in matched_pay_idxs:
+                continue
+            pay = parsed_pays[pidx]
+            net_cands = []
+            for iidx in i_list:
+                if iidx in matched_inv_idxs:
+                    continue
+                inv = active_invs[iidx]
+                if pay["norm_ref"] and inv["norm_no"] and pay["norm_ref"] != inv["norm_no"]:
+                    continue
+                day_diff = (pay["date"] - inv["date"]).days
+                if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
+                    nm = _match_net_deduction(
+                        [inv],
+                        [pay],
+                        amount_tolerance=amount_tolerance,
+                        deduction_rates=deduction_rates,
+                        deduction_tolerance=deduction_tolerance,
+                    )
+                    if nm is not None:
+                        net_cands.append((abs(day_diff), inv["id"], iidx, nm))
+            if net_cands:
+                net_cands.sort(key=lambda x: (x[0], x[1]))
+                _, _, chosen_iidx, nm = net_cands[0]
+                inv = active_invs[chosen_iidx]
+                matched_inv_idxs.add(chosen_iidx)
+                matched_pay_idxs.add(pidx)
+                matched_net_deduction_count += 1
+                lookalikes.append(
+                    {
+                        "kind": "matched_net_of_deduction",
+                        "invoice_ids": [inv["id"]],
+                        "payment_ids": [pay["id"]],
+                        "gross_amount": fmt_money(nm["gross"]),
+                        "paid_amount": fmt_money(nm["paid"]),
+                        "implied_deduction": fmt_money(nm["implied_deduction"]),
+                        "matched_rate": nm["matched_rate"],
+                        "base_used": nm["base_used"],
+                        "currency": inv["currency"],
+                        "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
+                        "citations": [make_citation(inv["row"]), make_citation(pay["row"])],
+                    }
+                )
 
     # Pass 3: Bounded subset-sum (1 payment -> N invoices, then 1 invoice -> N payments).
     skipped_subset_limit = 0
@@ -424,6 +561,8 @@ def check_invoice_payment_matching(
             "max_subset_size": max_subset_size,
             "default_currency": default_currency,
             "date_format": date_format,
+            "deduction_rates": [format(r, "f") for r in (deduction_rates or [])],
+            "deduction_tolerance": fmt_money(deduction_tolerance),
         },
         input_summary={
             "invoices_total": len(invoices),
@@ -431,6 +570,7 @@ def check_invoice_payment_matching(
             "payments_total": len(payments),
             "matched_exact": matched_exact_count,
             "matched_split_or_batch": matched_split_count,
+            "matched_net_of_deduction": matched_net_deduction_count,
             "partial_open_invoices": partial_open_count,
             "unmatched_open_invoices": len(residual_invoices),
             "unmatched_payments": len(residual_payments),

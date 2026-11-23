@@ -50,6 +50,8 @@ VALID_HYPOTHESIS_STATUS = (
     "insufficient_evidence",
 )
 VALID_FEEDBACK_OUTCOMES = ("confirmed", "dismissed", "unresolved", "unknown")
+VALID_INPUT_KINDS = ("concern", "clarification", "constraint", "approval", "follow_up")
+VALID_TASK_STATUS = ("pending", "in_progress", "done", "blocked", "insufficient_evidence")
 
 _SYNCED_DIR_NAMES = {
     "onedrive",
@@ -81,8 +83,11 @@ class CaseError(ValueError):
     """Domain or validation error raised by case_manager."""
 
 
-def _utc_now() -> str:
+def utc_now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+_utc_now = utc_now
 
 
 def _json_default(obj: Any) -> Any:
@@ -107,18 +112,24 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
-def _atomic_write_json(path: Path, payload: Any) -> None:
+def atomic_write_json(path: Path, payload: Any) -> None:
     text = json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=False, default=_json_default) + "\n"
     _atomic_write_text(path, text)
 
 
-def _read_json(path: Path) -> Any:
+_atomic_write_json = atomic_write_json
+
+
+def read_json(path: Path) -> Any:
     if not path.exists():
-        raise CaseError(f"Missing required case state file: {path}")
+        raise CaseError(f"Missing required state file: {path}")
     try:
         return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
     except json.JSONDecodeError as exc:
         raise CaseError(f"Corrupted JSON in {path}: {exc}") from exc
+
+
+_read_json = read_json
 
 
 def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
@@ -147,13 +158,13 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     return records
 
 
-def _check_safe_case_dir(case_dir: Path, allow_non_private: bool = False) -> list[str]:
-    """Ensure case_dir is not inside a Git repo or cloud-synced folder unless overridden."""
-    resolved = case_dir.resolve()
+def check_safe_private_dir(target_dir: Path, allow_non_private: bool = False) -> list[str]:
+    """Ensure target_dir is not inside a Git repo or cloud-synced folder unless overridden."""
+    resolved = target_dir.resolve()
     warnings: list[str] = []
     for ancestor in (resolved, *resolved.parents):
         if (ancestor / ".git").exists():
-            msg = f"Case directory '{resolved}' is inside a Git repository ('{ancestor}')."
+            msg = f"Directory '{resolved}' is inside a Git repository ('{ancestor}')."
             if not allow_non_private:
                 raise CaseError(
                     msg + " Choose a private location outside Git or pass --allow-non-private-dir."
@@ -164,7 +175,7 @@ def _check_safe_case_dir(case_dir: Path, allow_non_private: bool = False) -> lis
     for part in resolved.parts:
         low = part.strip().lower()
         if low in _SYNCED_DIR_NAMES or low.startswith("onedrive - "):
-            msg = f"Case directory '{resolved}' appears to be inside a cloud-synced folder ('{part}')."
+            msg = f"Directory '{resolved}' appears to be inside a cloud-synced folder ('{part}')."
             if not allow_non_private:
                 raise CaseError(
                     msg + " Choose an unsynced local directory or pass --allow-non-private-dir."
@@ -301,7 +312,7 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
 
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
-    warnings = _check_safe_case_dir(case_dir, allow_non_private=args.allow_non_private_dir)
+    warnings = check_safe_private_dir(case_dir, allow_non_private=args.allow_non_private_dir)
     if (case_dir / "evidence-manifest.json").exists():
         raise CaseError(
             f"Case already exists at '{case_dir}'. Use 'resume' or choose a new case directory."
@@ -349,8 +360,24 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         case_dir / "findings.json",
         {"schema_version": SCHEMA_VERSION, "case_id": args.case_id, "findings": []},
     )
+    _atomic_write_json(
+        case_dir / "tasks.json",
+        {"schema_version": SCHEMA_VERSION, "case_id": args.case_id, "tasks": []},
+    )
     if not (case_dir / "feedback.jsonl").exists():
         _atomic_write_text(case_dir / "feedback.jsonl", "")
+    _append_jsonl(
+        case_dir / "user-inputs.jsonl",
+        {
+            "id": "INP-001",
+            "kind": "concern",
+            "source": "user",
+            "text": args.concern,
+            "period": args.period,
+            "business": args.business,
+            "objective": args.objective,
+        },
+    )
 
     _append_jsonl(
         case_dir / "investigation-log.jsonl",
@@ -631,6 +658,216 @@ def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
     return upsert_finding_record(case_dir, raw)
 
 
+def record_user_input(
+    case_dir: Path,
+    *,
+    kind: str,
+    text: str,
+    source: str = "user",
+) -> dict[str, Any]:
+    """Append a verbatim user input/constraint to user-inputs.jsonl so compaction cannot drop it."""
+    _ensure_case_exists(case_dir)
+    if kind not in VALID_INPUT_KINDS:
+        raise CaseError(f"Invalid input kind '{kind}'. Must be one of {VALID_INPUT_KINDS}.")
+    clean = str(text or "").strip()
+    if not clean:
+        raise CaseError("User input text cannot be empty.")
+    existing = _read_jsonl(case_dir / "user-inputs.jsonl")
+    entry = {
+        "id": f"INP-{len(existing) + 1:03d}",
+        "timestamp": _utc_now(),
+        "kind": kind,
+        "source": source,
+        "text": clean,
+    }
+    _append_jsonl(case_dir / "user-inputs.jsonl", entry)
+    _append_jsonl(
+        case_dir / "investigation-log.jsonl",
+        {
+            "action": "record_input",
+            "input_id": entry["id"],
+            "kind": kind,
+            "summary": f"Recorded user {kind} {entry['id']}: {clean[:120]}",
+        },
+    )
+    return entry
+
+
+def cmd_record_input(args: argparse.Namespace) -> dict[str, Any]:
+    return record_user_input(
+        Path(args.case_dir).expanduser(),
+        kind=args.kind,
+        text=args.text,
+        source=args.source,
+    )
+
+
+def _load_tasks_doc(case_dir: Path, case_id: str) -> dict[str, Any]:
+    tasks_path = case_dir / "tasks.json"
+    if not tasks_path.exists():
+        return {"schema_version": SCHEMA_VERSION, "case_id": case_id, "tasks": []}
+    return _read_json(tasks_path)
+
+
+def upsert_task_record(
+    case_dir: Path,
+    *,
+    task_id: str,
+    title: str,
+    status: str,
+    request_ref: str = "",
+    linked_ids: list[str] | None = None,
+    blocker: str = "",
+) -> dict[str, Any]:
+    """Track user requests and checklist tasks deterministically in tasks.json."""
+    _ensure_case_exists(case_dir)
+    if status not in VALID_TASK_STATUS:
+        raise CaseError(f"Invalid task status '{status}'. Must be one of {VALID_TASK_STATUS}.")
+    tid = str(task_id or "").strip()
+    clean_title = str(title or "").strip()
+    if not tid or not clean_title:
+        raise CaseError("Task requires non-empty id and title.")
+
+    manifest = _read_json(case_dir / "evidence-manifest.json")
+    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+    tasks: list[dict[str, Any]] = tasks_doc.get("tasks", [])
+    now = _utc_now()
+    existing = next((t for t in tasks if t.get("id") == tid), None)
+    entry = {
+        "id": tid,
+        "title": clean_title,
+        "status": status,
+        "request_ref": str(request_ref or "").strip(),
+        "linked_ids": [str(x) for x in (linked_ids or [])],
+        "blocker": str(blocker or "").strip(),
+        "created_at": existing["created_at"] if existing else now,
+        "updated_at": now,
+    }
+    if existing is not None:
+        tasks[tasks.index(existing)] = entry
+    else:
+        tasks.append(entry)
+
+    tasks_doc["tasks"] = tasks
+    _atomic_write_json(case_dir / "tasks.json", tasks_doc)
+    _append_jsonl(
+        case_dir / "investigation-log.jsonl",
+        {
+            "action": "upsert_task",
+            "task_id": tid,
+            "status": status,
+            "summary": f"Task {tid} [{status}]: {clean_title}",
+        },
+    )
+    return entry
+
+
+def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
+    return upsert_task_record(
+        Path(args.case_dir).expanduser(),
+        task_id=args.id,
+        title=args.title,
+        status=args.status,
+        request_ref=args.request_ref,
+        linked_ids=args.linked_id,
+        blocker=args.blocker,
+    )
+
+
+def _compute_case_gaps(
+    *,
+    manifest: dict[str, Any],
+    hyp_doc: dict[str, Any],
+    tasks_doc: dict[str, Any],
+    journal: list[dict[str, Any]],
+    integrity_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Detect pending tasks, open hypotheses, uninspected evidence, and integrity alerts."""
+    gaps: list[dict[str, Any]] = []
+    tasks = tasks_doc.get("tasks", [])
+    tasks_by_status: dict[str, int] = {}
+    for t in tasks:
+        tasks_by_status[t["status"]] = tasks_by_status.get(t["status"], 0) + 1
+        if t["status"] in {"pending", "in_progress"}:
+            gaps.append(
+                {
+                    "kind": "incomplete_task",
+                    "id": t["id"],
+                    "status": t["status"],
+                    "detail": f"Task {t['id']} ('{t['title']}') is still '{t['status']}'.",
+                }
+            )
+
+    for h in hyp_doc.get("hypotheses", []):
+        if h["status"] == "open":
+            gaps.append(
+                {
+                    "kind": "open_hypothesis",
+                    "id": h["id"],
+                    "detail": f"Hypothesis {h['id']} is still 'open': {h['statement']}",
+                }
+            )
+
+    for row in integrity_rows:
+        if row["integrity"] != "ok":
+            gaps.append(
+                {
+                    "kind": "evidence_integrity_alert",
+                    "id": row["evidence_id"],
+                    "detail": f"Evidence {row['evidence_id']} ({row['filename']}) status is '{row['integrity']}'.",
+                }
+            )
+
+    # Check if every registered evidence file appeared in at least one analysis/mapping journal step
+    intake_actions = {"init", "add_evidence", "authorize_root", "record_input", "upsert_task"}
+    analysis_blobs = [
+        json.dumps(entry, ensure_ascii=False, default=_json_default).lower()
+        for entry in journal
+        if entry.get("action") not in intake_actions
+    ]
+    uninspected: list[dict[str, Any]] = []
+    for ev in manifest.get("evidence", []):
+        fname = str(ev.get("filename") or "").lower()
+        rpath = str(ev.get("resolved_path") or "").lower()
+        rpath_fwd = rpath.replace("\\", "/")
+        touched = any((fname and fname in blob) or (rpath and rpath in blob) or (rpath_fwd and rpath_fwd in blob) for blob in analysis_blobs)
+        if not touched:
+            uninspected.append({"evidence_id": ev["evidence_id"], "filename": ev["filename"]})
+            gaps.append(
+                {
+                    "kind": "uninspected_evidence",
+                    "id": ev["evidence_id"],
+                    "detail": f"Registered evidence {ev['evidence_id']} ({ev['filename']}) has no analysis or mapping step in journal.",
+                }
+            )
+
+    return {
+        "case_id": manifest["case_id"],
+        "ready_for_checkpoint": len(gaps) == 0,
+        "gap_count": len(gaps),
+        "gaps": gaps,
+        "tasks_by_status": tasks_by_status,
+        "uninspected_evidence": uninspected,
+    }
+
+
+def cmd_check_gaps(args: argparse.Namespace) -> dict[str, Any]:
+    case_dir = Path(args.case_dir).expanduser()
+    _ensure_case_exists(case_dir)
+    manifest = _read_json(case_dir / "evidence-manifest.json")
+    hyp_doc = _read_json(case_dir / "hypotheses.json")
+    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+    journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+    integrity_rows = _verify_evidence_integrity(manifest)
+    return _compute_case_gaps(
+        manifest=manifest,
+        hyp_doc=hyp_doc,
+        tasks_doc=tasks_doc,
+        journal=journal,
+        integrity_rows=integrity_rows,
+    )
+
+
 def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for ev in manifest.get("evidence", []):
@@ -666,14 +903,24 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     manifest = _read_json(case_dir / "evidence-manifest.json")
     hyp_doc = _read_json(case_dir / "hypotheses.json")
     find_doc = _read_json(case_dir / "findings.json")
+    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+    user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
     journal = _read_jsonl(case_dir / "investigation-log.jsonl")
     feedback = _read_jsonl(case_dir / "feedback.jsonl")
 
     integrity_rows = _verify_evidence_integrity(manifest)
     alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
+    gap_summary = _compute_case_gaps(
+        manifest=manifest,
+        hyp_doc=hyp_doc,
+        tasks_doc=tasks_doc,
+        journal=journal,
+        integrity_rows=integrity_rows,
+    )
 
     hypotheses = hyp_doc.get("hypotheses", [])
     findings = find_doc.get("findings", [])
+    tasks = tasks_doc.get("tasks", [])
     hyp_counts: dict[str, int] = {}
     for h in hypotheses:
         hyp_counts[h["status"]] = hyp_counts.get(h["status"], 0) + 1
@@ -681,6 +928,12 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     finding_counts: dict[str, int] = {}
     for f in findings:
         finding_counts[f["status"]] = finding_counts.get(f["status"], 0) + 1
+
+    active_constraints = [
+        {"id": inp.get("id"), "kind": inp.get("kind"), "text": inp.get("text")}
+        for inp in user_inputs
+        if inp.get("kind") in {"constraint", "clarification", "approval"}
+    ]
 
     payload = {
         "case_id": manifest["case_id"],
@@ -692,6 +945,13 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "integrity_ok_count": sum(1 for r in integrity_rows if r["integrity"] == "ok"),
         "integrity_alerts": alerts,
         "evidence_integrity": integrity_rows,
+        "user_inputs_count": len(user_inputs),
+        "active_constraints": active_constraints,
+        "tasks_total": len(tasks),
+        "tasks_by_status": gap_summary["tasks_by_status"],
+        "pending_tasks": [t for t in tasks if t["status"] in {"pending", "in_progress"}],
+        "blocked_tasks": [t for t in tasks if t["status"] in {"blocked", "insufficient_evidence"}],
+        "gap_summary": gap_summary,
         "hypotheses_total": len(hypotheses),
         "hypotheses_by_status": hyp_counts,
         "open_hypotheses": [
@@ -715,8 +975,18 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     manifest = _read_json(case_dir / "evidence-manifest.json")
     hyp_doc = _read_json(case_dir / "hypotheses.json")
     find_doc = _read_json(case_dir / "findings.json")
+    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+    user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
+    journal = _read_jsonl(case_dir / "investigation-log.jsonl")
     feedback = _read_jsonl(case_dir / "feedback.jsonl")
     integrity_rows = _verify_evidence_integrity(manifest)
+    gap_summary = _compute_case_gaps(
+        manifest=manifest,
+        hyp_doc=hyp_doc,
+        tasks_doc=tasks_doc,
+        journal=journal,
+        integrity_rows=integrity_rows,
+    )
 
     meta = manifest.get("case_meta", {})
     case_id = manifest["case_id"]
@@ -860,6 +1130,29 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             )
     lines.append("")
 
+    lines.append("## 9. User Requests & Task Completion Ledger")
+    tasks = tasks_doc.get("tasks", [])
+    if user_inputs:
+        lines.append("### Verbatim User Inputs & Constraints")
+        for inp in user_inputs:
+            lines.append(f"- `{inp.get('id', 'INP')}` (`{inp.get('kind', 'note')}`): {inp.get('text', '')}")
+        lines.append("")
+    if not tasks:
+        lines.append("_No explicit task ledger items recorded._")
+    else:
+        lines.append("| Task ID | Status | Request / Task | Linked IDs | Blocker / Notes |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for t in tasks:
+            linked = ", ".join(t.get("linked_ids") or []) or "-"
+            blocker = t.get("blocker") or "-"
+            lines.append(f"| `{t['id']}` | `{t['status']}` | {t['title']} | {linked} | {blocker} |")
+    if gap_summary["gap_count"] > 0:
+        lines.append("")
+        lines.append("### Unresolved Anti-Gap Checks")
+        for g in gap_summary["gaps"]:
+            lines.append(f"- **{g['kind']}** (`{g['id']}`): {g['detail']}")
+    lines.append("")
+
     out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
     _atomic_write_text(out_path, "\n".join(lines))
     _append_jsonl(
@@ -991,6 +1284,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("--verification-basis", required=True)
     p_fb.add_argument("--engine-version", default=ENGINE_TAG)
 
+    p_inp = sub.add_parser("record-input", help="Persist verbatim user request, clarification, or constraint.")
+    p_inp.add_argument("--case-dir", required=True)
+    p_inp.add_argument("--kind", required=True, choices=VALID_INPUT_KINDS)
+    p_inp.add_argument("--text", required=True)
+    p_inp.add_argument("--source", default="user")
+
+    p_tsk = sub.add_parser("upsert-task", help="Track a user request or investigation task in tasks.json.")
+    p_tsk.add_argument("--case-dir", required=True)
+    p_tsk.add_argument("--id", required=True)
+    p_tsk.add_argument("--title", required=True)
+    p_tsk.add_argument("--status", required=True, choices=VALID_TASK_STATUS)
+    p_tsk.add_argument("--request-ref", default="")
+    p_tsk.add_argument("--linked-id", action="append", default=[])
+    p_tsk.add_argument("--blocker", default="")
+
+    p_gap = sub.add_parser("check-gaps", help="Check for pending tasks, open hypotheses, or uninspected files.")
+    p_gap.add_argument("--case-dir", required=True)
+    p_gap.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -1006,6 +1318,9 @@ def main(argv: list[str] | None = None) -> int:
         "resume": cmd_resume,
         "report": cmd_report,
         "feedback": cmd_feedback,
+        "record-input": cmd_record_input,
+        "upsert-task": cmd_upsert_task,
+        "check-gaps": cmd_check_gaps,
     }
     try:
         result = dispatch[args.command](args)

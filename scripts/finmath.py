@@ -312,6 +312,19 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def load_json_object(raw_arg: str) -> dict[str, Any]:
+    """Load a JSON object from an inline string, file path, or @path."""
+    text = raw_arg.strip()
+    if text.startswith("@"):
+        text = Path(text[1:]).expanduser().read_text(encoding="utf-8-sig")
+    elif Path(text).exists() and Path(text).is_file():
+        text = Path(text).read_text(encoding="utf-8-sig")
+    data = json.loads(text, parse_float=Decimal)
+    if not isinstance(data, dict):
+        raise FinDataError("JSON argument must be an object.")
+    return data
+
+
 def is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
     """Return True for negative adjustments or credit/reversal/refund record types."""
     rtype = str(row.get("record_type") or "").strip().lower()

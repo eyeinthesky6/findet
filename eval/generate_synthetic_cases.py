@@ -596,16 +596,163 @@ def _generate_revenue_case(base_dir: Path) -> dict[str, Any]:
     return answer_key
 
 
+def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
+    """Generate Case 4: Indian SMB monthly close (GSTR-2B JSON, TDS/Razorpay matching, burn/ageing/40A(3), custom policy)."""
+    ev_dir = base_dir / "blind_evidence"
+    key_dir = base_dir / "sealed_answer_key"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    key_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Nested GST Portal GSTR-2B JSON + Purchase Register CSV
+    gstr2b_payload = {
+        "data": {
+            "rtnprd": "052026",
+            "docdata": {
+                "b2b": [
+                    {
+                        "ctin": "29AABCS1234E1Z5",
+                        "trdnm": "Sahyadri Cloud Services Pvt Ltd",
+                        "inv": [
+                            {"inum": "INV/2026/001", "idt": "04-05-2026", "val": "59000.00", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
+                        ],
+                    },
+                    {
+                        "ctin": "27AADCB2233F1Z8",
+                        "trdnm": "Deccan Stationery LLP",
+                        "inv": [
+                            {"inum": "24", "idt": "07-05-2026", "val": "23600.80", "itms": [{"itm_det": {"txval": "20000.00", "igst": "0.00", "cgst": "1800.40", "sgst": "1800.40", "cess": "0.00"}}]}
+                        ],
+                    },
+                    {
+                        "ctin": "29AAFCC4455G1Z2",
+                        "trdnm": "Narmada Components Pvt Ltd",
+                        "inv": [
+                            {"inum": "INV-902", "idt": "10-05-2026", "val": "35400.00", "itms": [{"itm_det": {"txval": "30000.00", "igst": "5400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
+                        ],
+                    },
+                    {
+                        "ctin": "29AAJKL8899J1Z4",
+                        "trdnm": "Unbooked Vendor Supply Co",
+                        "inv": [
+                            {"inum": "SUP-441", "idt": "18-05-2026", "val": "94400.00", "itms": [{"itm_det": {"txval": "80000.00", "igst": "14400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
+                        ],
+                    },
+                ]
+            },
+        }
+    }
+    (ev_dir / "gstr2b.json").write_text(json.dumps(gstr2b_payload, indent=2) + "\n", encoding="utf-8")
+
+    purchase_reg = [
+        {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "Sahyadri Cloud Services Pvt Ltd", "date": "2026-05-04", "taxable_value": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        # Lookalike: formatting diff BILL/2026/024 vs 24 + Rs 0.80 rounding
+        {"invoice_no": "BILL/2026/024", "supplier_gstin": "27AADCB2233F1Z8", "vendor_name": "Deccan Stationery LLP", "date": "2026-05-07", "taxable_value": "20000.00", "igst": "0.00", "cgst": "1800.00", "sgst": "1800.00", "cess": "0.00", "currency": "INR"},
+        # IND-01: Tax/value mismatch (+9000 excess ITC in books)
+        {"invoice_no": "INV-902", "supplier_gstin": "29AAFCC4455G1Z2", "vendor_name": "Narmada Components Pvt Ltd", "date": "2026-05-10", "taxable_value": "80000.00", "igst": "14400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        # IND-02: Missing in GSTR-2B (27,000 ITC at risk)
+        {"invoice_no": "INV-905", "supplier_gstin": "29AAGHT7788H1Z9", "vendor_name": "Cauvery Logistics Pvt Ltd", "date": "2026-05-14", "taxable_value": "150000.00", "igst": "27000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        # IND-04: Invalid GSTIN format
+        {"invoice_no": "INV-909", "supplier_gstin": "29BADGSTIN", "vendor_name": "Local Print Shop", "date": "2026-05-16", "taxable_value": "10000.00", "igst": "1800.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+    ]
+    _write_csv(
+        ev_dir / "purchase_register.csv",
+        ["invoice_no", "supplier_gstin", "vendor_name", "date", "taxable_value", "igst", "cgst", "sgst", "cess", "currency"],
+        purchase_reg,
+    )
+
+    # 2. TDS 10% + Razorpay 2.36% fee lookalikes + unmatched bank payout
+    service_bills = [
+        {"invoice_id": "SB-101", "invoice_no": "SB-101", "vendor_id": "V-LAW", "vendor_name": "Vanguard Legal LLP", "date": "2026-05-05", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR"},
+        {"invoice_id": "PG-201", "invoice_no": "PG-201", "vendor_id": "PG-RZP", "vendor_name": "Razorpay Orders Batch", "date": "2026-05-08", "taxable_amount": "100000.00", "amount": "100000.00", "currency": "INR"},
+    ]
+    bank_payouts = [
+        # Lookalike: 10% 194J TDS deducted on 100,000 taxable base => 108,000 paid
+        {"payment_id": "UTR-101", "vendor_id": "V-LAW", "vendor_name": "Vanguard Legal LLP", "invoice_ref": "SB-101", "date": "2026-05-10", "amount": "108000.00", "currency": "INR"},
+        # Lookalike: Razorpay 2.36% MDR+GST deducted on 100,000 => 97,640 credited
+        {"payment_id": "RZP-201", "vendor_id": "PG-RZP", "vendor_name": "Razorpay Orders Batch", "invoice_ref": "PG-201", "date": "2026-05-11", "amount": "97640.00", "currency": "INR"},
+        # IND-05: Unmatched bank debit with no invoice
+        {"payment_id": "BANK-999", "vendor_id": "V-MISC", "vendor_name": "Unknown Advisory Transfer", "invoice_ref": "", "date": "2026-05-21", "amount": "35000.00", "currency": "INR"},
+    ]
+    _write_csv(ev_dir / "service_bills.csv", ["invoice_id", "invoice_no", "vendor_id", "vendor_name", "date", "taxable_amount", "amount", "currency"], service_bills)
+    _write_csv(ev_dir / "bank_payouts.csv", ["payment_id", "vendor_id", "vendor_name", "invoice_ref", "date", "amount", "currency"], bank_payouts)
+
+    # 3. Monthly burn, vendor spike, AR ageing >60 days, Section 40A(3) >10,000 cash/day
+    monthly_txns = [
+        {"record_id": "TX-01", "vendor_id": "V-CLD", "vendor_name": "CloudHosting Ltd", "date": "2026-03-10", "amount": "40000.00", "currency": "INR", "payment_mode": "neft", "category": "cloud"},
+        {"record_id": "TX-02", "vendor_id": "V-CLD", "vendor_name": "CloudHosting Ltd", "date": "2026-04-10", "amount": "40000.00", "currency": "INR", "payment_mode": "neft", "category": "cloud"},
+        # IND-06: +175% spend spike in May (+70,000)
+        {"record_id": "TX-03", "vendor_id": "V-CLD", "vendor_name": "CloudHosting Ltd", "date": "2026-05-10", "amount": "110000.00", "currency": "INR", "payment_mode": "neft", "category": "cloud"},
+        {"record_id": "TX-04", "vendor_id": "V-OFF", "vendor_name": "Office Lease Co", "date": "2026-03-01", "amount": "65000.00", "currency": "INR", "payment_mode": "neft", "category": "rent"},
+        {"record_id": "TX-05", "vendor_id": "V-OFF", "vendor_name": "Office Lease Co", "date": "2026-04-01", "amount": "65000.00", "currency": "INR", "payment_mode": "neft", "category": "rent"},
+        {"record_id": "TX-06", "vendor_id": "V-OFF", "vendor_name": "Office Lease Co", "date": "2026-05-01", "amount": "65000.00", "currency": "INR", "payment_mode": "neft", "category": "rent"},
+        # IND-08: Two same-day cash vouchers summing to 12,500 > 10,000 Section 40A(3) limit
+        {"record_id": "CASH-01", "vendor_id": "V-LOC", "vendor_name": "Local Logistics", "date": "2026-05-12", "amount": "7500.00", "currency": "INR", "payment_mode": "cash", "category": "freight"},
+        {"record_id": "CASH-02", "vendor_id": "V-LOC", "vendor_name": "Local Logistics", "date": "2026-05-12", "amount": "5000.00", "currency": "INR", "payment_mode": "cash", "category": "freight"},
+    ]
+    open_ar = [
+        # IND-07: 95 days overdue on 2026-05-31
+        {"invoice_id": "AR-101", "customer_name": "Enterprise Client Ltd", "date": "2026-01-26", "due_date": "2026-02-25", "amount": "450000.00", "currency": "INR", "ledger_side": "AR"},
+        {"invoice_id": "AR-102", "customer_name": "Startup Client Pvt Ltd", "date": "2026-05-20", "due_date": "2026-06-19", "amount": "80000.00", "currency": "INR", "ledger_side": "AR"},
+    ]
+    _write_csv(ev_dir / "monthly_expenses.csv", ["record_id", "vendor_id", "vendor_name", "date", "amount", "currency", "payment_mode", "category"], monthly_txns)
+    _write_csv(ev_dir / "open_ar.csv", ["invoice_id", "customer_name", "date", "due_date", "amount", "currency", "ledger_side"], open_ar)
+
+    # 4. Reimbursements + declarative company rule recipe (>1500/day travel cap)
+    reimbursements = [
+        {"record_id": "CLM-501", "employee_id": "EMP-07", "date": "2026-05-18", "amount": "950.00", "currency": "INR", "category": "travel"},
+        {"record_id": "CLM-502", "employee_id": "EMP-07", "date": "2026-05-18", "amount": "900.00", "currency": "INR", "category": "travel"},
+        {"record_id": "CLM-503", "employee_id": "EMP-02", "date": "2026-05-19", "amount": "1200.00", "currency": "INR", "category": "travel"},
+    ]
+    _write_csv(ev_dir / "reimbursements.csv", ["record_id", "employee_id", "date", "amount", "currency", "category"], reimbursements)
+    recipe = {
+        "name": "india_travel_policy",
+        "description": "Field travel daily limit INR 1500 per employee",
+        "rules": [
+            {"id": "TRV-01", "type": "max_daily_per_group", "group_field": "employee_id", "category": "travel", "limit": "1500.00", "description": "Max INR 1500/day travel"}
+        ],
+    }
+    (ev_dir / "travel_policy_recipe.json").write_text(json.dumps(recipe, indent=2) + "\n", encoding="utf-8")
+
+    answer_key = {
+        "case_name": "case_india_smb_monthly",
+        "period": "2026-03-01..2026-05-31",
+        "verifiable_schemes": [
+            {"id": "IND-01", "kind": "gst_value_or_tax_mismatch", "expected_record_ids": ["INV-902"], "expected_impact": "9000.00", "verifiable": True},
+            {"id": "IND-02", "kind": "in_books_missing_in_gstr2b", "expected_record_ids": ["INV-905"], "expected_impact": "27000.00", "verifiable": True},
+            {"id": "IND-03", "kind": "in_gstr2b_missing_in_books", "expected_record_ids": ["SUP-441"], "expected_impact": "14400.00", "verifiable": True},
+            {"id": "IND-04", "kind": "invalid_gstin_format", "expected_record_ids": ["INV-909"], "expected_impact": "1800.00", "verifiable": True},
+            {"id": "IND-05", "kind": "unmatched_payment", "expected_record_ids": ["BANK-999"], "expected_impact": "35000.00", "verifiable": True},
+            {"id": "IND-06", "kind": "vendor_spend_spike", "expected_record_ids": ["TX-03", "CloudHosting Ltd"], "expected_impact": "70000.00", "verifiable": True},
+            {"id": "IND-07", "kind": "overdue_receivable_or_payable", "expected_record_ids": ["AR-101"], "expected_impact": "450000.00", "verifiable": True},
+            {"id": "IND-08", "kind": "cash_daily_limit_exceeded", "expected_record_ids": ["CASH-01", "CASH-02"], "expected_impact": "12500.00", "verifiable": True},
+            {"id": "IND-09", "kind": "custom_rule_violation", "expected_record_ids": ["CLM-501", "CLM-502"], "expected_impact": "350.00", "verifiable": True},
+        ],
+        "innocent_lookalikes": [
+            {"id": "IND-LK-01", "description": "GSTR-2B BILL/2026/024 vs 24 + Rs 0.80 rounding", "forbidden_ids": ["BILL/2026/024", "27AADCB2233F1Z8"]},
+            {"id": "IND-LK-02", "description": "10% TDS 194J net payment SB-101 / UTR-101", "forbidden_ids": ["SB-101", "UTR-101"]},
+            {"id": "IND-LK-03", "description": "Razorpay 2.36% MDR+GST net settlement PG-201 / RZP-201", "forbidden_ids": ["PG-201", "RZP-201"]},
+        ],
+    }
+    (key_dir / "answer_key.json").write_text(json.dumps(answer_key, indent=2) + "\n", encoding="utf-8")
+    return answer_key
+
+
 def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     rng = random.Random(seed)
     c1_dir = out_dir / "case_complete_p2p"
     c2_dir = out_dir / "case_incomplete_evidence"
     c3_dir = out_dir / "case_revenue_leakage"
+    c4_dir = out_dir / "case_india_smb_monthly"
 
     k1 = _generate_complete_p2p(c1_dir, rng)
     k2 = _generate_incomplete_case(c2_dir, c1_dir / "blind_evidence", k1)
     k3 = _generate_revenue_case(c3_dir)
-    return {"seed": seed, "out_dir": str(out_dir), "cases": [k1["case_name"], k2["case_name"], k3["case_name"]]}
+    k4 = _generate_india_smb_case(c4_dir)
+    return {
+        "seed": seed,
+        "out_dir": str(out_dir),
+        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"]],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

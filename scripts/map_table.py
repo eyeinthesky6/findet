@@ -25,8 +25,8 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry
-from finmath import FinDataError, parse_date, parse_decimal, sha256_file
+from case_manager import CaseError, append_journal_entry, read_json
+from finmath import FinDataError, load_json_object, parse_date, parse_decimal, sha256_file
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 
@@ -232,18 +232,6 @@ def _read_raw_table(
     }
 
 
-def _load_json_arg(raw_arg: str) -> dict[str, Any]:
-    text = raw_arg.strip()
-    if text.startswith("@"):
-        text = Path(text[1:]).expanduser().read_text(encoding="utf-8-sig")
-    elif Path(text).exists() and Path(text).is_file():
-        text = Path(text).read_text(encoding="utf-8-sig")
-    data = json.loads(text, parse_float=Decimal)
-    if not isinstance(data, dict):
-        raise FinDataError("Mapping JSON argument must be an object.")
-    return data
-
-
 def _excel_serial_to_iso(value: str) -> str:
     dec = parse_decimal(value, field_name="excel_serial_date")
     days = int(dec)
@@ -271,20 +259,67 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
+    """Merge optional profile mapping preset with explicit CLI overrides."""
+    preset_cfg: dict[str, Any] = {}
+    if args.preset:
+        if not args.profile_dir:
+            raise FinDataError("--preset requires --profile-dir.")
+        pfile = Path(args.profile_dir).expanduser() / "profile.json"
+        profile = read_json(pfile)
+        mappings = profile.get("mappings") or {}
+        if args.preset not in mappings:
+            raise FinDataError(f"Preset '{args.preset}' not found in '{pfile}'. Available: {sorted(mappings.keys())}")
+        preset_cfg = dict(mappings[args.preset])
+        if not preset_cfg.get("default_currency") and profile.get("currency"):
+            preset_cfg["default_currency"] = profile["currency"]
+
+    col_map = load_json_object(args.columns_json) if args.columns_json else dict(preset_cfg.get("columns") or {})
+    if not col_map:
+        raise FinDataError("Provide --columns-json or --profile-dir + --preset with a saved column map.")
+
+    static_vals = load_json_object(args.static_json) if args.static_json else dict(preset_cfg.get("static") or {})
+    sheet = args.sheet if args.sheet else str(preset_cfg.get("sheet") or "")
+    skip_rows = args.skip_rows if args.skip_rows is not None else int(preset_cfg.get("skip_rows") or 0)
+    date_cols = set(args.date_col) if args.date_col else set(preset_cfg.get("date_col") or [])
+    date_format = args.date_format if args.date_format else str(preset_cfg.get("date_format") or "%Y-%m-%d")
+    excel_date_cols = set(args.excel_date_col) if args.excel_date_col else set(preset_cfg.get("excel_date_col") or [])
+    debit_col = args.debit_col if args.debit_col else str(preset_cfg.get("debit_col") or "")
+    credit_col = args.credit_col if args.credit_col else str(preset_cfg.get("credit_col") or "")
+    sign = args.debit_credit_sign if args.debit_credit_sign else str(preset_cfg.get("debit_credit_sign") or "debit_positive")
+    default_cur = (args.default_currency if args.default_currency else str(preset_cfg.get("default_currency") or "")).strip().upper()
+    return {
+        "col_map": col_map,
+        "static_vals": static_vals,
+        "sheet": sheet,
+        "skip_rows": skip_rows,
+        "date_cols": date_cols,
+        "date_format": date_format,
+        "excel_date_cols": excel_date_cols,
+        "debit_col": debit_col,
+        "credit_col": credit_col,
+        "sign": sign,
+        "default_cur": default_cur,
+    }
+
+
 def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
+    opts = _resolve_map_options(args)
     path = Path(args.input).expanduser().resolve()
-    parsed = _read_raw_table(path, sheet=args.sheet, skip_rows=args.skip_rows)
-    col_map = _load_json_arg(args.columns_json)
-    static_vals = _load_json_arg(args.static_json) if args.static_json else {}
-    date_cols = set(args.date_col or [])
-    excel_date_cols = set(args.excel_date_col or [])
-    default_cur = args.default_currency.strip().upper()
+    parsed = _read_raw_table(path, sheet=opts["sheet"], skip_rows=opts["skip_rows"])
+    col_map = opts["col_map"]
+    static_vals = opts["static_vals"]
+    date_cols = opts["date_cols"]
+    excel_date_cols = opts["excel_date_cols"]
+    default_cur = opts["default_cur"]
+    debit_col = opts["debit_col"]
+    credit_col = opts["credit_col"]
 
     target_cols = list(col_map.keys())
     for k in static_vals:
         if k not in target_cols:
             target_cols.append(k)
-    if (args.debit_col or args.credit_col) and "amount" not in target_cols:
+    if (debit_col or credit_col) and "amount" not in target_cols:
         target_cols.append("amount")
     if default_cur and "currency" not in target_cols:
         target_cols.append("currency")
@@ -300,19 +335,19 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             if dst_col in excel_date_cols and val:
                 val = _excel_serial_to_iso(val)
             elif dst_col in date_cols and val:
-                val = parse_date(val, field_name=dst_col, fmt=args.date_format).isoformat()
+                val = parse_date(val, field_name=dst_col, fmt=opts["date_format"]).isoformat()
             out[dst_col] = val
 
         for k, v in static_vals.items():
             if not str(out.get(k) or "").strip():
                 out[k] = str(v)
 
-        if args.debit_col or args.credit_col:
-            debit_raw = str(row.get(args.debit_col, "")).strip() if args.debit_col else ""
-            credit_raw = str(row.get(args.credit_col, "")).strip() if args.credit_col else ""
-            debit = parse_decimal(debit_raw, args.debit_col) if debit_raw else Decimal("0")
-            credit = parse_decimal(credit_raw, args.credit_col) if credit_raw else Decimal("0")
-            net = (debit - credit) if args.debit_credit_sign == "debit_positive" else (credit - debit)
+        if debit_col or credit_col:
+            debit_raw = str(row.get(debit_col, "")).strip() if debit_col else ""
+            credit_raw = str(row.get(credit_col, "")).strip() if credit_col else ""
+            debit = parse_decimal(debit_raw, debit_col) if debit_raw else Decimal("0")
+            credit = parse_decimal(credit_raw, credit_col) if credit_raw else Decimal("0")
+            net = (debit - credit) if opts["sign"] == "debit_positive" else (credit - debit)
             out["amount"] = format(net, "f")
 
         if default_cur and not str(out.get("currency") or "").strip():
@@ -334,6 +369,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "input_file": str(path),
         "input_sha256": sha256_file(path),
         "selected_sheet": parsed["selected_sheet"] or None,
+        "preset": args.preset or None,
         "rows_written": len(mapped_rows),
         "out_file": str(out_path),
         "columns": target_cols,
@@ -347,9 +383,10 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                 "inputs": {
                     "input_file": str(path),
                     "sheet": parsed["selected_sheet"] or None,
-                    "skip_rows": args.skip_rows,
+                    "skip_rows": opts["skip_rows"],
+                    "preset": args.preset or None,
                     "column_map": col_map,
-                    "date_format": args.date_format if date_cols else None,
+                    "date_format": opts["date_format"] if date_cols else None,
                     "default_currency": default_cur or None,
                 },
                 "outputs": {"out_file": str(out_path), "rows_written": len(mapped_rows)},
@@ -372,15 +409,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_map = sub.add_parser("map", help="Transform authorized table into canonical CSV with source provenance.")
     p_map.add_argument("--input", required=True)
     p_map.add_argument("--out", required=True)
-    p_map.add_argument("--columns-json", required=True, help="JSON object or @path/to/map.json mapping canonical->source.")
+    p_map.add_argument("--columns-json", default="", help="JSON object or @path/to/map.json mapping canonical->source.")
+    p_map.add_argument("--profile-dir", default="", help="Optional company profile dir containing saved mapping presets.")
+    p_map.add_argument("--preset", default="", help="Saved mapping preset name in profile.json.")
     p_map.add_argument("--sheet", default="")
-    p_map.add_argument("--skip-rows", type=int, default=0)
+    p_map.add_argument("--skip-rows", type=int, default=None)
     p_map.add_argument("--date-col", action="append", default=[], help="Canonical date column(s) to parse to YYYY-MM-DD.")
-    p_map.add_argument("--date-format", default="%Y-%m-%d", help="Input strptime format for --date-col.")
+    p_map.add_argument("--date-format", default="", help="Input strptime format for --date-col (default: %%Y-%%m-%%d).")
     p_map.add_argument("--excel-date-col", action="append", default=[], help="Canonical date column(s) stored as Excel serial numbers.")
     p_map.add_argument("--debit-col", default="", help="Optional source debit column to combine with --credit-col.")
     p_map.add_argument("--credit-col", default="", help="Optional source credit column to combine with --debit-col.")
-    p_map.add_argument("--debit-credit-sign", choices=("debit_positive", "credit_positive"), default="debit_positive")
+    p_map.add_argument("--debit-credit-sign", choices=("debit_positive", "credit_positive"), default="")
     p_map.add_argument("--default-currency", default="")
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")

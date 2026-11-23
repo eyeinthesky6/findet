@@ -17,7 +17,7 @@ Both pilots ran **completely outside the Git repository** against a freshly copi
 
 ---
 
-## 2. Real-World Defects Caught & Fixed Immediately
+## 2. V1.2 Real-World Defects Caught & Fixed
 
 | Defect Observed in Pilot | Root Cause | Fix Implemented |
 | --- | --- | --- |
@@ -29,7 +29,27 @@ Both pilots ran **completely outside the Git repository** against a freshly copi
 
 ---
 
-## 3. Lessons Adopted from Similar Production Finance & Agent Projects
+## 3. V1.3 Multi-Format & Forensic Public Pilots Outside Repo
+
+Using `install_skill.py --target codex --copy --with-doc-libs`, we validated the standalone skill end-to-end across **12 public/legacy files** covering every supported container format (`.ods`, legacy binary `.xls` via `xlrd`, digital table & text `.pdf` via `pdfplumber`, HTML-`.xls`, Excel 2003 XML `.xls`, older `.xlsx`, CP1252 `.csv`) and all **9 `verify_checks.py` subcommands**:
+
+- **UK AGO / GLD / HMCPSI Supplier Transactions > £25k (`AGO_Sep2024_25k.ods`):** Auto-detected `ods`, preserved unambiguous ISO dates via `office:date-value`, emitted `conversion_notice`, dropped trailing row 51 footer note (`"Nil return for HM Crown Prosecution Service Inspectorate"`), detected 1 verified `£24,000` duplicate entry pair (`1108515`/`1108580`), and skipped Benford check cleanly (`benford_insufficient_sample`, `N=47`).
+- **UK HMRC Spending > £25k (`HMRC_July_2018_25k.csv`, 399 rows, `cp1252`):** `verify_checks.py forensics` surfaced 3 unbacked round-sum payouts (`>= £50k`: `CALL CREDIT` £2.4M, `ERNST & YOUNG LLP` £116k, `KANTAR UK LTD` £124k), `custom-rules` flagged 3 transfers exceeding £5M GBP, and Benford analysis suppressed threshold-truncation false positives (`benford_floor_truncated_dataset`, 15th percentile `p15=23098.96`, leading digit `2`, digit-1 share `25.4%`).
+- **UK BIS/UKSA Older Invoices (`Invoices_May_2015.xlsx`, 334 rows):** Converted Excel serial dates (`42130` -> `2015-05-06`) automatically and excluded 3 zero-value lines (`zero_amount_entry_excluded`) from `duplicates`.
+- **Digital PDFs (`EMFF_Panel_Decisions.pdf`, `FlipkartInvoice.pdf`, `AmazonWebServices.pdf`) & Legacy `.xls` (`profiles.xls` BIFF + HTML/XML `.xls`):** Extracted 17 bordered PDF table rows across 2 pages (`pdf_tables`), 30 & 50 line records (`pdf_lines`), 14 binary `.xls` rows (`xls_binary`), surfaced `conversion_notice` / `conversion_notices`, detected lookalike impersonation (`Narmada Logistics Pvt Ltd` vs `Narmada Logistic Pvt Ltd`), and verified 5-step P2P/GST-ITC workflows on SAP 3-way P2P CSVs (`purchase_orders.csv`, `goods_receipts.csv`, `invoice_receipts.csv`).
+- **Older-Office Excel Compatibility & Save Locations:** Generated `.xlsx` reports now embed minimal `xl/styles.xml` and `xl/_rels/workbook.xml.rels` (verified loading cleanly in `openpyxl`), and both `case_manager.py` (`locations`) and `install_skill.py` (`default_save_locations`) explicitly report where files are saved.
+
+| V1.3 Defect Observed in Pilot | Root Cause | Fix Implemented |
+| --- | --- | --- |
+| **`AGO_Sep2024_25k.ods` row 51 footer crashed `verify_checks.py forensics`** | Footer text in unmapped column `Department family` kept row alive in `cmd_map` with empty `amount`. | `map_table.py cmd_map` now drops rows where all mapped and amount columns are empty, plus ISO date extraction from `office:date-value`. |
+| **`HMRC_July_2018_25k.csv` triggered false-positive Benford alert (`chi2=23.66`)** | Line splits dipped min to `£29.90` even though `p15=£23,098.96` (`85%+` above floor). | Added `p15 >= 10000` (leading digit >= `2`, digit-1 share `< 27%`) floor-truncation detector in `checks/forensics.py`. |
+| **`Invoices_May_2015.xlsx` emitted GBP `0.00` duplicate noise** | `duplicates.py` included `0.00` accounting lines. | Filtered `amt == 0` into `lookalikes_filtered` (`zero_amount_entry_excluded`). |
+| **Raw SAP `invoice_receipts.csv` failed `discrepancies` (`missing unit_price`)** | SAP export carries `invoiced_quantity` + `invoice_value` without explicit `unit_price`. | Derived `(line_total - tax) / qty` when `qty != 0`, skipping algebraic line-math check while still running PO rate & GRN qty checks (`unit_price_derived_from_line_total`). |
+| **`employees` & `inflows` citations fell back to `row-N` in `record_id_of`** | `finmath.record_id_of` omitted `employee_id`, `emp_id`, `inflow_id`, `vendor_name`, `party_name`. | Added those keys to `record_id_of`, restoring `100%` CSV citation verification. |
+
+---
+
+## 4. Lessons Adopted from Similar Production Finance & Agent Projects
 
 Cross-checking production plain-text accounting agents (`Beancount` / `hledger` AI pipelines), GST reconcilers (`Rekvia`, `gstr-json-2-excel`, `frappe_reconciler`), GOV.UK spend pipelines (`uk-gov-spend-data-quality`), and Anthropic's modular finance skill patterns shaped five core upgrades without adding heavyweight dependencies:
 

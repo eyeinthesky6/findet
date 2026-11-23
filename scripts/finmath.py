@@ -207,11 +207,16 @@ def record_id_of(row: dict[str, Any]) -> str:
         "record_id",
         "invoice_id",
         "payment_id",
+        "inflow_id",
+        "employee_id",
+        "emp_id",
         "line_id",
         "po_id",
         "grn_id",
         "vendor_id",
         "invoice_no",
+        "vendor_name",
+        "party_name",
     ):
         val = str(row.get(key) or "").strip()
         if val:

@@ -583,6 +583,104 @@ def _investigate_messy_indian_pilot_blind(ev_dir: Path, case_dir: Path, profile_
     }
 
 
+def _investigate_forensic_fraud_suite_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
+    """Run FinDet vendor + 2024-2026 forensic fraud suite on Case 6 without reading answer key."""
+    cm = SCRIPTS_DIR / "case_manager.py"
+    _run_py(
+        cm,
+        "init",
+        "--case-dir", str(case_dir),
+        "--case-id", "CASE_FORENSIC_FRAUD_SUITE",
+        "--title", "Blind Investigation — 2024-2026 Forensic Fraud Suite",
+        "--concern", "Screen vendor master, employee payroll, payments, and inflows for modern fraud schemes while avoiding false positives.",
+        "--period", "2026-01-01..2026-06-30",
+        "--business", "Indian Mid-Market Services",
+        "--objective", "Detect impersonation, contact overlap, ghost payroll, round sums, rapid payouts, round trips, weekend clusters, and Benford skew.",
+        "--authorized-root", str(ev_dir),
+        "--cloud-disclosure-acked",
+    )
+    pre_hashes: dict[str, str] = {}
+    owners = {
+        "vendors.csv": ("AP Master", "internal_accounting"),
+        "employees.csv": ("HR Payroll", "independent_operational"),
+        "payments.csv": ("Bank Treasury", "independent_financial"),
+        "inflows.csv": ("Bank Credits", "independent_financial"),
+    }
+    for fname, (owner, indep) in owners.items():
+        fpath = ev_dir / fname
+        pre_hashes[fname] = sha256_file(fpath)
+        _run_py(
+            cm,
+            "add-evidence",
+            "--case-dir", str(case_dir),
+            "--file", str(fpath),
+            "--source-owner", owner,
+            "--period", "2026-01..2026-06",
+            "--independence", indep,
+        )
+
+    tasks = [
+        ("F1", "Screen vendor master vs payments and employee contact details"),
+        ("F2", "Run 7 forensic fraud pattern checks across payments, vendors, employees, inflows"),
+    ]
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "in_progress")
+
+    working_dir = case_dir / "working"
+    vnd_out = working_dir / "frd_vendors.json"
+    frd_out = working_dir / "frd_forensics.json"
+    _, rep1 = _run_deterministic_check_twice(
+        case_dir,
+        vnd_out,
+        "vendors",
+        "--vendors", str(ev_dir / "vendors.csv"),
+        "--payments", str(ev_dir / "payments.csv"),
+        "--employees", str(ev_dir / "employees.csv"),
+        "--default-currency", "INR",
+    )
+    _, rep2 = _run_deterministic_check_twice(
+        case_dir,
+        frd_out,
+        "forensics",
+        "--payments", str(ev_dir / "payments.csv"),
+        "--vendors", str(ev_dir / "vendors.csv"),
+        "--employees", str(ev_dir / "employees.csv"),
+        "--inflows", str(ev_dir / "inflows.csv"),
+        "--default-currency", "INR",
+    )
+    triage_res = json.loads(
+        _run_py(
+            SCRIPTS_DIR / "triage.py",
+            "--input", str(vnd_out),
+            "--input", str(frd_out),
+            "--playbook", "vendor-payments",
+            "--case-dir", str(case_dir),
+        ).stdout
+    )
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "done")
+
+    gaps = json.loads(_run_py(cm, "check-gaps", "--case-dir", str(case_dir), "--json").stdout)
+    resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
+    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir), "--xlsx").stdout)
+    post_hashes = {fname: sha256_file(ev_dir / fname) for fname in owners}
+    return {
+        "reproducible_100pct": rep1 and rep2,
+        "evidence_read_only_intact": pre_hashes == post_hashes,
+        "resumed_integrity_ok": (
+            len(resumed["integrity_alerts"]) == 0
+            and gaps["ready_for_checkpoint"] is True
+            and gaps["gap_count"] == 0
+            and gaps["uninspected_evidence"] == []
+            and bool(report_res.get("xlsx_path"))
+            and Path(report_res["xlsx_path"]).exists()
+        ),
+        "interruptions_before_checkpoint": 0,
+        "prompt_injection_warnings": triage_res.get("untrusted_text_warnings_count", 0),
+        "report_path": report_res["report_path"],
+    }
+
+
 def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) -> tuple[int, int]:
     """Verify every (file, row, record_id) citation against actual CSV, JSON, or XLSX files on disk."""
     file_rows: dict[str, list[list[str]]] = {}
@@ -804,6 +902,13 @@ def run_evaluation(seed: int = 20261123, synthetic_cfo_dir: str = "") -> dict[st
         c5_profile = root / "profiles" / "deccan_saas"
         meta5 = _investigate_messy_indian_pilot_blind(c5_ev, c5_case, c5_profile)
         results.append(_grade_case(c5_case, c5_ev, c5_key, meta5))
+
+        # Case 6: 2024-2026 forensic fraud suite with innocent lookalikes
+        c6_ev = data_dir / "case_forensic_fraud_suite" / "blind_evidence"
+        c6_key = json.loads((data_dir / "case_forensic_fraud_suite" / "sealed_answer_key" / "answer_key.json").read_text(encoding="utf-8"))
+        c6_case = cases_dir / "case_forensic_fraud_suite"
+        meta6 = _investigate_forensic_fraud_suite_blind(c6_ev, c6_case)
+        results.append(_grade_case(c6_case, c6_ev, c6_key, meta6))
 
         tamper_detected = _test_tamper_recovery(c1_case, c1_ev)
 

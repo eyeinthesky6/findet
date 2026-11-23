@@ -2671,6 +2671,92 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         cash_hit = next(f for f in ops_u["findings"] if f["kind"] == "cash_daily_limit_exceeded")
         self.assertIn("Rs 35,000", " ".join(cash_hit["alternative_explanations"]))
 
+    def test_machine_readable_references_schema_and_code_parity(self) -> None:
+        import checks.forensics as mod_forensics  # noqa: E402
+        import checks.gst_reconcile as mod_gst  # noqa: E402
+        import finmath as mod_finmath  # noqa: E402
+
+        ref_dir = REPO_ROOT / "references"
+        req_files = (
+            "icai-fais-sa240.json",
+            "acfe-fraud-tree.json",
+            "nigrini-benford-bands.json",
+            "india-statutory-guardrails.json",
+        )
+        loaded: dict[str, dict[str, Any]] = {}
+        for fname in req_files:
+            fpath = ref_dir / fname
+            self.assertTrue(fpath.is_file(), f"Missing machine-readable reference: {fpath}")
+            doc = json.loads(fpath.read_text(encoding="utf-8"))
+            self.assertEqual(doc.get("schema_version"), "1.0")
+            self.assertEqual(doc.get("engine_version"), FINDET_VERSION)
+            loaded[fname] = doc
+
+        # 1. ICAI FAIS / SA 240 statuses match finmath.VALID_FINDING_STATUS
+        fais_510 = next(s for s in loaded["icai-fais-sa240.json"]["standards"] if s["code"] == "FAIS 510")
+        self.assertEqual(
+            tuple(fais_510["findet_mapping"]["valid_finding_statuses"]),
+            mod_finmath.VALID_FINDING_STATUS,
+        )
+
+        # 2. Mark Nigrini expected digits and FinDet cutoffs match checks/forensics.py
+        nigrini = loaded["nigrini-benford-bands.json"]
+        d1_exp = nigrini["first_digit_test"]["expected_proportions"]
+        self.assertEqual(
+            {int(k): Decimal(v) for k, v in d1_exp.items()},
+            mod_forensics._BENFORD_EXPECTED,
+        )
+        self.assertEqual(nigrini["first_digit_test"]["findet_thresholds"]["min_sample_size"], 50)
+        self.assertEqual(nigrini["first_digit_test"]["findet_thresholds"]["mad_nonconformity"], "0.015")
+        self.assertEqual(nigrini["first_two_digits_test"]["findet_thresholds"]["min_sample_size"], 300)
+        self.assertEqual(nigrini["first_two_digits_test"]["findet_thresholds"]["mad_nonconformity"], "0.0022")
+
+        # 3. India statutory PAN codes and blocked HSN/SAC prefixes match code
+        ind = loaded["india-statutory-guardrails.json"]
+        self.assertEqual(ind["identifiers"]["pan"]["entity_types"], mod_finmath._PAN_ENTITY_TYPES)
+        self.assertEqual(
+            ind["cgst_provisions"]["sec_17_5"]["blocked_hsn_sac_prefixes"],
+            [pfx for pfx, _ in mod_gst._BLOCKED_HSN_SAC_PREFIXES],
+        )
+
+        # 4. Every referenced finding check_kind resolves cleanly in triage._build_title (zero dead/typo kinds)
+        referenced_kinds: set[str] = set()
+
+        def _collect_kinds(obj: Any) -> None:
+            if isinstance(obj, dict):
+                for k, v in obj.items():
+                    if k == "findet_check_kinds" and isinstance(v, list):
+                        referenced_kinds.update(str(x) for x in v)
+                    elif k == "finding_kind" and isinstance(v, str):
+                        referenced_kinds.add(v)
+                    else:
+                        _collect_kinds(v)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _collect_kinds(item)
+
+        for doc in loaded.values():
+            _collect_kinds(doc)
+
+        self.assertGreaterEqual(len(referenced_kinds), 25)
+        for kind in sorted(referenced_kinds):
+            sample = {
+                "id": "X-1",
+                "kind": kind,
+                "vendor_ids": ["V1"],
+                "vendor_names": ["Vendor A", "Vendor B"],
+                "invoice_ids": ["INV-1"],
+                "invoice_numbers": ["INV-1"],
+                "record_ids": ["REC-1"],
+                "employee_ids": ["EMP-1"],
+                "missing_ids": ["M-1"],
+            }
+            self.assertNotEqual(
+                _build_title(sample, "F-001"),
+                f"{kind} (X-1)",
+                f"check_kind '{kind}' in references/*.json lacks dedicated title formatting in triage._build_title",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@
 
 FinDet is an **India-first**, local-first AI skill for startup founders, small finance teams, and CAs to run quick monthly finance checks, GST/TDS/payment-gateway reconciliations, pre-audit reviews, and deep forensic investigations on their own files—without uploading books to a new cloud app, creating accounts, or learning CLI commands. *(Built on a currency-agnostic core so additional countries can be added cleanly later.)*
 
-**Status:** V1.5 (`findet-v1.5.0`) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`32 / 32` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
+**Status:** V1.5 (`findet-v1.5.0`) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`33 / 33` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
 
 ---
 
@@ -73,7 +73,7 @@ python scripts/verify_checks.py forensics --payments working\bank.csv --vendors 
 python scripts/case_manager.py check-gaps --case-dir C:\private\findet-cases\apr26 --json
 python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26 --xlsx
 
-# Run 32 unit tests and 6-case blinded synthetic evaluation
+# Run 33 unit tests and 6-case blinded synthetic evaluation
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```
@@ -86,7 +86,10 @@ python eval/run_blind_eval.py --seed 20261123
 - [Build order & gates](docs/ROADMAP.md)
 - [Decisions & ADR-013](docs/DECISIONS.md)
 - [CLI routing guide](references/cli-routing.md)
-- [India-first statutory guardrails](references/india-statutory-guardrails.md)
+- [India-first statutory guardrails](references/india-statutory-guardrails.md) ([JSON schema](references/india-statutory-guardrails.json))
+- [ICAI FAIS / SA 240 standards alignment (JSON)](references/icai-fais-sa240.json)
+- [ACFE Fraud Tree -> FinDet check mapping (JSON)](references/acfe-fraud-tree.json)
+- [Mark Nigrini Benford conformity bands (JSON)](references/nigrini-benford-bands.json)
 - [OCR, `.xlsb`, & document extraction strategy](references/ocr-and-document-extraction.md)
 - [High-volume SMB scale & optional tools (`duckdb` + `rapidfuzz`)](references/scale-and-optional-tools.md)
 - [Fraud patterns & false-positive guardrails](references/fraud-patterns-and-false-positives.md)

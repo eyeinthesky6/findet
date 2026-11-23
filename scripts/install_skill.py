@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUNTIME_FILES = ("SKILL.md", "README.md")
-RUNTIME_DIRS = ("agents", "playbooks", "scripts", "docs")
+RUNTIME_FILES = ("SKILL.md", "README.md", "requirements-optional.txt")
+RUNTIME_DIRS = ("agents", "playbooks", "references", "scripts", "docs")
 
 
 def _verify_runtime_source() -> None:
@@ -96,7 +96,15 @@ def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
 
 
 def _self_check(skill_dir: Path) -> None:
-    for script_name in ("case_manager.py", "profile_manager.py", "verify_checks.py", "map_table.py", "triage.py"):
+    for script_name in (
+        "case_manager.py",
+        "profile_manager.py",
+        "verify_checks.py",
+        "map_table.py",
+        "triage.py",
+        "export_excel.py",
+        "extract_optional.py",
+    ):
         proc = subprocess.run(
             [sys.executable, str(skill_dir / "scripts" / script_name), "--help"],
             capture_output=True,

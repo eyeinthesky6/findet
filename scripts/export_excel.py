@@ -1,0 +1,428 @@
+#!/usr/bin/env python3
+"""Pure-stdlib formula-safe multi-sheet Excel (.xlsx) audit workbook exporter for FinDet.
+
+Python 3.9+ standard library only (`zipfile` + `xml.sax.saxutils`).
+Applies spreadsheet formula-injection neutralization on all text cells (`=`, `+`, `-`, `@`, `\\t`, `\\r`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import tempfile
+import zipfile
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+from xml.sax.saxutils import escape as xml_escape
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from finmath import clean_text_cell, read_text_auto  # noqa: E402
+
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+_BAD_SHEET_CHARS_RE = re.compile(r"[\[\]\*\?/\\:]")
+
+
+def sanitize_excel_text(value: Any) -> str:
+    """Clean whitespace and neutralize spreadsheet formula prefixes in text cells."""
+    if value is None:
+        return ""
+    text = str(value).replace("\xa0", " ").strip()
+    if text and text[0] in _FORMULA_PREFIXES:
+        return f"'{text}"
+    return text
+
+
+def _safe_sheet_name(name: str, existing: set[str]) -> str:
+    base = _BAD_SHEET_CHARS_RE.sub("_", name).strip() or "Sheet"
+    cand = base[:31]
+    idx = 2
+    while cand in existing:
+        suffix = f"_{idx}"
+        cand = f"{base[: 31 - len(suffix)]}{suffix}"
+        idx += 1
+    existing.add(cand)
+    return cand
+
+
+def _col_letter(idx: int) -> str:
+    res = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(ord("A") + rem) + res
+    return res
+
+
+def _is_numeric_cell(val: Any) -> bool:
+    if isinstance(val, bool):
+        return False
+    if isinstance(val, int):
+        return True
+    if isinstance(val, Decimal):
+        return val.is_finite()
+    return False
+
+
+def _sheet_to_xml(rows: list[list[Any]]) -> str:
+    row_xml: list[str] = []
+    for r_idx, cells in enumerate(rows, start=1):
+        c_xml: list[str] = []
+        for c_idx, val in enumerate(cells):
+            if val is None or val == "":
+                continue
+            ref = f"{_col_letter(c_idx)}{r_idx}"
+            if _is_numeric_cell(val):
+                num_str = str(val) if isinstance(val, int) else format(val, "f")
+                c_xml.append(f'<c r="{ref}"><v>{num_str}</v></c>')
+            else:
+                safe = sanitize_excel_text(val)
+                c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(safe)}</t></is></c>')
+        row_xml.append(f'<row r="{r_idx}">{"".join(c_xml)}</row>')
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(row_xml)}</sheetData>'
+        '</worksheet>'
+    )
+
+
+def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any]]]]) -> list[str]:
+    """Write an atomic multi-sheet OOXML workbook using Python stdlib only."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    used_names: set[str] = set()
+    normalized_sheets = [(_safe_sheet_name(name, used_names), rows) for name, rows in sheets]
+
+    sheet_tags: list[str] = []
+    rel_tags: list[str] = []
+    override_tags = [
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    ]
+    for idx, (sname, _) in enumerate(normalized_sheets, start=1):
+        sheet_tags.append(f'<sheet name="{xml_escape(sname)}" sheetId="{idx}" r:id="rId{idx}"/>')
+        rel_tags.append(
+            f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{idx}.xml"/>'
+        )
+        override_tags.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+
+    root_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        f'<sheets>{"".join(sheet_tags)}</sheets>'
+        '</workbook>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        f'{"".join(rel_tags)}'
+        '</Relationships>'
+    )
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        f'{"".join(override_tags)}'
+        '</Types>'
+    )
+
+    with tempfile.NamedTemporaryFile(dir=out_path.parent, suffix=".xlsx.tmp", delete=False) as tf:
+        tmp_name = tf.name
+    try:
+        with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types_xml)
+            zf.writestr("_rels/.rels", root_rels_xml)
+            zf.writestr("xl/workbook.xml", workbook_xml)
+            zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
+            for idx, (_, rows) in enumerate(normalized_sheets, start=1):
+                zf.writestr(f"xl/worksheets/sheet{idx}.xml", _sheet_to_xml(rows))
+        os.replace(tmp_name, out_path)
+    finally:
+        if os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
+    return [sname for sname, _ in normalized_sheets]
+
+
+def _read_json_safe(path: Path, default: Any) -> Any:
+    if not path.exists():
+        return default
+    text, _ = read_text_auto(path)
+    return json.loads(text, parse_float=Decimal)
+
+
+def _parse_case_md_meta(case_md: Path) -> dict[str, str]:
+    meta: dict[str, str] = {}
+    if not case_md.exists():
+        return meta
+    text, _ = read_text_auto(case_md)
+    for line in text.splitlines():
+        if line.startswith("- **") and ":**" in line:
+            k, _, v = line[4:].partition(":**")
+            meta[clean_text_cell(k)] = clean_text_cell(v)
+    return meta
+
+
+def _parse_decimal_or_none(val: Any) -> Decimal | None:
+    if val in (None, ""):
+        return None
+    if isinstance(val, Decimal):
+        return val
+    try:
+        return Decimal(str(val))
+    except InvalidOperation:
+        return None
+
+
+def export_case_workbook(case_dir: Path, out_path: Path | None = None) -> dict[str, Any]:
+    """Export findings, coverage gaps, task ledger, and GST follow-up to a multi-sheet .xlsx workbook."""
+    cdir = case_dir.expanduser().resolve()
+    manifest = _read_json_safe(cdir / "evidence-manifest.json", {})
+    if not manifest:
+        raise FileNotFoundError(f"Case workspace not initialized in '{cdir}' (missing evidence-manifest.json).")
+
+    case_id = str(manifest.get("case_id") or cdir.name)
+    meta = _parse_case_md_meta(cdir / "CASE.md")
+    find_doc = _read_json_safe(cdir / "findings.json", {"findings": []})
+    tasks_doc = _read_json_safe(cdir / "tasks.json", {"tasks": []})
+    hyp_doc = _read_json_safe(cdir / "hypotheses.json", {"hypotheses": []})
+    findings = find_doc.get("findings", [])
+    tasks = tasks_doc.get("tasks", [])
+
+    # Also compute lightweight anti-gap view via case_manager helper if available
+    from case_manager import _compute_case_gaps, _read_jsonl, _verify_evidence_integrity  # noqa: E402
+
+    integrity_rows = _verify_evidence_integrity(manifest)
+    journal = _read_jsonl(cdir / "investigation-log.jsonl")
+    gap_summary = _compute_case_gaps(
+        manifest=manifest,
+        hyp_doc=hyp_doc,
+        tasks_doc=tasks_doc,
+        journal=journal,
+        integrity_rows=integrity_rows,
+    )
+
+    impact_by_currency: dict[str, Decimal] = {}
+    for f in findings:
+        imp = _parse_decimal_or_none(f.get("financial_impact"))
+        cur = str(f.get("currency") or "").strip().upper()
+        if imp is not None and cur:
+            impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + imp
+
+    totals_str = ", ".join(f"{c} {format(v, 'f')}" for c, v in sorted(impact_by_currency.items())) or "None"
+    summary_rows: list[list[Any]] = [
+        ["Metric", "Value"],
+        ["Case ID", case_id],
+        ["Title", meta.get("Title", case_id)],
+        ["Business / Process", meta.get("Business", "N/A")],
+        ["Period in Scope", meta.get("Period", "N/A")],
+        ["Concern", meta.get("Concern", "")],
+        ["Total Findings", len(findings)],
+        ["Quantified Exposure (non-additive across overlapping checks)", totals_str],
+        ["Registered Evidence Files", len(integrity_rows)],
+        ["Open Anti-Gap Count", gap_summary["gap_count"]],
+        ["Ready For Checkpoint", "YES" if gap_summary["ready_for_checkpoint"] else "NO"],
+        ["Investigative Notice", "Screening output only; not a certified audit or legal finding."],
+    ]
+
+    findings_rows: list[list[Any]] = [
+        [
+            "Rank",
+            "Finding ID",
+            "Status",
+            "Confidence",
+            "Currency",
+            "Quantified Impact",
+            "Title",
+            "Summary",
+            "Source Citations",
+            "Calculations",
+            "Alternative Explanations",
+            "Missing Evidence",
+        ]
+    ]
+    for f in findings:
+        imp = _parse_decimal_or_none(f.get("financial_impact"))
+        cit_strs = []
+        for cit in f.get("citations") or []:
+            c_txt = f"{cit.get('file', '?')}:{cit.get('row', '?')}"
+            if cit.get("record_id"):
+                c_txt += f" ({cit['record_id']})"
+            cit_strs.append(c_txt)
+        findings_rows.append(
+            [
+                f.get("rank", ""),
+                f.get("id", ""),
+                f.get("status", ""),
+                f.get("evidence_confidence", ""),
+                f.get("currency", ""),
+                imp if imp is not None else "",
+                f.get("title", ""),
+                f.get("summary", ""),
+                "; ".join(cit_strs),
+                "; ".join(f.get("calculations") or []),
+                "; ".join(f.get("alternative_explanations") or []),
+                "; ".join(f.get("missing_evidence") or []),
+            ]
+        )
+
+    coverage_rows: list[list[Any]] = [
+        ["Section", "ID", "Name / Kind", "Owner / Status", "Period", "Independence", "Detail / Hash", "Resolved Path"],
+    ]
+    for row in integrity_rows:
+        coverage_rows.append(
+            [
+                "Evidence",
+                row.get("evidence_id", ""),
+                row.get("filename", ""),
+                row.get("integrity", ""),
+                row.get("period", ""),
+                row.get("independence", ""),
+                row.get("sha256", ""),
+                row.get("resolved_path", ""),
+            ]
+        )
+    for g in gap_summary.get("gaps", []):
+        coverage_rows.append(
+            [
+                "Anti-Gap Alert",
+                g.get("id", ""),
+                g.get("kind", ""),
+                g.get("status", "open"),
+                "",
+                "",
+                g.get("detail", ""),
+                "",
+            ]
+        )
+
+    task_rows: list[list[Any]] = [
+        ["Task ID", "Status", "Title", "Linked IDs", "Blocker", "Updated At"],
+    ]
+    for t in tasks:
+        task_rows.append(
+            [
+                t.get("id", ""),
+                t.get("status", ""),
+                t.get("title", ""),
+                ", ".join(t.get("linked_ids") or []),
+                t.get("blocker", ""),
+                t.get("updated_at", ""),
+            ]
+        )
+
+    sheets: list[tuple[str, list[list[Any]]]] = [
+        ("Summary", summary_rows),
+        ("Findings", findings_rows),
+        ("Coverage_Gaps", coverage_rows),
+        ("Task_Ledger", task_rows),
+    ]
+
+    # Collect Vendor_Followup and RCM schedule from any gst_itc working JSONs
+    followup_rows: list[list[Any]] = []
+    rcm_rows: list[list[Any]] = []
+    working_dir = cdir / "working"
+    if working_dir.is_dir():
+        for jpath in sorted(working_dir.glob("*.json")):
+            doc = _read_json_safe(jpath, {})
+            if not isinstance(doc, dict) or doc.get("check") != "gst_itc":
+                continue
+            isum = doc.get("input_summary") or {}
+            for vf in isum.get("vendor_followup_summary") or []:
+                risk = _parse_decimal_or_none(vf.get("itc_at_risk"))
+                followup_rows.append(
+                    [
+                        "Vendor Followup",
+                        vf.get("gstin", ""),
+                        vf.get("vendor_name", ""),
+                        vf.get("issue_count", vf.get("missing_invoice_count", 0)),
+                        ", ".join(vf.get("missing_invoices") or []),
+                        ", ".join(vf.get("issue_docs") or vf.get("missing_invoices") or []),
+                        ", ".join(vf.get("issue_types") or []),
+                        risk if risk is not None else "",
+                    ]
+                )
+            for rcm in isum.get("rcm_entries") or []:
+                rtax = _parse_decimal_or_none(rcm.get("total_tax"))
+                cits = ", ".join(f"{c.get('file', '?')}:{c.get('row', '?')}" for c in (rcm.get("citations") or []))
+                rcm_rows.append(
+                    [
+                        "RCM Review",
+                        rcm.get("gstin", ""),
+                        rcm.get("vendor_name", ""),
+                        1,
+                        "",
+                        rcm.get("invoice_no", ""),
+                        f"RCM ({rcm.get('currency', 'INR')}) @ {cits}",
+                        rtax if rtax is not None else "",
+                    ]
+                )
+
+    if followup_rows or rcm_rows:
+        vf_sheet: list[list[Any]] = [
+            [
+                "Category",
+                "Supplier GSTIN",
+                "Vendor Name",
+                "Issue Count",
+                "Missing In GSTR-2B",
+                "Affected Docs",
+                "Issue Types / Notes",
+                "Tax / ITC Amount",
+            ]
+        ]
+        vf_sheet.extend(followup_rows)
+        vf_sheet.extend(rcm_rows)
+        sheets.append(("Vendor_Followup", vf_sheet))
+
+    dest = out_path.expanduser().resolve() if out_path else (cdir / "reports" / f"{case_id}-report.xlsx")
+    written_sheets = write_multi_sheet_xlsx(dest, sheets)
+    return {
+        "status": "exported_xlsx",
+        "xlsx_path": str(dest),
+        "sheets": written_sheets,
+        "findings_count": len(findings),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Export FinDet case state to a formula-safe multi-sheet .xlsx workbook.")
+    parser.add_argument("--case-dir", required=True)
+    parser.add_argument("--out", default="", help="Optional output .xlsx path (defaults to <case-dir>/reports/<case-id>-report.xlsx).")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        out_p = Path(args.out).expanduser() if args.out else None
+        res = export_case_workbook(Path(args.case_dir), out_p)
+    except (FileNotFoundError, OSError, ValueError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

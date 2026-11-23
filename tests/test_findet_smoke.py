@@ -28,7 +28,9 @@ from checks.finance_ops import check_declarative_rules, check_finance_ops_summar
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
-from finmath import FinDataError, fmt_money, load_records, parse_date, parse_decimal  # noqa: E402
+from export_excel import sanitize_excel_text  # noqa: E402
+from finmath import FinDataError, clean_text_cell, fmt_money, load_records, parse_date, parse_decimal, read_text_auto  # noqa: E402
+from map_table import _read_xlsx_rows  # noqa: E402
 
 
 class TestFinMath(unittest.TestCase):
@@ -833,6 +835,200 @@ class TestV11PilotHardening(unittest.TestCase):
             r_inst = self._run_script("install_skill.py", "--target", "codex", "--copy", "--codex-dir", str(x_skills))
             self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
             self.assertTrue((x_skills / "findet" / "scripts" / "profile_manager.py").exists())
+
+
+class TestV12RealWorldUpgrades(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_cp1252_multifile_merge_and_advisory_inspect_hints(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            auth.mkdir()
+            jan = auth / "jan.csv"
+            feb = auth / "feb.csv"
+            ambig = auth / "ambig.csv"
+
+            # Windows-1252 bytes: en-dash (0x96 in cp1252), GBP pound sign (0xa3), NBSP (0xa0)
+            jan_bytes = (
+                "Payment Date,Supplier,Voucher Number,Account Code Description,Amount\n"
+                "19-Jan-26,Bank of England,359426,Travel \u2013 UK\xa0rail,\"1,500.00\"\n"
+            ).encode("cp1252")
+            feb_bytes = (
+                "Payment Date,Supplier,Voucher Number,Account Code Description,Amount\n"
+                "16-Feb-26,Acme Ltd,360100,Software under \u00a35K,\"2,500.00\"\n"
+            ).encode("cp1252")
+            jan.write_bytes(jan_bytes)
+            feb.write_bytes(feb_bytes)
+            ambig.write_text("Date,Supplier,Amount\n04/05/2026,Alpha,100.00\n05/06/2026,Beta,200.00\n", encoding="utf-8")
+
+            text, enc = read_text_auto(jan)
+            self.assertEqual(enc, "cp1252")
+            self.assertIn("–", text)
+            self.assertEqual(clean_text_cell("Travel\xa0UK"), "Travel UK")
+            recs = load_records(jan)
+            self.assertEqual(recs[0]["Account Code Description"], "Travel – UK rail")
+
+            insp = json.loads(self._run_script("map_table.py", "inspect", "--input", str(feb)).stdout)
+            self.assertEqual(insp["encoding_detected"], "cp1252")
+            self.assertEqual(insp["suggested_date_format"], "%d-%b-%y")
+            self.assertEqual(insp["suggested_currency_hint"], "GBP")
+            self.assertEqual(insp["suggested_column_map"]["invoice_no"], "Voucher Number")
+
+            insp_amb = json.loads(self._run_script("map_table.py", "inspect", "--input", str(ambig)).stdout)
+            self.assertEqual(insp_amb["suggested_date_format"], "ambiguous_dmy_or_mdy")
+
+            # Multi-file --input merge preserves original per-file provenance and clears check-gaps for both files
+            self._run_script(
+                "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "MULTI-1", "--title", "Multi",
+                "--concern", "Q1", "--period", "2026", "--business", "UK", "--objective", "Verify",
+                "--authorized-root", str(auth), "--cloud-disclosure-acked",
+            )
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(jan), "--source-owner", "GOV", "--period", "2026-01", "--independence", "independent_financial")
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(feb), "--source-owner", "GOV", "--period", "2026-02", "--independence", "independent_financial")
+
+            merged_out = cdir / "working" / "merged.csv"
+            mres = json.loads(
+                self._run_script(
+                    "map_table.py", "map",
+                    "--input", str(jan), "--input", str(feb),
+                    "--out", str(merged_out),
+                    "--columns-json", json.dumps(insp["suggested_column_map"]),
+                    "--date-col", "date", "--date-format", "%d-%b-%y",
+                    "--default-currency", "GBP", "--case-dir", str(cdir),
+                ).stdout
+            )
+            self.assertEqual(mres["rows_written"], 2)
+            self.assertEqual(len(mres["input_files"]), 2)
+            mrows = load_records(merged_out)
+            self.assertEqual((mrows[0]["_source_file"], mrows[0]["_source_row"]), ("jan.csv", 2))
+            self.assertEqual((mrows[1]["_source_file"], mrows[1]["_source_row"]), ("feb.csv", 2))
+
+            gaps = json.loads(self._run_script("case_manager.py", "check-gaps", "--case-dir", str(cdir), "--json").stdout)
+            self.assertTrue(gaps["ready_for_checkpoint"])
+            self.assertEqual(gaps["uninspected_evidence"], [])
+
+    def test_gst_multiline_head_mismatch_rcm_and_nested_items_txval(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gfile = Path(tmp) / "gstr2b_real.json"
+            # GSTN JSON with top-level igst/cgst/sgst + items txval + b2ba + No/Yes flags + rchrg=Y
+            gfile.write_text(json.dumps({
+                "data": {"docdata": {
+                    "b2b": [{
+                        "ctin": "27ABCDE1234F1Z5",
+                        "trdnm": "MultiSlab Vendor",
+                        "inv": [
+                            {"inum": "INV-101", "idt": "10-05-2024", "igst": 0, "cgst": 7200, "sgst": 7200, "itcavl": "Yes", "items": [{"txval": 50000}, {"txval": 30000}]},
+                            {"inum": "INV-SWAP", "idt": "15-05-2024", "igst": 9000, "cgst": 0, "sgst": 0, "itcavl": "Y", "itms": [{"itm_det": {"txval": 50000, "iamt": 9000}}]},
+                        ],
+                    }],
+                    "b2ba": [{
+                        "ctin": "09RCM1234X1Z8",
+                        "trdnm": "RCM Supplier",
+                        "inv": [{"inum": "INV-RCM", "dt": "20-05-2024", "cgst": 2700, "sgst": 2700, "rchrg": "Y", "itcavl": "Yes", "items": [{"txval": 30000}]}],
+                    }],
+                }}
+            }), encoding="utf-8")
+            grows = load_gstr2b_records(gfile)
+            self.assertEqual(len(grows), 3)
+            self.assertEqual(grows[0]["taxable_value"], "80000")
+
+            brows = [
+                # Two GST-slab rows for INV-101 summing to 80,000 + 7,200 + 7,200 (zero FP expected!)
+                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-101", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 2},
+                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-101", "taxable_value": "30000", "cgst": "2700", "sgst": "2700", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 3},
+                # Total tax matches (9000), but CGST+SGST in books vs IGST in GSTR-2B -> tax-head swap!
+                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-SWAP", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 4},
+                # Invalid GSTIN shared in both books and GSTR-2B -> deduplicated into 1 finding with 2 citations
+                {"supplier_gstin": "09RCM1234X1Z8", "invoice_no": "INV-RCM", "taxable_value": "30000", "cgst": "2700", "sgst": "2700", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 5},
+            ]
+            gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"), default_currency="INR")
+            kinds = [f["kind"] for f in gres["findings"]]
+            self.assertEqual(kinds.count("invalid_gstin_format"), 1)
+            inv_gstin_f = next(f for f in gres["findings"] if f["kind"] == "invalid_gstin_format")
+            self.assertEqual(len(inv_gstin_f["citations"]), 2)
+            self.assertIn("gst_tax_head_mismatch", kinds)
+            self.assertEqual(gres["input_summary"]["tax_head_mismatches_count"], 1)
+            self.assertEqual(gres["input_summary"]["rcm_invoices_count"], 1)
+            self.assertEqual(gres["input_summary"]["rcm_tax_total"], "5400.00")
+            self.assertTrue(any(l["kind"] == "multi_line_invoice_aggregated" for l in gres["lookalikes_filtered"]))
+
+    def test_bounded_stdout_xlsx_formula_safety_and_optional_helpers(self) -> None:
+        self.assertEqual(sanitize_excel_text("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0")
+        self.assertEqual(sanitize_excel_text("+1+1"), "'+1+1")
+        self.assertEqual(sanitize_excel_text("-vendor\xa0note"), "'-vendor note")
+        self.assertEqual(sanitize_excel_text("@SUM(A1)"), "'@SUM(A1)")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            x_skills = tpath / "xskills"
+            auth.mkdir()
+
+            # 1. Verify --max-stdout-findings truncates stdout while preserving full --out file
+            txns_csv = auth / "txns.csv"
+            with open(txns_csv, "w", encoding="utf-8", newline="") as handle:
+                w = csv.writer(handle)
+                w.writerow(["record_id", "invoice_no", "vendor_id", "vendor_name", "date", "amount", "currency"])
+                for idx in range(1, 5):
+                    w.writerow([f"D{idx}-A", f"INV-{idx}", f"V{idx}", f"=HYPERLINK(\"http://bad\", \"Sup{idx}\")", "2026-05-01", str(idx * 1000), "INR"])
+                    w.writerow([f"D{idx}-B", f"INV-{idx}", f"V{idx}", f"=HYPERLINK(\"http://bad\", \"Sup{idx}\")", "2026-05-02", str(idx * 1000), "INR"])
+
+            self._run_script(
+                "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "XLSX-1", "--title", "Excel Safety",
+                "--concern", "Formula & stdout bounds", "--period", "2026-05", "--business", "SMB", "--objective", "Verify",
+                "--authorized-root", str(auth), "--cloud-disclosure-acked",
+            )
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(txns_csv), "--source-owner", "AP", "--period", "2026-05", "--independence", "internal_accounting")
+
+            full_json = cdir / "working" / "dup_full.json"
+            r_dup = self._run_script(
+                "verify_checks.py", "duplicates", "--input", str(txns_csv),
+                "--out", str(full_json), "--max-stdout-findings", "2", "--case-dir", str(cdir),
+            )
+            self.assertEqual(r_dup.returncode, 0, r_dup.stderr)
+            stdout_doc = json.loads(r_dup.stdout)
+            file_doc = json.loads(full_json.read_text(encoding="utf-8"))
+            self.assertTrue(stdout_doc["stdout_truncated"])
+            self.assertEqual(stdout_doc["total_findings"], 4)
+            self.assertEqual(len(stdout_doc["findings"]), 2)
+            self.assertEqual(len(file_doc["findings"]), 4)
+
+            self._run_script("triage.py", "--input", str(full_json), "--case-dir", str(cdir))
+            rep = json.loads(self._run_script("case_manager.py", "report", "--case-dir", str(cdir), "--xlsx").stdout)
+            xlsx_path = Path(rep["xlsx_path"])
+            self.assertTrue(xlsx_path.exists())
+
+            # Validate OOXML package parts & neutralized formula cell
+            with zipfile.ZipFile(xlsx_path, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("_rels/.rels", names)
+                self.assertIn("xl/workbook.xml", names)
+                ct = zf.read("[Content_Types].xml").decode("utf-8")
+                self.assertIn("/xl/workbook.xml", ct)
+
+            sheets, _, f_rows = _read_xlsx_rows(xlsx_path, sheet_name="Findings")
+            self.assertEqual(sheets, ["Summary", "Findings", "Coverage_Gaps", "Task_Ledger"])
+            self.assertTrue(len(f_rows) >= 5)
+
+            # 2. Verify extract_optional.py check + install_skill bundles references & requirements-optional
+            r_opt = self._run_script("extract_optional.py", "check")
+            self.assertEqual(r_opt.returncode, 0, r_opt.stderr)
+            self.assertIn("optional_packages", json.loads(r_opt.stdout))
+
+            r_inst = self._run_script("install_skill.py", "--target", "codex", "--copy", "--codex-dir", str(x_skills))
+            self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
+            self.assertTrue((x_skills / "findet" / "requirements-optional.txt").exists())
+            self.assertTrue((x_skills / "findet" / "references" / "cli-routing.md").exists())
+            self.assertTrue((x_skills / "findet" / "scripts" / "export_excel.py").exists())
 
 
 if __name__ == "__main__":

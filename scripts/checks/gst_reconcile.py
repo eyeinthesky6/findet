@@ -18,6 +18,7 @@ from finmath import (
     make_citation,
     normalize_id,
     parse_optional_decimal,
+    read_text_auto,
     record_id_of,
     resolve_currency,
 )
@@ -37,24 +38,89 @@ def _is_valid_gstin(gstin: str) -> bool:
     return bool(_GSTIN_RE.match((gstin or "").strip().upper()))
 
 
+def _dec_or_alt(entry: dict[str, Any], primary: str, alt: str, label: str) -> Decimal:
+    raw = entry.get(primary)
+    if raw in (None, ""):
+        raw = entry.get(alt)
+    return parse_optional_decimal(raw, label)
+
+
 def _extract_gstr2b_amounts(
     entry: dict[str, Any], prefix: str
 ) -> tuple[Decimal, Decimal, Decimal, Decimal, Decimal]:
     txval = parse_optional_decimal(entry.get("txval"), f"{prefix}.txval")
-    igst = parse_optional_decimal(entry.get("igst"), f"{prefix}.igst")
-    cgst = parse_optional_decimal(entry.get("cgst"), f"{prefix}.cgst")
-    sgst = parse_optional_decimal(entry.get("sgst"), f"{prefix}.sgst")
-    cess = parse_optional_decimal(entry.get("cess"), f"{prefix}.cess")
-    itms = entry.get("itms") or []
-    if itms and txval == Decimal("0") and (igst + cgst + sgst + cess) == Decimal("0"):
+    igst = _dec_or_alt(entry, "igst", "iamt", f"{prefix}.igst")
+    cgst = _dec_or_alt(entry, "cgst", "camt", f"{prefix}.cgst")
+    sgst = _dec_or_alt(entry, "sgst", "samt", f"{prefix}.sgst")
+    cess = _dec_or_alt(entry, "cess", "csamt", f"{prefix}.cess")
+
+    itms = entry.get("itms") or entry.get("items") or []
+    if itms:
+        itm_txval = Decimal("0")
+        itm_igst = Decimal("0")
+        itm_cgst = Decimal("0")
+        itm_sgst = Decimal("0")
+        itm_cess = Decimal("0")
         for itm in itms:
             det = itm.get("itm_det") if isinstance(itm.get("itm_det"), dict) else itm
-            txval += parse_optional_decimal(det.get("txval"), f"{prefix}.itm.txval")
-            igst += parse_optional_decimal(det.get("igst"), f"{prefix}.itm.igst")
-            cgst += parse_optional_decimal(det.get("cgst"), f"{prefix}.itm.cgst")
-            sgst += parse_optional_decimal(det.get("sgst"), f"{prefix}.itm.sgst")
-            cess += parse_optional_decimal(det.get("cess"), f"{prefix}.itm.cess")
+            itm_txval += parse_optional_decimal(det.get("txval"), f"{prefix}.itm.txval")
+            itm_igst += _dec_or_alt(det, "igst", "iamt", f"{prefix}.itm.igst")
+            itm_cgst += _dec_or_alt(det, "cgst", "camt", f"{prefix}.itm.cgst")
+            itm_sgst += _dec_or_alt(det, "sgst", "samt", f"{prefix}.itm.sgst")
+            itm_cess += _dec_or_alt(det, "cess", "csamt", f"{prefix}.itm.cess")
+        # Fill missing txval or missing tax components independently
+        if txval == Decimal("0") and itm_txval != Decimal("0"):
+            txval = itm_txval
+        if (igst + cgst + sgst + cess) == Decimal("0") and (itm_igst + itm_cgst + itm_sgst + itm_cess) != Decimal("0"):
+            igst, cgst, sgst, cess = itm_igst, itm_cgst, itm_sgst, itm_cess
     return txval, igst, cgst, sgst, cess
+
+
+def _parse_gstr2b_section(
+    blocks: list[dict[str, Any]],
+    *,
+    section: str,
+    child_key: str,
+    child_tag: str,
+    src_name: str,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for s_idx, sup in enumerate(blocks):
+        ctin = str(sup.get("ctin") or "").strip().upper()
+        trdnm = str(sup.get("trdnm") or sup.get("cname") or "").strip()
+        for c_idx, doc in enumerate(sup.get(child_key) or []):
+            if child_key == "nt":
+                ntty = str(doc.get("ntty") or "C").strip().upper()
+                doc_type = "debit_note" if ntty == "D" else "credit_note"
+                inv_no = str(doc.get("ntnum") or doc.get("inum") or "").strip()
+                dt_str = str(doc.get("dt") or doc.get("idt") or "").strip()
+            else:
+                doc_type = "invoice"
+                inv_no = str(doc.get("inum") or "").strip()
+                dt_str = str(doc.get("idt") or doc.get("dt") or "").strip()
+            txval, igst, cgst, sgst, cess = _extract_gstr2b_amounts(doc, f"gstr2b.{section}")
+            out.append(
+                {
+                    "supplier_gstin": ctin,
+                    "vendor_name": trdnm,
+                    "doc_type": doc_type,
+                    "invoice_no": inv_no,
+                    "date": dt_str,
+                    "invoice_value": str(doc.get("val") or ""),
+                    "taxable_value": format(txval, "f"),
+                    "igst": format(igst, "f"),
+                    "cgst": format(cgst, "f"),
+                    "sgst": format(sgst, "f"),
+                    "cess": format(cess, "f"),
+                    "itcavl": str(doc.get("itcavl") or doc.get("itc_elg") or "Y").strip().upper(),
+                    "itc_reason": str(doc.get("rsn") or doc.get("reason") or "").strip(),
+                    "rcm": str(doc.get("rev") or doc.get("rchrg") or "N").strip().upper(),
+                    "currency": "INR",
+                    "_source_file": src_name,
+                    "_source_row": f"{section}[{s_idx}].{child_tag}[{c_idx}]",
+                }
+            )
+    return out
 
 
 def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
@@ -65,7 +131,8 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
     if src.suffix.lower() != ".json":
         return load_records(src)
 
-    parsed = json.loads(src.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+    text, _ = read_text_auto(src)
+    parsed = json.loads(text, parse_float=Decimal)
     if isinstance(parsed, list):
         return load_records(src)
     if not isinstance(parsed, dict):
@@ -73,60 +140,21 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
 
     docdata = parsed.get("data", {}).get("docdata") if isinstance(parsed.get("data"), dict) else parsed.get("docdata", parsed)
     rows: list[dict[str, Any]] = []
-
-    for s_idx, sup in enumerate(docdata.get("b2b") or []):
-        ctin = str(sup.get("ctin") or "").strip().upper()
-        trdnm = str(sup.get("trdnm") or sup.get("cname") or "").strip()
-        for i_idx, inv in enumerate(sup.get("inv") or []):
-            txval, igst, cgst, sgst, cess = _extract_gstr2b_amounts(inv, "gstr2b")
-            rows.append(
-                {
-                    "supplier_gstin": ctin,
-                    "vendor_name": trdnm,
-                    "doc_type": "invoice",
-                    "invoice_no": str(inv.get("inum") or "").strip(),
-                    "date": str(inv.get("idt") or "").strip(),
-                    "invoice_value": str(inv.get("val") or ""),
-                    "taxable_value": format(txval, "f"),
-                    "igst": format(igst, "f"),
-                    "cgst": format(cgst, "f"),
-                    "sgst": format(sgst, "f"),
-                    "cess": format(cess, "f"),
-                    "itcavl": str(inv.get("itcavl") or "Y").strip().upper(),
-                    "itc_reason": str(inv.get("rsn") or "").strip(),
-                    "currency": "INR",
-                    "_source_file": src.name,
-                    "_source_row": f"b2b[{s_idx}].inv[{i_idx}]",
-                }
+    for section, child_key, child_tag in (
+        ("b2b", "inv", "inv"),
+        ("b2ba", "inv", "inv"),
+        ("cdnr", "nt", "nt"),
+        ("cdnra", "nt", "nt"),
+    ):
+        rows.extend(
+            _parse_gstr2b_section(
+                docdata.get(section) or [],
+                section=section,
+                child_key=child_key,
+                child_tag=child_tag,
+                src_name=src.name,
             )
-
-    for s_idx, sup in enumerate(docdata.get("cdnr") or []):
-        ctin = str(sup.get("ctin") or "").strip().upper()
-        trdnm = str(sup.get("trdnm") or sup.get("cname") or "").strip()
-        for n_idx, nt in enumerate(sup.get("nt") or []):
-            ntty = str(nt.get("ntty") or "C").strip().upper()
-            doc_type = "debit_note" if ntty == "D" else "credit_note"
-            txval, igst, cgst, sgst, cess = _extract_gstr2b_amounts(nt, "gstr2b.cdnr")
-            rows.append(
-                {
-                    "supplier_gstin": ctin,
-                    "vendor_name": trdnm,
-                    "doc_type": doc_type,
-                    "invoice_no": str(nt.get("ntnum") or "").strip(),
-                    "date": str(nt.get("dt") or "").strip(),
-                    "invoice_value": str(nt.get("val") or ""),
-                    "taxable_value": format(txval, "f"),
-                    "igst": format(igst, "f"),
-                    "cgst": format(cgst, "f"),
-                    "sgst": format(sgst, "f"),
-                    "cess": format(cess, "f"),
-                    "itcavl": str(nt.get("itcavl") or "Y").strip().upper(),
-                    "itc_reason": str(nt.get("rsn") or "").strip(),
-                    "currency": "INR",
-                    "_source_file": src.name,
-                    "_source_row": f"cdnr[{s_idx}].nt[{n_idx}]",
-                }
-            )
+        )
     return rows
 
 
@@ -160,10 +188,14 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         doc_type = "invoice"
 
     cur = resolve_currency(row, default_currency)
-    itcavl = str(row.get("itcavl") or "Y").strip().upper() or "Y"
-    itc_reason = str(row.get("itc_reason") or row.get("rsn") or "").strip()
+    raw_itc = str(row.get("itcavl") or row.get("itc_availability") or "Y").strip().upper()
+    itcavl = "N" if raw_itc in {"N", "NO", "FALSE", "0", "INELIGIBLE"} else "Y"
+    itc_reason = str(row.get("itc_reason") or row.get("rsn") or row.get("reason") or "").strip()
+    raw_rcm = str(row.get("rcm") or row.get("rchrg") or row.get("rev") or "N").strip().upper()
+    rcm = "Y" if raw_rcm in {"Y", "YES", "TRUE", "1"} else "N"
     return {
         "row": row,
+        "rows": [row],
         "id": inv_no or record_id_of(row),
         "gstin": gstin,
         "vendor_name": str(row.get("vendor_name") or "").strip(),
@@ -181,8 +213,71 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         "abs_total_tax": abs(total_tax),
         "itcavl": itcavl,
         "itc_reason": itc_reason,
+        "rcm": rcm,
         "currency": cur,
     }
+
+
+def _aggregate_multiline_rows(
+    rows: list[dict[str, Any]],
+    label: str,
+    lookalikes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Aggregate multi-rate slab rows sharing (gstin, norm_inv, doc_type) before matching."""
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    order: list[tuple[bool, tuple[str, str, str] | None, dict[str, Any] | None]] = []
+    for item in rows:
+        if item["gstin"] and item["norm_inv"]:
+            key = (item["gstin"], item["norm_inv"], item["doc_type"])
+            if key not in grouped:
+                grouped[key] = []
+                order.append((True, key, None))
+            grouped[key].append(item)
+        else:
+            order.append((False, None, item))
+
+    result: list[dict[str, Any]] = []
+    for is_keyed, key, unkeyed_item in order:
+        if not is_keyed:
+            if unkeyed_item is not None:
+                result.append(unkeyed_item)
+            continue
+        assert key is not None
+        grp = grouped[key]
+        if len(grp) == 1:
+            result.append(grp[0])
+            continue
+        merged = dict(grp[0])
+        merged["taxable"] = sum((g["taxable"] for g in grp), Decimal("0"))
+        merged["igst"] = sum((g["igst"] for g in grp), Decimal("0"))
+        merged["cgst"] = sum((g["cgst"] for g in grp), Decimal("0"))
+        merged["sgst"] = sum((g["sgst"] for g in grp), Decimal("0"))
+        merged["cess"] = sum((g["cess"] for g in grp), Decimal("0"))
+        merged["total_tax"] = sum((g["total_tax"] for g in grp), Decimal("0"))
+        merged["abs_taxable"] = abs(merged["taxable"])
+        merged["abs_total_tax"] = abs(merged["total_tax"])
+        merged["itcavl"] = "N" if any(g["itcavl"] == "N" for g in grp) else "Y"
+        merged["rcm"] = "Y" if any(g["rcm"] == "Y" for g in grp) else "N"
+        merged["vendor_name"] = next((g["vendor_name"] for g in grp if g["vendor_name"]), "")
+        reasons = [g["itc_reason"] for g in grp if g["itc_reason"]]
+        merged["itc_reason"] = "; ".join(dict.fromkeys(reasons))
+        merged["rows"] = [r for g in grp for r in g["rows"]]
+        result.append(merged)
+        lookalikes.append(
+            {
+                "kind": "multi_line_invoice_aggregated",
+                "source": label,
+                "gstin": merged["gstin"],
+                "invoice_no": merged["invoice_no"],
+                "line_count": len(grp),
+                "taxable_value": fmt_money(merged["taxable"]),
+                "total_tax": fmt_money(merged["total_tax"]),
+                "currency": merged["currency"],
+                "reason": f"Combined {len(grp)} slab/line rows for invoice {merged['invoice_no']} before reconciliation.",
+                "citations": [make_citation(r) for r in merged["rows"]],
+            }
+        )
+    return result
 
 
 def _index_gst_rows(
@@ -272,38 +367,75 @@ def check_gst_itc_reconciliation(
             untrusted_text_warnings=warnings,
         )
 
-    b_rows = [_normalize_gst_row(r, default_currency) for r in books]
-    g_rows = [_normalize_gst_row(r, default_currency) for r in gstr2b]
+    b_rows = _aggregate_multiline_rows(
+        [_normalize_gst_row(r, default_currency) for r in books],
+        "purchase_register",
+        lookalikes,
+    )
+    g_rows = _aggregate_multiline_rows(
+        [_normalize_gst_row(r, default_currency) for r in gstr2b],
+        "gstr2b",
+        lookalikes,
+    )
 
     finding_seq = 0
-    invalid_gstins: list[tuple[str, dict[str, Any]]] = []
+    invalid_groups: dict[tuple[str, str], dict[str, Any]] = {}
     for label, coll in (("purchase_register", b_rows), ("gstr2b", g_rows)):
         for item in coll:
             if item["gstin"] and not _is_valid_gstin(item["gstin"]):
-                invalid_gstins.append((label, item))
+                gkey = (item["gstin"], item["norm_inv"])
+                if gkey not in invalid_groups:
+                    invalid_groups[gkey] = {
+                        "gstin": item["gstin"],
+                        "invoice_no": item["invoice_no"],
+                        "currency": item["currency"],
+                        "tax": item["abs_total_tax"],
+                        "labels": [],
+                        "rows": [],
+                    }
+                if label not in invalid_groups[gkey]["labels"]:
+                    invalid_groups[gkey]["labels"].append(label)
+                invalid_groups[gkey]["rows"].extend(item["rows"])
 
-    for label, item in invalid_gstins:
+    for grp in invalid_groups.values():
         finding_seq += 1
+        src_labels = " & ".join(grp["labels"])
         findings.append(
             {
                 "id": f"GST-{finding_seq:03d}",
                 "kind": "invalid_gstin_format",
                 "status": "verified_discrepancy",
                 "evidence_confidence": "high",
-                "gstin": item["gstin"],
-                "invoice_no": item["invoice_no"],
-                "currency": item["currency"],
-                "excess_amount": fmt_money(item["abs_total_tax"]),
+                "gstin": grp["gstin"],
+                "invoice_no": grp["invoice_no"],
+                "currency": grp["currency"],
+                "excess_amount": fmt_money(grp["tax"]),
                 "calculation": (
-                    f"Supplier GSTIN '{item['gstin']}' in {label} fails 15-character Indian GSTIN syntax check "
-                    f"(tax amount = {item['currency']} {fmt_money(item['abs_total_tax'])})."
+                    f"Supplier GSTIN '{grp['gstin']}' in {src_labels} fails 15-character Indian GSTIN syntax check "
+                    f"(tax amount = {grp['currency']} {fmt_money(grp['tax'])})."
                 ),
-                "citations": [make_citation(item["row"], f"invalid GSTIN={item['gstin']}")],
+                "citations": [make_citation(r, f"invalid GSTIN={grp['gstin']}") for r in grp["rows"]],
                 "alternative_explanations": [
                     "Typographical data-entry error in vendor master; confirm corrected GSTIN on tax invoice before claiming ITC.",
                 ],
             }
         )
+
+    rcm_entries: list[dict[str, Any]] = []
+    rcm_tax_total = Decimal("0")
+    for item in g_rows:
+        if item["rcm"] == "Y":
+            rcm_tax_total += item["abs_total_tax"]
+            rcm_entries.append(
+                {
+                    "gstin": item["gstin"],
+                    "vendor_name": item["vendor_name"],
+                    "invoice_no": item["invoice_no"],
+                    "total_tax": fmt_money(item["abs_total_tax"]),
+                    "currency": item["currency"],
+                    "citations": [make_citation(r, "RCM=Y") for r in item["rows"]],
+                }
+            )
 
     b_regular = [r for r in b_rows if r["doc_type"] != "credit_note"]
     g_regular = [r for r in g_rows if r["doc_type"] != "credit_note"]
@@ -314,6 +446,7 @@ def check_gst_itc_reconciliation(
     matched_g: set[int] = set()
     exact_matches = 0
     matched_tax_at_risk = Decimal("0")
+    head_mismatch_tax = Decimal("0")
     missing_in_2b_tax = Decimal("0")
     missing_in_books_tax = Decimal("0")
     ineligible_itc_tax = Decimal("0")
@@ -341,7 +474,7 @@ def check_gst_itc_reconciliation(
                         f"Invoice {b_item['invoice_no']} ({b_item['gstin']}) in books with ITC "
                         f"{b_item['currency']} {fmt_money(b_item['total_tax'])} is absent from GSTR-2B."
                     ),
-                    "citations": [make_citation(b_item["row"], f"ITC={fmt_money(b_item['total_tax'])}")],
+                    "citations": [make_citation(r, f"ITC={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
                     "alternative_explanations": [
                         "Supplier filed GSTR-1 after cutoff or files quarterly under QRMP scheme.",
                         "Invoice number or GSTIN recorded with formatting error in purchase register.",
@@ -361,11 +494,22 @@ def check_gst_itc_reconciliation(
         matched_g.add(g_idx)
         g_item = g_regular[g_idx]
         vname = b_item["vendor_name"] or g_item["vendor_name"]
+        b_has_split = (b_item["igst"] + b_item["cgst"] + b_item["sgst"]) > Decimal("0")
+        g_has_split = (g_item["igst"] + g_item["cgst"] + g_item["sgst"]) > Decimal("0")
+        igst_diff = abs(b_item["igst"] - g_item["igst"])
+        intra_diff = abs((b_item["cgst"] + b_item["sgst"]) - (g_item["cgst"] + g_item["sgst"]))
+        head_mismatch = b_has_split and g_has_split and (igst_diff > tolerance or intra_diff > tolerance)
 
         if g_item["itcavl"] == "N":
             ineligible_itc_tax += b_item["total_tax"]
             finding_seq += 1
             rsn_note = f" (GSTR-2B reason: {g_item['itc_reason']})" if g_item["itc_reason"] else ""
+            head_note = (
+                f" Also note tax-head swap: books IGST={fmt_money(b_item['igst'])}, CGST+SGST={fmt_money(b_item['cgst'] + b_item['sgst'])} "
+                f"vs GSTR-2B IGST={fmt_money(g_item['igst'])}, CGST+SGST={fmt_money(g_item['cgst'] + g_item['sgst'])}."
+                if head_mismatch
+                else ""
+            )
             findings.append(
                 {
                     "id": f"GST-{finding_seq:03d}",
@@ -379,11 +523,11 @@ def check_gst_itc_reconciliation(
                     "excess_amount": fmt_money(b_item["total_tax"]),
                     "calculation": (
                         f"Invoice {b_item['invoice_no']} ({b_item['gstin']}) is present in GSTR-2B with itcavl='N'{rsn_note}; "
-                        f"books tax of {b_item['currency']} {fmt_money(b_item['total_tax'])} is marked ineligible for ITC."
+                        f"books tax of {b_item['currency']} {fmt_money(b_item['total_tax'])} is marked ineligible for ITC.{head_note}"
                     ),
                     "citations": [
-                        make_citation(b_item["row"], f"books tax={fmt_money(b_item['total_tax'])}"),
-                        make_citation(g_item["row"], f"itcavl=N{' rsn=' + g_item['itc_reason'] if g_item['itc_reason'] else ''}"),
+                        *[make_citation(r, f"books tax={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"itcavl=N{' rsn=' + g_item['itc_reason'] if g_item['itc_reason'] else ''}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
                         "Supplier filed GSTR-1 past the Section 16(4) statutory cutoff or place-of-supply renders ITC blocked u/s 17(5).",
@@ -405,20 +549,57 @@ def check_gst_itc_reconciliation(
         tax_diff = b_item["total_tax"] - g_item["total_tax"]
 
         if taxable_diff <= tolerance and abs(tax_diff) <= tolerance:
-            exact_matches += 1
-            if taxable_diff > Decimal("0") or abs(tax_diff) > Decimal("0") or tail_matched:
-                lookalikes.append(
+            if head_mismatch:
+                head_mismatch_tax += b_item["total_tax"]
+                finding_seq += 1
+                findings.append(
                     {
-                        "kind": "gst_rounding_within_tolerance",
+                        "id": f"GST-{finding_seq:03d}",
+                        "kind": "gst_tax_head_mismatch",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
                         "gstin": b_item["gstin"],
-                        "books_invoice_no": b_item["invoice_no"],
-                        "gstr2b_invoice_no": g_item["invoice_no"],
-                        "tax_diff": fmt_money(abs(tax_diff)),
+                        "vendor_name": vname,
+                        "invoice_no": b_item["invoice_no"],
                         "currency": b_item["currency"],
-                        "reason": "Books and GSTR-2B match within ₹1 rounding / normalized invoice format tolerance.",
-                        "citations": [make_citation(b_item["row"]), make_citation(g_item["row"])],
+                        "excess_amount": fmt_money(b_item["total_tax"]),
+                        "calculation": (
+                            f"Invoice {b_item['invoice_no']} ({b_item['gstin']}): total tax matches ({fmt_money(b_item['total_tax'])}) "
+                            f"but tax heads swap IGST vs CGST/SGST (books IGST={fmt_money(b_item['igst'])}, CGST+SGST={fmt_money(b_item['cgst'] + b_item['sgst'])} "
+                            f"vs GSTR-2B IGST={fmt_money(g_item['igst'])}, CGST+SGST={fmt_money(g_item['cgst'] + g_item['sgst'])})."
+                        ),
+                        "citations": [
+                            *[make_citation(r, "books tax-head") for r in b_item["rows"]],
+                            *[make_citation(r, "gstr2b tax-head") for r in g_item["rows"]],
+                        ],
+                        "alternative_explanations": [
+                            "Place-of-Supply (POS) / inter-state vs intra-state classification error between supplier GSTR-1 and purchase register.",
+                        ],
                     }
                 )
+                _record_followup(
+                    vendor_followup,
+                    gstin=b_item["gstin"],
+                    vendor_name=vname,
+                    doc_no=b_item["invoice_no"],
+                    issue_type="gst_tax_head_mismatch",
+                    itc_at_risk=b_item["total_tax"],
+                )
+            else:
+                exact_matches += 1
+                if taxable_diff > Decimal("0") or abs(tax_diff) > Decimal("0") or tail_matched:
+                    lookalikes.append(
+                        {
+                            "kind": "gst_rounding_within_tolerance",
+                            "gstin": b_item["gstin"],
+                            "books_invoice_no": b_item["invoice_no"],
+                            "gstr2b_invoice_no": g_item["invoice_no"],
+                            "tax_diff": fmt_money(abs(tax_diff)),
+                            "currency": b_item["currency"],
+                            "reason": "Books and GSTR-2B match within ₹1 rounding / normalized invoice format tolerance.",
+                            "citations": [make_citation(r) for r in b_item["rows"]] + [make_citation(r) for r in g_item["rows"]],
+                        }
+                    )
         else:
             itc_risk = max(Decimal("0"), tax_diff)
             matched_tax_at_risk += itc_risk
@@ -440,8 +621,8 @@ def check_gst_itc_reconciliation(
                         f"tax={fmt_money(g_item['total_tax'])} (excess ITC claimed in books = {fmt_money(itc_risk)})."
                     ),
                     "citations": [
-                        make_citation(b_item["row"], f"books tax={fmt_money(b_item['total_tax'])}"),
-                        make_citation(g_item["row"], f"gstr2b tax={fmt_money(g_item['total_tax'])}"),
+                        *[make_citation(r, f"books tax={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"gstr2b tax={fmt_money(g_item['total_tax'])}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
                         "Supplier amended or split the invoice in GSTR-1, or only partial ITC is eligible under Rule 42/43.",
@@ -479,7 +660,7 @@ def check_gst_itc_reconciliation(
                     f"Invoice {g_item['invoice_no']} ({g_item['gstin']}, {g_item['vendor_name']}) with tax "
                     f"{g_item['currency']} {fmt_money(g_item['total_tax'])} appears in GSTR-2B but is missing in books."
                 ),
-                "citations": [make_citation(g_item["row"], "in GSTR-2B only")],
+                "citations": [make_citation(r, "in GSTR-2B only") for r in g_item["rows"]],
                 "alternative_explanations": [
                     "Genuine supplier invoice not yet entered in purchase register (missed expense / ITC).",
                     "Supplier mistakenly tagged your GSTIN on GSTR-1 (consider rejecting via GST IMS portal after CA review).",
@@ -511,7 +692,8 @@ def check_gst_itc_reconciliation(
                         f"{g_item['currency']} {fmt_money(g_item['abs_total_tax'])} appears in GSTR-2B CDNR but is missing in books."
                     ),
                     "citations": [
-                        make_citation(g_item["row"], f"CN tax={fmt_money(g_item['abs_total_tax'])} itcavl={g_item['itcavl']}")
+                        make_citation(r, f"CN tax={fmt_money(g_item['abs_total_tax'])} itcavl={g_item['itcavl']}")
+                        for r in g_item["rows"]
                     ],
                     "alternative_explanations": [
                         "Supplier credit note omitted or booked in the next accounting period, causing excess ITC retention if unreversed.",
@@ -546,7 +728,7 @@ def check_gst_itc_reconciliation(
                         "tax_diff": fmt_money(cn_tax_diff),
                         "currency": b_item["currency"],
                         "reason": "Credit note matched between purchase register and GSTR-2B CDNR within tolerance.",
-                        "citations": [make_citation(b_item["row"]), make_citation(g_item["row"])],
+                        "citations": [make_citation(r) for r in b_item["rows"]] + [make_citation(r) for r in g_item["rows"]],
                     }
                 )
         else:
@@ -569,8 +751,8 @@ def check_gst_itc_reconciliation(
                         f"GSTR-2B CDNR tax={fmt_money(g_item['abs_total_tax'])} (unreversed ITC risk = {fmt_money(itc_risk)})."
                     ),
                     "citations": [
-                        make_citation(b_item["row"], f"books CN tax={fmt_money(b_item['abs_total_tax'])}"),
-                        make_citation(g_item["row"], f"gstr2b CN tax={fmt_money(g_item['abs_total_tax'])}"),
+                        *[make_citation(r, f"books CN tax={fmt_money(b_item['abs_total_tax'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"gstr2b CN tax={fmt_money(g_item['abs_total_tax'])}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
                         "Partial credit note booked in purchase register or split across GST periods.",
@@ -609,12 +791,16 @@ def check_gst_itc_reconciliation(
             "gstr2b_rows": len(gstr2b),
             "exact_matches": exact_matches,
             "mismatches_count": sum(1 for f in findings if f["kind"] == "gst_value_or_tax_mismatch"),
+            "tax_head_mismatches_count": sum(1 for f in findings if f["kind"] == "gst_tax_head_mismatch"),
             "in_books_missing_in_gstr2b_count": sum(1 for f in findings if f["kind"] == "in_books_missing_in_gstr2b"),
             "in_gstr2b_missing_in_books_count": sum(1 for f in findings if f["kind"] == "in_gstr2b_missing_in_books"),
             "ineligible_itc_count": sum(1 for f in findings if f["kind"] == "gstr2b_itc_ineligible"),
             "unbooked_credit_notes_count": sum(1 for f in findings if f["kind"] == "gstr2b_credit_note_missing_in_books"),
+            "rcm_invoices_count": len(rcm_entries),
+            "rcm_tax_total": fmt_money(rcm_tax_total),
+            "rcm_entries": rcm_entries,
             "total_itc_at_risk_books_only_and_mismatch": fmt_money(
-                missing_in_2b_tax + matched_tax_at_risk + ineligible_itc_tax + unbooked_cn_itc_risk
+                missing_in_2b_tax + matched_tax_at_risk + ineligible_itc_tax + unbooked_cn_itc_risk + head_mismatch_tax
             ),
             "total_unbooked_gstr2b_tax": fmt_money(missing_in_books_tax),
             "vendor_followup_summary": followup_list,

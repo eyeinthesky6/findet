@@ -22,8 +22,26 @@ from finmath import (
     vendor_key,
 )
 
-_SEQ_RE = re.compile(r"^(.+?)(\d+)$")
-_NON_GOODS_CATEGORIES = {"lease", "rent", "utility", "utilities", "petty_cash", "credit_note", "tax", "subscription"}
+_SEQ_RE = re.compile(r"^(.*?)(\d+)$")
+_NON_GOODS_GRN_CATEGORIES = {
+    "lease",
+    "rent",
+    "utility",
+    "utilities",
+    "petty_cash",
+    "credit_note",
+    "tax",
+    "subscription",
+    "service",
+    "services",
+    "consulting",
+    "software",
+    "saas",
+    "freight",
+    "maintenance",
+    "professional_fees",
+}
+_NON_AP_SPLIT_CATEGORIES = {"lease", "rent", "utility", "utilities", "petty_cash", "credit_note", "tax", "subscription"}
 
 
 def _month_range(start: date, end: date) -> list[str]:
@@ -38,7 +56,12 @@ def _month_range(start: date, end: date) -> list[str]:
     return months
 
 
-def _sequence_gaps(rows: list[dict[str, Any]], table_name: str, id_fields: tuple[str, ...]) -> list[dict[str, Any]]:
+def _sequence_gaps(
+    rows: list[dict[str, Any]],
+    table_name: str,
+    id_fields: tuple[str, ...],
+    coverage_out: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     by_prefix: dict[str, list[tuple[int, str, dict[str, Any]]]] = defaultdict(list)
     for row in rows:
         doc_id = ""
@@ -62,6 +85,20 @@ def _sequence_gaps(rows: list[dict[str, Any]], table_name: str, id_fields: tuple
             continue
         span = unique_nums[-1] - unique_nums[0] + 1
         if span > len(unique_nums) * 3:
+            if coverage_out is not None:
+                coverage_out.append(
+                    {
+                        "kind": "sequence_gap_span_too_sparse",
+                        "table": table_name,
+                        "prefix": prefix,
+                        "unique_ids": len(unique_nums),
+                        "span": span,
+                        "detail": (
+                            f"ID sequence for `{table_name}` prefix {prefix or '(numeric)'!r} has span={span} "
+                            f"for only {len(unique_nums)} unique ID(s) (>3x ratio); sequence-gap check skipped as sparse/non-contiguous."
+                        ),
+                    }
+                )
             continue
         num_set = set(unique_nums)
         missing = [n for n in range(unique_nums[0], unique_nums[-1] + 1) if n not in num_set]
@@ -95,7 +132,7 @@ def check_completeness_and_controls(
     goods_receipts: list[dict[str, Any]] | None = None,
     approval_threshold: Decimal | None = None,
     split_window_days: int = 7,
-    split_lower_ratio: Decimal = Decimal("0.65"),
+    split_lower_ratio: Decimal = Decimal("0.45"),
     expected_start: str | None = None,
     expected_end: str | None = None,
     default_currency: str | None = None,
@@ -107,6 +144,7 @@ def check_completeness_and_controls(
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
+    seq_coverage: list[dict[str, Any]] = []
     finding_seq = 0
 
     # 1. Sequence gaps across supplied document tables
@@ -119,7 +157,7 @@ def check_completeness_and_controls(
     for tname, rows, id_fields in seq_checks:
         if not rows:
             continue
-        for gap in _sequence_gaps(rows, tname, id_fields):
+        for gap in _sequence_gaps(rows, tname, id_fields, coverage_out=seq_coverage):
             finding_seq += 1
             findings.append(
                 {
@@ -144,8 +182,8 @@ def check_completeness_and_controls(
 
     # 2. Expected calendar-month coverage
     if expected_start and expected_end:
-        start_d = parse_date(expected_start, field_name="expected_start")
-        end_d = parse_date(expected_end, field_name="expected_end")
+        start_d = parse_date(expected_start, field_name="expected_start", fmt=date_format)
+        end_d = parse_date(expected_end, field_name="expected_end", fmt=date_format)
         expected_months = _month_range(start_d, end_d)
         for tname, rows in (
             ("invoices", invoices),
@@ -170,6 +208,7 @@ def check_completeness_and_controls(
                         "detail": f"Table `{tname}` has zero records in expected month(s): {', '.join(missing_months)}.",
                     }
                 )
+    coverage.extend(seq_coverage)
 
     # 3. Independent delivery proof check (invoices vs goods_receipts)
     if goods_receipts is None:
@@ -180,15 +219,26 @@ def check_completeness_and_controls(
             }
         )
     elif invoices is not None:
-        grn_po_ids = {normalize_id(r.get("po_id") or "") for r in goods_receipts if str(r.get("po_id") or "").strip()}
-        grn_inv_ids = {normalize_id(r.get("invoice_id") or "") for r in goods_receipts if str(r.get("invoice_id") or "").strip()}
+        grn_po_ids: set[str] = set()
+        grn_inv_ids: set[str] = set()
+        for r in goods_receipts:
+            qty_raw = r.get("received_qty") if r.get("received_qty") not in (None, "") else r.get("qty")
+            if qty_raw is not None and str(qty_raw).strip() != "":
+                if parse_decimal(qty_raw, field_name="grn.received_qty") <= Decimal("0"):
+                    continue
+            p_id = normalize_id(r.get("po_id") or "")
+            i_id = normalize_id(r.get("invoice_id") or "")
+            if p_id:
+                grn_po_ids.add(p_id)
+            if i_id:
+                grn_inv_ids.add(i_id)
         for row in invoices:
             amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
             rtype = str(row.get("record_type") or "").strip().lower()
             cat = str(row.get("category") or "").strip().lower()
             if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
                 continue
-            if rtype in _NON_GOODS_CATEGORIES or cat in _NON_GOODS_CATEGORIES:
+            if rtype in _NON_GOODS_GRN_CATEGORIES or cat in _NON_GOODS_GRN_CATEGORIES:
                 continue
             po_norm = normalize_id(row.get("po_id") or "")
             inv_norm = normalize_id(row.get("invoice_id") or row.get("invoice_no") or "")
@@ -233,7 +283,7 @@ def check_completeness_and_controls(
         for row in source_rows:
             amt = parse_decimal(row.get("amount"), field_name="amount")
             cat = str(row.get("category") or "").strip().lower()
-            if amt <= Decimal("0") or is_credit_or_reversal(row, amt) or cat in _NON_GOODS_CATEGORIES:
+            if amt <= Decimal("0") or is_credit_or_reversal(row, amt) or cat in _NON_AP_SPLIT_CATEGORIES:
                 continue
             if lower_bound <= amt < thresh:
                 dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
@@ -259,12 +309,19 @@ def check_completeness_and_controls(
                     window.append(items[j])
                     j += 1
                 if len(window) >= 2:
-                    # Do not misclassify an identical-amount prefix-variant duplicate (e.g. INV-8820 / INV-8820A) as split approvals.
+                    # Do not misclassify an identical-amount alpha-suffix duplicate (e.g. INV-8820 / INV-8820A) as split approvals,
+                    # without suppressing numeric extensions like INV-1 / INV-10.
                     distinct_amounts = {w["amount"] for w in window}
                     if len(window) == 2 and len(distinct_amounts) == 1:
                         id_a = normalize_id(window[0]["id"])
                         id_b = normalize_id(window[1]["id"])
-                        if id_a and id_b and (id_a.startswith(id_b) or id_b.startswith(id_a)):
+                        is_alpha_variant = False
+                        if id_a and id_b:
+                            shorter, longer = (id_a, id_b) if len(id_a) <= len(id_b) else (id_b, id_a)
+                            if longer.startswith(shorter) and len(longer) > len(shorter):
+                                tail = longer[len(shorter):]
+                                is_alpha_variant = not tail.isdigit()
+                        if is_alpha_variant:
                             i += 1
                             continue
                     total_amt = sum((w["amount"] for w in window), Decimal("0"))
@@ -282,6 +339,7 @@ def check_completeness_and_controls(
                                 "record_ids": [w["id"] for w in window],
                                 "threshold": fmt_money(thresh),
                                 "combined_amount": fmt_money(total_amt),
+                                "excess_amount": fmt_money(total_amt),
                                 "calculation": (
                                     f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_money(thresh)} "
                                     f"sum to {cur} {fmt_money(total_amt)} (exceeding threshold by {fmt_money(total_amt - thresh)})."

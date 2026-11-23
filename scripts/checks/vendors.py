@@ -52,13 +52,15 @@ def _build_vendor_directory(
         vname = str(row.get("vendor_name") or "").strip()
         nname = normalize_name(vname)
         effective_vid = vid or (f"NAME:{nname}" if nname else f"ROW:{row.get('_source_row', len(all_vendors) + 1)}")
+        bank_acct = normalize_account(row.get("bank_account") or "")
         entry = {
             "row": row,
             "vendor_id": vid,
             "effective_vendor_id": effective_vid,
             "vendor_name": vname,
             "norm_name": nname,
-            "bank_account": normalize_account(row.get("bank_account") or ""),
+            "bank_account": bank_acct,
+            "bank_accounts": {bank_acct} if bank_acct else set(),
             "raw_bank_account": str(row.get("bank_account") or "").strip(),
             "tax_id": normalize_account(row.get("tax_id") or ""),
             "raw_tax_id": str(row.get("tax_id") or "").strip(),
@@ -75,7 +77,17 @@ def _build_vendor_directory(
         }
         all_vendors.append(entry)
         if vid:
-            by_id[vid] = entry
+            if vid in by_id:
+                existing = by_id[vid]
+                if bank_acct:
+                    existing["bank_accounts"].add(bank_acct)
+                    if not existing["bank_account"]:
+                        existing["bank_account"] = bank_acct
+                        existing["raw_bank_account"] = entry["raw_bank_account"]
+                if entry["status"] == "active" and existing["status"] != "active":
+                    existing["status"] = "active"
+            else:
+                by_id[vid] = entry
         if nname and nname not in by_name:
             by_name[nname] = entry
     return by_id, by_name, all_vendors
@@ -134,6 +146,7 @@ def check_vendor_beneficiaries(
 
     # Spend & payment aggregation
     vendor_spend: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
+    spend_by_vendor: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     mismatch_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     unregistered_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     paid_vendors_missing_bank: set[str] = set()
@@ -148,7 +161,7 @@ def check_vendor_beneficiaries(
         ben = normalize_account(row.get("beneficiary_account") or "")
         raw_ben = str(row.get("beneficiary_account") or "").strip()
 
-        if is_petty_cash(vname, row.get("memo")):
+        if is_petty_cash(vname, row.get("memo"), row.get("record_type")):
             lookalikes.append(
                 {
                     "kind": "petty_cash_excluded",
@@ -176,9 +189,10 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        v_entry = by_id.get(vid) if vid else by_name.get(normalize_name(vname))
+        v_entry = by_id.get(vid) if (vid and vid in by_id) else by_name.get(normalize_name(vname))
         effective_vid = v_entry["effective_vendor_id"] if v_entry else (vid or normalize_name(vname))
         vendor_spend[(effective_vid, cur)] += amt
+        spend_by_vendor[effective_vid][cur] += amt
         active_paid_vendors.add(effective_vid)
 
         if v_entry is None or v_entry["status"] in {"inactive", "blocked", "suspended", "closed"}:
@@ -187,29 +201,36 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        master_bank = v_entry["bank_account"]
-        if not master_bank:
+        master_banks: set[str] = v_entry.get("bank_accounts") or (
+            {v_entry["bank_account"]} if v_entry.get("bank_account") else set()
+        )
+        if not master_banks:
             paid_vendors_missing_bank.add(effective_vid)
             continue
         if not ben:
             continue
 
-        if ben == master_bank:
+        if ben in master_banks:
             continue
 
-        # Check approved change log on or before payment date
-        changes = approved_changes.get(v_entry["vendor_id"], [])
+        # Check effective approved bank account on payment date (chronologically superseded changes do not remain valid).
+        changes = approved_changes.get(v_entry["vendor_id"]) or approved_changes.get(vid) or approved_changes.get(effective_vid) or []
         approved_match = None
-        for ch in changes:
-            if ch["change_date"] <= pdate and ben == ch["new_val"]:
-                approved_match = ch
-            elif pdate < ch["change_date"] and ben == ch["old_val"]:
-                approved_match = ch
+        if changes:
+            prior_changes = [ch for ch in changes if ch["change_date"] <= pdate]
+            if prior_changes:
+                latest_ch = prior_changes[-1]
+                if latest_ch["new_val"] and ben == latest_ch["new_val"]:
+                    approved_match = latest_ch
+            else:
+                earliest_ch = changes[0]
+                if earliest_ch["old_val"] and ben == earliest_ch["old_val"]:
+                    approved_match = earliest_ch
         if approved_match is not None:
             lookalikes.append(
                 {
                     "kind": "approved_bank_change",
-                    "vendor_id": v_entry["vendor_id"],
+                    "vendor_id": v_entry["vendor_id"] or effective_vid,
                     "vendor_name": v_entry["vendor_name"],
                     "payment_id": record_id_of(row),
                     "beneficiary_account": raw_ben,
@@ -221,7 +242,7 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        mismatch_groups[(v_entry["vendor_id"], cur, ben)].append(
+        mismatch_groups[(effective_vid, cur, ben)].append(
             {
                 "row": row,
                 "amount": amt,
@@ -324,12 +345,11 @@ def check_vendor_beneficiaries(
                 continue
             seen_vendor_sets.add(vids_tuple)
 
-            # Collect all currencies spent across linked vendors
+            # Collect all currencies spent across linked vendors via O(1) per-vendor lookup
             spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
             for vid in vids_tuple:
-                for (svid, cur), amt in vendor_spend.items():
-                    if svid == vid:
-                        spend_by_cur[cur] += amt
+                for cur, amt in spend_by_vendor.get(vid, {}).items():
+                    spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
 
@@ -342,28 +362,29 @@ def check_vendor_beneficiaries(
                 shared_fields.append("bank_account")
 
             finding_seq += 1
-            findings.append(
-                {
-                    "id": f"VND-{finding_seq:03d}",
-                    "kind": "shared_beneficiary_or_tax_id",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
-                    "vendor_ids": list(vids_tuple),
-                    "vendor_names": [v["vendor_name"] for v in v_list],
-                    "shared_fields": shared_fields,
-                    "currency": primary_cur,
-                    "excess_amount": fmt_money(total_spend),
-                    "calculation": (
-                        f"Distinct vendor entities {', '.join(vids_tuple)} share {', '.join(shared_fields)}; "
-                        f"combined observed payments = {primary_cur} {fmt_money(total_spend)}."
-                    ),
-                    "citations": [make_citation(v["row"], f"shared {kind_label}={ident}") for v in v_list],
-                    "alternative_explanations": [
-                        "Subsidiary, branch, or DBA rebranding under the same legal corporate parent or shared treasury account.",
-                        "Factoring firm or payment processor account shared legitimately by unrelated suppliers.",
-                    ],
-                }
-            )
+            shared_finding: dict[str, Any] = {
+                "id": f"VND-{finding_seq:03d}",
+                "kind": "shared_beneficiary_or_tax_id",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "vendor_ids": list(vids_tuple),
+                "vendor_names": [v["vendor_name"] for v in v_list],
+                "shared_fields": shared_fields,
+                "currency": primary_cur,
+                "excess_amount": fmt_money(total_spend),
+                "calculation": (
+                    f"Distinct vendor entities {', '.join(vids_tuple)} share {', '.join(shared_fields)}; "
+                    f"combined observed payments = {primary_cur} {fmt_money(total_spend)}."
+                ),
+                "citations": [make_citation(v["row"], f"shared {kind_label}={ident}") for v in v_list],
+                "alternative_explanations": [
+                    "Subsidiary, branch, or DBA rebranding under the same legal corporate parent or shared treasury account.",
+                    "Factoring firm or payment processor account shared legitimately by unrelated suppliers.",
+                ],
+            }
+            if len(spend_by_cur) > 1:
+                shared_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            findings.append(shared_finding)
 
     for b_acct, v_list in sorted(bank_to_vendors.items()):
         if b_acct in emp_banks:
@@ -371,33 +392,33 @@ def check_vendor_beneficiaries(
             emp_rows = emp_banks[b_acct]
             spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
             for v in v_list:
-                for (svid, cur), amt in vendor_spend.items():
-                    if svid == v["effective_vendor_id"]:
-                        spend_by_cur[cur] += amt
+                for cur, amt in spend_by_vendor.get(v["effective_vendor_id"], {}).items():
+                    spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
-            findings.append(
-                {
-                    "id": f"VND-{finding_seq:03d}",
-                    "kind": "vendor_employee_bank_overlap",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
-                    "vendor_ids": [v["effective_vendor_id"] for v in v_list],
-                    "vendor_names": [v["vendor_name"] for v in v_list],
-                    "bank_account": v_list[0]["raw_bank_account"],
-                    "currency": primary_cur,
-                    "excess_amount": fmt_money(total_spend),
-                    "calculation": (
-                        f"Vendor(s) {', '.join(v['effective_vendor_id'] for v in v_list)} share bank account "
-                        f"with {len(emp_rows)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
-                    ),
-                    "citations": [make_citation(v["row"], "vendor bank") for v in v_list]
-                    + [make_citation(er, "employee payroll bank") for er in emp_rows],
-                    "alternative_explanations": [
-                        "Authorized employee expense reimbursement vendor record or approved sole-proprietor contractor.",
-                    ],
-                }
-            )
+            emp_bank_finding: dict[str, Any] = {
+                "id": f"VND-{finding_seq:03d}",
+                "kind": "vendor_employee_bank_overlap",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "vendor_ids": [v["effective_vendor_id"] for v in v_list],
+                "vendor_names": [v["vendor_name"] for v in v_list],
+                "bank_account": v_list[0]["raw_bank_account"],
+                "currency": primary_cur,
+                "excess_amount": fmt_money(total_spend),
+                "calculation": (
+                    f"Vendor(s) {', '.join(v['effective_vendor_id'] for v in v_list)} share bank account "
+                    f"with {len(emp_rows)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                ),
+                "citations": [make_citation(v["row"], "vendor bank") for v in v_list]
+                + [make_citation(er, "employee payroll bank") for er in emp_rows],
+                "alternative_explanations": [
+                    "Authorized employee expense reimbursement vendor record or approved sole-proprietor contractor.",
+                ],
+            }
+            if len(spend_by_cur) > 1:
+                emp_bank_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            findings.append(emp_bank_finding)
 
     for v in all_vendors:
         matched_fields: list[str] = []
@@ -411,72 +432,68 @@ def check_vendor_beneficiaries(
                     matched_emp_rows[emp_key] = er
         if not matched_fields:
             continue
-        spend_by_cur = defaultdict(lambda: Decimal("0"))
-        for (svid, cur), amt in vendor_spend.items():
-            if svid == v["effective_vendor_id"]:
-                spend_by_cur[cur] += amt
+        spend_by_cur = dict(spend_by_vendor.get(v["effective_vendor_id"], {}))
         primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
         total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
         emp_list = list(matched_emp_rows.values())
         finding_seq += 1
-        findings.append(
-            {
-                "id": f"VND-{finding_seq:03d}",
-                "kind": "vendor_employee_contact_overlap",
-                "status": "corroborated_suspicion",
-                "evidence_confidence": "high" if len(matched_fields) >= 2 else "medium",
-                "vendor_ids": [v["effective_vendor_id"]],
-                "vendor_names": [v["vendor_name"]],
-                "shared_fields": matched_fields,
-                "currency": primary_cur,
-                "excess_amount": fmt_money(total_spend),
-                "calculation": (
-                    f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares {', '.join(matched_fields)} "
-                    f"with {len(emp_list)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
-                ),
-                "citations": [make_citation(v["row"], f"shared {', '.join(matched_fields)}")]
-                + [make_citation(er, "employee contact/address") for er in emp_list],
-                "alternative_explanations": [
-                    "Authorized employee expense reimbursement vendor or shared corporate mailroom/registered-office address.",
-                    "Related-party supplier disclosed in board/audit register.",
-                ],
-            }
-        )
+        emp_contact_finding: dict[str, Any] = {
+            "id": f"VND-{finding_seq:03d}",
+            "kind": "vendor_employee_contact_overlap",
+            "status": "corroborated_suspicion",
+            "evidence_confidence": "high" if len(matched_fields) >= 2 else "medium",
+            "vendor_ids": [v["effective_vendor_id"]],
+            "vendor_names": [v["vendor_name"]],
+            "shared_fields": matched_fields,
+            "currency": primary_cur,
+            "excess_amount": fmt_money(total_spend),
+            "calculation": (
+                f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares {', '.join(matched_fields)} "
+                f"with {len(emp_list)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+            ),
+            "citations": [make_citation(v["row"], f"shared {', '.join(matched_fields)}")]
+            + [make_citation(er, "employee contact/address") for er in emp_list],
+            "alternative_explanations": [
+                "Authorized employee expense reimbursement vendor or shared corporate mailroom/registered-office address.",
+                "Related-party supplier disclosed in board/audit register.",
+            ],
+        }
+        if len(spend_by_cur) > 1:
+            emp_contact_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+        findings.append(emp_contact_finding)
 
     for v in all_vendors:
         v_pan = v.get("pan") or ""
         if v_pan and v_pan in emp_pans:
             pan_emps = emp_pans[v_pan]
-            spend_by_cur = defaultdict(lambda: Decimal("0"))
-            for (svid, cur), amt in vendor_spend.items():
-                if svid == v["effective_vendor_id"]:
-                    spend_by_cur[cur] += amt
+            spend_by_cur = dict(spend_by_vendor.get(v["effective_vendor_id"], {}))
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
             finding_seq += 1
-            findings.append(
-                {
-                    "id": f"VND-{finding_seq:03d}",
-                    "kind": "vendor_employee_pan_overlap",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
-                    "vendor_ids": [v["effective_vendor_id"]],
-                    "vendor_names": [v["vendor_name"]],
-                    "shared_pan": v_pan,
-                    "currency": primary_cur,
-                    "excess_amount": fmt_money(total_spend),
-                    "calculation": (
-                        f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
-                        f"(direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
-                    ),
-                    "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
-                    + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],
-                    "alternative_explanations": [
-                        "Approved sole-proprietor contractor who also appears in HR/payroll master or employee reimbursement vendor list.",
-                        "Proprietorship vendor belonging to an employee relative omitted from related-party disclosures.",
-                    ],
-                }
-            )
+            emp_pan_finding: dict[str, Any] = {
+                "id": f"VND-{finding_seq:03d}",
+                "kind": "vendor_employee_pan_overlap",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "vendor_ids": [v["effective_vendor_id"]],
+                "vendor_names": [v["vendor_name"]],
+                "shared_pan": v_pan,
+                "currency": primary_cur,
+                "excess_amount": fmt_money(total_spend),
+                "calculation": (
+                    f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
+                    f"(direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                ),
+                "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
+                + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],
+                "alternative_explanations": [
+                    "Approved sole-proprietor contractor who also appears in HR/payroll master or employee reimbursement vendor list.",
+                    "Proprietorship vendor belonging to an employee relative omitted from related-party disclosures.",
+                ],
+            }
+            if len(spend_by_cur) > 1:
+                emp_pan_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            findings.append(emp_pan_finding)
 
     if vendor_changes is None:
         coverage.append(

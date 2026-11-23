@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -135,18 +136,32 @@ def _safe_parse_optional_date(value: Any, *, field_name: str, fmt: str) -> date 
         return None
 
 
+_BRANCH_QUALIFIER_TOKENS = {
+    "branch",
+    "unit",
+    "division",
+    "phase",
+    "zone",
+    "region",
+    "sector",
+    "block",
+    "store",
+    "warehouse",
+    "hub",
+}
+
 def _is_branch_or_region_variant(norm_a: str, norm_b: str) -> bool:
     tokens_a = norm_a.split()
     tokens_b = norm_b.split()
     diff = set(tokens_a) ^ set(tokens_b)
     if not diff:
         return False
+    shared = set(tokens_a) & set(tokens_b)
+    has_branch_kw = bool(shared & _BRANCH_QUALIFIER_TOKENS)
     for tok in diff:
-        if tok.isdigit():
-            continue
         if tok in _BRANCH_OR_REGION_TOKENS:
             continue
-        if len(tok) == 1 and tok.isalpha():
+        if has_branch_kw and (tok.isdigit() or (len(tok) == 1 and tok.isalpha())):
             continue
         return False
     return True
@@ -171,7 +186,7 @@ def _is_reversal_inflow(row: dict[str, Any], amt: Decimal) -> bool:
 
 
 def _has_recurring_cadence(dates: list[date]) -> bool:
-    if len(dates) < 2:
+    if len(dates) < 3:
         return False
     ordered = sorted(dates)
     gaps = [(ordered[i + 1] - ordered[i]).days for i in range(len(ordered) - 1)]
@@ -247,6 +262,7 @@ def check_forensic_red_flags(
     # Parse positive payments once for shared forensic passes
     parsed_payments: list[dict[str, Any]] = []
     vendor_spend: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
+    spend_by_vkey: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     for row in pay_rows:
         amt = parse_decimal(row.get("amount"), field_name="payment.amount")
         pdate = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
@@ -260,6 +276,7 @@ def check_forensic_red_flags(
         po_id = str(row.get("po_id") or "").strip()
         grn_id = str(row.get("grn_id") or "").strip()
         vendor_spend[(vkey, cur)] += amt
+        spend_by_vkey[vkey][cur] += amt
         parsed_payments.append(
             {
                 "row": row,
@@ -332,114 +349,143 @@ def check_forensic_red_flags(
                 }
             )
 
-    seen_imp_pairs: set[tuple[str, str]] = set()
-    for i in range(len(candidate_entities)):
-        a = candidate_entities[i]
-        if len(a["norm_name"]) < 5:
+    # Block candidate pairs before computing SequenceMatcher so large vendor tables scale near-linearly.
+    block_buckets: dict[str, list[int]] = defaultdict(list)
+    for idx, ent in enumerate(candidate_entities):
+        nm = ent["norm_name"]
+        if len(nm) < 5:
             continue
-        for j in range(i + 1, len(candidate_entities)):
-            b = candidate_entities[j]
-            if len(b["norm_name"]) < 5:
-                continue
-            if a["norm_name"] == b["norm_name"]:
-                continue
-            pair_sig = tuple(sorted((a["norm_name"], b["norm_name"])))
-            if pair_sig in seen_imp_pairs:
-                continue
-            sim = name_similarity(a["vendor_name"], b["vendor_name"])
-            if sim < 0.85:
-                continue
-            seen_imp_pairs.add(pair_sig)
+        keys: set[str] = {
+            f"p3:{nm[:3]}",
+            f"s3:{nm[-3:]}",
+            f"ps:{nm[:2]}|{nm[-2:]}",
+        }
+        for tok in nm.split():
+            if len(tok) >= 4:
+                keys.add(f"tok:{tok}")
+        for bkey in keys:
+            block_buckets[bkey].append(idx)
 
-            if _is_branch_or_region_variant(a["norm_name"], b["norm_name"]):
-                lookalikes.append(
-                    {
-                        "kind": "branch_or_regional_vendor_variant",
-                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
-                        "similarity": round(sim, 3),
-                        "reason": "Names differ only by branch/regional/numeric qualifier.",
-                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
-                    }
-                )
-                continue
+    candidate_pairs: set[tuple[int, int]] = set()
+    _MAX_BLOCK_BUCKET = 200
+    for idxs in block_buckets.values():
+        if len(idxs) < 2 or len(idxs) > _MAX_BLOCK_BUCKET:
+            continue
+        for pos_a in range(len(idxs)):
+            ia = idxs[pos_a]
+            for pos_b in range(pos_a + 1, len(idxs)):
+                ib = idxs[pos_b]
+                candidate_pairs.add((ia, ib) if ia < ib else (ib, ia))
 
-            col_a = "".join(ch for ch in f" {a['norm_name']} ".replace("&", " and ") if ch.isalnum())
-            col_b = "".join(ch for ch in f" {b['norm_name']} ".replace("&", " and ") if ch.isalnum())
-            if col_a and col_a == col_b:
-                lookalikes.append(
-                    {
-                        "kind": "punctuation_or_ampersand_variant",
-                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
-                        "similarity": round(sim, 3),
-                        "reason": "Names differ only by punctuation, spacing, or '&' vs 'and'.",
-                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
-                    }
-                )
-                continue
+    seen_imp_pairs: set[tuple[str, str]] = set()
+    for i, j in sorted(candidate_pairs):
+        a = candidate_entities[i]
+        b = candidate_entities[j]
+        na, nb = a["norm_name"], b["norm_name"]
+        if len(na) < 5 or len(nb) < 5 or na == nb:
+            continue
+        la, lb = len(na), len(nb)
+        # Skip pairs whose maximum possible SequenceMatcher ratio falls below 0.85 (min/max < ~0.739).
+        if (2 * min(la, lb)) / (la + lb) < 0.85:
+            continue
+        pair_sig = tuple(sorted((na, nb)))
+        if pair_sig in seen_imp_pairs:
+            continue
+        sim = name_similarity(a["vendor_name"], b["vendor_name"])
+        if sim < 0.85:
+            continue
+        seen_imp_pairs.add(pair_sig)
 
-            if a.get("pan") and b.get("pan") and a["pan"] == b["pan"]:
-                lookalikes.append(
-                    {
-                        "kind": "same_pan_interstate_branch_vendor",
-                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
-                        "shared_pan": a["pan"],
-                        "similarity": round(sim, 3),
-                        "reason": "Similar vendor names share identical 10-character Indian PAN (interstate GSTIN branches).",
-                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
-                    }
-                )
-                continue
-
-            if (a["tax_id"] and b["tax_id"] and a["tax_id"] == b["tax_id"]) or (
-                a["bank_account"] and b["bank_account"] and a["bank_account"] == b["bank_account"]
-            ):
-                lookalikes.append(
-                    {
-                        "kind": "same_bank_or_tax_lookalike_vendor",
-                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
-                        "similarity": round(sim, 3),
-                        "reason": "Similar vendor names share bank_account or tax_id (covered by shared-entity checks).",
-                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
-                    }
-                )
-                continue
-
-            spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-            for ent in (a, b):
-                for (svk, cur), s_amt in vendor_spend.items():
-                    if svk == ent["vendor_key"] or (
-                        ent["norm_name"] and svk == f"NAME:{ent['norm_name']}"
-                    ):
-                        spend_by_cur[cur] += s_amt
-            primary_cur = next(iter(sorted(spend_by_cur.keys())), fb_cur)
-            total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
-            diff_bank = bool(a["bank_account"] and b["bank_account"] and a["bank_account"] != b["bank_account"])
-            finding_seq += 1
-            findings.append(
+        if _is_branch_or_region_variant(na, nb):
+            lookalikes.append(
                 {
-                    "id": f"FRD-{finding_seq:03d}",
-                    "kind": "vendor_impersonation_lookalike",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high" if (sim >= 0.90 or diff_bank) else "medium",
+                    "kind": "branch_or_regional_vendor_variant",
                     "vendor_names": [a["vendor_name"], b["vendor_name"]],
-                    "vendor_ids": [a["vendor_id"] or a["vendor_key"], b["vendor_id"] or b["vendor_key"]],
-                    "name_similarity": round(sim, 3),
-                    "currency": primary_cur,
-                    "excess_amount": fmt_money(total_spend),
-                    "calculation": (
-                        f"Close lookalike vendor names '{a['vendor_name']}' vs '{b['vendor_name']}' "
-                        f"(similarity={sim:.3f}, different_bank={diff_bank}); combined spend = {primary_cur} {fmt_money(total_spend)}."
-                    ),
-                    "citations": [
-                        make_citation(a["row"], f"name={a['vendor_name']}"),
-                        make_citation(b["row"], f"name={b['vendor_name']}"),
-                    ],
-                    "alternative_explanations": [
-                        "Minor clerical typo during duplicate supplier onboarding in the ERP.",
-                        "Distinct trading division or successor entity whose bank master differs legitimately.",
-                    ],
+                    "similarity": round(sim, 3),
+                    "reason": "Names differ only by branch/regional/numeric qualifier.",
+                    "citations": [make_citation(a["row"]), make_citation(b["row"])],
                 }
             )
+            continue
+
+        col_a = "".join(ch for ch in f" {a['norm_name']} ".replace("&", " and ") if ch.isalnum())
+        col_b = "".join(ch for ch in f" {b['norm_name']} ".replace("&", " and ") if ch.isalnum())
+        if col_a and col_a == col_b:
+            lookalikes.append(
+                {
+                    "kind": "punctuation_or_ampersand_variant",
+                    "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                    "similarity": round(sim, 3),
+                    "reason": "Names differ only by punctuation, spacing, or '&' vs 'and'.",
+                    "citations": [make_citation(a["row"]), make_citation(b["row"])],
+                }
+            )
+            continue
+
+        if a.get("pan") and b.get("pan") and a["pan"] == b["pan"]:
+            lookalikes.append(
+                {
+                    "kind": "same_pan_interstate_branch_vendor",
+                    "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                    "shared_pan": a["pan"],
+                    "similarity": round(sim, 3),
+                    "reason": "Similar vendor names share identical 10-character Indian PAN (interstate GSTIN branches).",
+                    "citations": [make_citation(a["row"]), make_citation(b["row"])],
+                }
+            )
+            continue
+
+        if (a["tax_id"] and b["tax_id"] and a["tax_id"] == b["tax_id"]) or (
+            a["bank_account"] and b["bank_account"] and a["bank_account"] == b["bank_account"]
+        ):
+            lookalikes.append(
+                {
+                    "kind": "same_bank_or_tax_lookalike_vendor",
+                    "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                    "similarity": round(sim, 3),
+                    "reason": "Similar vendor names share bank_account or tax_id (covered by shared-entity checks).",
+                    "citations": [make_citation(a["row"]), make_citation(b["row"])],
+                }
+            )
+            continue
+
+        spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        checked_vks: set[str] = set()
+        for ent in (a, b):
+            for candidate_vk in (ent["vendor_key"], f"NAME:{ent['norm_name']}" if ent["norm_name"] else ""):
+                if candidate_vk and candidate_vk not in checked_vks:
+                    checked_vks.add(candidate_vk)
+                    for cur, s_amt in spend_by_vkey.get(candidate_vk, {}).items():
+                        spend_by_cur[cur] += s_amt
+        primary_cur = next(iter(sorted(spend_by_cur.keys())), fb_cur)
+        total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+        diff_bank = bool(a["bank_account"] and b["bank_account"] and a["bank_account"] != b["bank_account"])
+        finding_seq += 1
+        findings.append(
+            {
+                "id": f"FRD-{finding_seq:03d}",
+                "kind": "vendor_impersonation_lookalike",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high" if (sim >= 0.90 or diff_bank) else "medium",
+                "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                "vendor_ids": [a["vendor_id"] or a["vendor_key"], b["vendor_id"] or b["vendor_key"]],
+                "name_similarity": round(sim, 3),
+                "currency": primary_cur,
+                "excess_amount": fmt_money(total_spend),
+                "calculation": (
+                    f"Close lookalike vendor names '{a['vendor_name']}' vs '{b['vendor_name']}' "
+                    f"(similarity={sim:.3f}, different_bank={diff_bank}); combined spend = {primary_cur} {fmt_money(total_spend)}."
+                ),
+                "citations": [
+                    make_citation(a["row"], f"name={a['vendor_name']}"),
+                    make_citation(b["row"], f"name={b['vendor_name']}"),
+                ],
+                "alternative_explanations": [
+                    "Minor clerical typo during duplicate supplier onboarding in the ERP.",
+                    "Distinct trading division or successor entity whose bank master differs legitimately.",
+                ],
+            }
+        )
 
     # 2. Ghost employee / duplicate payroll identifiers inside employee master
     if employees is not None:
@@ -453,13 +499,15 @@ def check_forensic_red_flags(
         emp_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for erow in emp_rows:
             bank_val = normalize_account(erow.get("bank_account") or erow.get("account_no") or "")
-            tax_val = normalize_account(erow.get("tax_id") or erow.get("pan") or erow.get("ssn") or "")
+            tax_val = normalize_account(erow.get("tax_id") or erow.get("ssn") or "")
+            pan_val = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
             phone_val = _norm_phone(erow.get("phone") or erow.get("mobile") or erow.get("contact_phone") or "")
             email_val = _norm_email(erow.get("email") or erow.get("contact_email") or "")
             addr_val = _norm_address(erow.get("address") or erow.get("street_address") or "")
-            vals = {
+            vals: dict[str, str] = {
                 "bank_account": bank_val,
-                "tax_id": tax_val,
+                "tax_id": tax_val or pan_val,
+                "pan": pan_val if (pan_val and tax_val and pan_val != tax_val) else "",
                 "phone": phone_val,
                 "email": email_val,
                 "address": addr_val,
@@ -485,6 +533,20 @@ def check_forensic_red_flags(
                     str(r.get("_source_row")),
                 ),
             )
+            if field_label in {"address", "phone"} and len(distinct_ids) > 20:
+                lookalikes.append(
+                    {
+                        "kind": "high_cardinality_shared_employee_field",
+                        "field": field_label,
+                        "count": len(distinct_ids),
+                        "reason": (
+                            f"{len(distinct_ids)} employees share the same {field_label} "
+                            "(e.g., corporate HQ/switchboard; skipped O(k^2) pairwise expansion)."
+                        ),
+                        "citations": [make_citation(r) for r in ordered_rows[:5]],
+                    }
+                )
+                continue
             for idx_a in range(len(ordered_rows)):
                 for idx_b in range(idx_a + 1, len(ordered_rows)):
                     ra, rb = ordered_rows[idx_a], ordered_rows[idx_b]
@@ -526,7 +588,7 @@ def check_forensic_red_flags(
                     "id": f"FRD-{finding_seq:03d}",
                     "kind": "ghost_employee_shared_identifier",
                     "status": "corroborated_suspicion",
-                    "evidence_confidence": "high" if any(f in {"bank_account", "tax_id"} for f in fields) else "medium",
+                    "evidence_confidence": "high" if any(f in {"bank_account", "tax_id", "pan"} for f in fields) else "medium",
                     "employee_ids": list(pkey),
                     "shared_fields": fields,
                     "currency": primary_cur,
@@ -658,7 +720,7 @@ def check_forensic_red_flags(
                     )
 
         # 4b. Dormant vendor sudden spike (>=90d quiet, >=3x prior median, >=min_round_amount)
-        if (vkey, cur) in reported_spike_vendors or len(txns) < 2:
+        if len(txns) < 2:
             continue
         ordered = sorted(txns, key=lambda t: (t["date"], t["amount"]))
         spikes: list[tuple[int, Decimal, dict[str, Any]]] = []
@@ -667,7 +729,8 @@ def check_forensic_red_flags(
             if gap_days < 90:
                 continue
             prior = sorted(t["amount"] for t in ordered[:idx])
-            median_prior = prior[len(prior) // 2]
+            mid = len(prior) // 2
+            median_prior = prior[mid] if (len(prior) % 2 == 1) else (prior[mid - 1] + prior[mid]) / Decimal("2")
             cur_amt = ordered[idx]["amount"]
             if median_prior > Decimal("0") and cur_amt >= median_prior * Decimal("3") and cur_amt >= min_round_amount:
                 spikes.append((gap_days, median_prior, ordered[idx]))
@@ -740,69 +803,80 @@ def check_forensic_red_flags(
                 }
             )
 
+        parsed_inflows.sort(key=lambda x: (x["date"], x["amount"], record_id_of(x["row"])))
+        inflow_dates = [x["date"] for x in parsed_inflows]
         matched_inflow_ids: set[int] = set()
         for out_tx in parsed_payments:
             if out_tx["amount"] < inflow_min:
                 continue
-            for idx_in, in_tx in enumerate(parsed_inflows):
+            start_pos = bisect_left(inflow_dates, out_tx["date"])
+            cutoff_date = out_tx["date"] + timedelta(days=14)
+            best_cand: tuple[int, Decimal, int, int, dict[str, Any], str, str] | None = None
+            for idx_in in range(start_pos, len(parsed_inflows)):
+                in_tx = parsed_inflows[idx_in]
+                if in_tx["date"] > cutoff_date:
+                    break
                 if idx_in in matched_inflow_ids:
                     continue
                 if out_tx["currency"] != in_tx["currency"]:
                     continue
                 day_diff = (in_tx["date"] - out_tx["date"]).days
-                if not (0 <= day_diff <= 14):
-                    continue
                 diff_ratio = abs(in_tx["amount"] - out_tx["amount"]) / out_tx["amount"]
-                if diff_ratio <= Decimal("0.05"):
-                    in_norm = in_tx["norm_party"]
-                    in_bank = in_tx["bank_account"]
-                    same_party = bool(
-                        (
-                            out_tx["norm_name"]
-                            and in_norm
-                            and (
-                                out_tx["norm_name"] == in_norm
-                                or name_similarity(out_tx["vendor_name"], in_tx["party"]) >= 0.75
-                            )
+                if diff_ratio > Decimal("0.05"):
+                    continue
+                in_norm = in_tx["norm_party"]
+                in_bank = in_tx["bank_account"]
+                same_party = bool(
+                    (
+                        out_tx["norm_name"]
+                        and in_norm
+                        and (
+                            out_tx["norm_name"] == in_norm
+                            or name_similarity(out_tx["vendor_name"], in_tx["party"]) >= 0.75
                         )
-                        or (out_tx["bank_account"] and in_bank and out_tx["bank_account"] == in_bank)
                     )
-                    if out_tx["norm_name"] and in_norm and not same_party:
-                        if day_diff > 7 or diff_ratio > Decimal("0.01"):
-                            continue
-                        rt_status = "unexplained_anomaly"
-                        rt_conf = "low"
-                    else:
-                        rt_status = "corroborated_suspicion"
-                        rt_conf = "high" if diff_ratio == Decimal("0") else "medium"
-                    matched_inflow_ids.add(idx_in)
-                    finding_seq += 1
-                    findings.append(
-                        {
-                            "id": f"FRD-{finding_seq:03d}",
-                            "kind": "potential_round_trip_flow",
-                            "status": rt_status,
-                            "evidence_confidence": rt_conf,
-                            "vendor_name": out_tx["vendor_name"],
-                            "inflow_party": in_tx["party"],
-                            "currency": out_tx["currency"],
-                            "excess_amount": fmt_money(in_tx["amount"]),
-                            "calculation": (
-                                f"Outflow {out_tx['currency']} {fmt_money(out_tx['amount'])} ({out_tx['date'].isoformat()}) "
-                                f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
-                                f"{in_tx['currency']} {fmt_money(in_tx['amount'])} ({in_tx['date'].isoformat()})."
-                            ),
-                            "citations": [
-                                make_citation(out_tx["row"], "outflow leg"),
-                                make_citation(in_tx["row"], "returning inflow leg"),
-                            ],
-                            "alternative_explanations": [
-                                "Returned vendor security deposit, failed wire bounce not tagged as reversal, or two-way netting settlement.",
-                                "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
-                            ],
-                        }
-                    )
-                    break
+                    or (out_tx["bank_account"] and in_bank and out_tx["bank_account"] == in_bank)
+                )
+                if same_party:
+                    rt_status = "corroborated_suspicion"
+                    rt_conf = "high" if diff_ratio == Decimal("0") else "medium"
+                else:
+                    if day_diff > 7 or diff_ratio > Decimal("0.01"):
+                        continue
+                    rt_status = "unexplained_anomaly"
+                    rt_conf = "low"
+                cand = (0 if same_party else 1, diff_ratio, day_diff, idx_in, in_tx, rt_status, rt_conf)
+                if best_cand is None or cand[:4] < best_cand[:4]:
+                    best_cand = cand
+            if best_cand is not None:
+                _, _, day_diff, idx_in, in_tx, rt_status, rt_conf = best_cand
+                matched_inflow_ids.add(idx_in)
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "potential_round_trip_flow",
+                        "status": rt_status,
+                        "evidence_confidence": rt_conf,
+                        "vendor_name": out_tx["vendor_name"],
+                        "inflow_party": in_tx["party"],
+                        "currency": out_tx["currency"],
+                        "excess_amount": fmt_money(in_tx["amount"]),
+                        "calculation": (
+                            f"Outflow {out_tx['currency']} {fmt_money(out_tx['amount'])} ({out_tx['date'].isoformat()}) "
+                            f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
+                            f"{in_tx['currency']} {fmt_money(in_tx['amount'])} ({in_tx['date'].isoformat()})."
+                        ),
+                        "citations": [
+                            make_citation(out_tx["row"], "outflow leg"),
+                            make_citation(in_tx["row"], "returning inflow leg"),
+                        ],
+                        "alternative_explanations": [
+                            "Returned vendor security deposit, failed wire bounce not tagged as reversal, or two-way netting settlement.",
+                            "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
+                        ],
+                    }
+                )
     else:
         coverage.append(
             {
@@ -831,29 +905,40 @@ def check_forensic_red_flags(
         weekend_by_cur[p["currency"]].append(p)
 
     for cur, w_items in sorted(weekend_by_cur.items()):
-        total_w = sum((i["amount"] for i in w_items), Decimal("0"))
-        if len(w_items) >= 3 and total_w >= weekend_min_total:
-            finding_seq += 1
-            findings.append(
-                {
-                    "id": f"FRD-{finding_seq:03d}",
-                    "kind": "weekend_disbursement_cluster",
-                    "status": "unexplained_anomaly",
-                    "evidence_confidence": "medium",
-                    "count": len(w_items),
-                    "currency": cur,
-                    "excess_amount": fmt_money(total_w),
-                    "calculation": (
-                        f"{len(w_items)} non-automated weekend disbursements (Sat/Sun) "
-                        f"totaling {cur} {fmt_money(total_w)} (>= {fmt_money(weekend_min_total)})."
-                    ),
-                    "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in w_items[:12]],
-                    "alternative_explanations": [
-                        "Scheduled Friday-evening RTGS/ACH payment batch stamped with weekend settlement date.",
-                        "Urgent approved operational payments processed during off-hours close.",
-                    ],
-                }
-            )
+        w_ordered = sorted(w_items, key=lambda i: (i["date"], i["amount"]))
+        wi = 0
+        while wi < len(w_ordered):
+            wj = wi
+            while wj < len(w_ordered) and (w_ordered[wj]["date"] - w_ordered[wi]["date"]).days <= 30:
+                wj += 1
+            cluster = w_ordered[wi:wj]
+            total_w = sum((i["amount"] for i in cluster), Decimal("0"))
+            if len(cluster) >= 3 and total_w >= weekend_min_total:
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "weekend_disbursement_cluster",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "medium",
+                        "count": len(cluster),
+                        "currency": cur,
+                        "excess_amount": fmt_money(total_w),
+                        "calculation": (
+                            f"{len(cluster)} non-automated weekend disbursements (Sat/Sun) within 30 days "
+                            f"({cluster[0]['date'].isoformat()}..{cluster[-1]['date'].isoformat()}) "
+                            f"totaling {cur} {fmt_money(total_w)} (>= {fmt_money(weekend_min_total)})."
+                        ),
+                        "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in cluster[:12]],
+                        "alternative_explanations": [
+                            "Scheduled Friday-evening RTGS/ACH payment batch stamped with weekend settlement date.",
+                            "Urgent approved operational payments processed during off-hours close.",
+                        ],
+                    }
+                )
+                wi = wj
+            else:
+                wi += 1
 
     # 7. Benford's Law first-digit analysis with sample-size, range, and floor-truncation guards
     benford_eligible = [p for p in parsed_payments if p["amount"] >= Decimal("10")]
@@ -869,8 +954,10 @@ def check_forensic_red_flags(
     else:
         amounts = sorted(p["amount"] for p in benford_eligible)
         min_amt, max_amt = amounts[0], amounts[-1]
+        p05_amt = amounts[int(len(amounts) * 0.05)]
         p15_amt = amounts[int(len(amounts) * 0.15)]
-        orders = _orders_of_magnitude(min_amt, max_amt)
+        p95_amt = amounts[min(len(amounts) - 1, int(len(amounts) * 0.95))]
+        orders = _orders_of_magnitude(p05_amt, p95_amt)
         counts = {d: 0 for d in range(1, 10)}
         for amt in amounts:
             ld = _leading_digit(amt)
@@ -892,7 +979,7 @@ def check_forensic_red_flags(
                     "kind": "benford_narrow_range",
                     "orders_of_magnitude": orders,
                     "detail": (
-                        f"Payments span {orders} order(s) of magnitude ({fmt_money(min_amt)} to {fmt_money(max_amt)}); "
+                        f"Payments p05..p95 span {orders} order(s) of magnitude ({fmt_money(p05_amt)} to {fmt_money(p95_amt)}); "
                         "Benford requires >= 2 orders of magnitude."
                     ),
                 }
@@ -937,6 +1024,8 @@ def check_forensic_red_flags(
                         cur_totals[p["currency"]] += p["amount"]
                 primary_cur = next(iter(sorted(cur_totals.keys())), fb_cur)
                 flagged_rows = [p["row"] for p in benford_eligible if _leading_digit(p["amount"]) == max_dev_digit]
+                exp_cnt_max = _BENFORD_EXPECTED[max_dev_digit] * n_dec
+                is_excess_spike = Decimal(counts[max_dev_digit]) > exp_cnt_max
                 finding_seq += 1
                 findings.append(
                     {
@@ -950,7 +1039,7 @@ def check_forensic_red_flags(
                         "peak_deviation_digit": max_dev_digit,
                         "digit_counts": {str(k): v for k, v in counts.items()},
                         "currency": primary_cur,
-                        "excess_amount": fmt_money(cur_totals.get(primary_cur, Decimal("0"))),
+                        "excess_amount": fmt_money(cur_totals.get(primary_cur, Decimal("0"))) if is_excess_spike else None,
                         "calculation": (
                             f"Benford first-digit deviation across N={len(benford_eligible)} payments: "
                             f"chi2={chi2:.2f} (>=20.09), MAD={mad:.4f} (>0.015); largest gap at digit '{max_dev_digit}' "

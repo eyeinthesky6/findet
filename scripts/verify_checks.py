@@ -30,9 +30,11 @@ from case_manager import CaseError, append_journal_entry
 from checks.completeness import check_completeness_and_controls
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
+from checks.finance_ops import check_declarative_rules, check_finance_ops_summary
+from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
 from checks.matching import check_invoice_payment_matching
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, load_records, parse_decimal
+from finmath import FinDataError, load_json_object, load_records, parse_decimal
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
@@ -62,6 +64,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--max-days-after", type=int, default=120)
     p_match.add_argument("--max-subset-candidates", type=int, default=20)
     p_match.add_argument("--max-subset-size", type=int, default=4)
+    p_match.add_argument("--deduction-rates", default="", help="Comma-separated deduction rates (e.g. 0.01,0.02,0.10,0.0236).")
+    p_match.add_argument("--deduction-tolerance", default="1.00")
     _add_common_flags(p_match)
 
     p_vnd = sub.add_parser("vendors", help="Check vendor master, beneficiary accounts, and shared IDs.")
@@ -94,6 +98,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_dsc.add_argument("--flag-underbilled-delivery", action="store_true")
     _add_common_flags(p_dsc)
 
+    p_gst = sub.add_parser("gst-itc", help="Reconcile purchase register against GSTR-2B (CSV/JSON).")
+    p_gst.add_argument("--books", required=True)
+    p_gst.add_argument("--gstr2b", required=True)
+    p_gst.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_gst)
+
+    p_ops = sub.add_parser("spend-summary", help="Monthly spend/burn spikes, AR/AP ageing, and daily cash limits.")
+    p_ops.add_argument("--input", required=True)
+    p_ops.add_argument("--open-invoices", default="")
+    p_ops.add_argument("--as-of-date", default="")
+    p_ops.add_argument("--spike-pct", default="30")
+    p_ops.add_argument("--min-spike-amount", default="10000")
+    p_ops.add_argument("--cash-daily-limit", default="")
+    p_ops.add_argument("--overdue-alert-days", type=int, default=60)
+    _add_common_flags(p_ops)
+
+    p_rul = sub.add_parser("custom-rules", help="Run a saved declarative JSON rule recipe.")
+    p_rul.add_argument("--input", required=True)
+    p_rul.add_argument("--recipe", required=True)
+    _add_common_flags(p_rul)
+
     return parser
 
 
@@ -112,6 +137,11 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "match":
+        rates = (
+            [parse_decimal(x, "deduction_rate") for x in args.deduction_rates.split(",") if x.strip()]
+            if args.deduction_rates.strip()
+            else None
+        )
         return check_invoice_payment_matching(
             load_records(args.invoices),
             load_records(args.payments),
@@ -122,6 +152,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             max_subset_size=args.max_subset_size,
             default_currency=default_cur,
             date_format=date_fmt,
+            deduction_rates=rates,
+            deduction_tolerance=parse_decimal(args.deduction_tolerance, "deduction_tolerance"),
         )
     if args.command == "vendors":
         return check_vendor_beneficiaries(
@@ -157,6 +189,33 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             flag_underpricing=args.flag_underpricing,
             flag_underbilled_delivery=args.flag_underbilled_delivery,
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "gst-itc":
+        return check_gst_itc_reconciliation(
+            load_records(args.books),
+            load_gstr2b_records(args.gstr2b),
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur or "INR",
+        )
+    if args.command == "spend-summary":
+        cash_lim = parse_decimal(args.cash_daily_limit, "cash_daily_limit") if args.cash_daily_limit else None
+        return check_finance_ops_summary(
+            load_records(args.input),
+            open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
+            as_of_date=args.as_of_date or None,
+            spike_pct=parse_decimal(args.spike_pct, "spike_pct"),
+            min_spike_amount=parse_decimal(args.min_spike_amount, "min_spike_amount"),
+            cash_daily_limit=cash_lim,
+            overdue_alert_days=args.overdue_alert_days,
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "custom-rules":
+        return check_declarative_rules(
+            load_records(args.input),
+            load_json_object(args.recipe),
             default_currency=default_cur,
             date_format=date_fmt,
         )

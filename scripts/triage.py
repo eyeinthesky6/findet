@@ -89,6 +89,22 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Payment exceeds billed amount on {', '.join(raw.get('invoice_ids', []))}"
     if kind == "document_sequence_gap":
         return f"Sequence gap in {raw.get('table')} ({', '.join(raw.get('missing_ids', []))})"
+    if kind == "gst_value_or_tax_mismatch":
+        return f"GSTR-2B vs books mismatch on {raw.get('invoice_no')} ({raw.get('gstin')})"
+    if kind == "in_books_missing_in_gstr2b":
+        return f"ITC in books missing in GSTR-2B on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
+    if kind == "in_gstr2b_missing_in_books":
+        return f"Invoice in GSTR-2B missing in books ({raw.get('invoice_no')}, {raw.get('gstin')})"
+    if kind == "invalid_gstin_format":
+        return f"Invalid GSTIN '{raw.get('gstin')}' on {raw.get('invoice_no')}"
+    if kind == "vendor_spend_spike":
+        return f"Monthly spend spike for {raw.get('vendor_name')} ({raw.get('month')})"
+    if kind == "overdue_receivable_or_payable":
+        return f"Overdue {raw.get('ledger_side', 'AR')} {raw.get('record_id')} ({raw.get('party')}, {raw.get('days_overdue')}d)"
+    if kind == "cash_daily_limit_exceeded":
+        return f"Daily cash disbursements to {raw.get('vendor_name')} exceed limit ({raw.get('date')})"
+    if kind == "custom_rule_violation":
+        return f"Custom policy rule {raw.get('rule_id')} triggered"
     return f"{kind} ({raw.get('id', fid)})"
 
 

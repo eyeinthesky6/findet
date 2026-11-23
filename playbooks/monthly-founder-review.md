@@ -5,7 +5,7 @@ Monthly or quarterly check-in: bank vs. books tie-out (with TDS / payment-gatewa
 
 ## Workflow
 1. **Load company memory first:** If a profile exists (`"<SKILL_DIR>/scripts/profile_manager.py" show --profile-dir "<dir>" --json`), reuse currency (`INR`), FY start, saved mapping `--preset`s, verified exceptions, and approved custom rule recipes.
-2. **Map messy bank/Tally/PG exports deterministically:** Use `map_table.py inspect` + `map_table.py map` (with `--preset` if saved, or `--skip-rows` / `--date-format "%d/%m/%Y"` / `--debit-col` / `--credit-col`) into `<case-dir>/working/`.
+2. **Map messy bank/Tally/PG exports deterministically:** Run `map_table.py inspect` (defaults to `--preview-rows 15` and returns advisory `suggested_skip_rows` to clear 10-line HDFC/ICICI/SBI or Tally preambles) then `map_table.py map` (or saved `--profile-dir` + `--preset`) into `<case-dir>/working/`. Supports `Rs.`/`INR` prefixes, `"-"` empty debit/credit tokens, mixed Excel serial + text dates in `.xlsx`, `--amount-col` + `--dr-cr-col` (`--debit-credit-sign`), and `--require-cols` / `--drop-row-regex` to drop `Closing Balance`, `Grand Total`, or `****` footer rows cleanly.
 3. **Run targeted deterministic checks (`"<SKILL_DIR>/scripts/verify_checks.py"`):**
    - **Net-of-TDS / PG-fee matching (`match`):** Pass `--deduction-rates 0.01,0.02,0.10,0.0236 --deduction-tolerance 1.00` so legitimate TDS-netted service bills (1%, 2%, 10% on `taxable_amount` or gross) and Razorpay payouts (2% MDR + 18% GST = 2.36%) reconcile cleanly without false partial-payment noise, while catching missing payouts or unmatched bank debits.
    - **Duplicate & vendor bank check (`duplicates`, `vendors`):** Check double payments, card/UPI repeats, and unlisted bank accounts.

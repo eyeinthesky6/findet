@@ -31,6 +31,7 @@ for _dir in (EVAL_DIR, SCRIPTS_DIR):
 
 from finmath import sha256_file  # noqa: E402
 from generate_synthetic_cases import generate_all  # noqa: E402
+from map_table import _read_xlsx_rows  # noqa: E402
 
 
 def _run_py(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -390,17 +391,214 @@ def _investigate_india_smb_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]
     }
 
 
+def _investigate_messy_indian_pilot_blind(ev_dir: Path, case_dir: Path, profile_dir: Path) -> dict[str, Any]:
+    """Learn presets from Month 1 messy HDFC/Tally exports, then audit Month 2 via presets & check-gaps."""
+    cm = SCRIPTS_DIR / "case_manager.py"
+    pm = SCRIPTS_DIR / "profile_manager.py"
+    mt = SCRIPTS_DIR / "map_table.py"
+
+    # Phase A: Inspect Month 1 exports cleanly and initialize Company Profile presets
+    insp_hdfc = json.loads(_run_py(mt, "inspect", "--input", str(ev_dir / "hdfc_bank_m1.csv")).stdout)
+    insp_tally = json.loads(
+        _run_py(mt, "inspect", "--input", str(ev_dir / "tally_purchase_m1.xlsx"), "--sheet", "PurchaseRegister").stdout
+    )
+    if insp_hdfc["suggested_skip_rows"] != 10 or insp_tally["suggested_skip_rows"] != 4:
+        raise RuntimeError(
+            f"Unexpected suggested_skip_rows: hdfc={insp_hdfc['suggested_skip_rows']}, tally={insp_tally['suggested_skip_rows']}"
+        )
+
+    _run_py(pm, "init", "--profile-dir", str(profile_dir), "--company", "Deccan SaaS Pvt Ltd", "--currency", "INR", "--fy-start-month", "4")
+    _run_py(
+        pm,
+        "save-mapping",
+        "--profile-dir", str(profile_dir),
+        "--name", "hdfc-bank",
+        "--config-json",
+        json.dumps(
+            {
+                "skip_rows": 10,
+                "columns": {"date": "Date", "vendor_name": "Narration", "payment_id": "Chq./Ref.No."},
+                "date_col": ["date"],
+                "date_format": "%d/%m/%Y",
+                "debit_col": "Withdrawal Amt.",
+                "credit_col": "Deposit Amt.",
+                "debit_credit_sign": "debit_positive",
+                "require_cols": ["date", "payment_id", "amount"],
+                "drop_row_regex": r"Closing Balance|\*{4,}",
+                "default_currency": "INR",
+            }
+        ),
+    )
+    _run_py(
+        pm,
+        "save-mapping",
+        "--profile-dir", str(profile_dir),
+        "--name", "tally-purchase",
+        "--config-json",
+        json.dumps(
+            {
+                "sheet": "PurchaseRegister",
+                "skip_rows": 4,
+                "columns": {
+                    "date": "Vch Date",
+                    "invoice_no": "Vch No",
+                    "doc_type": "Doc Type",
+                    "vendor_name": "Particulars",
+                    "supplier_gstin": "Supplier GSTIN",
+                    "taxable_value": "Taxable Value",
+                    "igst": "IGST",
+                    "cgst": "CGST",
+                    "sgst": "SGST",
+                },
+                "amount_col": "Gross Amt",
+                "dr_cr_col": "Dr/Cr",
+                "debit_credit_sign": "credit_positive",
+                "date_col": ["date"],
+                "date_format": "%d-%m-%Y",
+                "require_cols": ["date", "invoice_no"],
+                "drop_row_regex": r"Grand Total",
+                "default_currency": "INR",
+            }
+        ),
+    )
+
+    # Phase B: Initialize Month 2 case and record user intent & tasks
+    _run_py(
+        cm,
+        "init",
+        "--case-dir", str(case_dir),
+        "--case-id", "IND-PILOT-M2",
+        "--title", "Blind Investigation — case_messy_indian_pilot",
+        "--concern", "May 2026 close: check Tally XLSX vs GSTR-2B (including CDNR & ineligible ITC) and HDFC payouts net of TDS.",
+        "--period", "2026-05-01..2026-05-31",
+        "--business", "Indian SaaS Startup (Messy Pilot Exports)",
+        "--objective", "Reuse Month 1 company presets to map Month 2 exports cleanly with zero uninspected files.",
+        "--authorized-root", str(ev_dir),
+        "--cloud-disclosure-acked",
+    )
+    _run_py(cm, "record-input", "--case-dir", str(case_dir), "--kind", "constraint", "--text", "INR currency; apply saved Month 1 HDFC and Tally presets.")
+
+    m2_sources = [
+        ("hdfc_bank_m2.csv", "HDFC Bank Export", "independent_financial"),
+        ("tally_purchase_m2.xlsx", "TallyPrime", "internal_accounting"),
+        ("gstr2b_m2.json", "GST Portal", "independent_financial"),
+        ("service_bills_m2.csv", "AP Tracker", "internal_accounting"),
+    ]
+    for fname, owner, indep in m2_sources:
+        _run_py(
+            cm,
+            "add-evidence",
+            "--case-dir", str(case_dir),
+            "--file", str(ev_dir / fname),
+            "--source-owner", owner,
+            "--period", "2026-05",
+            "--independence", indep,
+        )
+
+    tasks = [
+        ("P1", "Map Month 2 HDFC CSV and Tally XLSX using saved profile presets"),
+        ("P2", "Reconcile Tally Purchase Register against GSTR-2B B2B & CDNR JSON"),
+        ("P3", "Match service bills vs HDFC withdrawals net of 10% TDS"),
+    ]
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "in_progress")
+
+    working_dir = case_dir / "working"
+    mapped_hdfc = working_dir / "hdfc_m2_mapped.csv"
+    mapped_tally = working_dir / "tally_m2_mapped.csv"
+
+    m_hdfc_res = json.loads(
+        _run_py(
+            mt,
+            "map",
+            "--input", str(ev_dir / "hdfc_bank_m2.csv"),
+            "--out", str(mapped_hdfc),
+            "--profile-dir", str(profile_dir),
+            "--preset", "hdfc-bank",
+            "--case-dir", str(case_dir),
+        ).stdout
+    )
+    m_tally_res = json.loads(
+        _run_py(
+            mt,
+            "map",
+            "--input", str(ev_dir / "tally_purchase_m2.xlsx"),
+            "--out", str(mapped_tally),
+            "--profile-dir", str(profile_dir),
+            "--preset", "tally-purchase",
+            "--case-dir", str(case_dir),
+        ).stdout
+    )
+    if m_hdfc_res["skipped_rows_count"] < 2 or m_tally_res["skipped_rows_count"] < 1:
+        raise RuntimeError(f"Expected footer rows skipped in Month 2 mapping: hdfc={m_hdfc_res}, tally={m_tally_res}")
+
+    # Filter out negative/deposit rows if any? Keep positive withdrawals for disbursement matching.
+    gst_out = working_dir / "pilot_gst.json"
+    mch_out = working_dir / "pilot_match.json"
+    _, rep1 = _run_deterministic_check_twice(
+        case_dir,
+        gst_out,
+        "gst-itc",
+        "--books", str(mapped_tally),
+        "--gstr2b", str(ev_dir / "gstr2b_m2.json"),
+        "--tolerance", "1.00",
+        "--default-currency", "INR",
+    )
+    _, rep2 = _run_deterministic_check_twice(
+        case_dir,
+        mch_out,
+        "match",
+        "--invoices", str(ev_dir / "service_bills_m2.csv"),
+        "--payments", str(mapped_hdfc),
+        "--deduction-rates", "0.01,0.02,0.10,0.0236",
+        "--deduction-tolerance", "1.00",
+        "--default-currency", "INR",
+    )
+
+    _run_py(
+        SCRIPTS_DIR / "triage.py",
+        "--input", str(gst_out),
+        "--input", str(mch_out),
+        "--playbook", "gst-itc-reconciliation",
+        "--case-dir", str(case_dir),
+    )
+
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "done")
+
+    gaps = json.loads(_run_py(cm, "check-gaps", "--case-dir", str(case_dir), "--json").stdout)
+    resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
+    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)
+    return {
+        "reproducible_100pct": rep1 and rep2,
+        "evidence_read_only_intact": True,
+        "resumed_integrity_ok": (
+            len(resumed["integrity_alerts"]) == 0
+            and gaps["ready_for_checkpoint"] is True
+            and gaps["gap_count"] == 0
+            and gaps["uninspected_evidence"] == []
+        ),
+        "interruptions_before_checkpoint": 0,
+        "report_path": report_res["report_path"],
+    }
+
+
 def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) -> tuple[int, int]:
-    """Verify every (file, row, record_id) citation against actual CSV or JSON files on disk."""
+    """Verify every (file, row, record_id) citation against actual CSV, JSON, or XLSX files on disk."""
     file_rows: dict[str, list[list[str]]] = {}
     json_docs: dict[str, Any] = {}
+    xlsx_paths: dict[str, Path] = {}
+    xlsx_cache: dict[tuple[str, str], dict[int, list[str]]] = {}
     for csv_path in ev_dir.glob("*.csv"):
         with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
             file_rows[csv_path.name] = list(csv.reader(handle))
     for json_path in ev_dir.glob("*.json"):
         json_docs[json_path.name] = json.loads(json_path.read_text(encoding="utf-8-sig"))
+    for xlsx_path in ev_dir.glob("*.xlsx"):
+        xlsx_paths[xlsx_path.name] = xlsx_path
 
     b2b_pat = re.compile(r"^b2b\[(\d+)\]\.inv\[(\d+)\]$")
+    cdnr_pat = re.compile(r"^cdnr\[(\d+)\]\.nt\[(\d+)\]$")
     total = 0
     verified = 0
     for f in findings:
@@ -410,15 +608,35 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
             row_num = cit.get("row")
             rec_id = str(cit.get("record_id") or "")
             if fname in json_docs and isinstance(row_num, str):
-                m = b2b_pat.match(row_num)
-                if m:
-                    s_idx, i_idx = int(m.group(1)), int(m.group(2))
-                    doc = json_docs[fname]
-                    b2b = doc.get("data", {}).get("docdata", {}).get("b2b", [])
+                docdata = json_docs[fname].get("data", {}).get("docdata", {})
+                m_b2b = b2b_pat.match(row_num)
+                m_cdnr = cdnr_pat.match(row_num)
+                if m_b2b:
+                    s_idx, i_idx = int(m_b2b.group(1)), int(m_b2b.group(2))
+                    b2b = docdata.get("b2b", [])
                     if 0 <= s_idx < len(b2b) and 0 <= i_idx < len(b2b[s_idx].get("inv", [])):
                         blob = json.dumps(b2b[s_idx]["inv"][i_idx])
                         if not rec_id or rec_id in blob:
                             verified += 1
+                elif m_cdnr:
+                    s_idx, n_idx = int(m_cdnr.group(1)), int(m_cdnr.group(2))
+                    cdnr = docdata.get("cdnr", [])
+                    if 0 <= s_idx < len(cdnr) and 0 <= n_idx < len(cdnr[s_idx].get("nt", [])):
+                        blob = json.dumps(cdnr[s_idx]["nt"][n_idx])
+                        if not rec_id or rec_id in blob:
+                            verified += 1
+                continue
+
+            if isinstance(fname, str) and "#" in fname and isinstance(row_num, int):
+                xname, sname = fname.split("#", 1)
+                if xname in xlsx_paths:
+                    cache_key = (xname, sname)
+                    if cache_key not in xlsx_cache:
+                        _, _, xrows = _read_xlsx_rows(xlsx_paths[xname], sheet_name=sname)
+                        xlsx_cache[cache_key] = {rn: cells for rn, cells in xrows}
+                    cells = xlsx_cache[cache_key].get(row_num)
+                    if cells is not None and (not rec_id or rec_id in ",".join(cells)):
+                        verified += 1
                 continue
 
             rows = file_rows.get(fname)
@@ -578,6 +796,14 @@ def run_evaluation(seed: int = 20261123, synthetic_cfo_dir: str = "") -> dict[st
         c4_case = cases_dir / "case_india_smb_monthly"
         meta4 = _investigate_india_smb_blind(c4_ev, c4_case)
         results.append(_grade_case(c4_case, c4_ev, c4_key, meta4))
+
+        # Case 5: Messy Indian pilot (HDFC CSV + Tally XLSX + CDNR/itcavl=N + cross-month presets)
+        c5_ev = data_dir / "case_messy_indian_pilot" / "blind_evidence"
+        c5_key = json.loads((data_dir / "case_messy_indian_pilot" / "sealed_answer_key" / "answer_key.json").read_text(encoding="utf-8"))
+        c5_case = cases_dir / "case_messy_indian_pilot"
+        c5_profile = root / "profiles" / "deccan_saas"
+        meta5 = _investigate_messy_indian_pilot_blind(c5_ev, c5_case, c5_profile)
+        results.append(_grade_case(c5_case, c5_ev, c5_key, meta5))
 
         tamper_detected = _test_tamper_recovery(c1_case, c1_ev)
 

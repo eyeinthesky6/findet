@@ -774,6 +774,19 @@ def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _collect_strings(obj: Any) -> list[str]:
+    out: list[str] = []
+    if isinstance(obj, str):
+        out.append(obj)
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            out.extend(_collect_strings(val))
+    elif isinstance(obj, (list, tuple)):
+        for val in obj:
+            out.extend(_collect_strings(val))
+    return out
+
+
 def _compute_case_gaps(
     *,
     manifest: dict[str, Any],
@@ -819,18 +832,23 @@ def _compute_case_gaps(
             )
 
     # Check if every registered evidence file appeared in at least one analysis/mapping journal step
-    intake_actions = {"init", "add_evidence", "authorize_root", "record_input", "upsert_task"}
-    analysis_blobs = [
-        json.dumps(entry, ensure_ascii=False, default=_json_default).lower()
+    non_analysis_actions = {"init", "add_evidence", "authorize_root", "record_input", "upsert_task", "report", "feedback"}
+    touched_strings = [
+        s.strip().replace("\\", "/").lower()
         for entry in journal
-        if entry.get("action") not in intake_actions
+        if entry.get("action") not in non_analysis_actions
+        for s in _collect_strings(entry)
+        if s.strip()
     ]
     uninspected: list[dict[str, Any]] = []
     for ev in manifest.get("evidence", []):
-        fname = str(ev.get("filename") or "").lower()
-        rpath = str(ev.get("resolved_path") or "").lower()
-        rpath_fwd = rpath.replace("\\", "/")
-        touched = any((fname and fname in blob) or (rpath and rpath in blob) or (rpath_fwd and rpath_fwd in blob) for blob in analysis_blobs)
+        fname = str(ev.get("filename") or "").strip().lower()
+        rpath_fwd = str(ev.get("resolved_path") or "").strip().replace("\\", "/").lower()
+        touched = any(
+            (rpath_fwd and s == rpath_fwd)
+            or (fname and (s == fname or s.endswith("/" + fname) or s.startswith(fname + "#")))
+            for s in touched_strings
+        )
         if not touched:
             uninspected.append({"evidence_id": ev["evidence_id"], "filename": ev["filename"]})
             gaps.append(

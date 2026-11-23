@@ -1,4 +1,4 @@
 interface:
   display_name: "FinDet — Financial Detective"
-  short_description: "Autonomous, local-first financial investigator for suspicious transactions, billing leakage, and control failures."
-  default_prompt: "Use $findet to investigate suspected financial leakage or suspicious transactions using authorized local records."
+  short_description: "Autonomous, local-first finance & forensic assistant for GST ITC checks, TDS/PG tie-outs, monthly founder reviews, and deep audits."
+  default_prompt: "Use $findet for quick finance checks, monthly founder / GSTR-2B / TDS reviews, or deep forensic investigations on authorized local CSV, XLSX, or JSON exports."

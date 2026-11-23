@@ -12,8 +12,8 @@ Implemented concise `SKILL.md`, Codex `agents/openai.yaml`, demand-loaded playbo
 ## Phase 3 — Narrow verification (complete)
 Implemented pure-stdlib `Decimal` verification utilities in `scripts/finmath.py`, `scripts/checks/`, and `scripts/verify_checks.py` with smoke/correctness tests (`tests/test_findet_smoke.py`). **Gate:** byte-identical reproducible outputs and verified `file:row` source citations.
 
-## Phase 4 — Evaluation (complete for V1 4-case deterministic suite; live LLM pilot next)
-Built blinded synthetic ground-truth benchmark (`eval/generate_synthetic_cases.py`, `eval/run_blind_eval.py`) covering complete P2P (with 6 lookalikes and prompt injection), deliberately incomplete P2P, revenue leakage, and Indian SMB monthly operations (GSTR-2B JSON ITC, net-of-TDS/PG fees, AR ageing, Section 40A(3) cash limit, declarative custom rules, anti-gap gate) (`docs/EVALUATION-RESULTS.md`). **Gate:** published recall, top-5 precision, false-positive analysis, and failure review.
+## Phase 4 — Evaluation (complete for V1.1 5-case deterministic suite; live LLM pilot next)
+Built blinded synthetic ground-truth benchmark (`eval/generate_synthetic_cases.py`, `eval/run_blind_eval.py`) covering complete P2P (with 6 lookalikes and prompt injection), deliberately incomplete P2P, revenue leakage, Indian SMB monthly operations (GSTR-2B JSON ITC, net-of-TDS/PG fees, AR ageing, Section 40A(3) cash limit, declarative custom rules, anti-gap gate), and messy multi-month Indian pilot exports (10-line HDFC CSV, 4-line Tally `.xlsx` with mixed serial/text dates & `Dr/Cr`, GSTR-2B `cdnr` credit notes & `itcavl="N"`, Month 1 -> Month 2 profile preset reuse) (`docs/EVALUATION-RESULTS.md`). **Gate:** published recall, top-5 precision, false-positive analysis, and failure review.
 
 ## Phase 5 — Private pilots (next)
 2–3 finance/CA/founder users in live Claude Code / Codex sessions on real messy spreadsheets/PDFs; explicit authorization and data-processing disclosure; collect local outcome feedback. **Gate:** independent confirmation of meaningful discoveries, usability and privacy acceptability.

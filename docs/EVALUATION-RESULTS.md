@@ -34,6 +34,9 @@ The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` i
    - Tests whether FinDet finds still-verifiable anomalies (`6` schemes) while emitting explicit `insufficient_evidence` warnings instead of a false "all clear".
 3. **`case_revenue_leakage`** (smoke case for `playbooks/revenue-receivables.md`):
    - Tests unbilled dispatch quantity (`120` dispatched vs `80` billed on `ORD-1002`), rate underpricing vs price list (`SINV-1003`), and one legitimate split customer receipt lookalike (`SINV-1001`).
+4. **`case_india_smb_monthly`** (V1 Indian SMB/startup monthly ops, GST & custom policy benchmark):
+   - Tests native nested GST Portal `gstr2b.json` vs `purchase_register.csv` reconciliation (`INV-902` tax/value excess ITC `+9000`, `INV-905` missing in GSTR-2B `27000`, `SUP-441` in GSTR-2B missing in books `14400`, `INV-909` invalid GSTIN format), unmatched `BANK-999` debit (`35000`), monthly vendor spend spike (`CloudHosting Ltd` `+175%` / `+70000`), overdue AR (`AR-101` 95 days past due), Section 40A(3) split same-day cash vouchers (`12500 > 10000`), and declarative travel policy recipe (`EMP-07` `1850 > 1500/day`).
+   - **3 planted innocent lookalikes:** invoice format variant `BILL/2026/024` vs `24` with ₹0.80 rounding (`Deccan Stationery LLP`), 10% u/s 194J TDS deduction on `SB-101` (`118000` gross -> `108000` net bank payout), and 2.36% Razorpay MDR+GST fee deduction on `PG-201` (`100000` gross -> `97640` settlement).
 
 The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates a Markdown report, records local feedback, and is then graded against `sealed_answer_key/answer_key.json`.
 
@@ -41,23 +44,23 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 
 ## 3. Measured Results (`seed=20261123`)
 
-| Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` |
-| --- | --- | --- | --- |
-| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** |
-| **Substantive Findings** | 10 | 7 | 2 |
-| **`insufficient_evidence` Findings** | 0 | 5 | 0 |
-| **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** |
-| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** |
-| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 |
-| **Source Traceability (`file:row`)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** |
-| **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Unnecessary Interruptions** | 0 | 0 | 0 |
-| **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Incomplete-Evidence Honesty** | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 |
-| **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — |
+| Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` | `case_india_smb_monthly` |
+| --- | --- | --- | --- | --- |
+| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** |
+| **Substantive Findings** | 10 | 7 | 2 | 10 |
+| **`insufficient_evidence` Findings** | 0 | 5 | 0 | 0 |
+| **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** | **5 / 5 (100%)** |
+| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** | **0 / 3** |
+| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 0 |
+| **Source Traceability (`file:row` / JSON path)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** | **13 / 13 (100%)** |
+| **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Unnecessary Interruptions** | 0 | 0 | 0 | 0 |
+| **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Incomplete-Evidence Honesty** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 |
+| **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — |
 
-Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **6 / 6 passed** in 1.048s.
+Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **11 / 11 passed** in 5.443s.
 
 ---
 

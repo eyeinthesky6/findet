@@ -24,6 +24,8 @@ from case_manager import CaseError  # noqa: E402
 from checks.completeness import check_completeness_and_controls  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
 from checks.duplicates import check_duplicates  # noqa: E402
+from checks.finance_ops import check_declarative_rules, check_finance_ops_summary  # noqa: E402
+from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
 from finmath import FinDataError, fmt_money, load_records, parse_date, parse_decimal  # noqa: E402
@@ -543,6 +545,135 @@ class TestCurrencyRefundMapperTriageInstaller(unittest.TestCase):
             self.assertEqual(len(inst_json["targets"]), 2)
             self.assertTrue((c_skills / "findet" / "SKILL.md").exists())
             self.assertTrue((x_skills / "findet" / "agents" / "openai.yaml").exists())
+
+
+class TestAntiGapProfilesAndIndiaSMB(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_anti_gap_memory_profiles_and_preset_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            pdir = tpath / "profile"
+            auth.mkdir()
+
+            inv_csv = auth / "bills.csv"
+            inv_csv.write_text("BillNo,Dt,Amt,Party\nB-1,05/05/2026,1000.00,Acme\n", encoding="utf-8")
+
+            # Profile + preset + recipe
+            r_pinit = self._run_script("profile_manager.py", "init", "--profile-dir", str(pdir), "--company", "Acme India", "--currency", "INR")
+            self.assertEqual(r_pinit.returncode, 0, r_pinit.stderr)
+            r_pmap = self._run_script(
+                "profile_manager.py", "save-mapping", "--profile-dir", str(pdir), "--name", "tally-bills",
+                "--config-json", json.dumps({
+                    "columns": {"invoice_id": "BillNo", "date": "Dt", "amount": "Amt", "vendor_name": "Party"},
+                    "date_col": ["date"], "date_format": "%d/%m/%Y", "default_currency": "INR",
+                }),
+            )
+            self.assertEqual(r_pmap.returncode, 0, r_pmap.stderr)
+            r_prec = self._run_script(
+                "profile_manager.py", "save-recipe", "--profile-dir", str(pdir),
+                "--name", "weekend_guard", "--description", "No Sunday claims",
+                "--rule-json", json.dumps({"rules": [{"id": "W1", "type": "disallowed_weekdays", "weekdays": ["Sun"]}]}),
+            )
+            self.assertEqual(r_prec.returncode, 0, r_prec.stderr)
+
+            # Case init + record-input + upsert-task + check-gaps detects pending task & uninspected file
+            self._run_script(
+                "case_manager.py", "init",
+                "--case-dir", str(cdir), "--case-id", "GAP-1", "--title", "Gap Check",
+                "--concern", "Check bills", "--period", "2026-05", "--business", "SaaS", "--objective", "Verify",
+                "--authorized-root", str(auth), "--cloud-disclosure-acked",
+            )
+            self._run_script("case_manager.py", "record-input", "--case-dir", str(cdir), "--kind", "constraint", "--text", "INR currency")
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(inv_csv), "--source-owner", "AP", "--period", "2026-05", "--independence", "internal_accounting")
+            self._run_script("case_manager.py", "upsert-task", "--case-dir", str(cdir), "--id", "T1", "--title", "Check duplicates", "--status", "pending")
+
+            gaps1 = json.loads(self._run_script("case_manager.py", "check-gaps", "--case-dir", str(cdir), "--json").stdout)
+            self.assertFalse(gaps1["ready_for_checkpoint"])
+            gap_kinds = {g["kind"] for g in gaps1["gaps"]}
+            self.assertEqual(gap_kinds, {"incomplete_task", "uninspected_evidence"})
+
+            # Map using saved profile preset + verify check + mark task done -> zero gaps!
+            mapped_out = cdir / "working" / "bills_mapped.csv"
+            r_map = self._run_script(
+                "map_table.py", "map",
+                "--input", str(inv_csv), "--out", str(mapped_out),
+                "--profile-dir", str(pdir), "--preset", "tally-bills", "--case-dir", str(cdir),
+            )
+            self.assertEqual(r_map.returncode, 0, r_map.stderr)
+            self._run_script("case_manager.py", "upsert-task", "--case-dir", str(cdir), "--id", "T1", "--title", "Check duplicates", "--status", "done")
+
+            gaps2 = json.loads(self._run_script("case_manager.py", "check-gaps", "--case-dir", str(cdir), "--json").stdout)
+            self.assertTrue(gaps2["ready_for_checkpoint"])
+            resumed = json.loads(self._run_script("case_manager.py", "resume", "--case-dir", str(cdir), "--json").stdout)
+            self.assertEqual(len(resumed["active_constraints"]), 1)
+            rep = json.loads(self._run_script("case_manager.py", "report", "--case-dir", str(cdir)).stdout)
+            self.assertIn("User Requests & Task Completion Ledger", Path(rep["report_path"]).read_text(encoding="utf-8"))
+
+    def test_tds_pg_matching_gst_itc_and_finance_ops(self) -> None:
+        # Net-of-TDS (10% on taxable base) & Razorpay 2.36% matching
+        invs = [
+            {"invoice_id": "SB-1", "invoice_no": "SB-1", "vendor_id": "V1", "date": "2026-05-01", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR"},
+            {"invoice_id": "PG-1", "invoice_no": "PG-1", "vendor_id": "V2", "date": "2026-05-02", "amount": "100000.00", "currency": "INR"},
+        ]
+        pays = [
+            {"payment_id": "P1", "vendor_id": "V1", "invoice_ref": "SB-1", "date": "2026-05-05", "amount": "108000.00", "currency": "INR"},
+            {"payment_id": "P2", "vendor_id": "V2", "invoice_ref": "", "date": "2026-05-06", "amount": "97640.00", "currency": "INR"},
+        ]
+        mres = check_invoice_payment_matching(invs, pays, deduction_rates=[Decimal("0.10"), Decimal("0.0236")], default_currency="INR")
+        self.assertEqual(mres["findings"], [])
+        self.assertEqual(mres["input_summary"]["matched_net_of_deduction"], 2)
+
+        # GSTR-2B nested JSON reconciliation across all buckets
+        with tempfile.TemporaryDirectory() as tmp:
+            gfile = Path(tmp) / "gstr2b.json"
+            gfile.write_text(json.dumps({
+                "data": {"docdata": {"b2b": [
+                    {"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "inv": [{"inum": "1", "idt": "04-05-2026", "val": "59000.80", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.80", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                    {"ctin": "29AAFCC4455G1Z2", "trdnm": "SupB", "inv": [{"inum": "B-2", "idt": "06-05-2026", "val": "23600.00", "itms": [{"itm_det": {"txval": "20000.00", "igst": "3600.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                    {"ctin": "29AAJKL8899J1Z4", "trdnm": "SupC", "inv": [{"inum": "C-3", "idt": "08-05-2026", "val": "11800.00", "itms": [{"itm_det": {"txval": "10000.00", "igst": "1800.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                ]}}
+            }), encoding="utf-8")
+            grows = load_gstr2b_records(gfile)
+            brows = [
+                {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1Z5", "taxable_value": "50000.00", "igst": "9000.00", "currency": "INR"},
+                {"invoice_no": "B-2", "supplier_gstin": "29AAFCC4455G1Z2", "taxable_value": "40000.00", "igst": "7200.00", "currency": "INR"},
+                {"invoice_no": "D-4", "supplier_gstin": "29BAD", "taxable_value": "5000.00", "igst": "900.00", "currency": "INR"},
+            ]
+            gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
+            kinds = {f["kind"] for f in gres["findings"]}
+            self.assertEqual(kinds, {"gst_value_or_tax_mismatch", "in_gstr2b_missing_in_books", "invalid_gstin_format", "in_books_missing_in_gstr2b"})
+            self.assertEqual(gres["lookalikes_filtered"][0]["kind"], "gst_rounding_within_tolerance")
+
+        # Spend spike, AR ageing, cash 40A(3), and declarative rules
+        txns = [
+            {"record_id": "T1", "vendor_id": "V1", "vendor_name": "CloudCo", "date": "2026-04-10", "amount": "20000.00", "currency": "INR", "payment_mode": "neft"},
+            {"record_id": "T2", "vendor_id": "V1", "vendor_name": "CloudCo", "date": "2026-05-10", "amount": "60000.00", "currency": "INR", "payment_mode": "neft"},
+            {"record_id": "C1", "vendor_id": "V2", "vendor_name": "Cartage", "date": "2026-05-12", "amount": "7000.00", "currency": "INR", "payment_mode": "cash"},
+            {"record_id": "C2", "vendor_id": "V2", "vendor_name": "Cartage", "date": "2026-05-12", "amount": "5000.00", "currency": "INR", "payment_mode": "cash"},
+        ]
+        ar = [{"invoice_id": "AR-1", "customer_name": "SlowPay", "date": "2026-01-01", "due_date": "2026-02-01", "amount": "100000.00", "currency": "INR"}]
+        ops = check_finance_ops_summary(txns, open_invoices=ar, as_of_date="2026-05-31", cash_daily_limit=Decimal("10000"), overdue_alert_days=60)
+        self.assertEqual({f["kind"] for f in ops["findings"]}, {"vendor_spend_spike", "cash_daily_limit_exceeded", "overdue_receivable_or_payable"})
+
+        claims = [
+            {"record_id": "CL1", "employee_id": "E1", "date": "2026-05-17", "amount": "900.00", "currency": "INR", "category": "travel"},  # Sunday
+            {"record_id": "CL2", "employee_id": "E1", "date": "2026-05-17", "amount": "800.00", "currency": "INR", "category": "travel"},  # Sunday + total 1700 > 1500
+        ]
+        recipe = {"rules": [
+            {"id": "R1", "type": "max_daily_per_group", "group_field": "employee_id", "limit": "1500.00"},
+            {"id": "R2", "type": "disallowed_weekdays", "weekdays": ["Sun"]},
+        ]}
+        rres = check_declarative_rules(claims, recipe)
+        self.assertEqual(len(rres["findings"]), 3)
 
 
 if __name__ == "__main__":

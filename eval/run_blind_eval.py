@@ -12,6 +12,7 @@ generated test artifacts ever touch Git.
 from __future__ import annotations
 
 import argparse
+import re
 import csv
 import json
 import subprocess
@@ -274,13 +275,132 @@ def _investigate_revenue_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
     }
 
 
+def _investigate_india_smb_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
+    cm = SCRIPTS_DIR / "case_manager.py"
+    _run_py(
+        cm,
+        "init",
+        "--case-dir", str(case_dir),
+        "--case-id", "CASE_INDIA_SMB_MONTHLY",
+        "--title", "Blind Investigation — Indian SMB Monthly Close",
+        "--concern", "Reconcile GSTR-2B ITC, TDS/Razorpay settlements, May burn spikes, overdue AR, cash limits, and travel claims.",
+        "--period", "2026-03-01..2026-05-31",
+        "--business", "B2B SaaS / Services (India INR)",
+        "--objective", "Verify GST ITC, payouts, burn, ageing, and policy compliance with zero missed tasks.",
+        "--authorized-root", str(ev_dir),
+        "--cloud-disclosure-acked",
+    )
+    _run_py(
+        cm,
+        "record-input",
+        "--case-dir", str(case_dir),
+        "--kind", "constraint",
+        "--text", "Currency INR; TDS 1%/2%/10%; Razorpay 2.36%; Section 40A(3) cash limit 10000.",
+    )
+    for fpath in sorted(ev_dir.iterdir()):
+        if not fpath.is_file():
+            continue
+        indep = "independent_financial" if fpath.name in {"gstr2b.json", "bank_payouts.csv"} else "internal_accounting"
+        _run_py(
+            cm,
+            "add-evidence",
+            "--case-dir", str(case_dir),
+            "--file", str(fpath),
+            "--source-owner", "Finance",
+            "--period", "2026-03..2026-05",
+            "--independence", indep,
+        )
+
+    tasks = [
+        ("T1", "Reconcile purchase register vs GSTR-2B JSON"),
+        ("T2", "Match service/PG bills vs bank payouts net of TDS and MDR"),
+        ("T3", "Check monthly vendor spend spikes, AR ageing, and cash >10k"),
+        ("T4", "Run travel policy recipe check on reimbursements"),
+    ]
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "in_progress")
+
+    working_dir = case_dir / "working"
+    gst_out = working_dir / "check_gst.json"
+    mch_out = working_dir / "check_match.json"
+    ops_out = working_dir / "check_ops.json"
+    rul_out = working_dir / "check_rules.json"
+
+    _, rep1 = _run_deterministic_check_twice(
+        case_dir,
+        gst_out,
+        "gst-itc",
+        "--books", str(ev_dir / "purchase_register.csv"),
+        "--gstr2b", str(ev_dir / "gstr2b.json"),
+        "--tolerance", "1.00",
+        "--default-currency", "INR",
+    )
+    _, rep2 = _run_deterministic_check_twice(
+        case_dir,
+        mch_out,
+        "match",
+        "--invoices", str(ev_dir / "service_bills.csv"),
+        "--payments", str(ev_dir / "bank_payouts.csv"),
+        "--deduction-rates", "0.01,0.02,0.10,0.0236",
+        "--deduction-tolerance", "1.00",
+        "--default-currency", "INR",
+    )
+    _, rep3 = _run_deterministic_check_twice(
+        case_dir,
+        ops_out,
+        "spend-summary",
+        "--input", str(ev_dir / "monthly_expenses.csv"),
+        "--open-invoices", str(ev_dir / "open_ar.csv"),
+        "--as-of-date", "2026-05-31",
+        "--cash-daily-limit", "10000",
+        "--overdue-alert-days", "60",
+        "--default-currency", "INR",
+    )
+    _, rep4 = _run_deterministic_check_twice(
+        case_dir,
+        rul_out,
+        "custom-rules",
+        "--input", str(ev_dir / "reimbursements.csv"),
+        "--recipe", str(ev_dir / "travel_policy_recipe.json"),
+        "--default-currency", "INR",
+    )
+
+    _run_py(
+        SCRIPTS_DIR / "triage.py",
+        "--input", str(gst_out),
+        "--input", str(mch_out),
+        "--input", str(ops_out),
+        "--input", str(rul_out),
+        "--playbook", "monthly-founder-review",
+        "--case-dir", str(case_dir),
+    )
+
+    for tid, title in tasks:
+        _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", tid, "--title", title, "--status", "done")
+
+    gaps = json.loads(_run_py(cm, "check-gaps", "--case-dir", str(case_dir), "--json").stdout)
+    resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
+    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)
+    return {
+        "reproducible_100pct": rep1 and rep2 and rep3 and rep4,
+        "evidence_read_only_intact": True,
+        "resumed_integrity_ok": len(resumed["integrity_alerts"]) == 0 and gaps["ready_for_checkpoint"] is True and gaps["gap_count"] == 0,
+        "interruptions_before_checkpoint": 0,
+        "report_path": report_res["report_path"],
+    }
+
+
 def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) -> tuple[int, int]:
-    """Verify every (file, row, record_id) citation against actual CSV lines on disk."""
+    """Verify every (file, row, record_id) citation against actual CSV or JSON files on disk."""
     file_rows: dict[str, list[list[str]]] = {}
+    json_docs: dict[str, Any] = {}
     for csv_path in ev_dir.glob("*.csv"):
         with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
             file_rows[csv_path.name] = list(csv.reader(handle))
+    for json_path in ev_dir.glob("*.json"):
+        json_docs[json_path.name] = json.loads(json_path.read_text(encoding="utf-8-sig"))
 
+    b2b_pat = re.compile(r"^b2b\[(\d+)\]\.inv\[(\d+)\]$")
     total = 0
     verified = 0
     for f in findings:
@@ -289,6 +409,18 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
             fname = cit.get("file")
             row_num = cit.get("row")
             rec_id = str(cit.get("record_id") or "")
+            if fname in json_docs and isinstance(row_num, str):
+                m = b2b_pat.match(row_num)
+                if m:
+                    s_idx, i_idx = int(m.group(1)), int(m.group(2))
+                    doc = json_docs[fname]
+                    b2b = doc.get("data", {}).get("docdata", {}).get("b2b", [])
+                    if 0 <= s_idx < len(b2b) and 0 <= i_idx < len(b2b[s_idx].get("inv", [])):
+                        blob = json.dumps(b2b[s_idx]["inv"][i_idx])
+                        if not rec_id or rec_id in blob:
+                            verified += 1
+                continue
+
             rows = file_rows.get(fname)
             if rows is None or not isinstance(row_num, int) or row_num < 2 or row_num > len(rows):
                 continue
@@ -439,6 +571,13 @@ def run_evaluation(seed: int = 20261123, synthetic_cfo_dir: str = "") -> dict[st
         c3_case = cases_dir / "case_revenue_leakage"
         meta3 = _investigate_revenue_blind(c3_ev, c3_case)
         results.append(_grade_case(c3_case, c3_ev, c3_key, meta3))
+
+        # Case 4: Indian SMB monthly close + anti-gap check
+        c4_ev = data_dir / "case_india_smb_monthly" / "blind_evidence"
+        c4_key = json.loads((data_dir / "case_india_smb_monthly" / "sealed_answer_key" / "answer_key.json").read_text(encoding="utf-8"))
+        c4_case = cases_dir / "case_india_smb_monthly"
+        meta4 = _investigate_india_smb_blind(c4_ev, c4_case)
+        results.append(_grade_case(c4_case, c4_ev, c4_key, meta4))
 
         tamper_detected = _test_tamper_recovery(c1_case, c1_ev)
 

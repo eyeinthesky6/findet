@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
+from itertools import combinations
 from typing import Any
 
 from finmath import (
@@ -92,9 +94,10 @@ def _match_net_deduction(
     if not deduction_rates:
         return None
 
-    taxable_sum = sum((i["taxable_amount"] for i in inv_list), Decimal("0"))
+    all_have_taxable = bool(inv_list) and all(i["taxable_amount"] > Decimal("0") for i in inv_list)
+    taxable_sum = sum((i["taxable_amount"] for i in inv_list), Decimal("0")) if all_have_taxable else Decimal("0")
     bases: list[tuple[str, Decimal]] = []
-    if Decimal("0") < taxable_sum <= gross:
+    if all_have_taxable and Decimal("0") < taxable_sum <= gross:
         bases.append(("taxable_amount", taxable_sum))
     bases.append(("gross_amount", gross))
 
@@ -166,6 +169,8 @@ def check_invoice_payment_matching(
             "invoice_ref": normalize_id(row.get("invoice_ref") or ""),
             "date": dt,
             "amount": amt,
+            "original_amount": amt,
+            "credit_applied": Decimal("0"),
             "taxable_amount": parse_optional_decimal(row.get("taxable_amount"), "invoice.taxable_amount"),
             "tds_amount": parse_optional_decimal(row.get("tds_amount"), "invoice.tds_amount"),
             "fee_amount": parse_optional_decimal(row.get("fee_amount"), "invoice.fee_amount"),
@@ -176,62 +181,148 @@ def check_invoice_payment_matching(
         else:
             pos_invs.append(item)
 
-    # Apply credit notes against matching positive invoices before payment matching.
+    # Apply full and partial credit notes against matching positive invoices before payment matching.
     cancelled_inv_ids: set[int] = set()
+    unapplied_credit_notes_count = 0
     for cred in credit_invs:
-        abs_c = abs(cred["amount"])
+        rem_c = abs(cred["amount"])
+        if rem_c <= Decimal("0"):
+            continue
+        matched_credit = False
+        # Prefer explicit invoice_ref matches, then exact full-amount match, then partial reductions on earlier invoices
+        cands: list[tuple[int, int, date, int]] = []
         for idx, inv in enumerate(pos_invs):
-            if idx in cancelled_inv_ids:
+            if idx in cancelled_inv_ids or inv["amount"] <= Decimal("0"):
                 continue
             if inv["vendor_key"] != cred["vendor_key"] or inv["currency"] != cred["currency"]:
                 continue
             ref_match = bool(cred["invoice_ref"] and cred["invoice_ref"] == inv["norm_no"])
-            amt_match = abs(inv["amount"] - abs_c) <= amount_tolerance
-            if (ref_match and amt_match) or (not cred["invoice_ref"] and amt_match):
+            if cred["invoice_ref"] and not ref_match:
+                continue
+            if not cred["invoice_ref"] and inv["date"] > cred["date"]:
+                continue
+            amt_exact = 0 if abs(inv["amount"] - rem_c) <= amount_tolerance else (1 if inv["amount"] > rem_c + amount_tolerance else 2)
+            if amt_exact == 2:
+                continue
+            cands.append((0 if ref_match else 1, amt_exact, -inv["date"].toordinal() if isinstance(inv["date"], date) else 0, idx))  # type: ignore[arg-type]
+        cands.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+        if cands:
+            idx = cands[0][3]
+            inv = pos_invs[idx]
+            matched_credit = True
+            if abs(inv["amount"] - rem_c) <= amount_tolerance:
                 cancelled_inv_ids.add(idx)
-                lookalikes.append(
-                    {
-                        "kind": "credit_note_netted",
-                        "invoice_id": inv["id"],
-                        "credit_note_id": cred["id"],
-                        "amount": fmt_money(abs_c),
-                        "currency": inv["currency"],
-                        "reason": "Credit note cancelled gross invoice obligation prior to payment matching.",
-                        "citations": [make_citation(inv["row"]), make_citation(cred["row"])],
-                    }
-                )
-                break
+                reason = "Credit note cancelled gross invoice obligation prior to payment matching."
+            else:
+                inv["amount"] -= rem_c
+                inv["credit_applied"] += rem_c
+                if inv["taxable_amount"] > Decimal("0") and cred["taxable_amount"] != Decimal("0"):
+                    inv["taxable_amount"] = max(Decimal("0"), inv["taxable_amount"] - abs(cred["taxable_amount"]))
+                reason = f"Partial credit note deducted {fmt_money(rem_c)} from invoice {inv['id']} (net payable {fmt_money(inv['amount'])})."
+            lookalikes.append(
+                {
+                    "kind": "credit_note_netted",
+                    "invoice_id": inv["id"],
+                    "credit_note_id": cred["id"],
+                    "amount": fmt_money(rem_c),
+                    "currency": inv["currency"],
+                    "reason": reason,
+                    "citations": [make_citation(inv["row"]), make_citation(cred["row"])],
+                }
+            )
+        if not matched_credit:
+            unapplied_credit_notes_count += 1
 
     active_invs = [inv for idx, inv in enumerate(pos_invs) if idx not in cancelled_inv_ids]
 
-    parsed_pays: list[dict[str, Any]] = []
+    pos_pays: list[dict[str, Any]] = []
+    rev_pays: list[dict[str, Any]] = []
     for row in payments:
         amt = parse_decimal(row.get("amount"), field_name="payment.amount")
         dt = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
         ref = str(row.get("invoice_ref") or "").strip()
-        parsed_pays.append(
-            {
-                "row": row,
-                "id": record_id_of(row),
-                "vendor_key": vendor_key(row),
-                "vendor_name": str(row.get("vendor_name") or "").strip(),
-                "invoice_ref": ref,
-                "norm_ref": normalize_id(ref),
-                "date": dt,
-                "amount": amt,
-                "tds_amount": parse_optional_decimal(row.get("tds_amount"), "payment.tds_amount"),
-                "fee_amount": parse_optional_decimal(row.get("fee_amount"), "payment.fee_amount"),
-                "currency": cur,
-            }
-        )
+        pitem = {
+            "row": row,
+            "id": record_id_of(row),
+            "vendor_key": vendor_key(row),
+            "vendor_name": str(row.get("vendor_name") or "").strip(),
+            "invoice_ref": ref,
+            "norm_ref": normalize_id(ref),
+            "date": dt,
+            "amount": amt,
+            "tds_amount": parse_optional_decimal(row.get("tds_amount"), "payment.tds_amount"),
+            "fee_amount": parse_optional_decimal(row.get("fee_amount"), "payment.fee_amount"),
+            "currency": cur,
+        }
+        if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
+            rev_pays.append(pitem)
+        else:
+            pos_pays.append(pitem)
+
+    cancelled_pay_ids: set[int] = set()
+    unapplied_reversals_count = 0
+    for rev in rev_pays:
+        abs_rev = abs(rev["amount"])
+        if abs_rev <= Decimal("0"):
+            lookalikes.append(
+                {
+                    "kind": "payment_reversal_netted",
+                    "payment_id": rev["id"],
+                    "amount": fmt_money(rev["amount"]),
+                    "currency": rev["currency"],
+                    "reason": "Zero-value payment/adjustment excluded prior to matching.",
+                    "citations": [make_citation(rev["row"])],
+                }
+            )
+            continue
+        p_cands: list[tuple[int, int, int]] = []
+        for pidx, pos in enumerate(pos_pays):
+            if pidx in cancelled_pay_ids or pos["amount"] <= Decimal("0"):
+                continue
+            if pos["vendor_key"] != rev["vendor_key"] or pos["currency"] != rev["currency"]:
+                continue
+            ref_match = bool(rev["norm_ref"] and pos["norm_ref"] == rev["norm_ref"])
+            if rev["norm_ref"] and not ref_match:
+                continue
+            if pos["date"] > rev["date"]:
+                continue
+            if abs(pos["amount"] - abs_rev) <= amount_tolerance or pos["amount"] > abs_rev + amount_tolerance:
+                exact_rank = 0 if abs(pos["amount"] - abs_rev) <= amount_tolerance else 1
+                p_cands.append((0 if ref_match else 1, exact_rank, pidx))
+        p_cands.sort()
+        if p_cands:
+            pidx = p_cands[0][2]
+            pos = pos_pays[pidx]
+            if abs(pos["amount"] - abs_rev) <= amount_tolerance:
+                cancelled_pay_ids.add(pidx)
+                reason = "Payment reversal cancelled prior positive disbursement."
+            else:
+                pos["amount"] -= abs_rev
+                reason = f"Partial refund/reversal deducted {fmt_money(abs_rev)} from payment {pos['id']}."
+            lookalikes.append(
+                {
+                    "kind": "payment_reversal_netted",
+                    "payment_id": pos["id"],
+                    "reversal_id": rev["id"],
+                    "amount": fmt_money(abs_rev),
+                    "currency": pos["currency"],
+                    "reason": reason,
+                    "citations": [make_citation(pos["row"]), make_citation(rev["row"])],
+                }
+            )
+        else:
+            unapplied_reversals_count += 1
+
+    parsed_pays = [p for idx, p in enumerate(pos_pays) if idx not in cancelled_pay_ids]
 
     matched_inv_idxs: set[int] = set()
     matched_pay_idxs: set[int] = set()
+    partial_applied_inv_idxs: set[int] = set()
     matched_exact_count = 0
     matched_split_count = 0
     matched_net_deduction_count = 0
-    partial_open_count = 0
+    partial_multi_open_count = 0
     early_payment_anomalies: list[dict[str, Any]] = []
     finding_seq = 0
 
@@ -341,12 +432,19 @@ def check_invoice_payment_matching(
                     }
                 )
             else:
-                # Partial payment (< invoice amount): consume payments against invoice and mark partial open
-                matched_inv_idxs.update(i_idxs)
+                # Partial payment (< invoice amount): apply payment toward invoice balance without hiding later settlements
                 matched_pay_idxs.update(p_idxs)
-                partial_open_count += 1
+                if len(i_idxs) == 1:
+                    active_invs[i_idxs[0]]["amount"] -= pay_sum
+                    if active_invs[i_idxs[0]]["taxable_amount"] > Decimal("0"):
+                        ratio = active_invs[i_idxs[0]]["amount"] / max(active_invs[i_idxs[0]]["original_amount"], Decimal("1"))
+                        active_invs[i_idxs[0]]["taxable_amount"] = quantize_money(active_invs[i_idxs[0]]["taxable_amount"] * ratio)
+                    partial_applied_inv_idxs.add(i_idxs[0])
+                else:
+                    matched_inv_idxs.update(i_idxs)
+                    partial_multi_open_count += 1
 
-    # Pass 2: Unreferenced 1-to-1 exact amount match within date window.
+    # Pass 2: Unreferenced 1-to-1 exact amount match within date window using amount-sorted bisect indexing.
     unmatched_invs_by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
     for i, inv in enumerate(active_invs):
         if i not in matched_inv_idxs:
@@ -357,14 +455,27 @@ def check_invoice_payment_matching(
         if p not in matched_pay_idxs:
             unmatched_pays_by_vc[(pay["vendor_key"], pay["currency"])].append(p)
 
+    sorted_inv_idx_by_vc: dict[tuple[str, str], list[int]] = {}
+    sorted_inv_amt_by_vc: dict[tuple[str, str], list[Decimal]] = {}
+    for vc_key, idxs in unmatched_invs_by_vc.items():
+        s_idxs = sorted(idxs, key=lambda idx: (active_invs[idx]["amount"], active_invs[idx]["date"], active_invs[idx]["id"]))
+        sorted_inv_idx_by_vc[vc_key] = s_idxs
+        sorted_inv_amt_by_vc[vc_key] = [active_invs[idx]["amount"] for idx in s_idxs]
+
     for vc_key, p_list in sorted(unmatched_pays_by_vc.items()):
-        i_list = unmatched_invs_by_vc.get(vc_key, [])
+        s_idxs = sorted_inv_idx_by_vc.get(vc_key, [])
+        s_amts = sorted_inv_amt_by_vc.get(vc_key, [])
+        if not s_idxs:
+            continue
         for pidx in p_list:
             if pidx in matched_pay_idxs:
                 continue
             pay = parsed_pays[pidx]
+            lo = bisect_left(s_amts, pay["amount"] - amount_tolerance)
+            hi = bisect_right(s_amts, pay["amount"] + amount_tolerance)
             candidates = []
-            for iidx in i_list:
+            for pos in range(lo, hi):
+                iidx = s_idxs[pos]
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]
@@ -373,8 +484,7 @@ def check_invoice_payment_matching(
                 day_diff = (pay["date"] - inv["date"]).days
                 if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
                     amt_diff = abs(pay["amount"] - inv["amount"])
-                    if amt_diff <= amount_tolerance:
-                        candidates.append((amt_diff, abs(day_diff), inv["id"], iidx))
+                    candidates.append((amt_diff, abs(day_diff), inv["id"], iidx))
             if candidates:
                 candidates.sort()
                 chosen_iidx = candidates[0][3]
@@ -383,14 +493,31 @@ def check_invoice_payment_matching(
                 matched_exact_count += 1
 
     # Pass 2b: Unreferenced 1-to-1 net-of-deduction match (TDS / gateway fees) within date window
+    max_rate = max((r for r in (deduction_rates or []) if Decimal("0") < r < Decimal("0.90")), default=Decimal("0"))
     for vc_key, p_list in sorted(unmatched_pays_by_vc.items()):
-        i_list = unmatched_invs_by_vc.get(vc_key, [])
+        s_idxs = sorted_inv_idx_by_vc.get(vc_key, [])
+        s_amts = sorted_inv_amt_by_vc.get(vc_key, [])
+        if not s_idxs:
+            continue
         for pidx in p_list:
             if pidx in matched_pay_idxs:
                 continue
             pay = parsed_pays[pidx]
+            has_pay_exp = (pay["tds_amount"] + pay["fee_amount"]) > Decimal("0")
+            lo = bisect_left(s_amts, pay["amount"] + amount_tolerance)
+            if has_pay_exp:
+                hi = bisect_right(s_amts, pay["amount"] + pay["tds_amount"] + pay["fee_amount"] + deduction_tolerance)
+            elif deduction_rates:
+                hi_bound = (pay["amount"] + deduction_tolerance) / (Decimal("1") - max_rate)
+                hi = len(s_amts)
+                # Explicit invoice tds/fee rows can still exceed hi_bound, so bisect only when no explicit rows exist
+                if not any((active_invs[i]["tds_amount"] + active_invs[i]["fee_amount"]) > Decimal("0") for i in s_idxs[lo:]):
+                    hi = bisect_right(s_amts, hi_bound)
+            else:
+                hi = len(s_amts)
             net_cands = []
-            for iidx in i_list:
+            for pos in range(lo, hi):
+                iidx = s_idxs[pos]
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]
@@ -438,31 +565,37 @@ def check_invoice_payment_matching(
         rem_pays = [p for p in unmatched_pays_by_vc[vc_key] if p not in matched_pay_idxs]
         rem_invs = [i for i in unmatched_invs_by_vc[vc_key] if i not in matched_inv_idxs]
 
-        # 3a. 1 payment -> N invoices
+        # 3a. 1 payment -> N invoices (exact gross subset-sum, then bounded net-of-deduction fallback)
         for pidx in rem_pays:
             if pidx in matched_pay_idxs:
                 continue
             pay = parsed_pays[pidx]
             if pay["norm_ref"]:
                 continue
+            max_gross_cand = (
+                (pay["amount"] + deduction_tolerance) / (Decimal("1") - max_rate)
+                if max_rate > Decimal("0")
+                else (pay["amount"] + amount_tolerance)
+            )
             pool_idxs = [
                 i for i in rem_invs
                 if i not in matched_inv_idxs
                 and -min_days_before_invoice <= (pay["date"] - active_invs[i]["date"]).days <= max_days_after_invoice
-                and active_invs[i]["amount"] <= pay["amount"] + amount_tolerance
+                and active_invs[i]["amount"] <= max_gross_cand
             ]
             if len(pool_idxs) > max_subset_candidates:
                 skipped_subset_limit += 1
                 continue
             if len(pool_idxs) >= 2:
+                exact_pool = [i for i in pool_idxs if active_invs[i]["amount"] <= pay["amount"] + amount_tolerance]
                 sols = _find_subsets(
-                    [active_invs[i] for i in pool_idxs],
+                    [active_invs[i] for i in exact_pool],
                     pay["amount"],
                     amount_tolerance,
                     max_subset_size,
-                )
+                ) if len(exact_pool) >= 2 else []
                 if len(sols) == 1:
-                    chosen_invs = [pool_idxs[k] for k in sols[0]]
+                    chosen_invs = [exact_pool[k] for k in sols[0]]
                     matched_pay_idxs.add(pidx)
                     matched_inv_idxs.update(chosen_invs)
                     matched_split_count += 1
@@ -479,6 +612,46 @@ def check_invoice_payment_matching(
                     )
                 elif len(sols) > 1:
                     ambiguous_subsets += 1
+                elif deduction_rates or (pay["tds_amount"] + pay["fee_amount"]) > Decimal("0"):
+                    net_matches_3a: list[tuple[list[int], dict[str, Any]]] = []
+                    for r_sz in range(2, min(max_subset_size, len(pool_idxs)) + 1):
+                        for combo in combinations(pool_idxs, r_sz):
+                            nm = _match_net_deduction(
+                                [active_invs[i] for i in combo],
+                                [pay],
+                                amount_tolerance=amount_tolerance,
+                                deduction_rates=deduction_rates,
+                                deduction_tolerance=deduction_tolerance,
+                            )
+                            if nm is not None:
+                                net_matches_3a.append((list(combo), nm))
+                                if len(net_matches_3a) >= 2:
+                                    break
+                        if len(net_matches_3a) >= 2:
+                            break
+                    if len(net_matches_3a) == 1:
+                        chosen_invs, nm = net_matches_3a[0]
+                        matched_pay_idxs.add(pidx)
+                        matched_inv_idxs.update(chosen_invs)
+                        matched_net_deduction_count += len(chosen_invs)
+                        lookalikes.append(
+                            {
+                                "kind": "matched_net_of_deduction",
+                                "invoice_ids": [active_invs[i]["id"] for i in chosen_invs],
+                                "payment_ids": [pay["id"]],
+                                "gross_amount": fmt_money(nm["gross"]),
+                                "paid_amount": fmt_money(nm["paid"]),
+                                "implied_deduction": fmt_money(nm["implied_deduction"]),
+                                "matched_rate": nm["matched_rate"],
+                                "base_used": nm["base_used"],
+                                "currency": pay["currency"],
+                                "reason": "Batch payment equals multiple open invoices minus TDS/fee deduction.",
+                                "citations": [make_citation(active_invs[i]["row"]) for i in chosen_invs]
+                                + [make_citation(pay["row"])],
+                            }
+                        )
+                    elif len(net_matches_3a) > 1:
+                        ambiguous_subsets += 1
 
         # 3b. 1 invoice -> N payments
         rem_invs = [i for i in unmatched_invs_by_vc[vc_key] if i not in matched_inv_idxs]
@@ -550,6 +723,9 @@ def check_invoice_payment_matching(
         )
 
     residual_invoices = [active_invs[i] for i in range(len(active_invs)) if i not in matched_inv_idxs]
+    partial_open_count = partial_multi_open_count + sum(
+        1 for i in partial_applied_inv_idxs if i not in matched_inv_idxs
+    )
 
     return make_check_result(
         check_name="match",
@@ -572,6 +748,8 @@ def check_invoice_payment_matching(
             "matched_split_or_batch": matched_split_count,
             "matched_net_of_deduction": matched_net_deduction_count,
             "partial_open_invoices": partial_open_count,
+            "unapplied_credit_notes": unapplied_credit_notes_count,
+            "unapplied_payment_reversals": unapplied_reversals_count,
             "unmatched_open_invoices": len(residual_invoices),
             "unmatched_payments": len(residual_payments),
             "ambiguous_subsets": ambiguous_subsets,

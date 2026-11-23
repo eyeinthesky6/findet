@@ -9,6 +9,7 @@ runs a fast CLI self-check, and prints ready-to-use prompts.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import shutil
@@ -122,7 +123,38 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="Print resolved destinations without modifying disk.")
     parser.add_argument("--claude-dir", default="", help="Override Claude skills directory (default: ~/.claude/skills).")
     parser.add_argument("--codex-dir", default="", help="Override Codex skills directory (default: ~/.agents/skills).")
+    parser.add_argument(
+        "--with-doc-libs",
+        action="store_true",
+        help="Also install optional document libraries (xlrd for binary .xls, pdfplumber for digital .pdf) via pip.",
+    )
     return parser
+
+
+def _doc_readiness() -> dict[str, Any]:
+    has_xlrd = importlib.util.find_spec("xlrd") is not None
+    has_pdf = importlib.util.find_spec("pdfplumber") is not None
+    req_file = (REPO_ROOT / "requirements-optional.txt").resolve()
+    return {
+        "native_stdlib": ["csv", "tsv", "json", "jsonl", "xlsx", "xlsm", "ods", "html_xls", "xml2003_xls"],
+        "xlrd_binary_xls": has_xlrd,
+        "pdfplumber_digital_pdf": has_pdf,
+        "enable_doc_libs_command": f'python "{(REPO_ROOT / "scripts" / "install_skill.py").resolve()}" --with-doc-libs',
+        "pip_requirements_file": str(req_file),
+    }
+
+
+def _install_doc_libs() -> dict[str, Any]:
+    req_file = (REPO_ROOT / "requirements-optional.txt").resolve()
+    proc = subprocess.run(
+        [sys.executable, "-m", "pip", "install", "-r", str(req_file)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"pip install failed (rc={proc.returncode}): {proc.stderr or proc.stdout}")
+    return {"status": "installed", "requirements": str(req_file)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -130,6 +162,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         _verify_runtime_source()
+        doc_install: dict[str, Any] | None = None
+        if args.with_doc_libs and not args.dry_run:
+            doc_install = _install_doc_libs()
         targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
         installed: list[dict[str, Any]] = []
         for harness, dest in targets:
@@ -144,16 +179,25 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
+    home = Path.home()
     output = {
         "status": "dry_run" if args.dry_run else "installed",
         "source": str(REPO_ROOT),
         "targets": installed,
+        "document_format_readiness": _doc_readiness(),
+        "default_save_locations": {
+            "recommended_cases_dir": str(home / "findet-cases"),
+            "recommended_profiles_dir": str(home / "findet-profiles"),
+            "note": "Always keep cases and profiles in a private local folder outside Git and cloud sync (OneDrive/Dropbox/Drive).",
+        },
         "example_prompts": [
             "Quick finance check: Check C:\\exports\\invoices.csv and C:\\exports\\payments.csv for duplicate bills or unmatched payments.",
             "Pre-audit review: Use $findet to screen our Q1-Q2 vendor invoices, POs, and bank exports for overbilling or control gaps.",
             "Deep forensic audit: Use $findet to investigate suspected vendor leakage across C:\\private\\records and store the case in C:\\private\\findet-cases.",
         ],
     }
+    if doc_install is not None:
+        output["doc_libs_install"] = doc_install
     print(json.dumps(output, indent=2, ensure_ascii=False))
     return 0
 

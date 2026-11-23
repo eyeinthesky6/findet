@@ -7,6 +7,7 @@ Subcommands:
   vendors        - beneficiary mismatches, approved changes, shared bank/tax IDs
   completeness   - sequence gaps, calendar gaps, missing GRNs, split approvals
   discrepancies  - line math, footing, unit-rate and quantity-vs-delivery checks
+  forensics      - 2024-2026 forensic fraud patterns with false-positive guardrails
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
 structured run entry to <case-dir>/investigation-log.jsonl.
@@ -31,6 +32,7 @@ from checks.completeness import check_completeness_and_controls
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
 from checks.finance_ops import check_declarative_rules, check_finance_ops_summary
+from checks.forensics import check_forensic_red_flags
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
 from checks.matching import check_invoice_payment_matching
 from checks.vendors import check_vendor_beneficiaries
@@ -124,6 +126,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_rul.add_argument("--input", required=True)
     p_rul.add_argument("--recipe", required=True)
     _add_common_flags(p_rul)
+
+    p_frd = sub.add_parser(
+        "forensics",
+        help="Run 2024-2026 forensic fraud pattern checks with false-positive guardrails.",
+    )
+    p_frd.add_argument("--payments", default="")
+    p_frd.add_argument("--vendors", default="")
+    p_frd.add_argument("--employees", default="")
+    p_frd.add_argument("--inflows", default="")
+    p_frd.add_argument("--min-round-amount", default="50000")
+    p_frd.add_argument("--large-amount", default="100000")
+    p_frd.add_argument("--weekend-min-total", default="25000")
+    _add_common_flags(p_frd)
 
     return parser
 
@@ -225,14 +240,30 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur,
             date_format=date_fmt,
         )
+    if args.command == "forensics":
+        if not any((args.payments, args.vendors, args.employees, args.inflows)):
+            raise FinDataError(
+                "Supply at least one input (--payments, --vendors, --employees, or --inflows) for forensics check."
+            )
+        return check_forensic_red_flags(
+            payments=load_records(args.payments) if args.payments else None,
+            vendors=load_records(args.vendors) if args.vendors else None,
+            employees=load_records(args.employees) if args.employees else None,
+            inflows=load_records(args.inflows) if args.inflows else None,
+            min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount"),
+            large_amount=parse_decimal(args.large_amount, "large_amount"),
+            weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
     raise ValueError(f"Unsupported command: {args.command}")
 
 
 def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     path_attrs = (
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
-        "purchase_orders", "goods_receipts", "invoice_lines", "po_lines", "rate_cards",
-        "books", "gstr2b", "open_invoices", "recipe",
+        "inflows", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
+        "rate_cards", "books", "gstr2b", "open_invoices", "recipe",
     )
     resolved: list[str] = []
     for attr in path_attrs:

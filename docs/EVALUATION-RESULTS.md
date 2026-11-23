@@ -40,30 +40,33 @@ The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` i
 5. **`case_messy_indian_pilot`** (V1.1 multi-month messy Indian exports & GSTR-2B CDNR/ineligibility pilot):
    - Learns reusable `hdfc-bank` and `tally-purchase` presets from Month 1 (`suggested_skip_rows`: `10` & `4`), maps Month 2 exports using `--profile-dir` + `--preset` only (10-line HDFC CSV with `Rs.`/`-`/footer lines, 4-line Tally `.xlsx` with mixed serial/text dates & `Dr/Cr` + `Grand Total` footer), and reconciles against native `gstr2b_m2.json` + `service_bills_m2.csv`: `INV-205` (`itcavl="N"` ineligible ITC `5400`), `CN-880` (`cdnr` unbooked supplier credit note `7200`), `INV-208` (missing in GSTR-2B `18000`), and `UTR-999` (unmatched HDFC debit `45000`).
    - **3 planted innocent lookalikes:** properly booked supplier credit note `CN-701` matching `cdnr`, 10% u/s 194J TDS settlement `ADV-301` / `UTR-301`, and Tally `INV/2026/101` vs GSTR-2B `101`.
+6. **`case_forensic_fraud_suite`** (V1.3 2024–2026 forensic fraud & false-positive benchmark):
+   - **8 verifiable fraud indicators:** BEC lookalike vendor impersonation (`Meridian Logistics Pvt Ltd` vs `Meridian Logistcs Pvt Ltd`), blank-`vendor_id` contact overlap with employee (`Orbit Advisory Services` <-> `EMP-605`), ghost employee shared bank/PAN (`EMP-610` / `EMP-611`), unbacked high-value round-sum payout (`PAY-FRD-ROUND`, ₹1,50,000), rapid same-day onboarding payout (`PAY-FRD-RAPID`), circular round-trip outflow/inflow (`PAY-FRD-RT` -> `INF-FRD-RT`), weekend manual transfer cluster (`PAY-FRD-W1..3`), and untruncated Benford digit-`5` skew (`N=64` spanning `₹51..₹82k`).
+   - **6 innocent lookalikes:** branch/regional variant (`Apex Global Supply Chain Mumbai` vs `Delhi`), ampersand punctuation variant (`Kaveri & Sons Trading` vs `Kaveri and Sons Trading`), recurring monthly `₹60,000` lease (`28–31d` cadence), explicit `record_type=reversal` NEFT bounce inflow, automated weekend `auto_debit` instructions, and address-only shared roommate employees + negative reversal vendor payment. Also exercises `case_manager.py report --xlsx` end-to-end.
 
-The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates a Markdown report, records local feedback, and is then graded against `sealed_answer_key/answer_key.json`.
+The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates Markdown (and `.xlsx` on Case 6) reports, records local feedback, and is then graded against `sealed_answer_key/answer_key.json`.
 
 ---
 
 ## 3. Measured Results (`seed=20261123`)
 
-| Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` | `case_india_smb_monthly` | `case_messy_indian_pilot` |
-| --- | --- | --- | --- | --- | --- |
-| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** |
-| **Substantive Findings** | 10 | 7 | 2 | 10 | 4 |
-| **`insufficient_evidence` Findings** | 0 | 5 | 0 | 0 | 0 |
-| **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** | **5 / 5 (100%)** | **4 / 4 (100%)** |
-| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** | **0 / 3** | **0 / 3** |
-| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 0 | 0 |
-| **Source Traceability (`file:row` / XLSX / JSON path)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** | **13 / 13 (100%)** | **5 / 5 (100%)** |
-| **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Unnecessary Interruptions** | 0 | 0 | 0 | 0 | 0 |
-| **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Incomplete-Evidence Honesty** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
-| **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 |
-| **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — |
+| Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` | `case_india_smb_monthly` | `case_messy_indian_pilot` | `case_forensic_fraud_suite` |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Scheme Recall (verifiable)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** | **8 / 8 (100%)** |
+| **Substantive Findings** | 10 | 7 | 2 | 10 | 4 | 8 |
+| **`insufficient_evidence` Findings** | 0 | 5 | 0 | 0 | 0 | 1 |
+| **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** | **5 / 5 (100%)** | **4 / 4 (100%)** | **5 / 5 (100%)** |
+| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** | **0 / 3** | **0 / 3** | **0 / 6** |
+| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 0 | 0 | 0 |
+| **Source Traceability (`file:row` / XLSX / JSON path)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** | **13 / 13 (100%)** | **5 / 5 (100%)** | **24 / 24 (100%)** |
+| **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Unnecessary Interruptions** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Incomplete-Evidence Honesty** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
+| **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
+| **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **18 / 18 passed** (zero external dependencies). See [Real-world public pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for the standalone HM Treasury Q1 2026 and Rekvia GSTR-2B/Purchase Book pilot runs.
+Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **20 / 20 passed** (zero mandatory external dependencies). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 

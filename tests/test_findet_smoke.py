@@ -25,20 +25,26 @@ from checks.completeness import check_completeness_and_controls  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
 from checks.duplicates import check_duplicates  # noqa: E402
 from checks.finance_ops import check_declarative_rules, check_finance_ops_summary  # noqa: E402
+from checks.forensics import check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
-from finmath import FinDataError, clean_text_cell, fmt_money, load_records, parse_date, parse_decimal, read_text_auto  # noqa: E402
-from map_table import _read_xlsx_rows  # noqa: E402
+from finmath import FinDataError, clean_text_cell, extract_indian_pan, fmt_money, load_records, parse_date, parse_decimal, read_text_auto  # noqa: E402
+from map_table import _detect_input_format, _read_xlsx_rows  # noqa: E402
 
 
 class TestFinMath(unittest.TestCase):
     def test_decimal_precision_and_float_rejection(self) -> None:
         self.assertEqual(parse_decimal("0.10") + parse_decimal("0.20"), Decimal("0.30"))
         self.assertEqual(parse_decimal("$1,234.50"), Decimal("1234.50"))
+        self.assertEqual(parse_decimal("Rs. 1,25,000/-"), Decimal("125000"))
+        self.assertEqual(parse_decimal("₹45,000.50/-"), Decimal("45000.50"))
         self.assertEqual(parse_decimal("(4,200.00)"), Decimal("-4200.00"))
         self.assertEqual(fmt_money(Decimal("12.345")), "12.35")
+        self.assertEqual(extract_indian_pan("ABCDE1234F"), "ABCDE1234F")
+        self.assertEqual(extract_indian_pan("29abcde9999k1z2"), "ABCDE9999K")
+        self.assertEqual(extract_indian_pan("INVALID"), "")
 
         with self.assertRaises(TypeError):
             parse_decimal(12.34)
@@ -856,14 +862,14 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             feb = auth / "feb.csv"
             ambig = auth / "ambig.csv"
 
-            # Windows-1252 bytes: en-dash (0x96 in cp1252), GBP pound sign (0xa3), NBSP (0xa0)
+            # Windows-1252 bytes: en-dash (0x96 in cp1252), rupee / Rs. notation, NBSP (0xa0)
             jan_bytes = (
                 "Payment Date,Supplier,Voucher Number,Account Code Description,Amount\n"
-                "19-Jan-26,Bank of England,359426,Travel \u2013 UK\xa0rail,\"1,500.00\"\n"
+                "19-Jan-26,Narmada Logistics Pvt Ltd,359426,Bengaluru \u2013 Mumbai\xa0freight,\"1,500.00\"\n"
             ).encode("cp1252")
             feb_bytes = (
                 "Payment Date,Supplier,Voucher Number,Account Code Description,Amount\n"
-                "16-Feb-26,Acme Ltd,360100,Software under \u00a35K,\"2,500.00\"\n"
+                "16-Feb-26,Deccan Cloud LLP,360100,SaaS \u2013 Rs. 5000 plan,\"2,500.00\"\n"
             ).encode("cp1252")
             jan.write_bytes(jan_bytes)
             feb.write_bytes(feb_bytes)
@@ -872,14 +878,14 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             text, enc = read_text_auto(jan)
             self.assertEqual(enc, "cp1252")
             self.assertIn("–", text)
-            self.assertEqual(clean_text_cell("Travel\xa0UK"), "Travel UK")
+            self.assertEqual(clean_text_cell("Bengaluru\xa0HQ"), "Bengaluru HQ")
             recs = load_records(jan)
-            self.assertEqual(recs[0]["Account Code Description"], "Travel – UK rail")
+            self.assertEqual(recs[0]["Account Code Description"], "Bengaluru – Mumbai freight")
 
             insp = json.loads(self._run_script("map_table.py", "inspect", "--input", str(feb)).stdout)
             self.assertEqual(insp["encoding_detected"], "cp1252")
             self.assertEqual(insp["suggested_date_format"], "%d-%b-%y")
-            self.assertEqual(insp["suggested_currency_hint"], "GBP")
+            self.assertEqual(insp["suggested_currency_hint"], "INR")
             self.assertEqual(insp["suggested_column_map"]["invoice_no"], "Voucher Number")
 
             insp_amb = json.loads(self._run_script("map_table.py", "inspect", "--input", str(ambig)).stdout)
@@ -888,11 +894,11 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             # Multi-file --input merge preserves original per-file provenance and clears check-gaps for both files
             self._run_script(
                 "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "MULTI-1", "--title", "Multi",
-                "--concern", "Q1", "--period", "2026", "--business", "UK", "--objective", "Verify",
+                "--concern", "Q4", "--period", "2026", "--business", "Indian SMB", "--objective", "Verify",
                 "--authorized-root", str(auth), "--cloud-disclosure-acked",
             )
-            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(jan), "--source-owner", "GOV", "--period", "2026-01", "--independence", "independent_financial")
-            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(feb), "--source-owner", "GOV", "--period", "2026-02", "--independence", "independent_financial")
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(jan), "--source-owner", "Tally", "--period", "2026-01", "--independence", "independent_financial")
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(feb), "--source-owner", "Tally", "--period", "2026-02", "--independence", "independent_financial")
 
             merged_out = cdir / "working" / "merged.csv"
             mres = json.loads(
@@ -902,7 +908,7 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
                     "--out", str(merged_out),
                     "--columns-json", json.dumps(insp["suggested_column_map"]),
                     "--date-col", "date", "--date-format", "%d-%b-%y",
-                    "--default-currency", "GBP", "--case-dir", str(cdir),
+                    "--default-currency", "INR", "--case-dir", str(cdir),
                 ).stdout
             )
             self.assertEqual(mres["rows_written"], 2)
@@ -1029,6 +1035,367 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             self.assertTrue((x_skills / "findet" / "requirements-optional.txt").exists())
             self.assertTrue((x_skills / "findet" / "references" / "cli-routing.md").exists())
             self.assertTrue((x_skills / "findet" / "scripts" / "export_excel.py").exists())
+
+
+def _build_minimal_pdf(lines: list[str]) -> bytes:
+    """Create a minimal valid PDF 1.4 document with optional Helvetica text lines."""
+    stream_cmds = ["BT", "/F1 12 Tf", "72 720 Td"]
+    for idx, line in enumerate(lines):
+        esc = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if idx > 0:
+            stream_cmds.append("0 -16 Td")
+        stream_cmds.append(f"({esc}) Tj")
+    stream_cmds.append("ET")
+    stream_bytes = ("\n".join(stream_cmds) + "\n").encode("latin-1") if lines else b""
+
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+        b"4 0 obj\n<< /Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n".encode("ascii"))
+    out.extend(b"0000000000 65535 f \n")
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def _write_minimal_ods(path: Path) -> None:
+    content_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+        'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+        'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+        "<office:body><office:spreadsheet>"
+        '<table:table table:name="Payments">'
+        "<table:table-row>"
+        '<table:table-cell office:value-type="string"><text:p>Department</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="string"><text:p>Date</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="string"><text:p>Supplier</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="string"><text:p>Amount</text:p></table:table-cell>'
+        "</table:table-row>"
+        "<table:table-row>"
+        '<table:table-cell office:value-type="string"><text:p>HQ</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="date" office:date-value="2026-04-02T00:00:00"><text:p>02/04/2026</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="string"><text:p>Acme Supplies</text:p></table:table-cell>'
+        '<table:table-cell office:value-type="currency" office:value="45000"><text:p>₹45,000.00</text:p></table:table-cell>'
+        "</table:table-row>"
+        "<table:table-row>"
+        '<table:table-cell office:value-type="string"><text:p>Nil return footer note</text:p></table:table-cell>'
+        "</table:table-row>"
+        "</table:table></office:spreadsheet></office:body></office:document-content>"
+    )
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet")
+        zf.writestr("content.xml", content_xml.encode("utf-8"))
+
+
+class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_legacy_magic_byte_formats_conversion_notices_and_locations(self) -> None:
+        import importlib.util
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            auth.mkdir()
+
+            # 1. ODS with ISO date-value preservation and trailing unmapped footer row
+            ods_path = auth / "spend.ods"
+            _write_minimal_ods(ods_path)
+            self.assertEqual(_detect_input_format(ods_path), "ods")
+            insp_ods = json.loads(self._run_script("map_table.py", "inspect", "--input", str(ods_path)).stdout)
+            self.assertEqual(insp_ods["detected_format"], "ods")
+            self.assertIn("OpenDocument (.ods)", insp_ods["conversion_notice"])
+            self.assertEqual(insp_ods["suggested_date_format"], "%Y-%m-%d")
+            self.assertEqual(insp_ods["suggested_currency_hint"], "INR")
+
+            # 1b. Indian HDFC 2-digit dates, SBI DD MMM YYYY, and Type=DR/CR auto-detection
+            hdfc_csv = auth / "hdfc.csv"
+            hdfc_csv.write_text(
+                "Date,Narration,Chq./Ref.No.,Withdrawal Amt.,Deposit Amt.\n"
+                "19/04/24,UPI/DR/412345/SWIGGY,,450.50,\n",
+                encoding="utf-8",
+            )
+            insp_hdfc = json.loads(self._run_script("map_table.py", "inspect", "--input", str(hdfc_csv)).stdout)
+            self.assertEqual(insp_hdfc["suggested_date_format"], "%d/%m/%y")
+            self.assertEqual(insp_hdfc["suggested_currency_hint"], "INR")
+
+            drcr_csv = auth / "sbi_type.csv"
+            drcr_csv.write_text(
+                "Date,Description,Amount,Type\n"
+                "01 Apr 2026,NEFT-NARMADA LOGISTICS,\"1,25,000/-\",DR\n",
+                encoding="utf-8",
+            )
+            insp_drcr = json.loads(self._run_script("map_table.py", "inspect", "--input", str(drcr_csv)).stdout)
+            self.assertEqual(insp_drcr["suggested_date_format"], "%d %b %Y")
+            self.assertEqual(insp_drcr["suggested_column_map"]["vendor_name"], "Description")
+            self.assertEqual(insp_drcr["suggested_amount_options"], {"amount_col": "Amount", "dr_cr_col": "Type"})
+            self.assertEqual(insp_drcr["suggested_currency_hint"], "INR")
+
+            # 2. HTML-disguised .xls & Excel 2003 XML .xls & .xlsm & BIFF magic check
+            html_xls = auth / "bank_html.xls"
+            html_xls.write_text(
+                "<html><body><table><tr><th>Date</th><th>Party</th><th>Amount</th></tr>"
+                "<tr><td>2026-04-01</td><td>Alpha</td><td>Rs 1,250.00</td></tr></table></body></html>",
+                encoding="utf-8",
+            )
+            self.assertEqual(_detect_input_format(html_xls), "xls_html")
+            insp_html = json.loads(self._run_script("map_table.py", "inspect", "--input", str(html_xls)).stdout)
+            self.assertIn("HTML table disguised as Excel (.xls)", insp_html["conversion_notice"])
+            self.assertEqual(insp_html["suggested_currency_hint"], "INR")
+
+            xml_xls = auth / "legacy_xml.xls"
+            xml_xls.write_text(
+                '<?xml version="1.0"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" '
+                'xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="S1"><Table>'
+                '<Row><Cell><Data ss:Type="String">Date</Data></Cell><Cell><Data ss:Type="String">Amount</Data></Cell></Row>'
+                '<Row><Cell><Data ss:Type="String">2026-04-02</Data></Cell><Cell><Data ss:Type="Number">500</Data></Cell></Row>'
+                "</Table></Worksheet></Workbook>",
+                encoding="utf-8",
+            )
+            self.assertEqual(_detect_input_format(xml_xls), "xls_xml_2003")
+            insp_xml = json.loads(self._run_script("map_table.py", "inspect", "--input", str(xml_xls)).stdout)
+            self.assertIn("Excel 2003 XML (.xls)", insp_xml["conversion_notice"])
+
+            biff_stub = auth / "stub.xls"
+            biff_stub.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 64)
+            self.assertEqual(_detect_input_format(biff_stub), "xls_binary")
+
+            # 3. Mapping ODS drops trailing unmapped footer note and emits conversion_notices
+            init_res = json.loads(
+                self._run_script(
+                    "case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "V13-FMT", "--title", "Formats",
+                    "--concern", "Legacy formats", "--period", "2026-04", "--business", "SMB", "--objective", "Verify",
+                    "--authorized-root", str(auth), "--cloud-disclosure-acked",
+                ).stdout
+            )
+            self.assertEqual(Path(init_res["locations"]["case_dir"]), cdir.resolve())
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(ods_path), "--source-owner", "AP", "--period", "2026-04", "--independence", "internal_accounting")
+
+            mapped_ods = cdir / "working" / "ods_mapped.csv"
+            map_res = json.loads(
+                self._run_script(
+                    "map_table.py", "map", "--input", str(ods_path), "--out", str(mapped_ods),
+                    "--columns-json", json.dumps({"date": "Date", "vendor_name": "Supplier", "amount": "Amount"}),
+                    "--date-col", "date", "--date-format", "%Y-%m-%d", "--default-currency", "INR", "--case-dir", str(cdir),
+                ).stdout
+            )
+            self.assertEqual(map_res["rows_written"], 1)
+            self.assertEqual(map_res["skipped_rows_count"], 1)
+            self.assertIn("spend.ods", map_res["conversion_notices"])
+
+            # 3b. Official multi-sheet GST Portal GSTR-2B .xlsx (Read me + B2B + CDNR with 6 header rows)
+            from xml.sax.saxutils import escape as _xml_esc
+
+            def _ws_bytes(grid: list[list[str]]) -> bytes:
+                rows_xml = []
+                for ri, row in enumerate(grid, start=1):
+                    cxml = "".join(
+                        f'<c r="{chr(65 + ci)}{ri}" t="inlineStr"><is><t>{_xml_esc(val)}</t></is></c>'
+                        for ci, val in enumerate(row)
+                    )
+                    rows_xml.append(f'<row r="{ri}">{cxml}</row>')
+                return (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                    f'<sheetData>{"".join(rows_xml)}</sheetData></worksheet>'
+                ).encode("utf-8")
+
+            g2b_xlsx = auth / "portal_gstr2b.xlsx"
+            with zipfile.ZipFile(g2b_xlsx, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("[Content_Types].xml", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                    '<Default Extension="xml" ContentType="application/xml"/>'
+                    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    '<Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    "</Types>"
+                ).encode("utf-8"))
+                zf.writestr("_rels/.rels", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                    "</Relationships>"
+                ).encode("utf-8"))
+                zf.writestr("xl/workbook.xml", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    '<sheets><sheet name="Read me" sheetId="1" r:id="rId1"/>'
+                    '<sheet name="B2B" sheetId="2" r:id="rId2"/><sheet name="CDNR" sheetId="3" r:id="rId3"/></sheets></workbook>'
+                ).encode("utf-8"))
+                zf.writestr("xl/_rels/workbook.xml.rels", (
+                    '<?xml version="1.0" encoding="UTF-8"?>'
+                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+                    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>'
+                    "</Relationships>"
+                ).encode("utf-8"))
+                zf.writestr("xl/worksheets/sheet1.xml", _ws_bytes([["Form GSTR-2B"]]))
+                zf.writestr("xl/worksheets/sheet2.xml", _ws_bytes([
+                    ["FORM GSTR-2B - B2B"],
+                    ["Return Period: 042026"],
+                    ["Supplier Details", "", "", "", "Tax Amount (₹)", "", "", "", ""],
+                    ["GSTIN of supplier", "Trade/Legal name", "Invoice number", "Invoice Date", "Taxable Value(₹)", "Integrated Tax(₹)", "Central Tax(₹)", "State/UT tax(₹)", "ITC Availability"],
+                    ["29AABCS1234E1Z5", "Sahyadri Cloud", "INV-1", "05-04-2026", "50000", "9000", "0", "0", "Yes"],
+                ]))
+                zf.writestr("xl/worksheets/sheet3.xml", _ws_bytes([
+                    ["FORM GSTR-2B - CDNR"],
+                    ["GSTIN of supplier", "Trade/Legal name", "Note number", "Note type", "Taxable Value(₹)", "Integrated Tax(₹)", "ITC Availability"],
+                    ["29AAFCC4455G1Z2", "Narmada Components", "CN-99", "Credit Note", "10000", "1800", "Yes"],
+                ]))
+            g2b_loaded = load_gstr2b_records(g2b_xlsx)
+            self.assertEqual(len(g2b_loaded), 2)
+            self.assertEqual(g2b_loaded[0]["_source_file"], "portal_gstr2b.xlsx#B2B")
+            self.assertEqual(g2b_loaded[1]["doc_type"], "credit_note")
+            self.assertEqual(g2b_loaded[1]["_source_file"], "portal_gstr2b.xlsx#CDNR")
+
+            # 4. Digital, Scanned, and Password-Protected PDF handling (if pdfplumber installed)
+            if importlib.util.find_spec("pdfplumber") is not None:
+                from unittest.mock import patch
+                import map_table as _mt
+
+                dig_pdf = auth / "invoice.pdf"
+                dig_pdf.write_bytes(_build_minimal_pdf(["Invoice INV-901", "Vendor: Acme Ltd", "Amount: INR 4500.00"]))
+                insp_pdf = json.loads(self._run_script("map_table.py", "inspect", "--input", str(dig_pdf)).stdout)
+                self.assertEqual(insp_pdf["detected_format"], "pdf_lines")
+                self.assertIn("pdfplumber", insp_pdf["conversion_notice"])
+
+                scanned_pdf = auth / "scanned.pdf"
+                scanned_pdf.write_bytes(_build_minimal_pdf([]))
+                r_scan = self._run_script("map_table.py", "inspect", "--input", str(scanned_pdf))
+                self.assertNotEqual(r_scan.returncode, 0)
+                self.assertIn("SCANNED_PDF_UNSUPPORTED", r_scan.stderr)
+
+                with patch("pdfplumber.open", side_effect=RuntimeError("PDF requires password")):
+                    with self.assertRaises(FinDataError) as ctx:
+                        _mt._read_pdf_rows(dig_pdf)
+                    self.assertIn("PASSWORD_PROTECTED_PDF", str(ctx.exception))
+
+            # 5. Older-Office XLSX xl/styles.xml + locations + install_skill readiness
+            rep_res = json.loads(self._run_script("case_manager.py", "report", "--case-dir", str(cdir), "--xlsx").stdout)
+            self.assertIn("report_xlsx", rep_res["locations"])
+            with zipfile.ZipFile(rep_res["xlsx_path"], "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("xl/styles.xml", names)
+                self.assertIn("xl/_rels/workbook.xml.rels", names)
+                ct = zf.read("[Content_Types].xml").decode("utf-8")
+                self.assertIn("xl/styles.xml", ct)
+
+            dry_inst = json.loads(self._run_script("install_skill.py", "--dry-run").stdout)
+            self.assertIn("recommended_cases_dir", dry_inst["default_save_locations"])
+            self.assertIn("ods", dry_inst["document_format_readiness"]["native_stdlib"])
+
+    def test_vendors_duplicates_discrepancies_and_forensics_with_fp_guards(self) -> None:
+        # 1. Vendors: blank vendor_id contact overlap + PAN-inside-GSTIN overlap + credit/reversal skip
+        v_rows = [
+            {"vendor_id": "", "vendor_name": "Orbit Services", "bank_account": "BA-10", "tax_id": "29PANOR9999K1Z2", "phone": "+91 98111-22334", "email": "emp1@co.example", "status": "active", "_source_file": "v.csv", "_source_row": 2},
+        ]
+        e_rows = [
+            {"employee_id": "E01", "employee_name": "Staff One", "bank_account": "BA-EMP", "tax_id": "PANOR9999K", "phone": "9811122334", "email": "EMP1@CO.EXAMPLE", "address": "10 Main Rd", "_source_file": "e.csv", "_source_row": 2},
+            {"employee_id": "E02", "employee_name": "Staff Dup", "bank_account": "BA-EMP", "tax_id": "PANOR9999K", "phone": "9999900001", "email": "other@co.example", "address": "22 Side St", "salary": "50000", "currency": "INR", "_source_file": "e.csv", "_source_row": 3},
+            {"employee_id": "E03", "employee_name": "Roommate A", "bank_account": "BA-R1", "tax_id": "PR1", "phone": "9888800001", "email": "r1@co.example", "address": "44 Indiranagar 2nd Stage Bengaluru", "_source_file": "e.csv", "_source_row": 4},
+            {"employee_id": "E04", "employee_name": "Roommate B", "bank_account": "BA-R2", "tax_id": "PR2", "phone": "9888800002", "email": "r2@co.example", "address": "44 Indiranagar 2nd Stage Bengaluru", "_source_file": "e.csv", "_source_row": 5},
+        ]
+        p_rows = [
+            {"payment_id": "P1", "vendor_id": "", "vendor_name": "Orbit Services", "date": "2026-04-02", "amount": "15000", "currency": "INR", "beneficiary_account": "BA-10", "_source_file": "p.csv", "_source_row": 2},
+            {"payment_id": "P-REV", "vendor_id": "", "vendor_name": "Orbit Services", "date": "2026-04-03", "amount": "-15000", "currency": "INR", "beneficiary_account": "BA-OTHER", "record_type": "reversal", "_source_file": "p.csv", "_source_row": 3},
+        ]
+        vres = check_vendor_beneficiaries(v_rows, p_rows, employees=e_rows, default_currency="INR")
+        self.assertEqual(sorted(f["kind"] for f in vres["findings"]), ["vendor_employee_contact_overlap", "vendor_employee_pan_overlap"])
+        self.assertEqual(vres["findings"][0]["excess_amount"], "15000.00")
+        self.assertTrue(any(l["kind"] == "credit_or_reversal_payment_excluded" for l in vres["lookalikes_filtered"]))
+
+        # 2. Duplicates: zero-amount excluded + close_same_amt reason + 24..37d recurring cadence
+        d_rows = [
+            {"record_id": "Z1", "vendor_id": "V1", "vendor_name": "ZeroCo", "invoice_no": "Z-1", "date": "2026-04-01", "amount": "0.00", "currency": "INR", "_source_file": "d.csv", "_source_row": 2},
+            {"record_id": "Z2", "vendor_id": "V1", "vendor_name": "ZeroCo", "invoice_no": "Z-1", "date": "2026-04-01", "amount": "0.00", "currency": "INR", "_source_file": "d.csv", "_source_row": 3},
+            {"record_id": "R1", "vendor_id": "V2", "vendor_name": "RentCo", "invoice_no": "JAN", "date": "2026-01-01", "amount": "5000", "currency": "INR", "_source_file": "d.csv", "_source_row": 4},
+            {"record_id": "R2", "vendor_id": "V2", "vendor_name": "RentCo", "invoice_no": "FEB", "date": "2026-02-06", "amount": "5000", "currency": "INR", "_source_file": "d.csv", "_source_row": 5},
+            {"record_id": "B1", "vendor_id": "V3", "vendor_name": "BatchCo", "invoice_no": "INV-100", "date": "2026-04-01", "amount": "12000", "currency": "INR", "_source_file": "d.csv", "_source_row": 6},
+            {"record_id": "B2", "vendor_id": "V3", "vendor_name": "BatchCo", "invoice_no": "INV-999", "date": "2026-04-04", "amount": "12000", "currency": "INR", "_source_file": "d.csv", "_source_row": 7},
+        ]
+        dres = check_duplicates(d_rows, default_currency="INR")
+        self.assertEqual(len(dres["findings"]), 1)
+        self.assertIn("same_vendor_same_amount_within_7d", dres["findings"][0]["calculation"] + " " + dres["findings"][0].get("reason", "") + " " + json.dumps(dres["findings"][0]))
+        self.assertEqual(sum(1 for l in dres["lookalikes_filtered"] if l["kind"] == "zero_amount_entry_excluded"), 2)
+
+        # 3. Discrepancies: derived unit_price when omitted (SAP invoice_receipts.csv pattern)
+        dsc_res = check_amount_qty_rate(
+            invoice_lines=[{"invoice_id": "SI-1", "po_id": "PO-1", "item_code": "10", "qty": "8", "line_total": "624000", "currency": "INR", "_source_file": "i.csv", "_source_row": 2}],
+            po_lines=[{"po_id": "PO-1", "item_code": "10", "qty": "10", "unit_price": "78000", "currency": "INR", "_source_file": "po.csv", "_source_row": 2}],
+            goods_receipts=[{"grn_id": "GR-1", "po_id": "PO-1", "item_code": "10", "received_qty": "8", "currency": "INR", "_source_file": "gr.csv", "_source_row": 2}],
+            default_currency="INR",
+        )
+        self.assertEqual(dsc_res["findings"], [])
+        self.assertEqual(dsc_res["coverage_limitations"][0]["kind"], "unit_price_derived_from_line_total")
+
+        # 4. Forensics: Benford threshold floor-truncation guard (> Rs 25,000 extracts with p15 >= 10000)
+        threshold_extract = [
+            {"payment_id": f"S{i}", "vendor_id": f"V{i}", "vendor_name": f"Supplier {i} Ltd", "po_id": f"PO-{i}", "date": "2026-04-01", "amount": str(50 + i * 10), "currency": "INR", "_source_file": "h.csv", "_source_row": i + 2}
+            for i in range(5)
+        ] + [
+            {"payment_id": f"H{i}", "vendor_id": f"VH{i}", "vendor_name": f"Vendor H {i} Ltd", "po_id": f"PO-H{i}", "date": "2026-04-02", "amount": str(25000 + (i % 15) * 1111 + (i // 15) * 10000), "currency": "INR", "_source_file": "h.csv", "_source_row": i + 10}
+            for i in range(55)
+        ]
+        f_trunc = check_forensic_red_flags(payments=threshold_extract, default_currency="INR")
+        self.assertFalse(any(f["kind"] == "benford_first_digit_anomaly" for f in f_trunc["findings"]))
+        self.assertTrue(any(c["kind"] == "benford_floor_truncated_dataset" for c in f_trunc["coverage_limitations"]))
+
+        # 5. Forensics lookalikes: & vs and, branch variant, same-PAN interstate GSTIN, address-only employee, reversal inflow, unrelated round-trip
+        f_lk = check_forensic_red_flags(
+            vendors=[
+                {"vendor_id": "VA", "vendor_name": "Kaveri & Sons Trading", "bank_account": "B1", "tax_id": "T1", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 2},
+                {"vendor_id": "VB", "vendor_name": "Kaveri and Sons Trading", "bank_account": "B2", "tax_id": "T2", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 3},
+                {"vendor_id": "VC", "vendor_name": "Apex Global Supply Chain Mumbai", "bank_account": "B3", "tax_id": "T3", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 4},
+                {"vendor_id": "VD", "vendor_name": "Apex Global Supply Chain Delhi", "bank_account": "B4", "tax_id": "T4", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 5},
+                {"vendor_id": "VE", "vendor_name": "Narmada Logistics Pvt Ltd", "bank_account": "B5", "tax_id": "27AABCN1111A1Z5", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 6},
+                {"vendor_id": "VF", "vendor_name": "Narmada Logistcs Pvt Ltd", "bank_account": "B6", "tax_id": "29AABCN1111A1Z8", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 7},
+            ],
+            employees=e_rows,
+            payments=[
+                {"payment_id": "PR1", "vendor_id": "VA", "vendor_name": "Kaveri & Sons Trading", "po_id": "PO1", "date": "2026-04-01", "amount": "55432.10", "currency": "INR", "beneficiary_account": "B1", "_source_file": "p.csv", "_source_row": 2},
+            ],
+            inflows=[
+                {"inflow_id": "I-REV", "date": "2026-04-02", "amount": "55432.10", "currency": "INR", "party_name": "Kaveri & Sons Trading", "record_type": "reversal", "memo": "bounced wire", "_source_file": "i.csv", "_source_row": 2},
+                {"inflow_id": "I-UNREL", "date": "2026-04-04", "amount": "55400.00", "currency": "INR", "party_name": "Unrelated Customer Corp", "bank_account": "B-CUST", "_source_file": "i.csv", "_source_row": 3},
+            ],
+            default_currency="INR",
+        )
+        kinds_f = [f["kind"] for f in f_lk["findings"]]
+        self.assertNotIn("vendor_impersonation_lookalike", kinds_f)
+        self.assertIn("ghost_employee_shared_identifier", kinds_f)
+        self.assertIn("potential_round_trip_flow", kinds_f)
+        rt_finding = next(f for f in f_lk["findings"] if f["kind"] == "potential_round_trip_flow")
+        self.assertEqual(rt_finding["evidence_confidence"], "low")
+        lk_kinds = {l["kind"] for l in f_lk["lookalikes_filtered"]}
+        self.assertIn("punctuation_or_ampersand_variant", lk_kinds)
+        self.assertIn("branch_or_regional_vendor_variant", lk_kinds)
+        self.assertIn("same_pan_interstate_branch_vendor", lk_kinds)
+        self.assertIn("shared_employee_address_only", lk_kinds)
+        self.assertIn("bank_reversal_or_refund_excluded", lk_kinds)
 
 
 if __name__ == "__main__":

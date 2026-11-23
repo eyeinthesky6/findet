@@ -112,7 +112,7 @@ def _parse_gstr2b_section(
                     "cgst": format(cgst, "f"),
                     "sgst": format(sgst, "f"),
                     "cess": format(cess, "f"),
-                    "itcavl": str(doc.get("itcavl") or doc.get("itc_elg") or "Y").strip().upper(),
+                    "itcavl": str(doc.get("itcavl") or doc.get("itc_avl") or doc.get("itc_elg") or "Y").strip().upper(),
                     "itc_reason": str(doc.get("rsn") or doc.get("reason") or "").strip(),
                     "rcm": str(doc.get("rev") or doc.get("rchrg") or "N").strip().upper(),
                     "currency": "INR",
@@ -123,12 +123,142 @@ def _parse_gstr2b_section(
     return out
 
 
+_GST_XLSX_COL_MAP: dict[str, str] = {
+    "gstin of supplier": "supplier_gstin",
+    "supplier gstin": "supplier_gstin",
+    "gstin": "supplier_gstin",
+    "ctin": "supplier_gstin",
+    "trade legal name": "vendor_name",
+    "trade legal name of the supplier": "vendor_name",
+    "trade name": "vendor_name",
+    "supplier name": "vendor_name",
+    "vendor name": "vendor_name",
+    "invoice number": "invoice_no",
+    "invoice no": "invoice_no",
+    "note number": "invoice_no",
+    "note no": "invoice_no",
+    "inum": "invoice_no",
+    "ntnum": "invoice_no",
+    "invoice type": "doc_type",
+    "note type": "doc_type",
+    "document type": "doc_type",
+    "doc type": "doc_type",
+    "invoice date": "date",
+    "note date": "date",
+    "document date": "date",
+    "date": "date",
+    "invoice value": "invoice_value",
+    "note value": "invoice_value",
+    "taxable value": "taxable_value",
+    "taxable amount": "taxable_value",
+    "txval": "taxable_value",
+    "integrated tax": "igst",
+    "igst": "igst",
+    "central tax": "cgst",
+    "cgst": "cgst",
+    "state ut tax": "sgst",
+    "state tax": "sgst",
+    "sgst": "sgst",
+    "utgst": "sgst",
+    "cess": "cess",
+    "total tax": "total_tax",
+    "tax amount": "total_tax",
+    "supply attracting reverse charge": "rcm",
+    "reverse charge": "rcm",
+    "rcm": "rcm",
+    "itc availability": "itcavl",
+    "itc available": "itcavl",
+    "itcavl": "itcavl",
+    "reason": "itc_reason",
+    "itc reason": "itc_reason",
+}
+
+
+def _norm_gst_hdr(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (text or "").replace("\xa0", " ").lower()).strip()
+
+
+def _load_gstr2b_xlsx(src: Path) -> list[dict[str, Any]]:
+    """Load official multi-tab GST Portal GSTR-2B workbooks (B2B/B2BA/CDNR/CDNRA) or flat .xlsx."""
+    from map_table import _read_xlsx_rows
+
+    sheet_names, _, first_rows = _read_xlsx_rows(src)
+    portal_tabs = [s for s in sheet_names if s.strip().upper() in {"B2B", "B2BA", "CDNR", "CDNRA"}]
+    target_tabs = portal_tabs if portal_tabs else [sheet_names[0]]
+    sub_hdr_markers = ("integrated", "central", "state ut", "cgst", "sgst", "igst", "invoice number", "note number")
+
+    out: list[dict[str, Any]] = []
+    for tab in target_tabs:
+        rows = first_rows if tab == sheet_names[0] else _read_xlsx_rows(src, sheet_name=tab)[2]
+        if not rows:
+            continue
+
+        hdr_idx = 0
+        for idx, (_, cells) in enumerate(rows[:25]):
+            joined = " ".join(c.lower() for c in cells)
+            if (
+                any("gstin" in c.lower() for c in cells)
+                and any(k in joined for k in ("invoice", "note", "taxable", "inum", "ntnum", "document"))
+                and not any(_is_valid_gstin(c) for c in cells)
+            ):
+                hdr_idx = idx
+                break
+
+        top_cells = [c.strip() for c in rows[hdr_idx][1]]
+        data_start = hdr_idx + 1
+        if hdr_idx + 1 < len(rows):
+            sub_cells = [c.strip() for c in rows[hdr_idx + 1][1]]
+            sub_joined = " ".join(_norm_gst_hdr(c) for c in sub_cells)
+            if any(m in sub_joined for m in sub_hdr_markers) and not any(_is_valid_gstin(c) for c in sub_cells):
+                width = max(len(top_cells), len(sub_cells))
+                headers = [
+                    (sub_cells[c] if c < len(sub_cells) and sub_cells[c] else (top_cells[c] if c < len(top_cells) else ""))
+                    for c in range(width)
+                ]
+                data_start = hdr_idx + 2
+            else:
+                headers = top_cells
+        else:
+            headers = top_cells
+
+        canonical_cols = [_GST_XLSX_COL_MAP.get(_norm_gst_hdr(h), _norm_gst_hdr(h)) for h in headers]
+        is_cdnr_tab = tab.strip().upper() in {"CDNR", "CDNRA"}
+
+        for rn, cells in rows[data_start:]:
+            rec: dict[str, Any] = {}
+            for col_idx, col_key in enumerate(canonical_cols):
+                if col_key and col_idx < len(cells):
+                    val = cells[col_idx].replace("\xa0", " ").strip()
+                    if col_key not in rec or not rec[col_key]:
+                        rec[col_key] = val
+            gstin_val = str(rec.get("supplier_gstin") or "").strip().upper()
+            inv_val = str(rec.get("invoice_no") or "").strip()
+            vname_val = str(rec.get("vendor_name") or "").strip()
+            if not gstin_val and not inv_val:
+                continue
+            if not inv_val and (gstin_val in {"TOTAL", "GRAND TOTAL"} or vname_val.upper() in {"TOTAL", "GRAND TOTAL"}):
+                continue
+            if is_cdnr_tab:
+                raw_dt = str(rec.get("doc_type") or "").strip().upper()
+                rec["doc_type"] = "debit_note" if raw_dt.startswith("D") else "credit_note"
+            elif not rec.get("doc_type"):
+                rec["doc_type"] = "invoice"
+            rec["currency"] = str(rec.get("currency") or "INR").strip().upper() or "INR"
+            rec["_source_file"] = f"{src.name}#{tab}"
+            rec["_source_row"] = rn
+            out.append(rec)
+    return out
+
+
 def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
-    """Load either flat CSV/JSON tables or native nested GST Portal GSTR-2B JSON exports."""
+    """Load flat CSV/JSON tables, official GSTR-2B .xlsx/.xlsm workbooks, or GST Portal GSTR-2B JSON."""
     src = Path(path)
     if not src.exists():
         raise FileNotFoundError(f"GSTR-2B file not found: {src}")
-    if src.suffix.lower() != ".json":
+    suffix = src.suffix.lower()
+    if suffix in {".xlsx", ".xlsm"}:
+        return _load_gstr2b_xlsx(src)
+    if suffix != ".json":
         return load_records(src)
 
     text, _ = read_text_auto(src)
@@ -138,7 +268,8 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
     if not isinstance(parsed, dict):
         raise ValueError(f"Unsupported GSTR-2B JSON structure in '{src}'.")
 
-    docdata = parsed.get("data", {}).get("docdata") if isinstance(parsed.get("data"), dict) else parsed.get("docdata", parsed)
+    raw_data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+    docdata = raw_data.get("docdata") if isinstance(raw_data.get("docdata"), dict) else raw_data
     rows: list[dict[str, Any]] = []
     for section, child_key, child_tag in (
         ("b2b", "inv", "inv"),

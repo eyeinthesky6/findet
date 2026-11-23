@@ -943,6 +943,655 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
     return answer_key
 
 
+def _generate_forensic_fraud_suite_case(base_dir: Path) -> dict[str, Any]:
+    """Generate Case 6: 2024-2026 forensic fraud suite with 8 verifiable schemes and 6 innocent lookalikes."""
+    ev_dir = base_dir / "blind_evidence"
+    key_dir = base_dir / "sealed_answer_key"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    key_dir.mkdir(parents=True, exist_ok=True)
+
+    vendors = [
+        # Scheme 1: BEC / typo-squatted vendor lookalike with distinct bank account
+        {
+            "vendor_id": "V601",
+            "vendor_name": "Meridian Logistics Pvt Ltd",
+            "bank_account": "ACCT-601",
+            "tax_id": "TAX-601A",
+            "phone": "+91-98001-11001",
+            "email": "billing@meridianlog.example",
+            "address": "Plot 10MIDC, Pune",
+            "status": "active",
+            "onboarded_date": "2025-01-15",
+        },
+        {
+            "vendor_id": "V602",
+            "vendor_name": "Meridian Logistcs Pvt Ltd",
+            "bank_account": "ACCT-602",
+            "tax_id": "TAX-602B",
+            "phone": "+91-98002-22002",
+            "email": "ap@meridianlogistcs.example",
+            "address": "Unit 90 Andheri East, Mumbai",
+            "status": "active",
+            "onboarded_date": "2025-02-10",
+        },
+        # Scheme 2: Vendor with blank vendor_id sharing phone & email with EMP-605
+        {
+            "vendor_id": "",
+            "vendor_name": "Orbit Advisory Services",
+            "bank_account": "ACCT-603",
+            "tax_id": "TAX-603C",
+            "phone": "+91-98111-22334",
+            "email": "r.mehta@internal.example",
+            "address": "88 Churchgate, Mumbai",
+            "status": "active",
+            "onboarded_date": "2025-03-01",
+        },
+        # Scheme 4 host: active vendor for unbacked high round-sum payment
+        {
+            "vendor_id": "V603",
+            "vendor_name": "Horizon Infra Projects Pvt Ltd",
+            "bank_account": "ACCT-604",
+            "tax_id": "TAX-604D",
+            "phone": "+91-98222-33445",
+            "email": "accounts@horizoninfra.example",
+            "address": "71 Jubilee Hills, Hyderabad",
+            "status": "active",
+            "onboarded_date": "2025-01-10",
+        },
+        # Scheme 5 host: rapid onboarding payout (onboarded 2026-04-10, paid 2026-04-10)
+        {
+            "vendor_id": "V604",
+            "vendor_name": "Vanguard Tech Partners LLP",
+            "bank_account": "ACCT-605",
+            "tax_id": "TAX-605E",
+            "phone": "+91-98333-44556",
+            "email": "desk@vanguardtech.example",
+            "address": "15 Salt Lake Sector V, Kolkata",
+            "status": "active",
+            "onboarded_date": "2026-04-10",
+        },
+        # Scheme 6 host: circular round-trip outflow -> inflow
+        {
+            "vendor_id": "V605",
+            "vendor_name": "Synergy Consulting Partners",
+            "bank_account": "ACCT-606",
+            "tax_id": "TAX-606F",
+            "phone": "+91-98444-55667",
+            "email": "ops@synergycp.example",
+            "address": "52 Banjara Hills, Hyderabad",
+            "status": "active",
+            "onboarded_date": "2025-02-01",
+        },
+        # Scheme 7 hosts: weekend manual disbursements
+        {
+            "vendor_id": "V606",
+            "vendor_name": "Delta Security Services",
+            "bank_account": "ACCT-607",
+            "tax_id": "TAX-607G",
+            "phone": "+91-98555-66778",
+            "email": "billing@deltasec.example",
+            "address": "19 Anna Salai, Chennai",
+            "status": "active",
+            "onboarded_date": "2025-04-01",
+        },
+        {
+            "vendor_id": "V607",
+            "vendor_name": "Crest Maintenance Co",
+            "bank_account": "ACCT-608",
+            "tax_id": "TAX-608H",
+            "phone": "+91-98666-77889",
+            "email": "billing@crestmaint.example",
+            "address": "31 Ashram Road, Ahmedabad",
+            "status": "active",
+            "onboarded_date": "2025-04-05",
+        },
+        {
+            "vendor_id": "V608",
+            "vendor_name": "Pinnacle Fleet Solutions",
+            "bank_account": "ACCT-609",
+            "tax_id": "TAX-609J",
+            "phone": "+91-98777-88990",
+            "email": "billing@pinnaclefleet.example",
+            "address": "24 Connaught Place, New Delhi",
+            "status": "active",
+            "onboarded_date": "2025-04-12",
+        },
+        # Scheme 8 host: regular supplier whose non-round weekday payments anchor Benford skew
+        {
+            "vendor_id": "V610",
+            "vendor_name": "Standard Industrial Components Pvt Ltd",
+            "bank_account": "ACCT-610",
+            "tax_id": "TAX-610K",
+            "phone": "+91-98888-99001",
+            "email": "ar@standardind.example",
+            "address": "5 Peenya Industrial Estate, Bengaluru",
+            "status": "active",
+            "onboarded_date": "2024-06-01",
+        },
+        # Lookalike 1: Branch/regional variant crossing >=0.85 similarity (Mumbai vs Delhi)
+        {
+            "vendor_id": "V620",
+            "vendor_name": "Apex Global Supply Chain Mumbai",
+            "bank_account": "ACCT-620",
+            "tax_id": "TAX-620L",
+            "phone": "+91-98100-00101",
+            "email": "mum@apexfreight.example",
+            "address": "101 Nariman Point, Mumbai",
+            "status": "active",
+            "onboarded_date": "2024-08-01",
+        },
+        {
+            "vendor_id": "V621",
+            "vendor_name": "Apex Global Supply Chain Delhi",
+            "bank_account": "ACCT-621",
+            "tax_id": "TAX-621M",
+            "phone": "+91-98100-00102",
+            "email": "del@apexfreight.example",
+            "address": "202 Nehru Place, New Delhi",
+            "status": "active",
+            "onboarded_date": "2024-08-05",
+        },
+        # Lookalike 2: Ampersand vs 'and' punctuation variant
+        {
+            "vendor_id": "V622",
+            "vendor_name": "Kaveri & Sons Trading",
+            "bank_account": "ACCT-622",
+            "tax_id": "TAX-622N",
+            "phone": "+91-98100-00201",
+            "email": "ops@kaverisons.example",
+            "address": "44 Brigade Road, Bengaluru",
+            "status": "active",
+            "onboarded_date": "2024-09-01",
+        },
+        {
+            "vendor_id": "V623",
+            "vendor_name": "Kaveri and Sons Trading",
+            "bank_account": "ACCT-623",
+            "tax_id": "TAX-623P",
+            "phone": "+91-98100-00202",
+            "email": "sales@kaveritrading.example",
+            "address": "9 Commercial Street, Bengaluru",
+            "status": "active",
+            "onboarded_date": "2024-09-10",
+        },
+        # Lookalike 3: Monthly recurring round-sum office lease
+        {
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "bank_account": "ACCT-624",
+            "tax_id": "TAX-624Q",
+            "phone": "+91-98100-00301",
+            "email": "lease@metrowork.example",
+            "address": "301 Koramangala, Bengaluru",
+            "status": "active",
+            "onboarded_date": "2024-01-01",
+        },
+    ]
+
+    employees = [
+        # Scheme 2 overlap: EMP-605 shares phone & email with blank-ID Orbit Advisory Services
+        {
+            "employee_id": "EMP-605",
+            "employee_name": "Rohan Mehta",
+            "bank_account": "ACCT-EMP-605",
+            "tax_id": "PAN605A",
+            "phone": "+91 98111 22334",
+            "email": "R.MEHTA@internal.example",
+            "address": "7B Koregaon Park, Pune",
+            "salary": "95000.00",
+            "currency": "INR",
+        },
+        # Scheme 3: Ghost/duplicate employees sharing bank_account and tax_id
+        {
+            "employee_id": "EMP-610",
+            "employee_name": "Vikram Nair",
+            "bank_account": "ACCT-EMP-610",
+            "tax_id": "PAN610X",
+            "phone": "+91-97111-10001",
+            "email": "vikram.n@company.example",
+            "address": "11 Vasant Vihar, Delhi",
+            "salary": "62000.00",
+            "currency": "INR",
+        },
+        {
+            "employee_id": "EMP-611",
+            "employee_name": "V. K. Nair",
+            "bank_account": "ACCT-EMP-610",
+            "tax_id": "PAN610X",
+            "phone": "+91-97111-10002",
+            "email": "vknair.temp@company.example",
+            "address": "92 Saket, Delhi",
+            "salary": "62000.00",
+            "currency": "INR",
+        },
+        # Lookalike 6: Roommates sharing street address only (distinct bank/tax/phone/email)
+        {
+            "employee_id": "EMP-620",
+            "employee_name": "Ananya Iyer",
+            "bank_account": "ACCT-EMP-620",
+            "tax_id": "PAN620B",
+            "phone": "+91-97222-20001",
+            "email": "ananya@company.example",
+            "address": "44 Indiranagar 2nd Stage, Bengaluru",
+            "salary": "78000.00",
+            "currency": "INR",
+        },
+        {
+            "employee_id": "EMP-621",
+            "employee_name": "Priya Deshmukh",
+            "bank_account": "ACCT-EMP-621",
+            "tax_id": "PAN621C",
+            "phone": "+91-97222-20002",
+            "email": "priya@company.example",
+            "address": "44 Indiranagar 2nd Stage, Bengaluru",
+            "salary": "81000.00",
+            "currency": "INR",
+        },
+    ]
+
+    payments = [
+        # Baseline legitimate weekday PO-backed payments to V601, V620..V623
+        {
+            "payment_id": "PAY-BASE-601",
+            "vendor_id": "V601",
+            "vendor_name": "Meridian Logistics Pvt Ltd",
+            "po_id": "PO-601",
+            "date": "2026-01-12",
+            "amount": "41250.35",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-601",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Freight Q1 batch",
+        },
+        # Scheme 1 payout to typo-squatted V602 (Meridian Logistcs)
+        {
+            "payment_id": "PAY-FRD-IMP",
+            "vendor_id": "V602",
+            "vendor_name": "Meridian Logistcs Pvt Ltd",
+            "po_id": "PO-602",
+            "date": "2026-04-06",
+            "amount": "47350.40",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-602",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Express delivery invoice",
+        },
+        # Scheme 2 payout to blank-ID Orbit Advisory Services overlapping EMP-605
+        {
+            "payment_id": "PAY-FRD-CNT",
+            "vendor_id": "",
+            "vendor_name": "Orbit Advisory Services",
+            "po_id": "PO-603",
+            "date": "2026-04-07",
+            "amount": "38420.15",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-603",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Strategy advisory fee",
+        },
+        # Scheme 4: Unbacked high round-sum payment >= 100,000 with no PO/GRN
+        {
+            "payment_id": "PAY-FRD-ROUND",
+            "vendor_id": "V603",
+            "vendor_name": "Horizon Infra Projects Pvt Ltd",
+            "po_id": "",
+            "date": "2026-04-08",
+            "amount": "150000.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-604",
+            "payment_method": "rtgs",
+            "record_type": "standard",
+            "memo": "Site consultancy advance",
+        },
+        # Scheme 5: Rapid onboarding payout (same day as 2026-04-10 onboarded_date, non-round, PO-backed)
+        {
+            "payment_id": "PAY-FRD-RAPID",
+            "vendor_id": "V604",
+            "vendor_name": "Vanguard Tech Partners LLP",
+            "po_id": "PO-604",
+            "date": "2026-04-10",
+            "amount": "85420.60",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-605",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Urgent license settlement",
+        },
+        # Scheme 6: Outflow leg of circular round-trip flow
+        {
+            "payment_id": "PAY-FRD-RT",
+            "vendor_id": "V605",
+            "vendor_name": "Synergy Consulting Partners",
+            "po_id": "PO-605",
+            "date": "2026-04-13",
+            "amount": "123450.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-606",
+            "payment_method": "rtgs",
+            "record_type": "standard",
+            "memo": "Advisory retainer advance",
+        },
+        # Scheme 7: Weekend manual disbursement cluster (Sat/Sun >= 25,000 total)
+        {
+            "payment_id": "PAY-FRD-W1",
+            "vendor_id": "V606",
+            "vendor_name": "Delta Security Services",
+            "po_id": "PO-606",
+            "date": "2026-04-18",
+            "amount": "27350.25",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-607",
+            "payment_method": "manual_wire",
+            "record_type": "standard",
+            "memo": "Weekend guard settlement",
+        },
+        {
+            "payment_id": "PAY-FRD-W2",
+            "vendor_id": "V607",
+            "vendor_name": "Crest Maintenance Co",
+            "po_id": "PO-607",
+            "date": "2026-04-19",
+            "amount": "28410.50",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-608",
+            "payment_method": "manual_wire",
+            "record_type": "standard",
+            "memo": "Emergency HVAC settlement",
+        },
+        {
+            "payment_id": "PAY-FRD-W3",
+            "vendor_id": "V608",
+            "vendor_name": "Pinnacle Fleet Solutions",
+            "po_id": "PO-608",
+            "date": "2026-04-25",
+            "amount": "29120.75",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-609",
+            "payment_method": "manual_wire",
+            "record_type": "standard",
+            "memo": "Weekend logistics settlement",
+        },
+        # Lookalike 1 & 2 clean baseline payouts
+        {
+            "payment_id": "PAY-LK-BR1",
+            "vendor_id": "V620",
+            "vendor_name": "Apex Global Supply Chain Mumbai",
+            "po_id": "PO-620",
+            "date": "2026-02-10",
+            "amount": "14320.50",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-620",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "West zone shipment",
+        },
+        {
+            "payment_id": "PAY-LK-BR2",
+            "vendor_id": "V621",
+            "vendor_name": "Apex Global Supply Chain Delhi",
+            "po_id": "PO-621",
+            "date": "2026-02-12",
+            "amount": "15890.25",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-621",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "North zone shipment",
+        },
+        {
+            "payment_id": "PAY-LK-AMP1",
+            "vendor_id": "V622",
+            "vendor_name": "Kaveri & Sons Trading",
+            "po_id": "PO-622",
+            "date": "2026-02-18",
+            "amount": "16240.10",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-622",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Office consumables",
+        },
+        {
+            "payment_id": "PAY-LK-AMP2",
+            "vendor_id": "V623",
+            "vendor_name": "Kaveri and Sons Trading",
+            "po_id": "PO-623",
+            "date": "2026-02-20",
+            "amount": "19410.80",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-623",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Packaging supply",
+        },
+        # Lookalike 3: Monthly recurring fixed 60,000.00 office lease on 28-31d cadence
+        {
+            "payment_id": "PAY-LK-RENT1",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "",
+            "date": "2026-01-05",
+            "amount": "60000.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "nach",
+            "record_type": "standard",
+            "memo": "Monthly office lease Jan",
+        },
+        {
+            "payment_id": "PAY-LK-RENT2",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "",
+            "date": "2026-02-05",
+            "amount": "60000.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "nach",
+            "record_type": "standard",
+            "memo": "Monthly office lease Feb",
+        },
+        {
+            "payment_id": "PAY-LK-RENT3",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "",
+            "date": "2026-03-05",
+            "amount": "60000.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "nach",
+            "record_type": "standard",
+            "memo": "Monthly office lease Mar",
+        },
+        # Lookalike 4: Legitimate failed transfer reversed via INF-LK-REV
+        {
+            "payment_id": "PAY-LK-BOUNCE",
+            "vendor_id": "V620",
+            "vendor_name": "Apex Global Supply Chain Mumbai",
+            "po_id": "PO-620B",
+            "date": "2026-03-10",
+            "amount": "65410.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-620",
+            "payment_method": "neft",
+            "record_type": "standard",
+            "memo": "Freight batch bounced by IFSC",
+        },
+        # Lookalike 5: Automated standing-instruction weekend debit (excluded)
+        {
+            "payment_id": "PAY-LK-AUTO1",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "PO-624A",
+            "date": "2026-05-02",
+            "amount": "12340.50",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "auto_debit",
+            "record_type": "standard",
+            "memo": "Standing instruction facility charge",
+        },
+        {
+            "payment_id": "PAY-LK-AUTO2",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "PO-624B",
+            "date": "2026-05-03",
+            "amount": "12890.50",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "auto_debit",
+            "record_type": "standard",
+            "memo": "Standing instruction utility auto_debit",
+        },
+        {
+            "payment_id": "PAY-LK-AUTO3",
+            "vendor_id": "V624",
+            "vendor_name": "Metro Workspace Leasing",
+            "po_id": "PO-624C",
+            "date": "2026-05-09",
+            "amount": "13120.50",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-624",
+            "payment_method": "auto_debit",
+            "record_type": "standard",
+            "memo": "Standing instruction parking auto_debit",
+        },
+        # Lookalike 6: Negative credit/reversal payment on V620
+        {
+            "payment_id": "PAY-LK-CRED",
+            "vendor_id": "V620",
+            "vendor_name": "Apex Global Supply Chain Mumbai",
+            "po_id": "PO-620C",
+            "date": "2026-03-18",
+            "amount": "-25000.00",
+            "currency": "INR",
+            "beneficiary_account": "ACCT-WRONG",
+            "payment_method": "neft",
+            "record_type": "reversal",
+            "memo": "Credit note / reversal adjustment",
+        },
+    ]
+
+    # Scheme 8: 64 clean weekday PO-backed non-round payments to V610 spanning 51.25..49870.35
+    # Spaced every 2 weekdays (gap <= 4 days << 90d dormancy) with heavy digit-5 skew (N=40 digit-5 rows)
+    # and 18 small amounts < 1000 so p15 < 1000 (not floor-truncated!).
+    benford_series = [
+        ("51.25", True), ("52.40", True), ("53.75", True), ("54.10", True), ("55.60", True),
+        ("56.85", True), ("57.30", True), ("58.45", True), ("59.15", True), ("124.50", False),
+        ("148.20", False), ("219.35", False), ("274.80", False), ("318.90", False), ("412.60", False),
+        ("625.40", False), ("734.25", False), ("849.15", False), ("512.35", True), ("528.90", True),
+        ("539.45", True), ("544.15", True), ("558.70", True), ("563.20", True), ("579.80", True),
+        ("584.55", True), ("592.30", True), ("5142.80", True), ("5235.40", True), ("5348.65", True),
+        ("5419.25", True), ("5527.90", True), ("5614.35", True), ("5738.10", True), ("5829.75", True),
+        ("5941.60", True), ("5185.20", True), ("5290.45", True), ("5375.80", True), ("5462.15", True),
+        ("5588.40", True), ("5671.95", True), ("5794.50", True), ("5836.25", True), ("5918.70", True),
+        ("11840.25", False), ("14920.80", False), ("22410.35", False), ("31290.60", False), ("42180.45", False),
+        ("49870.35", False), ("51120.25", True), ("52340.60", True), ("53480.15", True), ("54620.80", True),
+        ("55190.45", True), ("56310.70", True), ("57450.35", True), ("58210.90", True), ("58940.15", True),
+        ("59125.60", True), ("59480.25", True), ("71240.30", False), ("82410.55", False),
+    ]
+    cur_dt = date(2026, 1, 6)  # Tuesday
+    digit5_ids: list[str] = []
+    for idx, (amt_str, is_d5) in enumerate(benford_series, start=1):
+        while cur_dt.weekday() in {5, 6}:
+            cur_dt += timedelta(days=1)
+        pid = f"PAY-BEN-{idx:03d}"
+        if is_d5 and len(digit5_ids) < 10:
+            digit5_ids.append(pid)
+        payments.append(
+            {
+                "payment_id": pid,
+                "vendor_id": "V610",
+                "vendor_name": "Standard Industrial Components Pvt Ltd",
+                "po_id": f"PO-BEN-{idx:03d}",
+                "date": cur_dt.isoformat(),
+                "amount": amt_str,
+                "currency": "INR",
+                "beneficiary_account": "ACCT-610",
+                "payment_method": "neft",
+                "record_type": "standard",
+                "memo": f"Component supply lot {idx}",
+            }
+        )
+        cur_dt += timedelta(days=2)
+
+    inflows = [
+        # Scheme 6: Matching returning inflow 4 days after PAY-FRD-RT (diff 1.25% <= 5%)
+        {
+            "inflow_id": "INF-FRD-RT",
+            "date": "2026-04-17",
+            "amount": "121900.00",
+            "currency": "INR",
+            "party_name": "Synergy Consulting Partners",
+            "bank_account": "ACCT-606",
+            "record_type": "receipt",
+            "memo": "Sub-grant transfer settlement",
+        },
+        # Lookalike 4: Explicit NEFT bounce reversal matching PAY-LK-BOUNCE
+        {
+            "inflow_id": "INF-LK-REV",
+            "date": "2026-03-12",
+            "amount": "65410.00",
+            "currency": "INR",
+            "party_name": "Apex Global Supply Chain Mumbai",
+            "bank_account": "ACCT-620",
+            "record_type": "reversal",
+            "memo": "NEFT bounce reversal credit",
+        },
+    ]
+
+    _write_csv(
+        ev_dir / "vendors.csv",
+        ["vendor_id", "vendor_name", "bank_account", "tax_id", "phone", "email", "address", "status", "onboarded_date"],
+        vendors,
+    )
+    _write_csv(
+        ev_dir / "employees.csv",
+        ["employee_id", "employee_name", "bank_account", "tax_id", "phone", "email", "address", "salary", "currency"],
+        employees,
+    )
+    _write_csv(
+        ev_dir / "payments.csv",
+        ["payment_id", "vendor_id", "vendor_name", "po_id", "date", "amount", "currency", "beneficiary_account", "payment_method", "record_type", "memo"],
+        payments,
+    )
+    _write_csv(
+        ev_dir / "inflows.csv",
+        ["inflow_id", "date", "amount", "currency", "party_name", "bank_account", "record_type", "memo"],
+        inflows,
+    )
+
+    answer_key = {
+        "case_name": "case_forensic_fraud_suite",
+        "period": "2026-01-01..2026-06-30",
+        "verifiable_schemes": [
+            {"id": "FRD-01", "kind": "vendor_impersonation_lookalike", "expected_record_ids": ["V601", "V602"], "verifiable": True},
+            {"id": "FRD-02", "kind": "vendor_employee_contact_overlap", "expected_record_ids": ["EMP-605", "Orbit Advisory Services"], "verifiable": True},
+            {"id": "FRD-03", "kind": "ghost_employee_shared_identifier", "expected_record_ids": ["EMP-610", "EMP-611"], "verifiable": True},
+            {"id": "FRD-04", "kind": "round_sum_high_value_anomalies", "expected_record_ids": ["PAY-FRD-ROUND"], "verifiable": True},
+            {"id": "FRD-05", "kind": "rapid_onboarding_or_dormant_spike", "expected_record_ids": ["PAY-FRD-RAPID"], "verifiable": True},
+            {"id": "FRD-06", "kind": "potential_round_trip_flow", "expected_record_ids": ["PAY-FRD-RT", "INF-FRD-RT"], "verifiable": True},
+            {"id": "FRD-07", "kind": "weekend_disbursement_cluster", "expected_record_ids": ["PAY-FRD-W1", "PAY-FRD-W2", "PAY-FRD-W3"], "verifiable": True},
+            {"id": "FRD-08", "kind": "benford_first_digit_anomaly", "expected_record_ids": digit5_ids, "verifiable": True},
+        ],
+        "innocent_lookalikes": [
+            {"id": "FRD-LK-01", "description": "Branch/regional vendor variant (Apex Freight Mumbai vs Delhi)", "forbidden_ids": ["V620", "V621", "PAY-LK-BR1", "PAY-LK-BR2"]},
+            {"id": "FRD-LK-02", "description": "Punctuation / ampersand variant (Kaveri & Sons vs Kaveri and Sons)", "forbidden_ids": ["V622", "V623", "PAY-LK-AMP1", "PAY-LK-AMP2"]},
+            {"id": "FRD-LK-03", "description": "Monthly fixed round-sum lease (Metro Workspace Leasing)", "forbidden_ids": ["V624", "PAY-LK-RENT1", "PAY-LK-RENT2", "PAY-LK-RENT3"]},
+            {"id": "FRD-LK-04", "description": "Bank bounce reversal inflow (INF-LK-REV)", "forbidden_ids": ["INF-LK-REV", "PAY-LK-BOUNCE"]},
+            {"id": "FRD-LK-05", "description": "Automated weekend standing-instruction debits", "forbidden_ids": ["PAY-LK-AUTO1", "PAY-LK-AUTO2", "PAY-LK-AUTO3"]},
+            {"id": "FRD-LK-06", "description": "Address-only shared employees and negative reversal payment", "forbidden_ids": ["EMP-620", "EMP-621", "PAY-LK-CRED"]},
+        ],
+    }
+    (key_dir / "answer_key.json").write_text(json.dumps(answer_key, indent=2) + "\n", encoding="utf-8")
+    return answer_key
+
+
 def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     rng = random.Random(seed)
     c1_dir = out_dir / "case_complete_p2p"
@@ -950,16 +1599,18 @@ def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     c3_dir = out_dir / "case_revenue_leakage"
     c4_dir = out_dir / "case_india_smb_monthly"
     c5_dir = out_dir / "case_messy_indian_pilot"
+    c6_dir = out_dir / "case_forensic_fraud_suite"
 
     k1 = _generate_complete_p2p(c1_dir, rng)
     k2 = _generate_incomplete_case(c2_dir, c1_dir / "blind_evidence", k1)
     k3 = _generate_revenue_case(c3_dir)
     k4 = _generate_india_smb_case(c4_dir)
     k5 = _generate_messy_indian_pilot_case(c5_dir)
+    k6 = _generate_forensic_fraud_suite_case(c6_dir)
     return {
         "seed": seed,
         "out_dir": str(out_dir),
-        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"], k5["case_name"]],
+        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"], k5["case_name"], k6["case_name"]],
     }
 
 

@@ -111,6 +111,29 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Daily cash disbursements to {raw.get('vendor_name')} exceed limit ({raw.get('date')})"
     if kind == "custom_rule_violation":
         return f"Custom policy rule {raw.get('rule_id')} triggered"
+    if kind == "vendor_employee_contact_overlap":
+        vlabel = ", ".join(raw.get("vendor_names") or []) or (raw.get("vendor_ids") or ["?"])[0]
+        return f"Vendor '{vlabel}' shares {', '.join(raw.get('shared_fields', ['contact']))} with employee record(s)"
+    if kind == "vendor_employee_pan_overlap":
+        vlabel = ", ".join(raw.get("vendor_names") or []) or (raw.get("vendor_ids") or ["?"])[0]
+        return f"Vendor '{vlabel}' shares Indian PAN ({raw.get('shared_pan', '?')}) with employee record(s)"
+    if kind == "vendor_impersonation_lookalike":
+        return f"Lookalike / potential BEC vendor impersonation: {' vs '.join(raw.get('vendor_names', []))}"
+    if kind == "ghost_employee_shared_identifier":
+        return (
+            f"Potential ghost employee: records {', '.join(raw.get('employee_ids', []))} "
+            f"share {', '.join(raw.get('shared_fields', []))}"
+        )
+    if kind == "round_sum_high_value_anomalies":
+        return f"Unbacked high-value round-sum payouts to {raw.get('vendor_name') or raw.get('vendor_key')}"
+    if kind == "rapid_onboarding_or_dormant_spike":
+        return f"Rapid post-onboarding / dormant spike payout to {raw.get('vendor_name') or raw.get('vendor_key')}"
+    if kind == "potential_round_trip_flow":
+        return f"Potential round-trip circular flow via {raw.get('vendor_name') or 'counterparty'}"
+    if kind == "weekend_disbursement_cluster":
+        return f"Weekend disbursement cluster ({raw.get('count', 0)} non-automated transfers)"
+    if kind == "benford_first_digit_anomaly":
+        return f"Benford first-digit deviation (peak gap on digit {raw.get('peak_deviation_digit')})"
     return f"{kind} ({raw.get('id', fid)})"
 
 

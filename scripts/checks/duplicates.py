@@ -95,6 +95,21 @@ def check_duplicates(
             )
             continue
 
+        if amt == Decimal("0"):
+            lookalikes.append(
+                {
+                    "kind": "zero_amount_entry_excluded",
+                    "record_id": item["id"],
+                    "vendor": vname or vkey,
+                    "amount": fmt_money(amt),
+                    "currency": cur,
+                    "date": dt.isoformat(),
+                    "reason": "Zero-value accounting line excluded from duplicate charge detection.",
+                    "citations": [make_citation(row, "zero amount excluded")],
+                }
+            )
+            continue
+
         if is_credit_or_reversal(row, amt):
             credits.append(item)
         else:
@@ -160,7 +175,7 @@ def check_duplicates(
         if len(norm_ids) != len(set(norm_ids)):
             continue
         gaps = [(active[ordered[k + 1]]["date"] - active[ordered[k]]["date"]).days for k in range(len(ordered) - 1)]
-        is_monthly = all(25 <= g <= 35 for g in gaps)
+        is_monthly = all(24 <= g <= 37 for g in gaps)
         is_quarterly = all(85 <= g <= 95 for g in gaps)
         is_weekly = all(6 <= g <= 8 for g in gaps)
         if is_monthly or is_quarterly or is_weekly:
@@ -259,8 +274,13 @@ def check_duplicates(
                 if norm_equal or sim >= id_similarity_threshold or close_same_amt:
                     adj[ia].add(ib)
                     adj[ib].add(ia)
+                    reason_tag = (
+                        ""
+                        if (norm_equal or sim >= id_similarity_threshold)
+                        else "same_vendor_same_amount_within_7d; "
+                    )
                     pair_reasons[(ia, ib)] = (
-                        f"day_gap={day_gap}, amount_diff={fmt_money(amt_diff)}, id_similarity={sim:.2f}"
+                        f"{reason_tag}day_gap={day_gap}, amount_diff={fmt_money(amt_diff)}, id_similarity={sim:.2f}"
                     )
 
     visited: set[int] = set()
@@ -313,6 +333,7 @@ def check_duplicates(
                 "alternative_explanations": [
                     "Split shipment or back-to-back orders of identical value (check distinct POs and Goods Receipts).",
                     "Re-issued invoice suffix variant where the original was cancelled outside the extracted period.",
+                    "Multi-period batch settlement of fixed recurring contract invoices paid on the same date.",
                 ],
             }
         )

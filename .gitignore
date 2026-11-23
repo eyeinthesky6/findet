@@ -1,13 +1,64 @@
-# Never commit investigation evidence or case state
+# Never commit investigation evidence, case state, profiles, or financial exports
 cases/
 findet-cases/
+findet-profiles/
+profiles/
+evidence/
+working/
+outputs/
+reports/
+scratch/
+CASE.md
+evidence-manifest.json
+hypotheses.json
+findings.json
+case-state.json
+user-inputs.json
+tasks.json
+journal.jsonl
+profile.json
 *.sqlite
 *.sqlite3
+*.db
+*.csv
+*.tsv
+*.xlsx
+*.xls
+*.xlsm
+*.ods
+*.pdf
+*.jsonl
+*.log
+
+# Secrets and local environment files
 .env
 .env.*
 !.env.example
+
+# Python caches, test artifacts, and virtual environments
 __pycache__/
+*.py[cod]
+*$py.class
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 .venv/
+venv/
+ENV/
+build/
+dist/
+*.egg-info/
+
+# Node, IDE, agent, and OS clutter
 node_modules/
+.serena/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
 .DS_Store
+Thumbs.db
+desktop.ini

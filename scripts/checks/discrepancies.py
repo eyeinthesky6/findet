@@ -109,6 +109,7 @@ def check_amount_qty_rate(
     lines_by_invoice: dict[str, list[dict[str, Any]]] = defaultdict(list)
     lines_by_po_item: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     discounts_observed = 0
+    derived_unit_price_count = 0
 
     for row in invoice_lines:
         inv_id = str(row.get("invoice_id") or "").strip()
@@ -117,9 +118,16 @@ def check_amount_qty_rate(
         vkey = vendor_key(row)
         cur = resolve_currency(row, default_currency)
         qty = parse_decimal(row.get("qty"), field_name="line.qty")
-        unit_price = parse_decimal(row.get("unit_price"), field_name="line.unit_price")
         tax = parse_optional_decimal(row.get("tax_amount"), field_name="line.tax_amount")
         line_total = parse_decimal(row.get("line_total"), field_name="line.line_total")
+        raw_up = row.get("unit_price")
+        unit_price_derived = False
+        if (raw_up is None or str(raw_up).strip() == "") and qty != Decimal("0"):
+            unit_price = (line_total - tax) / qty
+            unit_price_derived = True
+            derived_unit_price_count += 1
+        else:
+            unit_price = parse_decimal(raw_up, field_name="line.unit_price")
         line_date = parse_date(row["date"], field_name="line.date", fmt=date_format) if str(row.get("date") or "").strip() else None
 
         parsed_line = {
@@ -142,10 +150,10 @@ def check_amount_qty_rate(
         if po_norm and qty > Decimal("0"):
             lines_by_po_item[(po_norm, item_norm)].append(parsed_line)
 
-        # 1. Line arithmetic check
+        # 1. Line arithmetic check (skipped when unit_price was derived algebraically from line_total)
         expected_total = qty * unit_price + tax
         math_diff = line_total - expected_total
-        if abs(math_diff) > amount_tolerance:
+        if (not unit_price_derived) and abs(math_diff) > amount_tolerance:
             finding_seq += 1
             findings.append(
                 {
@@ -446,6 +454,17 @@ def check_amount_qty_rate(
             {
                 "kind": "no_rate_baseline_supplied",
                 "detail": "No PO lines or rate cards supplied; unit-rate overbilling could not be verified.",
+            }
+        )
+    if derived_unit_price_count > 0:
+        coverage.append(
+            {
+                "kind": "unit_price_derived_from_line_total",
+                "count": derived_unit_price_count,
+                "detail": (
+                    f"{derived_unit_price_count} line(s) omitted explicit unit_price; derived (line_total - tax) / qty "
+                    "so PO rate and GRN delivery checks still run while line-math check was skipped."
+                ),
             }
         )
 

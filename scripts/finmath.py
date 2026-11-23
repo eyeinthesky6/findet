@@ -30,6 +30,8 @@ VALID_CONFIDENCE = ("high", "medium", "low")
 
 _WS_RE = re.compile(r"\s+")
 _NONALNUM_RE = re.compile(r"[^0-9A-Z]+")
+_INDIAN_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
+_INDIAN_GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 _CASH_WORD_RE = re.compile(
     r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
     re.IGNORECASE,
@@ -99,6 +101,9 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
         sign, rest = cur_match.groups()
         raw = f"{sign}{rest}".strip()
 
+    if raw.endswith("/-"):
+        raw = raw[:-2].strip()
+
     raw = raw.replace(",", "")
     try:
         dec = Decimal(raw)
@@ -150,6 +155,16 @@ def normalize_id(value: Any) -> str:
 
 def normalize_account(value: Any) -> str:
     return normalize_id(value)
+
+
+def extract_indian_pan(value: Any) -> str:
+    """Return 10-character Indian PAN directly or sliced from a valid 15-character GSTIN."""
+    raw = str(value or "").strip().upper()
+    if _INDIAN_PAN_RE.match(raw):
+        return raw
+    if _INDIAN_GSTIN_RE.match(raw):
+        return raw[2:12]
+    return ""
 
 
 def normalize_name(value: Any) -> str:
@@ -207,11 +222,16 @@ def record_id_of(row: dict[str, Any]) -> str:
         "record_id",
         "invoice_id",
         "payment_id",
+        "inflow_id",
+        "employee_id",
+        "emp_id",
         "line_id",
         "po_id",
         "grn_id",
         "vendor_id",
         "invoice_no",
+        "vendor_name",
+        "party_name",
     ):
         val = str(row.get(key) or "").strip()
         if val:

@@ -99,6 +99,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"GSTR-2B flags ITC ineligible (itcavl=N) on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "gstr2b_credit_note_missing_in_books":
         return f"GSTR-2B credit note {raw.get('invoice_no')} missing in books ({raw.get('vendor_name') or raw.get('gstin')})"
+    if kind == "gst_tax_head_mismatch":
+        return f"IGST vs CGST/SGST tax-head mismatch on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "invalid_gstin_format":
         return f"Invalid GSTIN '{raw.get('gstin')}' on {raw.get('invoice_no')}"
     if kind == "vendor_spend_spike":

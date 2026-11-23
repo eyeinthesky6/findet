@@ -1204,6 +1204,55 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             )
     lines.append("")
 
+    corr_path = case_dir / "working" / "correlations.json"
+    if corr_path.is_file():
+        try:
+            corr_doc = _read_json(corr_path)
+        except (CaseError, json.JSONDecodeError, OSError):
+            corr_doc = {}
+        if isinstance(corr_doc, dict) and corr_doc:
+            tiers = corr_doc.get("tier_counts") or {}
+            ent_corrs = corr_doc.get("entity_convergence") or []
+            actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
+            lines.extend(
+                [
+                    "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
+                    "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
+                    f"- **Signal distribution:** "
+                    f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
+                    f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
+                    f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
+                ]
+            )
+            if ent_corrs:
+                lines.append("")
+                lines.append("### Multi-Signal Counterparty Convergence")
+                lines.append("| Entity | Distinct Check Kinds | Check Families | Linked Findings | Combined Exposure (Non-Additive) |")
+                lines.append("| --- | --- | --- | --- | --- |")
+                for ec in ent_corrs:
+                    exp_map = ec.get("combined_exposure_by_currency") or {}
+                    exp_str = ", ".join(f"{c} {Decimal(str(a)):,.2f}" for c, a in sorted(exp_map.items())) or "N/A"
+                    lines.append(
+                        f"| {ec.get('display_name') or ec.get('entity_key')} "
+                        f"| {', '.join(ec.get('distinct_check_kinds') or [])} "
+                        f"| {', '.join(ec.get('distinct_check_families') or [])} "
+                        f"| {', '.join(ec.get('finding_ids') or [])} "
+                        f"| {exp_str} |"
+                    )
+            if actor_corrs:
+                lines.append("")
+                lines.append("### Repeated Actor Control-Bypass Patterns")
+                lines.append("| Actor | Bypass Events | Check Kinds | Linked Findings |")
+                lines.append("| --- | --- | --- | --- |")
+                for ac in actor_corrs:
+                    lines.append(
+                        f"| {ac.get('actor')} "
+                        f"| {ac.get('bypass_event_count', 0)} "
+                        f"| {', '.join(ac.get('distinct_check_kinds') or [])} "
+                        f"| {', '.join(ac.get('finding_ids') or [])} |"
+                    )
+            lines.append("")
+
     lines.append("## 3. Detailed Evidence-Backed Findings")
     if not findings:
         lines.append("_No findings recorded._")

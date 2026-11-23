@@ -2682,6 +2682,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             "acfe-fraud-tree.json",
             "nigrini-benford-bands.json",
             "india-statutory-guardrails.json",
+            "detective-deception-markers.json",
         )
         loaded: dict[str, dict[str, Any]] = {}
         for fname in req_files:
@@ -2691,6 +2692,18 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             self.assertEqual(doc.get("schema_version"), "1.0")
             self.assertEqual(doc.get("engine_version"), FINDET_VERSION)
             loaded[fname] = doc
+
+        import triage as mod_triage  # noqa: E402
+
+        dec_doc = loaded["detective-deception-markers.json"]
+        self.assertEqual(
+            set(dec_doc["pattern_tiers"].keys()),
+            {
+                mod_triage.PATTERN_TIER_CONCEALMENT,
+                mod_triage.PATTERN_TIER_NEGLIGENCE,
+                mod_triage.PATTERN_TIER_CLERICAL,
+            },
+        )
 
         # 1. ICAI FAIS / SA 240 statuses match finmath.VALID_FINDING_STATUS
         fais_510 = next(s for s in loaded["icai-fais-sa240.json"]["standards"] if s["code"] == "FAIS 510")
@@ -3328,6 +3341,788 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
                         f"{path.relative_to(REPO_ROOT)}:{lineno}: matched '{match.group(0)}' in {line.strip()[:90]}"
                     )
         self.assertEqual(violations, [], f"Overseas terms found in India-focused product files: {violations}")
+
+
+class TestV153TrueDetectiveCapabilities(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_vendor_bank_account_ping_pong_and_one_way_fp_guard(self) -> None:
+        vendors = [
+            {
+                "vendor_id": "V1",
+                "vendor_name": "Kaveri Components Pvt Ltd",
+                "bank_account": "ACCT-PERM-A",
+                "status": "active",
+                "_source_file": "vendors.csv",
+                "_source_row": 2,
+            },
+            {
+                "vendor_id": "V2",
+                "vendor_name": "Narmada Logistics Pvt Ltd",
+                "bank_account": "ACCT-OLD-X",
+                "status": "active",
+                "_source_file": "vendors.csv",
+                "_source_row": 3,
+            },
+        ]
+        vendor_changes = [
+            {
+                "vendor_id": "V1",
+                "field": "bank_account",
+                "old_value": "ACCT-PERM-A",
+                "new_value": "ACCT-TEMP-B",
+                "change_date": "2026-05-05",
+                "changed_by": "ap.clerk",
+                "approved_by": "fin.mgr",
+                "_source_file": "vendor_changes.csv",
+                "_source_row": 2,
+            },
+            {
+                "vendor_id": "V1",
+                "field": "bank_account",
+                "old_value": "ACCT-TEMP-B",
+                "new_value": "ACCT-PERM-A",
+                "change_date": "2026-05-15",
+                "changed_by": "ap.clerk",
+                "approved_by": "fin.mgr",
+                "_source_file": "vendor_changes.csv",
+                "_source_row": 3,
+            },
+            # FP Guard 1: legitimate one-way change for V2
+            {
+                "vendor_id": "V2",
+                "field": "bank_account",
+                "old_value": "ACCT-OLD-X",
+                "new_value": "ACCT-NEW-Y",
+                "change_date": "2026-05-02",
+                "changed_by": "vendor.desk",
+                "approved_by": "cfo.lead",
+                "_source_file": "vendor_changes.csv",
+                "_source_row": 4,
+            },
+            # FP Guard 2: revert after > 30 days does not trigger rapid ping-pong
+            {
+                "vendor_id": "V2",
+                "field": "bank_account",
+                "old_value": "ACCT-NEW-Y",
+                "new_value": "ACCT-OLD-X",
+                "change_date": "2026-07-10",
+                "changed_by": "vendor.desk",
+                "approved_by": "cfo.lead",
+                "_source_file": "vendor_changes.csv",
+                "_source_row": 5,
+            },
+        ]
+        payments = [
+            {
+                "payment_id": "PAY-PING-1",
+                "vendor_id": "V1",
+                "vendor_name": "Kaveri Components Pvt Ltd",
+                "date": "2026-05-08",
+                "amount": "145000.00",
+                "currency": "INR",
+                "beneficiary_account": "ACCT-TEMP-B",
+                "_source_file": "payments.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "PAY-V2-OK",
+                "vendor_id": "V2",
+                "vendor_name": "Narmada Logistics Pvt Ltd",
+                "date": "2026-05-10",
+                "amount": "55000.00",
+                "currency": "INR",
+                "beneficiary_account": "ACCT-NEW-Y",
+                "_source_file": "payments.csv",
+                "_source_row": 3,
+            },
+        ]
+        res = check_vendor_beneficiaries(
+            vendors,
+            payments,
+            vendor_changes=vendor_changes,
+            default_currency="INR",
+        )
+        pings = [f for f in res["findings"] if f["kind"] == "vendor_bank_account_ping_pong"]
+        self.assertEqual(len(pings), 1, f"Expected single V1 ping-pong finding, got: {res['findings']}")
+        self.assertEqual(pings[0]["vendor_id"], "V1")
+        self.assertEqual(pings[0]["evidence_confidence"], "high")
+        self.assertEqual(pings[0]["excess_amount"], "145000.00")
+        self.assertEqual(pings[0]["window_days"], 10)
+        self.assertEqual(pings[0]["payout_ids_to_temp_account"], ["PAY-PING-1"])
+
+    def test_structured_cash_splitting_smurfing_and_gta_guard(self) -> None:
+        txns = [
+            # Structured cash splitting under Sec 40A(3) Rs 10,000 daily cap (4 days in 6-day span)
+            {
+                "record_id": "CSH-1",
+                "vendor_id": "V-SUP",
+                "vendor_name": "Shakti Site Contractors",
+                "date": "2026-06-01",
+                "amount": "9500.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "repairs",
+                "_source_file": "cash.csv",
+                "_source_row": 2,
+            },
+            {
+                "record_id": "CSH-2",
+                "vendor_id": "V-SUP",
+                "vendor_name": "Shakti Site Contractors",
+                "date": "2026-06-02",
+                "amount": "9800.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "repairs",
+                "_source_file": "cash.csv",
+                "_source_row": 3,
+            },
+            {
+                "record_id": "CSH-3",
+                "vendor_id": "V-SUP",
+                "vendor_name": "Shakti Site Contractors",
+                "date": "2026-06-04",
+                "amount": "9200.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "repairs",
+                "_source_file": "cash.csv",
+                "_source_row": 4,
+            },
+            # GTA transport payouts of Rs 9,500/day use effective Rs 35,000 limit (so 9,500 is well below 75% of 35k)
+            {
+                "record_id": "GTA-1",
+                "vendor_id": "V-GTA",
+                "vendor_name": "Deccan GTA Goods Transport",
+                "date": "2026-06-01",
+                "amount": "9500.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "GTA goods carriage freight",
+                "_source_file": "cash.csv",
+                "_source_row": 5,
+            },
+            {
+                "record_id": "GTA-2",
+                "vendor_id": "V-GTA",
+                "vendor_name": "Deccan GTA Goods Transport",
+                "date": "2026-06-02",
+                "amount": "9500.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "GTA goods carriage freight",
+                "_source_file": "cash.csv",
+                "_source_row": 6,
+            },
+            {
+                "record_id": "GTA-3",
+                "vendor_id": "V-GTA",
+                "vendor_name": "Deccan GTA Goods Transport",
+                "date": "2026-06-03",
+                "amount": "9500.00",
+                "currency": "INR",
+                "payment_mode": "cash",
+                "category": "GTA goods carriage freight",
+                "_source_file": "cash.csv",
+                "_source_row": 7,
+            },
+        ]
+        res = check_finance_ops_summary(txns, cash_daily_limit=Decimal("10000"), default_currency="INR")
+        self.assertFalse(any(f["kind"] == "cash_daily_limit_exceeded" for f in res["findings"]))
+        smurf = [f for f in res["findings"] if f["kind"] == "structured_cash_splitting_smurfing"]
+        self.assertEqual(len(smurf), 1)
+        self.assertEqual(smurf[0]["vendor_name"], "Shakti Site Contractors")
+        self.assertEqual(smurf[0]["excess_amount"], "28500.00")
+        self.assertEqual(smurf[0]["qualifying_dates"], ["2026-06-01", "2026-06-02", "2026-06-04"])
+
+    def test_pass_through_layering_siphoning_and_round_trip_exclusion(self) -> None:
+        inflows = [
+            # Single rapid drain: 100,000 inflow -> 96,000 paid to unrelated Shell Co within 2 days
+            {
+                "inflow_id": "INF-LAYER-1",
+                "date": "2026-06-10",
+                "amount": "100000.00",
+                "currency": "INR",
+                "party_name": "Acme Retail Customer",
+                "bank_account": "CUST-ACCT-1",
+                "record_type": "receipt",
+                "_source_file": "inflows.csv",
+                "_source_row": 2,
+            },
+            # Split rapid drain: 80,000 inflow -> 36,000 + 38,000 (=74,000 = 92.5%) to V-SHELL-2 within 1-2d
+            {
+                "inflow_id": "INF-LAYER-2",
+                "date": "2026-06-18",
+                "amount": "80000.00",
+                "currency": "INR",
+                "party_name": "Beta Distributor Pvt Ltd",
+                "bank_account": "CUST-ACCT-2",
+                "record_type": "receipt",
+                "_source_file": "inflows.csv",
+                "_source_row": 3,
+            },
+            # Same-party round-trip inflow (should remain potential_round_trip_flow, NOT double-flagged as siphoning)
+            {
+                "inflow_id": "INF-RT-ONLY",
+                "date": "2026-06-05",
+                "amount": "60000.00",
+                "currency": "INR",
+                "party_name": "Circular Trade Partners",
+                "bank_account": "RT-ACCT-9",
+                "record_type": "receipt",
+                "_source_file": "inflows.csv",
+                "_source_row": 4,
+            },
+            # Legit inflow followed by statutory GST payment (excluded by routine statutory guard)
+            {
+                "inflow_id": "INF-STAT-OK",
+                "date": "2026-06-22",
+                "amount": "90000.00",
+                "currency": "INR",
+                "party_name": "Delta Buyer LLP",
+                "bank_account": "CUST-ACCT-4",
+                "record_type": "receipt",
+                "_source_file": "inflows.csv",
+                "_source_row": 5,
+            },
+        ]
+        payments = [
+            {
+                "payment_id": "PAY-RT-OUT",
+                "vendor_id": "V-RT",
+                "vendor_name": "Circular Trade Partners",
+                "date": "2026-06-02",
+                "amount": "60000.00",
+                "currency": "INR",
+                "beneficiary_account": "RT-ACCT-9",
+                "category": "retainer",
+                "_source_file": "payments.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "PAY-SIPH-1",
+                "vendor_id": "V-SH1",
+                "vendor_name": "Orion Facilitators LLP",
+                "date": "2026-06-12",
+                "amount": "96000.00",
+                "currency": "INR",
+                "beneficiary_account": "SHELL-B1",
+                "category": "liaison",
+                "memo": "Facilitation transfer",
+                "_source_file": "payments.csv",
+                "_source_row": 3,
+            },
+            {
+                "payment_id": "PAY-SP-A",
+                "vendor_id": "V-SH2",
+                "vendor_name": "Vertex Mandate Services",
+                "date": "2026-06-19",
+                "amount": "36000.00",
+                "currency": "INR",
+                "beneficiary_account": "SHELL-B2",
+                "category": "marketing",
+                "memo": "Tranche 1",
+                "_source_file": "payments.csv",
+                "_source_row": 4,
+            },
+            {
+                "payment_id": "PAY-SP-B",
+                "vendor_id": "V-SH2",
+                "vendor_name": "Vertex Mandate Services",
+                "date": "2026-06-20",
+                "amount": "38000.00",
+                "currency": "INR",
+                "beneficiary_account": "SHELL-B2",
+                "category": "marketing",
+                "memo": "Tranche 2",
+                "_source_file": "payments.csv",
+                "_source_row": 5,
+            },
+            {
+                "payment_id": "PAY-GST-CHALLAN",
+                "vendor_id": "V-GOV",
+                "vendor_name": "CBIC GST Portal",
+                "date": "2026-06-23",
+                "amount": "89000.00",
+                "currency": "INR",
+                "beneficiary_account": "RBI-GST",
+                "category": "gst challan",
+                "memo": "Monthly GSTR-3B tax challan",
+                "_source_file": "payments.csv",
+                "_source_row": 6,
+            },
+        ]
+        res = check_forensic_red_flags(
+            payments=payments,
+            inflows=inflows,
+            min_round_amount=Decimal("25000"),
+            default_currency="INR",
+        )
+        rt_hits = [f for f in res["findings"] if f["kind"] == "potential_round_trip_flow"]
+        pt_hits = [f for f in res["findings"] if f["kind"] == "pass_through_layering_siphoning"]
+        self.assertEqual(len(rt_hits), 1)
+        self.assertEqual(len(pt_hits), 2, f"Expected 2 pass-through hits (single + split), got: {pt_hits}")
+        self.assertEqual({h["inflow_id"] for h in pt_hits}, {"INF-LAYER-1", "INF-LAYER-2"})
+
+    def test_vendor_category_scope_drift_and_consistent_consultant_guard(self) -> None:
+        payments = [
+            # V-STAT: 3 small routine stationery purchases, then sudden Rs 65,000 advisory bill
+            {
+                "payment_id": "P1",
+                "vendor_id": "V-STAT",
+                "vendor_name": "Metro Stationery Mart",
+                "date": "2026-02-05",
+                "amount": "4200.00",
+                "currency": "INR",
+                "category": "stationery",
+                "_source_file": "payments.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "P2",
+                "vendor_id": "V-STAT",
+                "vendor_name": "Metro Stationery Mart",
+                "date": "2026-03-07",
+                "amount": "5100.00",
+                "currency": "INR",
+                "category": "printing_supplies",
+                "_source_file": "payments.csv",
+                "_source_row": 3,
+            },
+            {
+                "payment_id": "P3",
+                "vendor_id": "V-STAT",
+                "vendor_name": "Metro Stationery Mart",
+                "date": "2026-04-09",
+                "amount": "3900.00",
+                "currency": "INR",
+                "category": "stationery",
+                "_source_file": "payments.csv",
+                "_source_row": 4,
+            },
+            {
+                "payment_id": "P4",
+                "vendor_id": "V-STAT",
+                "vendor_name": "Metro Stationery Mart",
+                "date": "2026-05-14",
+                "amount": "65000.00",
+                "currency": "INR",
+                "category": "management consulting advisory",
+                "_source_file": "payments.csv",
+                "_source_row": 5,
+            },
+            # V-ADVS: genuine consulting firm always billing advisory (must NOT trigger scope drift)
+            {
+                "payment_id": "P5",
+                "vendor_id": "V-ADVS",
+                "vendor_name": "Apex Advisory Associates",
+                "date": "2026-02-10",
+                "amount": "45000.00",
+                "currency": "INR",
+                "category": "advisory",
+                "_source_file": "payments.csv",
+                "_source_row": 6,
+            },
+            {
+                "payment_id": "P6",
+                "vendor_id": "V-ADVS",
+                "vendor_name": "Apex Advisory Associates",
+                "date": "2026-03-10",
+                "amount": "45000.00",
+                "currency": "INR",
+                "category": "advisory",
+                "_source_file": "payments.csv",
+                "_source_row": 7,
+            },
+            {
+                "payment_id": "P7",
+                "vendor_id": "V-ADVS",
+                "vendor_name": "Apex Advisory Associates",
+                "date": "2026-04-10",
+                "amount": "45000.00",
+                "currency": "INR",
+                "category": "advisory",
+                "_source_file": "payments.csv",
+                "_source_row": 8,
+            },
+            {
+                "payment_id": "P8",
+                "vendor_id": "V-ADVS",
+                "vendor_name": "Apex Advisory Associates",
+                "date": "2026-05-10",
+                "amount": "75000.00",
+                "currency": "INR",
+                "category": "advisory",
+                "_source_file": "payments.csv",
+                "_source_row": 9,
+            },
+        ]
+        res = check_forensic_red_flags(
+            payments=payments,
+            min_round_amount=Decimal("25000"),
+            default_currency="INR",
+        )
+        drifts = [f for f in res["findings"] if f["kind"] == "vendor_category_scope_drift"]
+        self.assertEqual(len(drifts), 1)
+        self.assertEqual(drifts[0]["vendor_name"], "Metro Stationery Mart")
+        self.assertEqual(drifts[0]["excess_amount"], "65000.00")
+
+    def test_stale_unadjusted_vendor_advance_and_credit_note_washing(self) -> None:
+        invoices = [
+            # Normal mid-quarter bill + mid-quarter credit note (must NOT trigger credit-note washing)
+            {
+                "invoice_id": "INV-CLEAN",
+                "invoice_no": "INV-CLEAN",
+                "vendor_id": "V1",
+                "vendor_name": "Kaveri Tools",
+                "date": "2026-03-04",
+                "amount": "50000.00",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 2,
+            },
+            {
+                "invoice_id": "CN-MIDQ",
+                "invoice_no": "CN-MIDQ",
+                "invoice_ref": "INV-CLEAN",
+                "vendor_id": "V1",
+                "vendor_name": "Kaveri Tools",
+                "date": "2026-03-09",
+                "amount": "-50000.00",
+                "record_type": "credit_note",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 3,
+            },
+            # Quarter-end invoice (Mar 29) washed >= 50% in early Q1 (Apr 06)
+            {
+                "invoice_id": "INV-Q4-STUFF",
+                "invoice_no": "INV-Q4-STUFF",
+                "vendor_id": "V2",
+                "vendor_name": "Surya Traders",
+                "date": "2026-03-29",
+                "amount": "80000.00",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 4,
+            },
+            {
+                "invoice_id": "CN-Q1-WASH",
+                "invoice_no": "CN-Q1-WASH",
+                "invoice_ref": "INV-Q4-STUFF",
+                "vendor_id": "V2",
+                "vendor_name": "Surya Traders",
+                "date": "2026-04-06",
+                "amount": "-75000.00",
+                "record_type": "credit_note",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 5,
+            },
+        ]
+        payments = [
+            # Aged advance (>= 90d old before as_of_date=2026-06-30) -> stale_unadjusted_vendor_advance
+            {
+                "payment_id": "PAY-ADV-STALE",
+                "vendor_id": "V3",
+                "vendor_name": "Horizon Turnkey EPC",
+                "date": "2026-02-01",
+                "amount": "50000.00",
+                "currency": "INR",
+                "memo": "Mobilisation advance against PO pending",
+                "_source_file": "payments.csv",
+                "_source_row": 2,
+            },
+            # Recent non-advance unmatched payment (<90d, no advance keyword) -> remains unmatched_payment
+            {
+                "payment_id": "PAY-ORPHAN-RECENT",
+                "vendor_id": "V4",
+                "vendor_name": "Rapid Couriers",
+                "date": "2026-06-15",
+                "amount": "18000.00",
+                "currency": "INR",
+                "memo": "Courier bill settlement",
+                "_source_file": "payments.csv",
+                "_source_row": 3,
+            },
+        ]
+        res = check_invoice_payment_matching(
+            invoices,
+            payments,
+            as_of_date="2026-06-30",
+            default_currency="INR",
+        )
+        wash = [f for f in res["findings"] if f["kind"] == "period_end_credit_note_washing"]
+        stale = [f for f in res["findings"] if f["kind"] == "stale_unadjusted_vendor_advance"]
+        unm = [f for f in res["findings"] if f["kind"] == "unmatched_payment"]
+        self.assertEqual(len(wash), 1)
+        self.assertEqual(wash[0]["invoice_id"], "INV-Q4-STUFF")
+        self.assertEqual(wash[0]["excess_amount"], "75000.00")
+        self.assertEqual(len(stale), 1)
+        self.assertEqual(stale[0]["payment_id"], "PAY-ADV-STALE")
+        self.assertGreaterEqual(stale[0]["age_days"], 140)
+        self.assertEqual(len(unm), 1)
+        self.assertEqual(unm[0]["payment_id"], "PAY-ORPHAN-RECENT")
+
+    def test_triage_cross_signal_correlations_report_excel_and_review_gate(self) -> None:
+        from triage import consolidate_check_results  # noqa: E402
+
+        c1 = {
+            "check": "vendors",
+            "findings": [
+                {
+                    "id": "VND-001",
+                    "kind": "vendor_bank_account_ping_pong",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "vendor_id": "V-SHELL",
+                    "vendor_name": "Nimbus Advisory LLP",
+                    "currency": "INR",
+                    "excess_amount": "145000.00",
+                    "approved_by": "ravi.sharma",
+                    "calculation": "Temporary bank ping-pong routed INR 145,000.00 to temp account.",
+                    "citations": [{"file": "vendor_changes.csv", "row": 2, "record_id": "CHG-1"}],
+                    "alternative_explanations": ["Temporary escrow account mandate."],
+                }
+            ],
+            "lookalikes_filtered": [],
+            "coverage_limitations": [],
+            "untrusted_text_warnings": [],
+        }
+        c2 = {
+            "check": "completeness",
+            "findings": [
+                {
+                    "id": "CMP-001",
+                    "kind": "missing_independent_delivery_proof",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "medium",
+                    "vendor_id": "V-SHELL",
+                    "vendor_name": "Nimbus Advisory LLP",
+                    "currency": "INR",
+                    "excess_amount": "80000.00",
+                    "calculation": "Paid invoice lacks independent GRN receipt.",
+                    "citations": [{"file": "invoices.csv", "row": 2, "record_id": "INV-900"}],
+                    "alternative_explanations": ["Delivery proof maintained outside ERP extract."],
+                },
+                {
+                    "id": "CMP-002",
+                    "kind": "self_approved_transaction_sod",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "actor": "ravi.sharma",
+                    "record_id": "INV-901",
+                    "currency": "INR",
+                    "excess_amount": "12000.00",
+                    "calculation": "Actor ravi.sharma self-approved INV-901.",
+                    "citations": [{"file": "invoices.csv", "row": 3, "record_id": "INV-901"}],
+                    "alternative_explanations": ["Single supervisor on duty during leave cover."],
+                },
+                {
+                    "id": "CMP-003",
+                    "kind": "backdated_entry_anomaly",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "created_by": "ravi.sharma",
+                    "record_id": "INV-902",
+                    "currency": "INR",
+                    "excess_amount": "15000.00",
+                    "calculation": "Actor ravi.sharma posted INV-902 45d after doc date.",
+                    "citations": [{"file": "invoices.csv", "row": 4, "record_id": "INV-902"}],
+                    "alternative_explanations": ["Delayed supplier invoice submission."],
+                },
+            ],
+            "lookalikes_filtered": [],
+            "coverage_limitations": [],
+            "untrusted_text_warnings": [],
+        }
+        c3 = {
+            "check": "forensics",
+            "findings": [
+                {
+                    "id": "FRD-001",
+                    "kind": "pass_through_layering_siphoning",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "outflow_vendor_id": "V-SHELL",
+                    "outflow_vendor_name": "Nimbus Advisory LLP",
+                    "currency": "INR",
+                    "excess_amount": "90000.00",
+                    "calculation": "Inflow drained 95% within 1d to Nimbus Advisory LLP.",
+                    "citations": [{"file": "payments.csv", "row": 2, "record_id": "PAY-900"}],
+                    "alternative_explanations": ["Back-to-back documented agency transfer."],
+                },
+                {
+                    "id": "FRD-002",
+                    "kind": "journal_entry_sod_violation",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "actor": "ravi.sharma",
+                    "journal_id": "JE-903",
+                    "currency": "INR",
+                    "excess_amount": "20000.00",
+                    "calculation": "Manual journal JE-903 maker=checker 'ravi.sharma'.",
+                    "citations": [{"file": "journals.csv", "row": 2, "record_id": "JE-903"}],
+                    "alternative_explanations": ["Small team controller close rights."],
+                },
+            ],
+            "lookalikes_filtered": [],
+            "coverage_limitations": [],
+            "untrusted_text_warnings": [],
+        }
+
+        triaged_default = consolidate_check_results([c1, c2, c3], playbook="general-leakage-triage")
+        self.assertEqual(triaged_default["substantive_count"], 6)
+        corrs = triaged_default["detective_correlations"]
+        self.assertEqual(len(corrs["entity_convergence"]), 1)
+        ec = corrs["entity_convergence"][0]
+        self.assertEqual(ec["entity_key"], "ID:V-SHELL")
+        self.assertEqual(
+            ec["distinct_check_kinds"],
+            ["missing_independent_delivery_proof", "pass_through_layering_siphoning", "vendor_bank_account_ping_pong"],
+        )
+        self.assertEqual(ec["combined_exposure_by_currency"], {"INR": "315000.00"})
+        self.assertEqual(len(corrs["actor_control_bypass_patterns"]), 1)
+        ac = corrs["actor_control_bypass_patterns"][0]
+        self.assertEqual(ac["actor"], "ravi.sharma")
+        self.assertEqual(ac["bypass_event_count"], 3)
+
+        triaged_promoted = consolidate_check_results(
+            [c1, c2, c3],
+            playbook="general-leakage-triage",
+            emit_correlation_findings=True,
+        )
+        self.assertEqual(triaged_promoted["substantive_count"], 8)
+        self.assertTrue(
+            any(f["check_kind"] == "multi_signal_entity_convergence" for f in triaged_promoted["findings"])
+        )
+        self.assertTrue(
+            any(f["check_kind"] == "repeat_actor_control_bypass" for f in triaged_promoted["findings"])
+        )
+
+        # Full CLI end-to-end case workflow -> triage --case-dir -> report --xlsx -> review_report.py
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            auth_dir = tmp_path / "authorized"
+            case_dir = tmp_path / "case_detective"
+            auth_dir.mkdir()
+            ev_files = [
+                (auth_dir / "vendor_changes.csv", "internal_accounting"),
+                (auth_dir / "invoices.csv", "internal_accounting"),
+                (auth_dir / "payments.csv", "independent_financial"),
+                (auth_dir / "journals.csv", "internal_accounting"),
+                (auth_dir / "grn.csv", "independent_operational"),
+            ]
+            for fpath, _ in ev_files:
+                fpath.write_text("id,amount\nR-1,100.00\n", encoding="utf-8")
+
+            r_init = self._run_script(
+                "case_manager.py",
+                "init",
+                "--case-dir", str(case_dir),
+                "--case-id", "DET-001",
+                "--title", "Detective Correlation End-to-End Test",
+                "--concern", "Multi-signal vendor & SoD bypass review",
+                "--period", "2026-06",
+                "--business", "Manufacturing",
+                "--objective", "Verify cross-signal convergence and actor patterns",
+                "--authorized-root", str(auth_dir),
+                "--cloud-disclosure-acked",
+            )
+            self.assertEqual(r_init.returncode, 0, r_init.stderr)
+
+            for fpath, ind in ev_files:
+                self.assertEqual(
+                    self._run_script(
+                        "case_manager.py",
+                        "add-evidence",
+                        "--case-dir", str(case_dir),
+                        "--file", str(fpath),
+                        "--source-owner", "Finance",
+                        "--period", "2026-06",
+                        "--independence", ind,
+                    ).returncode,
+                    0,
+                )
+                self.assertEqual(
+                    self._run_script(
+                        "case_manager.py",
+                        "log",
+                        "--case-dir", str(case_dir),
+                        "--action", "map_table",
+                        "--summary", f"Mapped {fpath.name}",
+                        "--outputs-json", json.dumps([str(fpath.resolve())]),
+                    ).returncode,
+                    0,
+                )
+
+            c_paths = []
+            for idx, cdoc in enumerate((c1, c2, c3), start=1):
+                cp = case_dir / "working" / f"check_{idx}.json"
+                cp.write_text(json.dumps(cdoc), encoding="utf-8")
+                c_paths.append(str(cp))
+
+            r_tri = self._run_script(
+                "triage.py",
+                "--input", c_paths[0],
+                "--input", c_paths[1],
+                "--input", c_paths[2],
+                "--case-dir", str(case_dir),
+                "--playbook", "general-leakage-triage",
+            )
+            self.assertEqual(r_tri.returncode, 0, r_tri.stderr)
+            self.assertTrue((case_dir / "working" / "correlations.json").is_file())
+
+            self.assertEqual(
+                self._run_script(
+                    "case_manager.py",
+                    "add-hypothesis",
+                    "--case-dir", str(case_dir),
+                    "--id", "H-001",
+                    "--statement", "Convergence on V-SHELL reflects either master data failure or diverted disbursements",
+                    "--alternative", "Approved escrow arrangement pending master update",
+                    "--required-evidence", "Bank UTR beneficiary confirmation and signed GRN",
+                    "--status", "supported",
+                ).returncode,
+                0,
+            )
+
+            r_rep = self._run_script("case_manager.py", "report", "--case-dir", str(case_dir), "--xlsx")
+            self.assertEqual(r_rep.returncode, 0, r_rep.stderr)
+            rep_data = json.loads(r_rep.stdout)
+            rep_text = Path(rep_data["report_path"]).read_text(encoding="utf-8")
+            self.assertIn("## 2b. Cross-Signal Detective Correlations", rep_text)
+            self.assertIn("Nimbus Advisory LLP", rep_text)
+            self.assertIn("ravi.sharma", rep_text)
+
+            with zipfile.ZipFile(rep_data["xlsx_path"], "r") as zf:
+                wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+                self.assertIn("Detective_Correlations", wb_xml)
+
+            summary_path = tmp_path / "exec_summary.md"
+            summary_path.write_text(
+                "Cross-signal review identified INR 315,000.00 combined non-additive exposure across checks on "
+                "Nimbus Advisory LLP alongside recurring SoD bypass events by ravi.sharma; independent UTR and "
+                "delivery proofs are recommended under ICAI FAIS 510.\n",
+                encoding="utf-8",
+            )
+            r_rev = self._run_script(
+                "review_report.py",
+                "--case-dir", str(case_dir),
+                "--xlsx", rep_data["xlsx_path"],
+                "--summary-file", str(summary_path),
+            )
+            self.assertEqual(r_rev.returncode, 0, r_rev.stderr + "\n" + r_rev.stdout)
+            rev_json = json.loads(r_rev.stdout)
+            self.assertEqual(rev_json["status"], "passed")
+            self.assertTrue(rev_json["passed"])
 
 
 if __name__ == "__main__":

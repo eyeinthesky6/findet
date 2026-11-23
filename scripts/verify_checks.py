@@ -85,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_match.add_argument("--max-subset-size", type=int, default=4)
     p_match.add_argument("--deduction-rates", default="", help="Comma-separated deduction rates (e.g. 0.01,0.02,0.10,0.0236).")
     p_match.add_argument("--deduction-tolerance", default="1.00")
+    p_match.add_argument("--as-of-date", default="", help="Reference date (YYYY-MM-DD) for aging unadjusted vendor advances.")
     _add_common_flags(p_match)
 
     p_vnd = sub.add_parser("vendors", help="Check vendor master, beneficiary accounts, and shared IDs.")
@@ -230,6 +231,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
             deduction_rates=rates,
             deduction_tolerance=parse_decimal(args.deduction_tolerance, "deduction_tolerance"),
+            as_of_date=args.as_of_date or None,
         )
     if args.command == "vendors":
         return check_vendor_beneficiaries(

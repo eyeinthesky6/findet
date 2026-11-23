@@ -7,6 +7,7 @@ import calendar
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from itertools import combinations
 import math
 import re
 from typing import Any
@@ -133,6 +134,33 @@ _REVERSAL_OR_REFUND_MARKERS = (
     "credit note",
     "credit_note",
 )
+
+_STATUTORY_OR_ROUTINE_OUTFLOW_RE = re.compile(
+    r"\b(?:gst|igst|cgst|sgst|tds|tcs|epf|pf|esic|esi|ptax|professional\s+tax|salary|salaries|payroll|wages|"
+    r"advance\s+tax|income\s+tax|challan|customs|emi|loan\s+repayment|interest\s+debit|bank\s+charge|statutory|"
+    r"utility|electricity)\b",
+    re.IGNORECASE,
+)
+
+_INTANGIBLE_HIGH_RISK_CATEGORY_RE = re.compile(
+    r"\b(?:consult(?:ing|ancy)|advisory|marketing|management\s+fee|manpower|commission|professional\s+fee|"
+    r"liaison|brokerage|retainer|facilitation|sponsorship|business\s+promotion|event\s+management|referral)\b",
+    re.IGNORECASE,
+)
+
+_GENERIC_CATEGORY_TOKENS = {
+    "",
+    "general",
+    "misc",
+    "miscellaneous",
+    "other",
+    "others",
+    "standard",
+    "expense",
+    "expenses",
+    "n/a",
+    "na",
+}
 
 
 def _norm_phone(value: Any) -> str:
@@ -316,6 +344,7 @@ def check_forensic_red_flags(
         parsed_payments.append(
             {
                 "row": row,
+                "id": record_id_of(row),
                 "date": pdate,
                 "amount": amt,
                 "currency": cur,
@@ -326,6 +355,10 @@ def check_forensic_red_flags(
                 "bank_account": normalize_account(row.get("beneficiary_account") or row.get("bank_account") or ""),
                 "po_id": po_id,
                 "grn_id": grn_id,
+                "category": str(
+                    row.get("category") or row.get("expense_category") or row.get("account_head") or row.get("hsn_sac") or ""
+                ).strip(),
+                "memo": str(row.get("memo") or row.get("description") or row.get("narration") or "").strip(),
             }
         )
 
@@ -798,6 +831,70 @@ def check_forensic_red_flags(
                 }
             )
 
+    # 4c. Vendor category / scope drift (established tangible/routine vendor billing high-risk intangible service)
+    for (vkey, cur), txns in sorted(vendor_txns.items()):
+        if not vkey:
+            continue
+        categorized = [
+            t for t in txns if t.get("category") and t["category"].strip().lower() not in _GENERIC_CATEGORY_TOKENS
+        ]
+        if len(categorized) < 4:
+            continue
+        routine_rows = [t for t in categorized if not _INTANGIBLE_HIGH_RISK_CATEGORY_RE.search(t["category"])]
+        intangible_rows = [t for t in categorized if _INTANGIBLE_HIGH_RISK_CATEGORY_RE.search(t["category"])]
+        if len(routine_rows) < 3 or not (1 <= len(intangible_rows) <= 2):
+            continue
+        intangible_total = sum((t["amount"] for t in intangible_rows), Decimal("0"))
+        if intangible_total < min_round_amount:
+            continue
+        routine_amts = sorted(t["amount"] for t in routine_rows)
+        rmid = len(routine_amts) // 2
+        routine_med = (
+            routine_amts[rmid]
+            if (len(routine_amts) % 2 == 1)
+            else (routine_amts[rmid - 1] + routine_amts[rmid]) / Decimal("2")
+        )
+        max_intangible = max(t["amount"] for t in intangible_rows)
+        if routine_med > Decimal("0") and max_intangible <= (routine_med * Decimal("1.5")) and max_intangible < min_round_amount:
+            continue
+        base_cats = sorted({t["category"] for t in routine_rows})
+        anom_cats = sorted({t["category"] for t in intangible_rows})
+        if set(c.lower() for c in anom_cats).issubset({c.lower() for c in base_cats}):
+            continue
+        finding_seq += 1
+        vname = intangible_rows[0]["vendor_name"] or routine_rows[0]["vendor_name"]
+        findings.append(
+            {
+                "id": f"FRD-{finding_seq:03d}",
+                "kind": "vendor_category_scope_drift",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "medium",
+                "vendor_key": vkey,
+                "vendor_name": vname,
+                "currency": cur,
+                "baseline_categories": base_cats,
+                "baseline_txn_count": len(routine_rows),
+                "anomalous_categories": anom_cats,
+                "record_ids": [t["id"] for t in intangible_rows],
+                "excess_amount": fmt_money(intangible_total),
+                "calculation": (
+                    f"Vendor '{vname or vkey}' has {len(routine_rows)} routine transaction(s) in {base_cats} "
+                    f"(median {cur} {fmt_money(routine_med)}), then billed {len(intangible_rows)} "
+                    f"unrelated intangible/service payout(s) in {anom_cats} totaling {cur} {fmt_money(intangible_total)}."
+                ),
+                "citations": [make_citation(t["row"], f"drift={t['category']}") for t in intangible_rows]
+                + [make_citation(t["row"], f"baseline={t['category']}") for t in routine_rows[:3]],
+                "alternative_explanations": [
+                    "Existing supplier expanded into value-added maintenance, turnkey commissioning, or advisory services under an amended contract.",
+                    "Accounting head misclassified during voucher entry despite matching physical goods supply.",
+                ],
+                "recommended_corroboration": [
+                    "Verify GST registration HSN/SAC nature-of-business profile, signed Statement of Work, and tangible deliverable proof.",
+                    "Check TDS deduction section applied (e.g., Sec 194J technical/professional vs Sec 194C contractual) and independent operational receipt.",
+                ],
+            }
+        )
+
     # 5. Potential round-trip / circular fund flows
     if inflows is not None:
         inflow_min = max(Decimal("10000"), min_round_amount / Decimal("5"))
@@ -828,6 +925,7 @@ def check_forensic_red_flags(
             parsed_inflows.append(
                 {
                     "row": row,
+                    "id": record_id_of(row),
                     "date": idate,
                     "amount": amt,
                     "currency": cur,
@@ -910,6 +1008,136 @@ def check_forensic_red_flags(
                         "alternative_explanations": [
                             "Returned vendor security deposit, failed NEFT/RTGS return bounce not tagged as reversal, or two-way netting settlement.",
                             "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
+                        ],
+                    }
+                )
+
+        # 5b. High-velocity pass-through layering / rapid siphoning (inflow drained 85%-101% within 0-3 days to another party)
+        indexed_payments = sorted(enumerate(parsed_payments), key=lambda kv: (kv[1]["date"], kv[1]["amount"], kv[1]["id"]))
+        claimed_outflow_idxs: set[int] = set()
+        for idx_in, in_tx in enumerate(parsed_inflows):
+            if idx_in in matched_inflow_ids:
+                continue
+            if in_tx["amount"] < min_round_amount:
+                continue
+            in_amt = in_tx["amount"]
+            low_amt = in_amt * Decimal("0.85")
+            high_amt = in_amt * Decimal("1.01")
+            cands_out: list[tuple[int, dict[str, Any]]] = []
+            for p_idx, out_tx in indexed_payments:
+                if p_idx in claimed_outflow_idxs:
+                    continue
+                if out_tx["currency"] != in_tx["currency"]:
+                    continue
+                lag = (out_tx["date"] - in_tx["date"]).days
+                if lag < 0 or lag > 3:
+                    continue
+                out_text = " ".join(x for x in (out_tx["memo"], out_tx["category"], out_tx["vendor_name"]) if x)
+                if _STATUTORY_OR_ROUTINE_OUTFLOW_RE.search(out_text):
+                    continue
+                same_party = bool(
+                    (
+                        out_tx["norm_name"]
+                        and in_tx["norm_party"]
+                        and (
+                            out_tx["norm_name"] == in_tx["norm_party"]
+                            or name_similarity(out_tx["vendor_name"], in_tx["party"]) >= 0.85
+                        )
+                    )
+                    or (out_tx["bank_account"] and in_tx["bank_account"] and out_tx["bank_account"] == in_tx["bank_account"])
+                )
+                if same_party:
+                    continue
+                cands_out.append((p_idx, out_tx))
+            if not cands_out:
+                continue
+
+            chosen_pair: tuple[list[tuple[int, dict[str, Any]]], Decimal, int] | None = None
+            single_best: tuple[Decimal, int, int, tuple[int, dict[str, Any]]] | None = None
+            for p_idx, out_tx in cands_out:
+                if low_amt <= out_tx["amount"] <= high_amt:
+                    closeness = abs(Decimal("1") - (out_tx["amount"] / in_amt))
+                    lag = (out_tx["date"] - in_tx["date"]).days
+                    cand = (closeness, lag, p_idx, (p_idx, out_tx))
+                    if single_best is None or cand[:3] < single_best[:3]:
+                        single_best = cand
+            if single_best is not None:
+                p_idx, out_tx = single_best[3]
+                chosen_pair = ([(p_idx, out_tx)], out_tx["amount"], (out_tx["date"] - in_tx["date"]).days)
+            else:
+                by_dest: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
+                for p_idx, out_tx in cands_out:
+                    dkey = out_tx["vendor_key"] or out_tx["norm_name"]
+                    if dkey:
+                        by_dest[dkey].append((p_idx, out_tx))
+                split_best: tuple[Decimal, int, str, list[tuple[int, dict[str, Any]]], Decimal] | None = None
+                for dkey, grp in sorted(by_dest.items()):
+                    if len(grp) < 2:
+                        continue
+                    bounded_grp = grp[:6]
+                    for r in (2, 3):
+                        if len(bounded_grp) < r:
+                            continue
+                        for comb in combinations(bounded_grp, r):
+                            s_amt = sum((item[1]["amount"] for item in comb), Decimal("0"))
+                            if low_amt <= s_amt <= high_amt:
+                                closeness = abs(Decimal("1") - (s_amt / in_amt))
+                                max_lag = max((item[1]["date"] - in_tx["date"]).days for item in comb)
+                                cand_sp = (closeness, max_lag, dkey, list(comb), s_amt)
+                                if split_best is None or cand_sp[:3] < split_best[:3]:
+                                    split_best = cand_sp
+                if split_best is not None:
+                    _, max_lag, _, comb, s_amt = split_best
+                    chosen_pair = (comb, s_amt, max_lag)
+
+            if chosen_pair is not None:
+                chosen_items, out_total, max_lag = chosen_pair
+                for p_idx, _ in chosen_items:
+                    claimed_outflow_idxs.add(p_idx)
+                dest_vkey = chosen_items[0][1]["vendor_key"]
+                dest_vname = chosen_items[0][1]["vendor_name"]
+                dest_vid = chosen_items[0][1]["vendor_id"]
+                ratio_pct = ((out_total / in_amt) * Decimal("100")).quantize(Decimal("0.01"))
+                out_ids = [item[1]["id"] for item in chosen_items]
+                out_dates = [item[1]["date"].isoformat() for item in chosen_items]
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "pass_through_layering_siphoning",
+                        "status": "corroborated_suspicion",
+                        "evidence_confidence": "high",
+                        "vendor_key": dest_vkey,
+                        "vendor_id": dest_vid or dest_vkey,
+                        "vendor_name": dest_vname,
+                        "outflow_vendor_id": dest_vid or dest_vkey,
+                        "outflow_vendor_name": dest_vname,
+                        "inflow_id": in_tx["id"],
+                        "inflow_date": in_tx["date"].isoformat(),
+                        "inflow_party": in_tx["party"],
+                        "inflow_amount": fmt_money(in_amt),
+                        "outflow_ids": out_ids,
+                        "outflow_dates": out_dates,
+                        "pass_through_ratio_pct": str(ratio_pct),
+                        "max_lag_days": max_lag,
+                        "record_ids": [in_tx["id"], *out_ids],
+                        "currency": in_tx["currency"],
+                        "excess_amount": fmt_money(out_total),
+                        "calculation": (
+                            f"Inflow {in_tx['id']} of {in_tx['currency']} {fmt_money(in_amt)} on {in_tx['date'].isoformat()} "
+                            f"from '{in_tx['party'] or 'unspecified payer'}' was drained {ratio_pct}% "
+                            f"({in_tx['currency']} {fmt_money(out_total)}) within {max_lag}d via {len(chosen_items)} outflow(s) "
+                            f"to unrelated counterparty '{dest_vname or dest_vkey}'."
+                        ),
+                        "citations": [make_citation(in_tx["row"], f"inflow={fmt_money(in_amt)}")]
+                        + [make_citation(item[1]["row"], f"outflow={fmt_money(item[1]['amount'])}") for item in chosen_items],
+                        "alternative_explanations": [
+                            "Back-to-back project sub-contractor or documented escrow pass-through settlement matching a pre-agreed commercial schedule.",
+                            "Independent scheduled milestone payout coincidentally falling 0-3 days after an unrelated customer collection.",
+                        ],
+                        "recommended_corroboration": [
+                            "Check MCA DIN / common director links, registered office address, and bank UTR trail between the inflow payer and outflow payee.",
+                            "Verify independent operational delivery proof (GRN, e-way bill, transporter LR, weighbridge slip) and project contract backing the outflow.",
                         ],
                     }
                 )

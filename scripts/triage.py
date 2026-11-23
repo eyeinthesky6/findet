@@ -21,7 +21,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, upsert_finding_record
-from finmath import FinDataError, atomic_write_text, normalize_account, normalize_id, normalize_name, parse_decimal, read_text_auto
+from finmath import FinDataError, atomic_write_text, fmt_money, normalize_account, normalize_id, normalize_name, parse_decimal, read_text_auto
 from profile_manager import load_profile
 
 _STATUS_ORDER = {
@@ -30,6 +30,129 @@ _STATUS_ORDER = {
     "unexplained_anomaly": 2,
     "insufficient_evidence": 3,
 }
+
+PATTERN_TIER_CONCEALMENT = "active_concealment_or_siphoning_indicator"
+PATTERN_TIER_NEGLIGENCE = "systemic_control_negligence_indicator"
+PATTERN_TIER_CLERICAL = "isolated_clerical_or_reconciliation_indicator"
+
+_CONCEALMENT_OR_SIPHONING_KINDS = {
+    "vendor_bank_account_ping_pong",
+    "structured_cash_splitting_smurfing",
+    "pass_through_layering_siphoning",
+    "potential_round_trip_flow",
+    "period_end_credit_note_washing",
+    "vendor_category_scope_drift",
+    "vendor_impersonation_lookalike",
+    "vendor_employee_bank_overlap",
+    "vendor_employee_contact_overlap",
+    "vendor_employee_pan_overlap",
+    "ghost_employee_shared_identifier",
+    "possible_approval_threshold_splitting",
+    "suspicious_journal_narration",
+    "period_end_reversing_journal",
+    "backdated_entry_anomaly",
+    "multi_signal_entity_convergence",
+}
+
+_SYSTEMIC_NEGLIGENCE_KINDS = {
+    "self_approved_transaction_sod",
+    "journal_entry_sod_violation",
+    "self_approved_bank_change_payout",
+    "repeat_actor_control_bypass",
+    "stale_unadjusted_vendor_advance",
+    "missing_independent_delivery_proof",
+    "beneficiary_account_mismatch",
+    "unregistered_or_inactive_vendor_payment",
+    "shared_beneficiary_or_tax_id",
+    "cash_daily_limit_exceeded",
+    "vendor_gstin_pan_mismatch",
+    "gst_sec17_5_blocked_credit_risk",
+    "gst_rule37_unpaid_180d_itc_risk",
+    "gst_rule37a_supplier_3b_unfiled_risk",
+    "in_books_missing_in_gstr2b",
+    "weekend_manual_journal_entries",
+    "weekend_disbursement_cluster",
+    "rapid_onboarding_or_dormant_spike",
+    "round_sum_high_value_anomalies",
+    "unbalanced_journal_entry",
+}
+
+_CONTROL_BYPASS_KINDS = {
+    "self_approved_transaction_sod",
+    "journal_entry_sod_violation",
+    "self_approved_bank_change_payout",
+    "backdated_entry_anomaly",
+    "weekend_manual_journal_entries",
+    "period_end_reversing_journal",
+}
+
+_GENERIC_ENTITY_NAMES = {
+    "",
+    "petty cash",
+    "cash",
+    "misc",
+    "miscellaneous",
+    "unknown",
+    "self",
+    "none",
+    "na",
+    "n a",
+    "unspecified",
+}
+
+_GENERIC_ACTOR_NAMES = {
+    "",
+    "system",
+    "auto",
+    "automated",
+    "batch",
+    "erp_auto",
+    "n/a",
+    "na",
+    "none",
+    "-",
+}
+
+
+def classify_pattern_tier(kind: str) -> str:
+    """Classify an objective FinDet check kind by structural deception/control tier (FAIS 510 safe)."""
+    k = str(kind or "").strip()
+    if k in _CONCEALMENT_OR_SIPHONING_KINDS:
+        return PATTERN_TIER_CONCEALMENT
+    if k in _SYSTEMIC_NEGLIGENCE_KINDS:
+        return PATTERN_TIER_NEGLIGENCE
+    return PATTERN_TIER_CLERICAL
+
+
+def _infer_check_family(check_name: str, kind: str) -> str:
+    cname = str(check_name or "").strip().lower()
+    if cname:
+        return cname
+    k = str(kind or "").strip().lower()
+    if k.startswith("gst") or "gstr2b" in k or "itc" in k:
+        return "gst_itc"
+    if "journal" in k or "benford" in k or k in {
+        "vendor_impersonation_lookalike",
+        "ghost_employee_shared_identifier",
+        "round_sum_high_value_anomalies",
+        "rapid_onboarding_or_dormant_spike",
+        "potential_round_trip_flow",
+        "pass_through_layering_siphoning",
+        "vendor_category_scope_drift",
+        "weekend_disbursement_cluster",
+    }:
+        return "forensics"
+    if "vendor" in k or "beneficiary" in k or "ifsc" in k or "shared_" in k:
+        return "vendors"
+    if "duplicate" in k:
+        return "duplicates"
+    if "cash" in k or "msme" in k or "spike" in k or "concentration" in k or "overdue" in k:
+        return "spend_summary"
+    if "credit_note" in k or "unmatched_payment" in k or "overpayment" in k or "advance" in k or "tds_" in k:
+        return "match"
+    if "sod" in k or "backdated" in k or "delivery_proof" in k or "splitting" in k or "sequence" in k:
+        return "completeness"
+    return "other"
 
 
 def _rank_key(item: dict[str, Any]) -> tuple[int, Decimal, str]:
@@ -193,6 +316,23 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"13-week cash stress test turns negative in Week {raw.get('first_negative_week')} under 14d AR delay"
     if kind == "counterparty_concentration_risk":
         return f"{raw.get('ledger_side', 'Counterparty')} concentration risk on {raw.get('counterparty')} ({raw.get('share_pct', '?')}%)"
+    if kind == "vendor_bank_account_ping_pong":
+        return f"Temporary bank account ping-pong cycle for {raw.get('vendor_name') or raw.get('vendor_id')}"
+    if kind == "structured_cash_splitting_smurfing":
+        return f"Structured cash splitting near Sec 40A(3) daily limit for {raw.get('vendor_name') or raw.get('vendor_key')}"
+    if kind == "pass_through_layering_siphoning":
+        return f"Rapid pass-through fund drain via {raw.get('outflow_vendor_name') or raw.get('vendor_name') or 'counterparty'}"
+    if kind == "vendor_category_scope_drift":
+        return f"Sudden service-category drift for routine supplier {raw.get('vendor_name') or raw.get('vendor_key')}"
+    if kind == "stale_unadjusted_vendor_advance":
+        return f"Stale unadjusted vendor advance {raw.get('payment_id') or raw.get('id')} ({raw.get('age_days', '?')}d)"
+    if kind == "period_end_credit_note_washing":
+        return f"Period-end invoice {raw.get('invoice_id')} reversed early next quarter"
+    if kind == "multi_signal_entity_convergence":
+        kinds_cnt = len(raw.get("distinct_check_kinds") or [])
+        return f"Multi-signal convergence ({kinds_cnt} checks) on {raw.get('vendor_name') or raw.get('display_name') or raw.get('entity_key')}"
+    if kind == "repeat_actor_control_bypass":
+        return f"Repeated control-bypass pattern by actor '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
     return f"{kind} ({raw.get('id', fid)})"
 
 
@@ -333,11 +473,270 @@ def _match_benign_exception(item: dict[str, Any], exceptions: list[dict[str, Any
     return None
 
 
+def _extract_entity_candidates(
+    raw: dict[str, Any],
+    name_to_id: dict[str, str],
+) -> list[tuple[str, str]]:
+    """Extract canonicalized entity (key, display_name) pairs from a check finding."""
+    results: list[tuple[str, str]] = []
+    seen_keys: set[str] = set()
+
+    disp_fallback = str(
+        raw.get("outflow_vendor_name")
+        or raw.get("vendor_name")
+        or raw.get("party")
+        or raw.get("counterparty")
+        or ""
+    ).strip()
+
+    for id_fld in ("vendor_id", "outflow_vendor_id"):
+        val = str(raw.get(id_fld) or "").strip()
+        if val and val.lower() not in _GENERIC_ENTITY_NAMES:
+            key = f"ID:{val.upper()}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                results.append((key, disp_fallback or val))
+
+    vkey = str(raw.get("vendor_key") or "").strip()
+    if vkey.upper().startswith("ID:"):
+        raw_id = vkey[3:].strip()
+        if raw_id and raw_id.lower() not in _GENERIC_ENTITY_NAMES:
+            key = f"ID:{raw_id.upper()}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                results.append((key, disp_fallback or raw_id))
+
+    v_ids = [str(x or "").strip() for x in (raw.get("vendor_ids") or [])]
+    v_names = [str(x or "").strip() for x in (raw.get("vendor_names") or [])]
+    for idx, vid in enumerate(v_ids):
+        if vid and vid.lower() not in _GENERIC_ENTITY_NAMES:
+            key = f"ID:{vid.upper()}"
+            if key not in seen_keys:
+                seen_keys.add(key)
+                disp = v_names[idx] if idx < len(v_names) and v_names[idx] else (disp_fallback or vid)
+                results.append((key, disp))
+
+    if not results:
+        gst = str(raw.get("gstin") or "").strip().upper()
+        if gst:
+            key = f"GSTIN:{gst}"
+            seen_keys.add(key)
+            results.append((key, disp_fallback or gst))
+
+    if not results:
+        cand_names: list[str] = []
+        if vkey.upper().startswith("NAME:"):
+            cand_names.append(vkey[5:].strip())
+        for n_fld in ("outflow_vendor_name", "vendor_name", "party", "counterparty"):
+            nv = str(raw.get(n_fld) or "").strip()
+            if nv:
+                cand_names.append(nv)
+        cand_names.extend(v_names)
+        for nm in cand_names:
+            norm = normalize_name(nm)
+            if not norm or norm.lower() in _GENERIC_ENTITY_NAMES:
+                continue
+            key = name_to_id.get(norm, f"NAME:{norm}")
+            if key not in seen_keys:
+                seen_keys.add(key)
+                results.append((key, nm))
+
+    return results
+
+
+def _compute_detective_correlations(
+    raw_items: list[dict[str, Any]],
+    case_findings: list[dict[str, Any]],
+    family_by_obj: dict[int, str],
+) -> dict[str, Any]:
+    """Correlate findings across independent checks by entity and actor, and classify pattern tiers."""
+    name_to_id: dict[str, str] = {}
+    for raw in raw_items:
+        vid_key = ""
+        for id_fld in ("vendor_id", "outflow_vendor_id"):
+            val = str(raw.get(id_fld) or "").strip()
+            if val and val.lower() not in _GENERIC_ENTITY_NAMES:
+                vid_key = f"ID:{val.upper()}"
+                break
+        if not vid_key:
+            vk = str(raw.get("vendor_key") or "").strip()
+            if vk.upper().startswith("ID:"):
+                vid_key = vk.upper()
+        if vid_key:
+            for n_fld in ("vendor_name", "outflow_vendor_name"):
+                nm = normalize_name(str(raw.get(n_fld) or ""))
+                if nm and nm.lower() not in _GENERIC_ENTITY_NAMES and nm not in name_to_id:
+                    name_to_id[nm] = vid_key
+
+    entity_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str, str]]] = defaultdict(list)
+    actor_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str]]] = defaultdict(list)
+    finding_profiles: dict[str, dict[str, Any]] = {}
+    tier_counts = {
+        PATTERN_TIER_CONCEALMENT: 0,
+        PATTERN_TIER_NEGLIGENCE: 0,
+        PATTERN_TIER_CLERICAL: 0,
+    }
+
+    for raw, cf in zip(raw_items, case_findings):
+        kind = str(raw.get("kind") or cf.get("check_kind") or "")
+        fam = family_by_obj.get(id(raw)) or _infer_check_family("", kind)
+        tier = classify_pattern_tier(kind)
+        tier_counts[tier] += 1
+        finding_profiles[cf["id"]] = {
+            "check_kind": kind,
+            "check_family": fam,
+            "pattern_tier": tier,
+        }
+
+        for ekey, edisp in _extract_entity_candidates(raw, name_to_id):
+            entity_buckets[ekey].append((raw, cf, fam, edisp))
+
+        if kind in _CONTROL_BYPASS_KINDS:
+            raw_actors: list[str] = []
+            for afld in ("actor", "created_by", "approved_by", "approved_by_change", "approved_by_revert", "posted_by"):
+                aval = str(raw.get(afld) or "").strip()
+                if aval:
+                    raw_actors.append(aval)
+            for aval in raw.get("actors") or []:
+                sval = str(aval or "").strip()
+                if sval:
+                    raw_actors.append(sval)
+            seen_actors_on_item: set[str] = set()
+            for aval in raw_actors:
+                norm_a = " ".join(aval.strip().lower().split())
+                if norm_a in _GENERIC_ACTOR_NAMES or norm_a in seen_actors_on_item:
+                    continue
+                seen_actors_on_item.add(norm_a)
+                actor_buckets[norm_a].append((raw, cf, aval.strip()))
+
+    entity_convergence: list[dict[str, Any]] = []
+    for ekey, entries in sorted(entity_buckets.items()):
+        distinct_kinds = sorted({str(cf.get("check_kind") or "") for _, cf, _, _ in entries if cf.get("check_kind")})
+        distinct_fams = sorted({fam for _, _, fam, _ in entries if fam})
+        if len(distinct_kinds) < 3 or len(distinct_fams) < 2:
+            continue
+        disp = next((edisp for _, _, _, edisp in entries if edisp and edisp != ekey), ekey)
+        fids: list[str] = []
+        seen_fids: set[str] = set()
+        merged_cits: list[dict[str, Any]] = []
+        exp_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        for _, cf, _, _ in entries:
+            fid = cf["id"]
+            if fid in seen_fids:
+                continue
+            seen_fids.add(fid)
+            fids.append(fid)
+            merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
+            if cf.get("financial_impact") is not None and cf.get("currency"):
+                cur = str(cf["currency"]).strip()
+                exp_by_cur[cur] += parse_decimal(cf["financial_impact"], "financial_impact")
+
+        exp_formatted = {c: fmt_money(a) for c, a in sorted(exp_by_cur.items())}
+        exp_prose = ", ".join(f"{c} {v}" for c, v in exp_formatted.items()) or "unquantified"
+        entity_convergence.append(
+            {
+                "entity_key": ekey,
+                "display_name": disp,
+                "distinct_check_kinds": distinct_kinds,
+                "distinct_check_families": distinct_fams,
+                "finding_ids": fids,
+                "finding_count": len(fids),
+                "combined_exposure_by_currency": exp_formatted,
+                "pattern_tier": PATTERN_TIER_CONCEALMENT,
+                "citations": merged_cits,
+                "summary": (
+                    f"Entity '{disp}' triggered {len(distinct_kinds)} distinct verification checks "
+                    f"({', '.join(distinct_kinds)}) spanning {len(distinct_fams)} independent check families "
+                    f"({', '.join(distinct_fams)}; combined non-additive exposure {exp_prose})."
+                ),
+                "alternative_explanations": [
+                    "Systemic master-data migration defect or onboarding backlog affecting multiple checks for one active supplier.",
+                    "Legitimate urgent vendor engagement processed outside standard ERP workflow pending retroactive cleanup.",
+                ],
+                "recommended_corroboration": [
+                    "Conduct holistic vendor-file review: MCA DIN/director ownership links, physical premise/GST verification, and bank UTR beneficiary trace.",
+                    "Trace end-to-end transaction trail from requisition through GRN/service receipt before further disbursements.",
+                ],
+            }
+        )
+    entity_convergence.sort(key=lambda e: (-len(e["distinct_check_kinds"]), -e["finding_count"], e["entity_key"]))
+
+    actor_patterns: list[dict[str, Any]] = []
+    for norm_a, entries in sorted(actor_buckets.items()):
+        disp_actor = entries[0][2]
+        events: set[tuple[str, str]] = set()
+        distinct_recs: set[str] = set()
+        distinct_kinds: set[str] = set()
+        fids: list[str] = []
+        seen_fids: set[str] = set()
+        merged_cits: list[dict[str, Any]] = []
+        for raw, cf, _ in entries:
+            kind = str(cf.get("check_kind") or "")
+            distinct_kinds.add(kind)
+            fid = cf["id"]
+            if fid not in seen_fids:
+                seen_fids.add(fid)
+                fids.append(fid)
+            merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
+            rids: list[str] = []
+            for lf in ("record_ids", "journal_ids"):
+                for v in raw.get(lf) or []:
+                    sv = str(v or "").strip()
+                    if sv:
+                        rids.append(sv)
+            for sf in ("record_id", "journal_id", "payment_id", "invoice_id"):
+                sv = str(raw.get(sf) or "").strip()
+                if sv:
+                    rids.append(sv)
+            if not rids:
+                rids = [fid]
+            for rid in rids:
+                events.add((kind, rid))
+                distinct_recs.add(rid)
+        if len(events) < 3 or len(distinct_recs) < 2:
+            continue
+        sorted_kinds = sorted(distinct_kinds)
+        sorted_recs = sorted(distinct_recs)
+        actor_patterns.append(
+            {
+                "actor": disp_actor,
+                "actor_key": norm_a,
+                "bypass_event_count": len(events),
+                "distinct_check_kinds": sorted_kinds,
+                "finding_ids": fids,
+                "record_ids": sorted_recs,
+                "pattern_tier": PATTERN_TIER_NEGLIGENCE,
+                "citations": merged_cits,
+                "summary": (
+                    f"Actor '{disp_actor}' appears across {len(events)} control-bypass events on {len(sorted_recs)} "
+                    f"distinct record(s) ({', '.join(sorted_kinds)}), indicating a recurring control-override pattern."
+                ),
+                "alternative_explanations": [
+                    "Understaffed finance team or temporary leave cover where one supervisor held combined maker/checker rights.",
+                    "Unconfigured ERP segregation-of-duties roles during transition or bulk period-close adjustments.",
+                ],
+                "recommended_corroboration": [
+                    "Inspect ERP user-role privilege assignments, approval-matrix configuration, and offline sign-off emails for each cited record.",
+                    "Re-perform sample substantive verification over unrelated transactions approved by the same user ID.",
+                ],
+            }
+        )
+    actor_patterns.sort(key=lambda a: (-a["bypass_event_count"], a["actor_key"]))
+
+    return {
+        "entity_convergence": entity_convergence,
+        "actor_control_bypass_patterns": actor_patterns,
+        "tier_counts": tier_counts,
+        "finding_pattern_profiles": finding_profiles,
+    }
+
+
 def consolidate_check_results(
     results: list[dict[str, Any]],
     *,
     playbook: str = "",
     profile: dict[str, Any] | None = None,
+    emit_correlation_findings: bool = False,
 ) -> dict[str, Any]:
     """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
     dup_by_sig: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
@@ -348,6 +747,7 @@ def consolidate_check_results(
     coverage_seen: set[tuple[str, str]] = set()
     coverage_items: list[dict[str, Any]] = []
     prompt_warnings: list[dict[str, Any]] = []
+    family_by_obj: dict[int, str] = {}
     lookalikes_count = 0
 
     for res in results:
@@ -362,6 +762,7 @@ def consolidate_check_results(
 
         for f in res.get("findings", []):
             kind = str(f.get("kind") or "")
+            fam = _infer_check_family(check_name, kind)
             if check_name == "duplicates":
                 vkey = str(f.get("vendor_key") or "").strip().upper()
                 cur = str(f.get("currency") or "").strip().upper()
@@ -375,14 +776,17 @@ def consolidate_check_results(
                     copy = dict(f)
                     copy["citations"] = list(f.get("citations", []))
                     dup_by_sig[sig_key] = copy
+                    family_by_obj[id(copy)] = fam
                     consolidated_raw.append(copy)
                     if kind == "exact_duplicate_invoice_or_payment":
                         for inv in inv_nums:
                             dup_exact_inv_norms[(vkey, cur, inv)] = copy
                             dup_exact_by_cur_inv[(cur, inv)].append(copy)
             elif check_name == "match" and kind == "overpayment":
+                family_by_obj[id(f)] = fam
                 deferred_matches.append(f)
             else:
+                family_by_obj[id(f)] = fam
                 consolidated_raw.append(f)
 
     for mf in deferred_matches:
@@ -438,6 +842,61 @@ def consolidate_check_results(
         seq += 1
         substantive_findings.append(_to_case_finding(item, seq, f"F-{seq:03d}", playbook))
 
+    detective_correlations = _compute_detective_correlations(active_raw, substantive_findings, family_by_obj)
+
+    if emit_correlation_findings and (
+        detective_correlations["entity_convergence"] or detective_correlations["actor_control_bypass_patterns"]
+    ):
+        promoted_raw: list[dict[str, Any]] = []
+        for ec in detective_correlations["entity_convergence"]:
+            exp_map = ec.get("combined_exposure_by_currency") or {}
+            p_cur = next(iter(sorted(exp_map.keys())), None) if len(exp_map) == 1 else None
+            p_raw = {
+                "kind": "multi_signal_entity_convergence",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "entity_key": ec["entity_key"],
+                "display_name": ec["display_name"],
+                "vendor_name": ec["display_name"],
+                "distinct_check_kinds": ec["distinct_check_kinds"],
+                "distinct_check_families": ec["distinct_check_families"],
+                "currency": p_cur,
+                "excess_amount": exp_map[p_cur] if p_cur else None,
+                "calculation": ec["summary"],
+                "citations": ec["citations"],
+                "alternative_explanations": ec["alternative_explanations"],
+            }
+            family_by_obj[id(p_raw)] = "triage_correlation"
+            promoted_raw.append(p_raw)
+        for ac in detective_correlations["actor_control_bypass_patterns"]:
+            a_raw = {
+                "kind": "repeat_actor_control_bypass",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "actor": ac["actor"],
+                "bypass_event_count": ac["bypass_event_count"],
+                "distinct_check_kinds": ac["distinct_check_kinds"],
+                "record_ids": ac["record_ids"],
+                "currency": None,
+                "excess_amount": None,
+                "calculation": ac["summary"],
+                "citations": ac["citations"],
+                "alternative_explanations": ac["alternative_explanations"],
+            }
+            family_by_obj[id(a_raw)] = "triage_correlation"
+            promoted_raw.append(a_raw)
+
+        for p_item in promoted_raw:
+            seq += 1
+            substantive_findings.append(_to_case_finding(p_item, seq, f"F-{seq:03d}", playbook))
+            tier_val = classify_pattern_tier(p_item["kind"])
+            detective_correlations["finding_pattern_profiles"][f"F-{seq:03d}"] = {
+                "check_kind": p_item["kind"],
+                "check_family": "triage_correlation",
+                "pattern_tier": tier_val,
+            }
+            detective_correlations["tier_counts"][tier_val] += 1
+
     insufficient_findings: list[dict[str, Any]] = []
     for cov in coverage_items:
         seq += 1
@@ -475,6 +934,7 @@ def consolidate_check_results(
         "profile_exceptions_applied": exceptions_applied,
         "untrusted_text_warnings_count": len(prompt_warnings),
         "untrusted_text_warnings": prompt_warnings,
+        "detective_correlations": detective_correlations,
         "findings": all_findings,
     }
 
@@ -486,6 +946,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--case-dir", default="", help="Optional case directory to persist findings and log triage.")
     parser.add_argument("--profile-dir", default="", help="Optional company profile directory to apply benign exceptions.")
     parser.add_argument("--out", default="", help="Optional path to write consolidated triage JSON.")
+    parser.add_argument(
+        "--emit-correlation-findings",
+        action="store_true",
+        help="Also promote cross-signal entity convergence and repeat-actor bypass clusters into ranked findings.",
+    )
     parser.add_argument(
         "--allow-non-private-dir",
         action="store_true",
@@ -507,12 +972,26 @@ def main(argv: list[str] | None = None) -> int:
             text, _ = read_text_auto(p)
             loaded.append(json.loads(text, parse_float=Decimal))
 
-        triaged = consolidate_check_results(loaded, playbook=args.playbook, profile=profile)
+        triaged = consolidate_check_results(
+            loaded,
+            playbook=args.playbook,
+            profile=profile,
+            emit_correlation_findings=args.emit_correlation_findings,
+        )
 
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
             for finding in triaged["findings"]:
                 upsert_finding_record(case_dir, finding)
+            working_dir = case_dir / "working"
+            working_dir.mkdir(parents=True, exist_ok=True)
+            corr_serialized = json.dumps(
+                triaged["detective_correlations"],
+                indent=2,
+                ensure_ascii=False,
+                default=str,
+            ) + "\n"
+            atomic_write_text(working_dir / "correlations.json", corr_serialized)
             append_journal_entry(
                 case_dir,
                 {
@@ -526,11 +1005,17 @@ def main(argv: list[str] | None = None) -> int:
                         "lookalikes_filtered_count": triaged["lookalikes_filtered_count"],
                         "profile_exceptions_applied_count": triaged["profile_exceptions_applied_count"],
                         "untrusted_text_warnings_count": triaged["untrusted_text_warnings_count"],
+                        "entity_convergence_count": len(triaged["detective_correlations"]["entity_convergence"]),
+                        "actor_bypass_pattern_count": len(
+                            triaged["detective_correlations"]["actor_control_bypass_patterns"]
+                        ),
                     },
                     "summary": (
                         f"Triaged {len(loaded)} check output(s) into "
                         f"{triaged['substantive_count']} substantive and "
-                        f"{triaged['insufficient_evidence_count']} insufficient-evidence finding(s)."
+                        f"{triaged['insufficient_evidence_count']} insufficient-evidence finding(s); "
+                        f"correlations: {len(triaged['detective_correlations']['entity_convergence'])} entity, "
+                        f"{len(triaged['detective_correlations']['actor_control_bypass_patterns'])} actor pattern(s)."
                     ),
                 },
             )

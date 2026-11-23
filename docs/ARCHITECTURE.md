@@ -1,4 +1,4 @@
-# Architecture — V0 implemented
+# Architecture — V1 implemented
 
 ## Principle
 Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
@@ -15,6 +15,8 @@ Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet 
 ~/<user-chosen-private-location>/findet-cases/<case-id>/
   CASE.md
   plan.md
+  user-inputs.jsonl
+  tasks.json
   evidence-manifest.json
   hypotheses.json
   investigation-log.jsonl
@@ -22,6 +24,10 @@ Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet 
   feedback.jsonl
   working/
   reports/
+
+~/<user-chosen-private-location>/findet-profiles/<company-slug>/
+  profile.json
+  recipes/*.json
 ```
 Case workspace must not default to the Git repository, shared folders or automatically synchronized directories. Original files remain in place; use references and hashes, never edit originals. Hashes establish integrity since capture, not original authenticity. Protect case files with OS access controls; evaluate encryption before sensitive real-world pilots.
 

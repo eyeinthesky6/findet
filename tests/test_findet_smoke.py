@@ -676,5 +676,164 @@ class TestAntiGapProfilesAndIndiaSMB(unittest.TestCase):
         self.assertEqual(len(rres["findings"]), 3)
 
 
+class TestV11PilotHardening(unittest.TestCase):
+    def _run_script(self, script_name: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / script_name), *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+
+    def test_parse_decimal_word_prefixes_and_rejections(self) -> None:
+        self.assertEqual(parse_decimal("Rs. 1,25,000.00"), Decimal("125000.00"))
+        self.assertEqual(parse_decimal("-Rs.500"), Decimal("-500"))
+        self.assertEqual(parse_decimal("INR 45,000.00"), Decimal("45000.00"))
+        self.assertEqual(parse_decimal("(Rs. 1,000.00)"), Decimal("-1000.00"))
+        with self.assertRaises(FinDataError):
+            parse_decimal("Rs. invalid")
+        with self.assertRaises(FinDataError):
+            parse_decimal("USDabc 100")
+
+    def test_messy_mapper_skip_hints_footers_drcr_and_mixed_xlsx_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            # HDFC CSV with 10 preamble lines, "-" empty debit/credit, Closing Balance & *** footers
+            hdfc = tpath / "hdfc.csv"
+            rows = [[f"H{i}", f"Meta {i}"] for i in range(1, 11)]
+            rows += [
+                ["Date", "Narration", "Ref", "Withdrawal Amt.", "Deposit Amt."],
+                ["08/05/2026", "Vendor A", "UTR-1", "Rs. 54,000.00", "-"],
+                ["09/05/2026", "Client B", "NEFT-2", "-", "INR 20,000.00"],
+                ["", "Closing Balance", "", "", "Rs. 1,00,000.00"],
+                ["********", "END OF STATEMENT", "", "", ""],
+            ]
+            with open(hdfc, "w", encoding="utf-8", newline="") as handle:
+                csv.writer(handle).writerows(rows)
+
+            insp = json.loads(self._run_script("map_table.py", "inspect", "--input", str(hdfc)).stdout)
+            self.assertEqual(insp["suggested_skip_rows"], 10)
+            self.assertEqual(len(insp["raw_top_rows"]), 15)
+
+            mapped = tpath / "hdfc_mapped.csv"
+            mp = self._run_script(
+                "map_table.py", "map",
+                "--input", str(hdfc), "--out", str(mapped),
+                "--skip-rows", "10",
+                "--columns-json", json.dumps({"date": "Date", "vendor_name": "Narration", "payment_id": "Ref"}),
+                "--date-col", "date", "--date-format", "%d/%m/%Y",
+                "--debit-col", "Withdrawal Amt.", "--credit-col", "Deposit Amt.",
+                "--debit-credit-sign", "debit_positive",
+                "--require-cols", "date", "--require-cols", "amount",
+                "--drop-row-regex", r"Closing Balance|\*{4,}",
+                "--default-currency", "INR",
+            )
+            self.assertEqual(mp.returncode, 0, mp.stderr)
+            mp_json = json.loads(mp.stdout)
+            self.assertEqual(mp_json["rows_written"], 2)
+            self.assertEqual(mp_json["skipped_rows_count"], 2)
+            mrows = load_records(mapped)
+            self.assertEqual(mrows[0]["amount"], "54000.00")
+            self.assertEqual(mrows[1]["amount"], "-20000.00")
+
+            # Tally XLSX with mixed Excel serial date + DD-MM-YYYY date, --amount-col + --dr-cr-col, inline Dr/Cr, and footer
+            serial_dt = str((date(2026, 5, 4) - date(1899, 12, 30)).days)
+            xlsx = tpath / "tally.xlsx"
+            with zipfile.ZipFile(xlsx, "w") as zf:
+                zf.writestr("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>')
+                zf.writestr("xl/workbook.xml", '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Books" sheetId="1" r:id="rId1"/></sheets></workbook>')
+                zf.writestr("xl/_rels/workbook.xml.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+                zf.writestr(
+                    "xl/worksheets/sheet1.xml",
+                    '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+                    '<row r="1"><c r="A1" t="inlineStr"><is><t>Co Name</t></is></c></row>'
+                    '<row r="2"><c r="A2" t="inlineStr"><is><t>Date</t></is></c><c r="B2" t="inlineStr"><is><t>VchNo</t></is></c><c r="C2" t="inlineStr"><is><t>Amt</t></is></c><c r="D2" t="inlineStr"><is><t>DrCr</t></is></c></row>'
+                    f'<row r="3"><c r="A3"><v>{serial_dt}</v></c><c r="B3" t="inlineStr"><is><t>V-1</t></is></c><c r="C3" t="inlineStr"><is><t>Rs. 10,000.00</t></is></c><c r="D3" t="inlineStr"><is><t>Cr</t></is></c></row>'
+                    '<row r="4"><c r="A4" t="inlineStr"><is><t>12-05-2026</t></is></c><c r="B4" t="inlineStr"><is><t>CN-1</t></is></c><c r="C4" t="inlineStr"><is><t>2,500.00 Dr</t></is></c><c r="D4" t="inlineStr"><is><t></t></is></c></row>'
+                    '<row r="5"><c r="A5" t="inlineStr"><is><t></t></is></c><c r="B5" t="inlineStr"><is><t>Grand Total</t></is></c><c r="C5" t="inlineStr"><is><t>7,500.00</t></is></c><c r="D5" t="inlineStr"><is><t></t></is></c></row>'
+                    '</sheetData></worksheet>',
+                )
+
+            x_out = tpath / "tally_mapped.csv"
+            xm = self._run_script(
+                "map_table.py", "map",
+                "--input", str(xlsx), "--sheet", "Books", "--out", str(x_out),
+                "--skip-rows", "1",
+                "--columns-json", json.dumps({"date": "Date", "invoice_no": "VchNo"}),
+                "--date-col", "date", "--date-format", "%d-%m-%Y",
+                "--amount-col", "Amt", "--dr-cr-col", "DrCr",
+                "--debit-credit-sign", "credit_positive",
+                "--require-cols", "date", "--drop-row-regex", "Grand Total",
+                "--default-currency", "INR",
+            )
+            self.assertEqual(xm.returncode, 0, xm.stderr)
+            xrows = load_records(x_out)
+            self.assertEqual(len(xrows), 2)
+            self.assertEqual(xrows[0]["date"], "2026-05-04")
+            self.assertEqual(xrows[0]["amount"], "10000.00")
+            self.assertEqual(xrows[1]["date"], "2026-05-12")
+            self.assertEqual(xrows[1]["amount"], "-2500.00")
+
+    def test_gst_cdnr_and_ineligible_itc_and_followup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            gfile = Path(tmp) / "gstr2b.json"
+            gfile.write_text(json.dumps({
+                "data": {"docdata": {
+                    "b2b": [{"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "inv": [
+                        {"inum": "INV-1", "idt": "04-05-2026", "val": "35400.00", "itcavl": "N", "rsn": "Section 16(4)", "itms": [{"itm_det": {"txval": "30000.00", "igst": "5400.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
+                    ]}],
+                    "cdnr": [{"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "nt": [
+                        {"ntty": "C", "ntnum": "CN-10", "dt": "10-05-2026", "val": "11800.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "10000.00", "igst": "1800.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
+                        {"ntty": "C", "ntnum": "CN-20", "dt": "15-05-2026", "val": "23600.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "20000.00", "igst": "3600.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
+                    ]}],
+                }}
+            }), encoding="utf-8")
+            grows = load_gstr2b_records(gfile)
+            brows = [
+                {"invoice_no": "INV-1", "supplier_gstin": "29AABCS1234E1Z5", "doc_type": "Purchase", "taxable_value": "30000.00", "igst": "5400.00", "currency": "INR"},
+                {"invoice_no": "CN-10", "supplier_gstin": "29AABCS1234E1Z5", "doc_type": "Credit Note", "taxable_value": "10000.00", "igst": "1800.00", "currency": "INR"},
+            ]
+            gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
+            kinds = {f["kind"] for f in gres["findings"]}
+            self.assertEqual(kinds, {"gstr2b_itc_ineligible", "gstr2b_credit_note_missing_in_books"})
+            self.assertEqual(gres["input_summary"]["ineligible_itc_count"], 1)
+            self.assertEqual(gres["input_summary"]["unbooked_credit_notes_count"], 1)
+            fup = gres["input_summary"]["vendor_followup_summary"][0]
+            self.assertEqual(fup["issue_count"], 2)
+            self.assertEqual(set(fup["issue_types"]), {"gstr2b_credit_note_missing_in_books", "gstr2b_itc_ineligible"})
+
+    def test_check_gaps_exact_path_boundary_and_installer_profile_manager(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            auth = tpath / "auth"
+            cdir = tpath / "case"
+            x_skills = tpath / "xskills"
+            auth.mkdir()
+            ar_csv = auth / "ar.csv"
+            cal_csv = auth / "calendar.csv"
+            ar_csv.write_text("invoice_id,date,amount,currency\nAR-1,2026-05-01,100.00,INR\n", encoding="utf-8")
+            cal_csv.write_text("record_id,date,amount,currency\nCAL-1,2026-05-01,50.00,INR\n", encoding="utf-8")
+
+            self._run_script("case_manager.py", "init", "--case-dir", str(cdir), "--case-id", "BOUND", "--title", "Boundary", "--concern", "AR", "--period", "2026-05", "--business", "SMB", "--objective", "Verify", "--authorized-root", str(auth), "--cloud-disclosure-acked")
+            self._run_script("case_manager.py", "add-evidence", "--case-dir", str(cdir), "--file", str(ar_csv), "--source-owner", "Books", "--period", "2026-05", "--independence", "internal_accounting")
+            # Run a check ONLY on calendar.csv ("ar.csv" is a substring of "calendar.csv"!)
+            r_dup = self._run_script("verify_checks.py", "duplicates", "--input", str(cal_csv), "--case-dir", str(cdir))
+            self.assertEqual(r_dup.returncode, 0, r_dup.stderr)
+
+            gaps1 = json.loads(self._run_script("case_manager.py", "check-gaps", "--case-dir", str(cdir), "--json").stdout)
+            self.assertFalse(gaps1["ready_for_checkpoint"])
+            self.assertEqual([u["filename"] for u in gaps1["uninspected_evidence"]], ["ar.csv"])
+
+            # Now inspect ar.csv -> gap clears even after report generation
+            self._run_script("verify_checks.py", "spend-summary", "--input", str(ar_csv), "--as-of-date", "2026-05-31", "--case-dir", str(cdir))
+            self._run_script("case_manager.py", "report", "--case-dir", str(cdir))
+            gaps2 = json.loads(self._run_script("case_manager.py", "check-gaps", "--case-dir", str(cdir), "--json").stdout)
+            self.assertTrue(gaps2["ready_for_checkpoint"])
+
+            r_inst = self._run_script("install_skill.py", "--target", "codex", "--copy", "--codex-dir", str(x_skills))
+            self.assertEqual(r_inst.returncode, 0, r_inst.stderr)
+            self.assertTrue((x_skills / "findet" / "scripts" / "profile_manager.py").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

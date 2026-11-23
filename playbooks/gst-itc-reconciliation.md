@@ -8,17 +8,19 @@ FinDet automates deterministic matching, formatting normalization (`INV/001` vs 
 
 ## Workflow (`"<SKILL_DIR>/scripts/verify_checks.py" gst-itc`)
 1. **Inspect inputs:**
-   - GSTR-2B can be a **native GST Portal `.json`** (`data.docdata.b2b[]`) passed directly to `gst-itc --gstr2b`, OR a GSTR-2B `.xlsx`/`.csv` mapped via `map_table.py`.
-   - Map your Purchase Register (`supplier_gstin`, `vendor_name`, `invoice_no`, `date`, `taxable_value`, `igst`, `cgst`, `sgst`, `cess`, `currency`) via `"<SKILL_DIR>/scripts/map_table.py"` (or a saved `--preset`) into `<case-dir>/working/`.
+   - GSTR-2B can be a **native GST Portal `.json`** (`data.docdata.b2b[]` invoices and `data.docdata.cdnr[]` credit/debit notes, including portal `itcavl="N"` / `rsn` ineligibility flags) passed directly to `gst-itc --gstr2b`, OR a GSTR-2B `.xlsx`/`.csv` mapped via `map_table.py`.
+   - Map your Purchase Register (`supplier_gstin`, `vendor_name`, `doc_type`, `invoice_no`, `date`, `taxable_value`, `igst`, `cgst`, `sgst`, `cess`, `currency`) via `"<SKILL_DIR>/scripts/map_table.py"` (or a saved `--preset`) into `<case-dir>/working/`. Use `Credit Note` / negative values for supplier credit notes so they reconcile cleanly against `cdnr[]`.
 2. **Run deterministic check:**
    `python "<SKILL_DIR>/scripts/verify_checks.py" gst-itc --books "<working/books.csv>" --gstr2b "<gstr2b.json|csv>" --tolerance 1.00 --default-currency INR --case-dir "<case-dir>"`
-3. **Review the 4 standard Section 16(2)(aa) / Rule 36(4) buckets:**
-   - **Matched (within ₹1 tolerance):** Safe ITC basis to confirm with CA.
+3. **Review Section 16(2)(aa) / Rule 36(4) buckets & CDNR/eligibility checks:**
+   - **Matched (within ₹1 tolerance):** Safe ITC basis (invoices and booked credit notes) to confirm with CA.
    - **`gst_value_or_tax_mismatch`:** Taxable value or IGST/CGST/SGST differs beyond tolerance; flag excess ITC at risk.
-   - **`in_books_missing_in_gstr2b`:** Supplier has not filed or uploaded after cutoff (or QRMP quarterly filer); surface the grouped `vendor_followup_summary` to chase vendors.
+   - **`in_books_missing_in_gstr2b`:** Supplier has not filed or uploaded after cutoff (or QRMP quarterly filer); surface the grouped `vendor_followup_summary` (`issue_count`, `issue_types`, `issue_docs`) to chase vendors.
    - **`in_gstr2b_missing_in_books`:** Unbooked expense or misdirected supplier GSTIN to verify before accepting/rejecting on GST IMS.
+   - **`gstr2b_itc_ineligible`:** Invoice appears in GSTR-2B with `itcavl="N"` (e.g., Section 16(4) late filing or POS/17(5) restriction); flag full books tax as ineligible ITC at risk.
+   - **`gstr2b_credit_note_missing_in_books`:** Supplier uploaded a credit note in `cdnr[]` that is missing from your purchase register, risking overclaimed ITC if unreversed.
    - **`invalid_gstin_format`:** Malformed 15-char GSTIN needing master-data correction.
 4. **Consolidate & check gaps:** Run `"<SKILL_DIR>/scripts/triage.py"` and `"<SKILL_DIR>/scripts/case_manager.py" check-gaps --json`.
 
 ## Checkpoint
-Present total ITC at risk in INR, top missing-in-2B suppliers to chase, value mismatches, and unbooked GSTR-2B credits with exact `file:row` (or `b2b[i].inv[j]`) citations and CA review reminders.
+Present total ITC at risk in INR, ineligible/unbooked-CN reversal risks, supplier follow-up list (`vendor_followup_summary`), value mismatches, and unbooked GSTR-2B credits with exact `file:row` (or `b2b[i].inv[j]` / `cdnr[i].nt[j]`) citations and CA review reminders.

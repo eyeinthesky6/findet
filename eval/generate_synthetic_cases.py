@@ -16,10 +16,12 @@ import argparse
 import csv
 import json
 import random
+import zipfile
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
@@ -737,21 +739,227 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
     return answer_key
 
 
+def _col_letter(idx: int) -> str:
+    res = ""
+    n = idx + 1
+    while n > 0:
+        n, rem = divmod(n - 1, 26)
+        res = chr(ord("A") + rem) + res
+    return res
+
+
+def _write_xlsx_table(path: Path, sheet_name: str, rows: list[list[Any]]) -> None:
+    """Write a clean multi-row .xlsx sheet using Python stdlib only."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row_xml: list[str] = []
+    for r_idx, cells in enumerate(rows, start=1):
+        c_xml: list[str] = []
+        for c_idx, val in enumerate(cells):
+            ref = f"{_col_letter(c_idx)}{r_idx}"
+            if val is None or val == "":
+                continue
+            if isinstance(val, int) and not isinstance(val, bool):
+                c_xml.append(f'<c r="{ref}"><v>{val}</v></c>')
+            else:
+                c_xml.append(f'<c r="{ref}" t="inlineStr"><is><t>{xml_escape(str(val))}</t></is></c>')
+        row_xml.append(f'<row r="{r_idx}">{"".join(c_xml)}</row>')
+
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{"".join(row_xml)}</sheetData>'
+        '</worksheet>'
+    )
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '</Types>',
+        )
+        zf.writestr(
+            "xl/workbook.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<sheets><sheet name="{xml_escape(sheet_name)}" sheetId="1" r:id="rId1"/></sheets>'
+            '</workbook>',
+        )
+        zf.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '</Relationships>',
+        )
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+
+
+def _excel_serial(d: date) -> int:
+    return (d - date(1899, 12, 30)).days
+
+
+def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
+    """Generate messy multi-month HDFC CSV, Tally XLSX, and GSTR-2B JSON with cdnr & itcavl=N."""
+    ev_dir = case_dir / "blind_evidence"
+    key_dir = case_dir / "sealed_answer_key"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    key_dir.mkdir(parents=True, exist_ok=True)
+
+    # Month 1 exports (used only to learn company profile presets cleanly)
+    hdfc_m1_lines = [
+        ["HDFC BANK LIMITED", "Statement of Account"],
+        ["Branch", "KORAMANGALA"],
+        ["Account No", "50200099112233"],
+        ["Currency", "INR"],
+        ["Statement From", "01/04/2026"],
+        ["Statement To", "30/04/2026"],
+        ["Opening Balance", "Rs. 5,00,000.00"],
+        ["--------", "--------"],
+        ["Customer ID", "99112233"],
+        ["Note", "System Generated Extract"],
+        ["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"],
+        ["12/04/2026", "Sahyadri Cloud Services Pvt Ltd", "UTR-099", "12/04/2026", "Rs. 40,000.00", "-", "Rs. 4,60,000.00"],
+        ["18/04/2026", "Enterprise Client Ltd", "NEFT-088", "18/04/2026", "-", "Rs. 1,00,000.00", "Rs. 5,60,000.00"],
+        ["", "Closing Balance", "", "", "", "", "Rs. 5,60,000.00"],
+        ["********", "END OF STATEMENT", "", "", "", "", ""],
+    ]
+    with open(ev_dir / "hdfc_bank_m1.csv", "w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(hdfc_m1_lines)
+
+    tally_m1_rows = [
+        ["Deccan SaaS Pvt Ltd"],
+        ["Purchase Register Extract"],
+        ["Period: 01-04-2026 to 30-04-2026"],
+        ["GSTIN: 29AABCS9999K1Z1"],
+        ["Vch Date", "Vch No", "Doc Type", "Particulars", "Supplier GSTIN", "Taxable Value", "IGST", "CGST", "SGST", "Gross Amt", "Dr/Cr"],
+        [_excel_serial(date(2026, 4, 4)), "INV/2026/090", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "40000.00", "7200.00", "0.00", "0.00", "Rs. 47,200.00", "Cr"],
+        ["", "Grand Total", "", "", "", "40000.00", "7200.00", "0.00", "0.00", "Rs. 47,200.00", ""],
+    ]
+    _write_xlsx_table(ev_dir / "tally_purchase_m1.xlsx", "PurchaseRegister", tally_m1_rows)
+
+    # Month 2 exports (investigated via saved company profile presets only)
+    hdfc_m2_lines = [
+        ["HDFC BANK LIMITED", "Statement of Account"],
+        ["Branch", "KORAMANGALA"],
+        ["Account No", "50200099112233"],
+        ["Currency", "INR"],
+        ["Statement From", "01/05/2026"],
+        ["Statement To", "31/05/2026"],
+        ["Opening Balance", "Rs. 5,60,000.00"],
+        ["--------", "--------"],
+        ["Customer ID", "99112233"],
+        ["Note", "System Generated Extract"],
+        ["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"],
+        # PILOT-LK-02: Net of 10% u/s 194J TDS on 50,000 taxable base (59,000 gross -> 54,000 paid)
+        ["08/05/2026", "Apex Legal Partners", "UTR-301", "08/05/2026", "Rs. 54,000.00", "-", "Rs. 5,06,000.00"],
+        # PILOT-04: Unmatched bank debit with no bill
+        ["21/05/2026", "Unregistered Consultant", "UTR-999", "21/05/2026", "Rs. 45,000.00", "-", "Rs. 4,61,000.00"],
+        ["", "Closing Balance", "", "", "", "", "Rs. 4,61,000.00"],
+        ["********", "END OF STATEMENT", "", "", "", "", ""],
+    ]
+    with open(ev_dir / "hdfc_bank_m2.csv", "w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle).writerows(hdfc_m2_lines)
+
+    tally_m2_rows = [
+        ["Deccan SaaS Pvt Ltd"],
+        ["Purchase Register Extract"],
+        ["Period: 01-05-2026 to 31-05-2026"],
+        ["GSTIN: 29AABCS9999K1Z1"],
+        ["Vch Date", "Vch No", "Doc Type", "Particulars", "Supplier GSTIN", "Taxable Value", "IGST", "CGST", "SGST", "Gross Amt", "Dr/Cr"],
+        # Clean invoice (Excel serial date + numeric tail INV/2026/101 vs 101 lookalike)
+        [_excel_serial(date(2026, 5, 4)), "INV/2026/101", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "Rs. 50,000.00", "Rs. 9,000.00", "0.00", "0.00", "Rs. 59,000.00", "Cr"],
+        # PILOT-01: Present in GSTR-2B with itcavl="N" (ineligible ITC)
+        ["10-05-2026", "INV-205", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "30000.00", "5400.00", "0.00", "0.00", "35400.00", "Cr"],
+        # PILOT-LK-01: Properly booked Credit Note matching GSTR-2B CDNR CN-701
+        ["12-05-2026", "CN-701", "Credit Note", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "15000.00", "2700.00", "0.00", "0.00", "17700.00", "Dr"],
+        # PILOT-03: In Tally purchase register, missing in GSTR-2B
+        [_excel_serial(date(2026, 5, 14)), "INV-208", "Purchase", "Deccan Hardware LLP", "27AADCB2233F1Z8", "Rs. 1,00,000.00", "Rs. 18,000.00", "0.00", "0.00", "Rs. 1,18,000.00", "Cr"],
+        ["", "Grand Total", "", "", "", "165000.00", "29700.00", "0.00", "0.00", "194700.00", ""],
+    ]
+    _write_xlsx_table(ev_dir / "tally_purchase_m2.xlsx", "PurchaseRegister", tally_m2_rows)
+
+    gstr2b_m2 = {
+        "data": {
+            "rtnprd": "052026",
+            "docdata": {
+                "b2b": [
+                    {
+                        "ctin": "29AABCS1234E1Z5",
+                        "trdnm": "Sahyadri Cloud Services Pvt Ltd",
+                        "inv": [
+                            {"inum": "101", "idt": "04-05-2026", "val": "59000.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
+                            {"inum": "INV-205", "idt": "10-05-2026", "val": "35400.00", "itcavl": "N", "rsn": "Section 16(4) / POS mismatch", "itms": [{"itm_det": {"txval": "30000.00", "igst": "5400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
+                        ],
+                    }
+                ],
+                "cdnr": [
+                    {
+                        "ctin": "29AABCS1234E1Z5",
+                        "trdnm": "Sahyadri Cloud Services Pvt Ltd",
+                        "nt": [
+                            {"ntty": "C", "ntnum": "CN-701", "dt": "12-05-2026", "val": "17700.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "15000.00", "igst": "2700.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
+                        ],
+                    },
+                    {
+                        "ctin": "29AAFCC4455G1Z2",
+                        "trdnm": "Narmada Components Pvt Ltd",
+                        "nt": [
+                            {"ntty": "C", "ntnum": "CN-880", "dt": "15-05-2026", "val": "47200.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "40000.00", "igst": "7200.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
+                        ],
+                    },
+                ],
+            },
+        }
+    }
+    (ev_dir / "gstr2b_m2.json").write_text(json.dumps(gstr2b_m2, indent=2) + "\n", encoding="utf-8")
+
+    _write_csv(
+        ev_dir / "service_bills_m2.csv",
+        ["invoice_id", "invoice_no", "vendor_id", "vendor_name", "date", "taxable_amount", "amount", "currency"],
+        [
+            {"invoice_id": "ADV-301", "invoice_no": "ADV-301", "vendor_id": "", "vendor_name": "Apex Legal Partners", "date": "2026-05-05", "taxable_amount": "50000.00", "amount": "59000.00", "currency": "INR"},
+        ],
+    )
+
+    answer_key = {
+        "case_name": "case_messy_indian_pilot",
+        "period": "2026-05-01..2026-05-31",
+        "verifiable_schemes": [
+            {"id": "PILOT-01", "kind": "gstr2b_itc_ineligible", "expected_record_ids": ["INV-205"], "expected_impact": "5400.00", "verifiable": True},
+            {"id": "PILOT-02", "kind": "gstr2b_credit_note_missing_in_books", "expected_record_ids": ["CN-880"], "expected_impact": "7200.00", "verifiable": True},
+            {"id": "PILOT-03", "kind": "in_books_missing_in_gstr2b", "expected_record_ids": ["INV-208"], "expected_impact": "18000.00", "verifiable": True},
+            {"id": "PILOT-04", "kind": "unmatched_payment", "expected_record_ids": ["UTR-999"], "expected_impact": "45000.00", "verifiable": True},
+        ],
+        "innocent_lookalikes": [
+            {"id": "PILOT-LK-01", "description": "Booked supplier credit note CN-701 matching GSTR-2B CDNR", "forbidden_ids": ["CN-701"]},
+            {"id": "PILOT-LK-02", "description": "10% TDS u/s 194J net settlement ADV-301 / UTR-301", "forbidden_ids": ["ADV-301", "UTR-301"]},
+            {"id": "PILOT-LK-03", "description": "Tally INV/2026/101 vs GSTR-2B 101 invoice format variant", "forbidden_ids": ["INV/2026/101"]},
+        ],
+    }
+    (key_dir / "answer_key.json").write_text(json.dumps(answer_key, indent=2) + "\n", encoding="utf-8")
+    return answer_key
+
+
 def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     rng = random.Random(seed)
     c1_dir = out_dir / "case_complete_p2p"
     c2_dir = out_dir / "case_incomplete_evidence"
     c3_dir = out_dir / "case_revenue_leakage"
     c4_dir = out_dir / "case_india_smb_monthly"
+    c5_dir = out_dir / "case_messy_indian_pilot"
 
     k1 = _generate_complete_p2p(c1_dir, rng)
     k2 = _generate_incomplete_case(c2_dir, c1_dir / "blind_evidence", k1)
     k3 = _generate_revenue_case(c3_dir)
     k4 = _generate_india_smb_case(c4_dir)
+    k5 = _generate_messy_indian_pilot_case(c5_dir)
     return {
         "seed": seed,
         "out_dir": str(out_dir),
-        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"]],
+        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"], k5["case_name"]],
     }
 
 

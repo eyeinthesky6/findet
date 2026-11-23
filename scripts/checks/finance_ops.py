@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from finmath import (
+    FinDataError,
     detect_prompt_injection_markers,
     fmt_money,
     is_credit_or_reversal,
@@ -16,7 +17,6 @@ from finmath import (
     is_valid_indian_udyam,
     make_check_result,
     make_citation,
-    normalize_name,
     parse_date,
     parse_decimal,
     parse_optional_decimal,
@@ -24,6 +24,39 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+from profile_manager import validate_recipe_doc
+
+_OPEN_AP_TOKENS = frozenset(
+    {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
+)
+_OPEN_AR_TOKENS = frozenset(
+    {"AR", "RECEIVABLE", "RECEIVABLES", "SALES", "SALES_INVOICE", "INFLOW", "DEBTORS", "DEBTOR"}
+)
+_MSME_INDICATOR_KEYS = (
+    "msme_category",
+    "supplier_type",
+    "enterprise_type",
+    "udyam_no",
+    "udyam_reg_no",
+    "udyam_registration",
+    "udyam",
+)
+
+
+def _resolve_open_item_side(row: dict[str, Any]) -> tuple[str, bool]:
+    """Resolve explicit AP vs AR ledger side across common column aliases without silent AR bias."""
+    for key in ("ledger_side", "side", "direction", "record_type", "doc_type", "type"):
+        raw = str(row.get(key) or "").strip().upper().replace(" ", "_")
+        if not raw:
+            continue
+        if raw in _OPEN_AP_TOKENS:
+            return "AP", False
+        if raw in _OPEN_AR_TOKENS:
+            return "AR", False
+    has_msme_hint = any(str(row.get(k) or "").strip() for k in _MSME_INDICATOR_KEYS)
+    if has_msme_hint and not str(row.get("customer_name") or "").strip():
+        return "AP", True
+    return "AR", True
 
 _GTA_TRANSPORT_RE = re.compile(
     r"\b(?:gta|goods\s+transport\s+agency|goods\s+carriage|plying\s+carriage|lorry|trucking|transporter)\b",
@@ -43,7 +76,6 @@ _EXCLUDED_MSME_43BH_CATEGORIES = {
     "n/a",
     "excluded",
 }
-from profile_manager import validate_recipe_doc
 
 
 def check_finance_ops_summary(
@@ -292,19 +324,28 @@ def check_finance_ops_summary(
             any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
             for r in open_invoices
         )
+        inferred_side_count = 0
+        assumed_due_count = 0
         for row in open_invoices:
             amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
             inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
             due_raw = str(row.get("due_date") or "").strip()
-            due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format) if due_raw else (inv_dt + timedelta(days=30))
+            if due_raw:
+                due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format)
+            else:
+                due_dt = inv_dt + timedelta(days=30)
+                assumed_due_count += 1
             cur = resolve_currency(row, default_currency)
+            side, side_inferred = _resolve_open_item_side(row)
+            if side_inferred:
+                inferred_side_count += 1
             max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
             parsed_open.append(
                 {
                     "row": row,
                     "id": record_id_of(row),
                     "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
-                    "side": str(row.get("ledger_side") or "AR").strip().upper(),
+                    "side": side,
                     "inv_date": inv_dt,
                     "due_date": due_dt,
                     "anchor_date": inv_dt if ageing_basis == "invoice_date" else due_dt,
@@ -324,13 +365,33 @@ def check_finance_ops_summary(
                     "currency": cur,
                 }
             )
+        if inferred_side_count:
+            coverage.append(
+                {
+                    "kind": "open_items_ledger_side_inferred",
+                    "detail": f"{inferred_side_count} open item(s) omitted explicit ledger_side/record_type; defaulted side cleanly without assuming all items are AR.",
+                }
+            )
+        if assumed_due_count:
+            coverage.append(
+                {
+                    "kind": "open_items_due_date_assumed_30d",
+                    "detail": f"{assumed_due_count} open item(s) omitted due_date; defaulted due_date to invoice date + 30 days.",
+                }
+            )
         if as_of_date:
             try:
                 ref_date = parse_date(as_of_date, "as_of_date", fmt=date_format)
-            except Exception:
+            except (FinDataError, ValueError):
                 ref_date = parse_date(as_of_date, "as_of_date", fmt="%Y-%m-%d")
         else:
             ref_date = max_seen_dt or date.today()
+            coverage.append(
+                {
+                    "kind": "as_of_date_inferred",
+                    "detail": f"No --as-of-date supplied; ageing reference date inferred as {ref_date.isoformat()}.",
+                }
+            )
         buckets: dict[str, dict[str, Decimal]] = defaultdict(
             lambda: {"current": Decimal("0"), "1_30": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "90_plus": Decimal("0")}
         )
@@ -819,10 +880,9 @@ def _simulate_cashflow_schedule(
                         if w_start <= eff_due <= w_end:
                             w_in += (o["amount"] * ar_factor).quantize(Decimal("0.01"))
                             w_rows.append(o["row"])
-                elif is_ap:
-                    if (w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end):
-                        w_out += o["amount"]
-                        w_rows.append(o["row"])
+                elif is_ap and ((w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end)):
+                    w_out += o["amount"]
+                    w_rows.append(o["row"])
         else:
             w_in = (weekly_in * ar_factor).quantize(Decimal("0.01"))
             w_out = weekly_out
@@ -924,13 +984,21 @@ def check_cfo_cashflow_forecast(
         parsed_txns.append({"row": row, "date": dt, "ym": dt.strftime("%Y-%m"), "signed_amt": signed_amt, "currency": cur})
 
     parsed_open: list[dict[str, Any]] = []
+    cf_inferred_side = 0
+    cf_assumed_due = 0
     for row in open_invoices or []:
         amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
         inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
         due_raw = str(row.get("due_date") or "").strip()
-        due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format) if due_raw else (inv_dt + timedelta(days=30))
+        if due_raw:
+            due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format)
+        else:
+            due_dt = inv_dt + timedelta(days=30)
+            cf_assumed_due += 1
         cur = resolve_currency(row, default_currency)
-        side = str(row.get("ledger_side") or row.get("direction") or "AR").strip().upper()
+        side, side_inferred = _resolve_open_item_side(row)
+        if side_inferred:
+            cf_inferred_side += 1
         max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
         parsed_open.append(
             {
@@ -945,26 +1013,33 @@ def check_cfo_cashflow_forecast(
                 "is_credit": amt <= Decimal("0") or is_credit_or_reversal(row, amt),
             }
         )
+    if cf_inferred_side:
+        coverage.append(
+            {
+                "kind": "open_items_ledger_side_inferred",
+                "detail": f"{cf_inferred_side} open item(s) omitted explicit ledger_side/record_type; defaulted cash direction cleanly.",
+            }
+        )
+    if cf_assumed_due:
+        coverage.append(
+            {
+                "kind": "open_items_due_date_assumed_30d",
+                "detail": f"{cf_assumed_due} open item(s) omitted due_date; defaulted due_date to invoice date + 30 days.",
+            }
+        )
 
     anchor_raw = as_of_date or cash_balance_date
     if anchor_raw:
         try:
             ref_date = parse_date(anchor_raw, "as_of_date", fmt=date_format)
-        except Exception:
+        except (FinDataError, ValueError):
             ref_date = parse_date(anchor_raw, "as_of_date", fmt="%Y-%m-%d")
     else:
         ref_date = max_seen_dt or date.today()
-
-    opening_cash = (
-        parse_decimal(cash_balance, "cash_balance")
-        if cash_balance not in (None, "")
-        else None
-    )
-    if opening_cash is None:
         coverage.append(
             {
-                "kind": "opening_cash_balance_missing",
-                "detail": "No --cash-balance supplied; 13-week rolling cash floor and runway alerts assume INR 0 starting cash unless provided.",
+                "kind": "as_of_date_inferred",
+                "detail": f"No --as-of-date or --cash-balance-date supplied; forecast anchor inferred as {ref_date.isoformat()}.",
             }
         )
 
@@ -976,12 +1051,25 @@ def check_cfo_cashflow_forecast(
     for o in parsed_open:
         cur_counts[o["currency"]] += 1
         cur_volume[o["currency"]] += abs(o["amount"])
-    def_cur_up = str(default_currency or "INR").strip().upper() or "INR"
+    def_cur_up = str(default_currency or "").strip().upper() or "UNSPECIFIED"
     currencies = sorted(cur_counts.keys()) or [def_cur_up]
     primary_cur = max(
         currencies,
         key=lambda c: (cur_counts.get(c, 0), cur_volume.get(c, Decimal("0")), 1 if c == def_cur_up else 0),
     )
+
+    opening_cash = (
+        parse_decimal(cash_balance, "cash_balance")
+        if cash_balance not in (None, "")
+        else None
+    )
+    if opening_cash is None:
+        coverage.append(
+            {
+                "kind": "opening_cash_balance_missing",
+                "detail": f"No --cash-balance supplied; 13-week rolling cash floor and runway alerts assume {primary_cur} 0 starting cash unless provided.",
+            }
+        )
     min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
     cash_buffer = parse_decimal(min_cash_buffer, "min_cash_buffer") if min_cash_buffer not in (None, "") else Decimal("0")
 

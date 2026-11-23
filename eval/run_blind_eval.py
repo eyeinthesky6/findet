@@ -689,7 +689,7 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
     xlsx_paths: dict[str, Path] = {}
     xlsx_cache: dict[tuple[str, str], dict[int, list[str]]] = {}
     for csv_path in ev_dir.glob("*.csv"):
-        with open(csv_path, "r", encoding="utf-8-sig", newline="") as handle:
+        with open(csv_path, encoding="utf-8-sig", newline="") as handle:
             file_rows[csv_path.name] = list(csv.reader(handle))
     for json_path in ev_dir.glob("*.json"):
         json_docs[json_path.name] = json.loads(json_path.read_text(encoding="utf-8-sig"))
@@ -732,7 +732,7 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
                     cache_key = (xname, sname)
                     if cache_key not in xlsx_cache:
                         _, _, xrows = _read_xlsx_rows(xlsx_paths[xname], sheet_name=sname)
-                        xlsx_cache[cache_key] = {rn: cells for rn, cells in xrows}
+                        xlsx_cache[cache_key] = dict(xrows)
                     cells = xlsx_cache[cache_key].get(row_num)
                     if cells is not None and (not rec_id or rec_id in ",".join(cells)):
                         verified += 1

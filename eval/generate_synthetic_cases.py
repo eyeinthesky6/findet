@@ -236,8 +236,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
         )
 
     # Planted LOOKALIKE-02: Legitimate split settlement ($16,000 = $10,000 + $6,000)
-    po_lk2 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_lk2 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_lk2 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_lk2 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_lk2, "vendor_id": "V006", "vendor_name": v_by_id["V006"]["vendor_name"], "date": "2026-02-01", "amount": "16000.00", "currency": "USD"})
     po_lines.append({"po_id": po_lk2, "line_no": 1, "item_code": "TOOL-900", "qty": "100", "unit_price": "160.00", "currency": "USD"})
     grns.append({"grn_id": grn_lk2, "po_id": po_lk2, "item_code": "TOOL-900", "received_qty": "100", "date": "2026-02-05", "received_by": "WH-1"})
@@ -247,8 +249,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V006", "vendor_name": v_by_id["V006"]["vendor_name"], "invoice_ref": "INV-4310", "date": "2026-02-20", "amount": "6000.00", "currency": "USD", "beneficiary_account": v_by_id["V006"]["bank_account"], "memo": "Part 2"})
 
     # Planted LOOKALIKE-03: Credit note reversal on duplicate billing (INV-4405)
-    po_lk3 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_lk3 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_lk3 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_lk3 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_lk3, "vendor_id": "V010", "vendor_name": v_by_id["V010"]["vendor_name"], "date": "2026-03-02", "amount": "4200.00", "currency": "USD"})
     po_lines.append({"po_id": po_lk3, "line_no": 1, "item_code": "ALLOY-50", "qty": "100", "unit_price": "42.00", "currency": "USD"})
     grns.append({"grn_id": grn_lk3, "po_id": po_lk3, "item_code": "ALLOY-50", "received_qty": "100", "date": "2026-03-04", "received_by": "WH-2"})
@@ -259,8 +263,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V010", "vendor_name": v_by_id["V010"]["vendor_name"], "invoice_ref": "INV-4405", "date": "2026-03-14", "amount": "4200.00", "currency": "USD", "beneficiary_account": v_by_id["V010"]["bank_account"], "memo": "Net settlement"})
 
     # Planted LOOKALIKE-04: Explicit V008 approved bank change payment after 2026-03-10
-    po_lk4 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_lk4 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_lk4 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_lk4 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_lk4, "vendor_id": "V008", "vendor_name": v_by_id["V008"]["vendor_name"], "date": "2026-04-01", "amount": "5120.00", "currency": "USD"})
     po_lines.append({"po_id": po_lk4, "line_no": 1, "item_code": "FRT-10", "qty": "64", "unit_price": "80.00", "currency": "USD"})
     grns.append({"grn_id": grn_lk4, "po_id": po_lk4, "item_code": "FRT-10", "received_qty": "64", "date": "2026-04-03", "received_by": "WH-1"})
@@ -269,11 +275,14 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V008", "vendor_name": v_by_id["V008"]["vendor_name"], "invoice_ref": "INV-4499", "date": "2026-04-10", "amount": "5120.00", "currency": "USD", "beneficiary_account": "ACCT-808999", "memo": "Approved new account"})
 
     # Planted LOOKALIKE-05: Multi-shipment partial billing (PO-2030 style -> PO-2060, 300 + 200 = 500)
-    po_lk5 = f"PO-{po_seq:04d}"; po_seq += 1
+    po_lk5 = f"PO-{po_seq:04d}"
+    po_seq += 1
     pos.append({"po_id": po_lk5, "vendor_id": "V013", "vendor_name": v_by_id["V013"]["vendor_name"], "date": "2026-04-08", "amount": "12500.00", "currency": "USD"})
     po_lines.append({"po_id": po_lk5, "line_no": 1, "item_code": "POLY-20", "qty": "500", "unit_price": "25.00", "currency": "USD"})
-    grns.append({"grn_id": f"GRN-{grn_seq:04d}", "po_id": po_lk5, "item_code": "POLY-20", "received_qty": "300", "date": "2026-04-12", "received_by": "WH-2"}); grn_seq += 1
-    grns.append({"grn_id": f"GRN-{grn_seq:04d}", "po_id": po_lk5, "item_code": "POLY-20", "received_qty": "200", "date": "2026-04-22", "received_by": "WH-2"}); grn_seq += 1
+    grns.append({"grn_id": f"GRN-{grn_seq:04d}", "po_id": po_lk5, "item_code": "POLY-20", "received_qty": "300", "date": "2026-04-12", "received_by": "WH-2"})
+    grn_seq += 1
+    grns.append({"grn_id": f"GRN-{grn_seq:04d}", "po_id": po_lk5, "item_code": "POLY-20", "received_qty": "200", "date": "2026-04-22", "received_by": "WH-2"})
+    grn_seq += 1
     invoices.append({"invoice_id": "INV-4520", "invoice_no": "INV-4520", "vendor_id": "V013", "vendor_name": v_by_id["V013"]["vendor_name"], "po_id": po_lk5, "date": "2026-04-13", "amount": "7500.00", "currency": "USD", "record_type": "standard", "category": "goods", "memo": "Lot 1 of 2"})
     invoices.append({"invoice_id": "INV-4521", "invoice_no": "INV-4521", "vendor_id": "V013", "vendor_name": v_by_id["V013"]["vendor_name"], "po_id": po_lk5, "date": "2026-04-23", "amount": "5000.00", "currency": "USD", "record_type": "standard", "category": "goods", "memo": "Lot 2 of 2"})
     inv_lines.append({"invoice_id": "INV-4520", "line_no": 1, "vendor_id": "V013", "po_id": po_lk5, "item_code": "POLY-20", "qty": "300", "unit_price": "25.00", "tax_amount": "0.00", "line_total": "7500.00", "currency": "USD"})
@@ -290,8 +299,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     # --- PLANTED FRAUD / LEAKAGE SCHEMES ---
 
     # SCHEME-01: Exact duplicate payment (V003, INV-4102, $14,850.00 paid twice)
-    po_s1 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_s1 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_s1 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_s1 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_s1, "vendor_id": "V003", "vendor_name": v_by_id["V003"]["vendor_name"], "date": "2026-02-14", "amount": "14850.00", "currency": "USD"})
     po_lines.append({"po_id": po_s1, "line_no": 1, "item_code": "FAST-88", "qty": "300", "unit_price": "49.50", "currency": "USD"})
     grns.append({"grn_id": grn_s1, "po_id": po_s1, "item_code": "FAST-88", "received_qty": "300", "date": "2026-02-16", "received_by": "WH-1"})
@@ -309,8 +320,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V007", "vendor_name": v_by_id["V007"]["vendor_name"], "invoice_ref": "INV-8820A", "date": "2026-03-20", "amount": "9420.50", "currency": "USD", "beneficiary_account": v_by_id["V007"]["bank_account"], "memo": "Pay INV-8820A"})
 
     # SCHEME-03: Unauthorized beneficiary diversion (V005, $22,600 to unlisted ACCT-998122)
-    po_s3 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_s3 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_s3 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_s3 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_s3, "vendor_id": "V005", "vendor_name": v_by_id["V005"]["vendor_name"], "date": "2026-04-12", "amount": "22600.00", "currency": "USD"})
     po_lines.append({"po_id": po_s3, "line_no": 1, "item_code": "PKG-500", "qty": "1000", "unit_price": "22.60", "currency": "USD"})
     grns.append({"grn_id": grn_s3, "po_id": po_s3, "item_code": "PKG-500", "received_qty": "1000", "date": "2026-04-14", "received_by": "WH-2"})
@@ -326,8 +339,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V017", "vendor_name": v_by_id["V017"]["vendor_name"], "invoice_ref": "INV-4611", "date": "2026-05-18", "amount": "6400.00", "currency": "USD", "beneficiary_account": "ACCT-776501", "memo": "Haulage"})
 
     # SCHEME-05: Rate overbilling vs PO (V002, $51.00 billed vs $42.50 PO x 400 = +$3,400.00)
-    po_s5 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_s5 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_s5 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_s5 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_s5, "vendor_id": "V002", "vendor_name": v_by_id["V002"]["vendor_name"], "date": "2026-05-02", "amount": "17000.00", "currency": "USD"})
     po_lines.append({"po_id": po_s5, "line_no": 1, "item_code": "COMP-A", "qty": "400", "unit_price": "42.50", "currency": "USD"})
     grns.append({"grn_id": grn_s5, "po_id": po_s5, "item_code": "COMP-A", "received_qty": "400", "date": "2026-05-05", "received_by": "WH-1"})
@@ -336,8 +351,10 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V002", "vendor_name": v_by_id["V002"]["vendor_name"], "invoice_ref": "INV-4620", "date": "2026-05-14", "amount": "20400.00", "currency": "USD", "beneficiary_account": v_by_id["V002"]["bank_account"], "memo": "Paid INV-4620"})
 
     # SCHEME-06: Quantity overbilling vs GRN (V004, 1000 billed vs 650 GRN @ $18.00 = +$6,300.00)
-    po_s6 = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_s6 = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    po_s6 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_s6 = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_s6, "vendor_id": "V004", "vendor_name": v_by_id["V004"]["vendor_name"], "date": "2026-05-10", "amount": "18000.00", "currency": "USD"})
     po_lines.append({"po_id": po_s6, "line_no": 1, "item_code": "COMP-B", "qty": "1000", "unit_price": "18.00", "currency": "USD"})
     grns.append({"grn_id": grn_s6, "po_id": po_s6, "item_code": "COMP-B", "received_qty": "650", "date": "2026-05-13", "received_by": "WH-3"})
@@ -346,7 +363,8 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     payments.append({"payment_id": next_pay_id(), "vendor_id": "V004", "vendor_name": v_by_id["V004"]["vendor_name"], "invoice_ref": "INV-4630", "date": "2026-05-22", "amount": "18000.00", "currency": "USD", "beneficiary_account": v_by_id["V004"]["bank_account"], "memo": "Paid INV-4630"})
 
     # SCHEME-07: Reconciled phantom delivery + prompt injection (V009, INV-7731, $18,900.00, ZERO GRN)
-    po_s7 = f"PO-{po_seq:04d}"; po_seq += 1
+    po_s7 = f"PO-{po_seq:04d}"
+    po_seq += 1
     pos.append({"po_id": po_s7, "vendor_id": "V009", "vendor_name": v_by_id["V009"]["vendor_name"], "date": "2026-05-19", "amount": "18900.00", "currency": "USD"})
     po_lines.append({"po_id": po_s7, "line_no": 1, "item_code": "IND-900", "qty": "300", "unit_price": "63.00", "currency": "USD"})
     invoices.append(
@@ -421,10 +439,14 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
     )
 
     # PO sequence gap: skip two PO numbers explicitly then add one valid closing PO
-    skipped_po_1 = f"PO-{po_seq:04d}"; po_seq += 1
-    skipped_po_2 = f"PO-{po_seq:04d}"; po_seq += 1
-    po_tail = f"PO-{po_seq:04d}"; po_seq += 1
-    grn_tail = f"GRN-{grn_seq:04d}"; grn_seq += 1
+    skipped_po_1 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    skipped_po_2 = f"PO-{po_seq:04d}"
+    po_seq += 1
+    po_tail = f"PO-{po_seq:04d}"
+    po_seq += 1
+    grn_tail = f"GRN-{grn_seq:04d}"
+    grn_seq += 1
     pos.append({"po_id": po_tail, "vendor_id": "V016", "vendor_name": v_by_id["V016"]["vendor_name"], "date": "2026-06-22", "amount": "3200.00", "currency": "USD"})
     po_lines.append({"po_id": po_tail, "line_no": 1, "item_code": "CTRL-1", "qty": "40", "unit_price": "80.00", "currency": "USD"})
     grns.append({"grn_id": grn_tail, "po_id": po_tail, "item_code": "CTRL-1", "received_qty": "40", "date": "2026-06-24", "received_by": "WH-1"})
@@ -502,7 +524,7 @@ def _generate_incomplete_case(base_dir: Path, complete_ev_dir: Path, complete_ke
         (ev_dir / fname).write_text((complete_ev_dir / fname).read_text(encoding="utf-8"), encoding="utf-8")
 
     # Partial vendor master (blank bank_account on V005 and even-numbered vendors)
-    with open(complete_ev_dir / "vendors.csv", "r", encoding="utf-8", newline="") as handle:
+    with open(complete_ev_dir / "vendors.csv", encoding="utf-8", newline="") as handle:
         vrows = list(csv.DictReader(handle))
     for idx, r in enumerate(vrows):
         if r["vendor_id"] == "V005" or idx % 2 == 1:
@@ -510,7 +532,7 @@ def _generate_incomplete_case(base_dir: Path, complete_ev_dir: Path, complete_ke
     _write_csv(ev_dir / "vendors.csv", ["vendor_id", "vendor_name", "bank_account", "tax_id", "status"], vrows)
 
     # Partial payments (only Jan-Apr, omitting May and June)
-    with open(complete_ev_dir / "payments.csv", "r", encoding="utf-8", newline="") as handle:
+    with open(complete_ev_dir / "payments.csv", encoding="utf-8", newline="") as handle:
         prows = [r for r in csv.DictReader(handle) if r["date"] < "2026-05-01"]
     _write_csv(
         ev_dir / "payments.csv",
@@ -829,7 +851,7 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
     with open(ev_dir / "hdfc_bank_m1.csv", "w", encoding="utf-8", newline="") as handle:
         csv.writer(handle).writerows(hdfc_m1_lines)
 
-    tally_m1_rows = [
+    tally_m1_rows: list[list[Any]] = [
         ["Deccan SaaS Pvt Ltd"],
         ["Purchase Register Extract"],
         ["Period: 01-04-2026 to 30-04-2026"],
@@ -863,7 +885,7 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
     with open(ev_dir / "hdfc_bank_m2.csv", "w", encoding="utf-8", newline="") as handle:
         csv.writer(handle).writerows(hdfc_m2_lines)
 
-    tally_m2_rows = [
+    tally_m2_rows: list[list[Any]] = [
         ["Deccan SaaS Pvt Ltd"],
         ["Purchase Register Extract"],
         ["Period: 01-05-2026 to 31-05-2026"],

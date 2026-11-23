@@ -246,11 +246,7 @@ def _has_recurring_cadence(dates: list[date]) -> bool:
         return False
     ordered = sorted(dates)
     gaps = [(ordered[i + 1] - ordered[i]).days for i in range(len(ordered) - 1)]
-    if all(24 <= g <= 37 for g in gaps):
-        return True
-    if all(80 <= g <= 100 for g in gaps):
-        return True
-    return False
+    return all(24 <= g <= 37 for g in gaps) or all(80 <= g <= 100 for g in gaps)
 
 
 def _leading_digit(amount: Decimal) -> int | None:
@@ -380,7 +376,7 @@ def check_forensic_red_flags(
             )
             if onboarded_date is not None:
                 break
-        ent = {
+        ent: dict[str, Any] = {
             "row": row,
             "vendor_key": vkey,
             "vendor_id": str(row.get("vendor_id") or "").strip().upper(),
@@ -561,13 +557,6 @@ def check_forensic_red_flags(
 
     # 2. Ghost employee / duplicate payroll identifiers inside employee master
     if employees is not None:
-        id_fields: tuple[tuple[str, str], ...] = (
-            ("bank_account", "bank_account"),
-            ("tax_id", "tax_id"),
-            ("phone", "phone"),
-            ("email", "email"),
-            ("address", "address"),
-        )
         emp_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         for erow in emp_rows:
             bank_val = normalize_account(erow.get("bank_account") or erow.get("account_no") or "")
@@ -591,7 +580,7 @@ def check_forensic_red_flags(
         # Group overlapping employee pairs so multiple shared fields consolidate cleanly
         pair_shared: dict[tuple[str, str], dict[str, Any]] = {}
         address_only_pairs: set[tuple[str, str]] = set()
-        for (field_label, ident_val), rows_list in sorted(emp_groups.items()):
+        for (field_label, _ident_val), rows_list in sorted(emp_groups.items()):
             distinct_ids = {
                 str(r.get("employee_id") or r.get("emp_id") or record_id_of(r)).strip().upper()
                 for r in rows_list
@@ -755,11 +744,11 @@ def check_forensic_red_flags(
     # 4a. Rapid onboarding-to-payout
     reported_spike_vendors: set[tuple[str, str]] = set()
     for (vkey, cur), txns in sorted(vendor_txns.items()):
-        ent = vendor_by_key.get(vkey)
-        if not ent and txns[0]["norm_name"]:
-            ent = vendor_by_norm.get(txns[0]["norm_name"])
-        if ent and ent["onboarded_date"] is not None:
-            ob_date = ent["onboarded_date"]
+        v_ent = vendor_by_key.get(vkey)
+        if not v_ent and txns[0]["norm_name"]:
+            v_ent = vendor_by_norm.get(txns[0]["norm_name"])
+        if v_ent and v_ent["onboarded_date"] is not None:
+            ob_date = v_ent["onboarded_date"]
             rapid_items = [t for t in txns if (t["date"] - ob_date).days <= 7]
             if rapid_items:
                 rapid_total = sum((t["amount"] for t in rapid_items), Decimal("0"))
@@ -775,14 +764,14 @@ def check_forensic_red_flags(
                             "status": "corroborated_suspicion" if (pre_onboard or not any(t["po_id"] for t in rapid_items)) else "unexplained_anomaly",
                             "evidence_confidence": "high" if pre_onboard else "medium",
                             "vendor_key": vkey,
-                            "vendor_name": ent["vendor_name"] or rapid_items[0]["vendor_name"],
+                            "vendor_name": v_ent["vendor_name"] or rapid_items[0]["vendor_name"],
                             "currency": cur,
                             "excess_amount": fmt_money(rapid_total),
                             "calculation": (
                                 f"{len(rapid_items)} payout(s) totaling {cur} {fmt_money(rapid_total)} "
                                 f"occurred <= 7 days from vendor onboarded_date={ob_date.isoformat()}."
                             ),
-                            "citations": [make_citation(ent["row"], f"onboarded={ob_date.isoformat()}")]
+                            "citations": [make_citation(v_ent["row"], f"onboarded={ob_date.isoformat()}")]
                             + [make_citation(t["row"], f"paid={t['date'].isoformat()}") for t in rapid_items[:8]],
                             "alternative_explanations": [
                                 "Expedited emergency supplier setup after verbal approval prior to rush payment.",
@@ -862,7 +851,7 @@ def check_forensic_red_flags(
             continue
         base_cats = sorted({t["category"] for t in routine_rows})
         anom_cats = sorted({t["category"] for t in intangible_rows})
-        if set(c.lower() for c in anom_cats).issubset({c.lower() for c in base_cats}):
+        if {c.lower() for c in anom_cats}.issubset({c.lower() for c in base_cats}):
             continue
         finding_seq += 1
         vname = intangible_rows[0]["vendor_name"] or routine_rows[0]["vendor_name"]
@@ -1061,9 +1050,9 @@ def check_forensic_red_flags(
                 if low_amt <= out_tx["amount"] <= high_amt:
                     closeness = abs(Decimal("1") - (out_tx["amount"] / in_amt))
                     lag = (out_tx["date"] - in_tx["date"]).days
-                    cand = (closeness, lag, p_idx, (p_idx, out_tx))
-                    if single_best is None or cand[:3] < single_best[:3]:
-                        single_best = cand
+                    single_cand = (closeness, lag, p_idx, (p_idx, out_tx))
+                    if single_best is None or single_cand[:3] < single_best[:3]:
+                        single_best = single_cand
             if single_best is not None:
                 p_idx, out_tx = single_best[3]
                 chosen_pair = ([(p_idx, out_tx)], out_tx["amount"], (out_tx["date"] - in_tx["date"]).days)
@@ -1093,8 +1082,8 @@ def check_forensic_red_flags(
                                 if split_best is None or cand_sp[:3] < split_best[:3]:
                                     split_best = cand_sp
                 if split_best is not None:
-                    _, max_lag, _, comb, s_amt = split_best
-                    chosen_pair = (comb, s_amt, max_lag)
+                    _, max_lag, _, split_comb, s_amt = split_best
+                    chosen_pair = (split_comb, s_amt, max_lag)
 
             if chosen_pair is not None:
                 chosen_items, out_total, max_lag = chosen_pair
@@ -1223,12 +1212,12 @@ def check_forensic_red_flags(
         )
     else:
         amounts = sorted(p["amount"] for p in benford_eligible)
-        min_amt, max_amt = amounts[0], amounts[-1]
+        min_amt = amounts[0]
         p05_amt = amounts[int(len(amounts) * 0.05)]
         p15_amt = amounts[int(len(amounts) * 0.15)]
         p95_amt = amounts[min(len(amounts) - 1, int(len(amounts) * 0.95))]
         orders = _orders_of_magnitude(p05_amt, p95_amt)
-        counts = {d: 0 for d in range(1, 10)}
+        counts = dict.fromkeys(range(1, 10), 0)
         for amt in amounts:
             ld = _leading_digit(amt)
             if ld is not None:
@@ -1328,7 +1317,7 @@ def check_forensic_red_flags(
             f2_items = [(p, _first_two_digits(p["amount"])) for p in benford_eligible]
             f2_valid = [(p, d2) for p, d2 in f2_items if d2 is not None]
             if len(f2_valid) >= 300:
-                counts_2 = {d: 0 for d in range(10, 100)}
+                counts_2 = dict.fromkeys(range(10, 100), 0)
                 for _, d2 in f2_valid:
                     counts_2[d2] += 1
                 n2_dec = Decimal(len(f2_valid))
@@ -1434,9 +1423,9 @@ def check_forensic_red_flags(
             checker_tok = str(row.get("approved_by") or row.get("posted_by") or row.get("authorized_by") or row.get("reviewer") or "").strip()
 
             gkey = (jid, cur) if jid else (f"__UNKEYED_ROW_{idx_j}", cur)
-            grp = je_groups.get(gkey)
-            if grp is None:
-                grp = {
+            je_grp = je_groups.get(gkey)
+            if je_grp is None:
+                je_grp = {
                     "journal_id": jid or record_id_of(row),
                     "has_explicit_id": bool(jid),
                     "currency": cur,
@@ -1451,28 +1440,28 @@ def check_forensic_red_flags(
                     "checkers": set(),
                     "rows": [],
                 }
-                je_groups[gkey] = grp
-            grp["dr"] += dr
-            grp["cr"] += cr
-            grp["is_auto"] = grp["is_auto"] or is_auto
-            if grp["date"] is None and jdate is not None:
-                grp["date"] = jdate
+                je_groups[gkey] = je_grp
+            je_grp["dr"] += dr
+            je_grp["cr"] += cr
+            je_grp["is_auto"] = je_grp["is_auto"] or is_auto
+            if je_grp["date"] is None and jdate is not None:
+                je_grp["date"] = jdate
             if narr_txt:
-                grp["narrations"].append(narr_txt)
+                je_grp["narrations"].append(narr_txt)
             if acct_tok:
                 if dr > Decimal("0") or cr < Decimal("0"):
-                    grp["dr_accounts"].add(acct_tok)
+                    je_grp["dr_accounts"].add(acct_tok)
                 if cr > Decimal("0") or dr < Decimal("0"):
-                    grp["cr_accounts"].add(acct_tok)
+                    je_grp["cr_accounts"].add(acct_tok)
             if maker_tok:
-                grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
+                je_grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
             if checker_tok:
-                grp["checkers"].add((_norm_je_actor(checker_tok), checker_tok))
-            grp["rows"].append(row)
+                je_grp["checkers"].add((_norm_je_actor(checker_tok), checker_tok))
+            je_grp["rows"].append(row)
 
-        for _, grp in sorted(je_groups.items()):
-            diff = abs(grp["dr"] - grp["cr"])
-            should_check_balance = grp["has_explicit_id"] or (grp["dr"] != Decimal("0") and grp["cr"] != Decimal("0"))
+        for _, je_grp in sorted(je_groups.items()):
+            diff = abs(je_grp["dr"] - je_grp["cr"])
+            should_check_balance = je_grp["has_explicit_id"] or (je_grp["dr"] != Decimal("0") and je_grp["cr"] != Decimal("0"))
             if should_check_balance and diff > Decimal("0.01"):
                 finding_seq += 1
                 findings.append(
@@ -1481,42 +1470,42 @@ def check_forensic_red_flags(
                         "kind": "unbalanced_journal_entry",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
-                        "journal_id": grp["journal_id"],
-                        "currency": grp["currency"],
-                        "total_debit": fmt_money(grp["dr"]),
-                        "total_credit": fmt_money(grp["cr"]),
+                        "journal_id": je_grp["journal_id"],
+                        "currency": je_grp["currency"],
+                        "total_debit": fmt_money(je_grp["dr"]),
+                        "total_credit": fmt_money(je_grp["cr"]),
                         "excess_amount": fmt_money(diff),
                         "calculation": (
-                            f"Journal entry {grp['journal_id']} is out of balance: debits {grp['currency']} {fmt_money(grp['dr'])} "
-                            f"vs credits {grp['currency']} {fmt_money(grp['cr'])} (imbalance = {fmt_money(diff)} > 0.01)."
+                            f"Journal entry {je_grp['journal_id']} is out of balance: debits {je_grp['currency']} {fmt_money(je_grp['dr'])} "
+                            f"vs credits {je_grp['currency']} {fmt_money(je_grp['cr'])} (imbalance = {fmt_money(diff)} > 0.01)."
                         ),
-                        "citations": [make_citation(r, f"dr={fmt_money(grp['dr'])}, cr={fmt_money(grp['cr'])}") for r in grp["rows"][:6]],
+                        "citations": [make_citation(r, f"dr={fmt_money(je_grp['dr'])}, cr={fmt_money(je_grp['cr'])}") for r in je_grp["rows"][:6]],
                         "alternative_explanations": [
                             "Partial export truncated multi-line journal split across CSV pages or inter-currency rounding difference.",
                         ],
                     }
                 )
-            if not grp["is_auto"]:
-                entry_val = max(abs(grp["dr"]), abs(grp["cr"]))
-                eff_val = entry_val if grp["has_explicit_id"] else max(Decimal("0"), grp["dr"])
+            if not je_grp["is_auto"]:
+                entry_val = max(abs(je_grp["dr"]), abs(je_grp["cr"]))
+                eff_val = entry_val if je_grp["has_explicit_id"] else max(Decimal("0"), je_grp["dr"])
                 if eff_val > Decimal("0"):
                     je_rec = {
-                        "journal_id": grp["journal_id"],
-                        "currency": grp["currency"],
-                        "date": grp["date"],
+                        "journal_id": je_grp["journal_id"],
+                        "currency": je_grp["currency"],
+                        "date": je_grp["date"],
                         "amount": eff_val,
-                        "narrations": grp["narrations"],
-                        "dr_accounts": grp["dr_accounts"],
-                        "cr_accounts": grp["cr_accounts"],
-                        "makers": grp["makers"],
-                        "checkers": grp["checkers"],
-                        "rows": grp["rows"],
+                        "narrations": je_grp["narrations"],
+                        "dr_accounts": je_grp["dr_accounts"],
+                        "cr_accounts": je_grp["cr_accounts"],
+                        "makers": je_grp["makers"],
+                        "checkers": je_grp["checkers"],
+                        "rows": je_grp["rows"],
                     }
                     all_manual_jes.append(je_rec)
-                    if grp["date"] is not None:
-                        ym = grp["date"].strftime("%Y-%m")
-                        manual_month_totals[(grp["currency"], ym)] += eff_val
-                        manual_month_entries[(grp["currency"], ym)].append(je_rec)
+                    if je_grp["date"] is not None:
+                        ym = je_grp["date"].strftime("%Y-%m")
+                        manual_month_totals[(je_grp["currency"], ym)] += eff_val
+                        manual_month_entries[(je_grp["currency"], ym)].append(je_rec)
 
         for (cur, ym), m_total in sorted(manual_month_totals.items()):
             entries = manual_month_entries[(cur, ym)]

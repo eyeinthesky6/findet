@@ -536,14 +536,16 @@ def _read_xlsx_date1904_flag(path: Path) -> bool:
             wb_xml = _safe_read_zip_member(zf, "xl/workbook.xml")
         wb_root = _safe_parse_xml(wb_xml, "xl/workbook.xml")
         return _xlsx_is_date1904(wb_root)
-    except Exception:
+    except FinDataError:
+        raise
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError):
         return False
 
 
 def _read_calamine_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     """Read .xlsb or large .xlsx/.xlsm workbooks via optional MIT-licensed python-calamine."""
     try:
-        from python_calamine import CalamineWorkbook  # type: ignore
+        from python_calamine import CalamineWorkbook
     except ImportError as exc:
         raise _doc_lib_error("python-calamine", f"Excel binary/fast workbook '{path.name}'") from exc
 
@@ -576,9 +578,9 @@ def _read_scanned_pdf_ocr_trial(
     """Run opt-in local offline CPU OCR (pypdfium2 + rapidocr-onnxruntime) on scanned PDFs."""
     scan_pdf_safety(path, error_cls=FinDataError)
     try:
-        import numpy as np  # type: ignore
-        import pypdfium2 as pdfium  # type: ignore
-        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+        import numpy as np
+        import pypdfium2 as pdfium
+        from rapidocr_onnxruntime import RapidOCR
     except ImportError as exc:
         installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
         req_ocr = (_SCRIPTS_DIR.parent / "requirements-ocr-trial.txt").resolve()
@@ -673,7 +675,7 @@ def _read_xls_binary_rows(
     allow_macro_readonly: bool = False,
 ) -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     try:
-        import xlrd  # type: ignore
+        import xlrd
     except ImportError as exc:
         raise _doc_lib_error("xlrd", f"Legacy binary .xls file '{path.name}'") from exc
 
@@ -713,7 +715,7 @@ def _read_xls_binary_rows(
 
 def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[Any, list[str]]]]:
     try:
-        import pdfplumber  # type: ignore
+        import pdfplumber
     except ImportError as exc:
         raise _doc_lib_error("pdfplumber", f"PDF document '{path.name}'") from exc
 
@@ -906,7 +908,9 @@ def _read_raw_table(
                     date1904 = _read_xlsx_date1904_flag(path)
                     src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
                     conversion_notice = "Read large Excel workbook fast read-only via optional python-calamine (original file untouched)."
-                except Exception:
+                except FinDataError:
+                    raise
+                except (ImportError, OSError, ValueError):
                     use_calamine = False
             if not use_calamine:
                 sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet)
@@ -990,13 +994,15 @@ def _read_raw_table(
             header_seen: dict[str, None] = {}
             for _, obj in enumerated:
                 if isinstance(obj, dict):
-                    for k in obj.keys():
+                    for k in obj:
                         ck = clean_text_cell(k)
                         if ck:
                             header_seen.setdefault(ck, None)
             headers = list(header_seen.keys())
         for rn, obj in enumerated:
-            row_dict = {clean_text_cell(k): ("" if v is None else clean_text_cell(v)) for k, v in obj.items()}
+            row_dict: dict[str, Any] = {
+                clean_text_cell(k): ("" if v is None else clean_text_cell(v)) for k, v in obj.items()
+            }
             row_dict["_source_file"] = path.name
             row_dict["_source_row"] = rn
             records.append(row_dict)

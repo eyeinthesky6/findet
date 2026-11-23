@@ -32,8 +32,6 @@ RUNTIME_DIRS = ("agents", "playbooks", "references", "scripts", "docs")
 
 
 def _verify_runtime_source() -> None:
-    if sys.version_info < (3, 9):
-        raise RuntimeError(f"Python 3.9+ is required; detected {sys.version.split()[0]}.")
     for fname in RUNTIME_FILES:
         if not (REPO_ROOT / fname).exists():
             raise RuntimeError(f"Missing required skill file: {REPO_ROOT / fname}")

@@ -21,11 +21,12 @@ import sys
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -170,7 +171,7 @@ def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.
             except OSError:
                 pass
             if time.monotonic() >= deadline:
-                raise CaseError(f"Timed out waiting for workspace lock '{lock_path}'.")
+                raise CaseError(f"Timed out waiting for workspace lock '{lock_path}'.") from None
             time.sleep(0.05)
     depths[key] = 1
     try:
@@ -341,7 +342,7 @@ def _count_rows(path: Path) -> int | None:
             data = json.loads(text)
             if isinstance(data, list):
                 return len(data)
-    except Exception:
+    except (FinDataError, OSError, UnicodeDecodeError, json.JSONDecodeError, csv.Error):
         return None
     return None
 

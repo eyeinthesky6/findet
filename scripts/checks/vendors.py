@@ -345,7 +345,7 @@ def check_vendor_beneficiaries(
         )
 
     finding_seq = 0
-    for (vid, cur, ben), items in sorted(mismatch_groups.items()):
+    for (vid, cur, _ben), items in sorted(mismatch_groups.items()):
         v_entry = items[0]["vendor_entry"]
         total_amt = sum((i["amount"] for i in items), Decimal("0"))
         finding_seq += 1
@@ -482,12 +482,12 @@ def check_vendor_beneficiaries(
         if b_acct in emp_banks:
             finding_seq += 1
             emp_rows = emp_banks[b_acct]
-            spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+            emp_spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
             for vid in dict.fromkeys(v["effective_vendor_id"] for v in v_list):
                 for cur, amt in spend_by_vendor.get(vid, {}).items():
-                    spend_by_cur[cur] += amt
-            primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-            total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+                    emp_spend_by_cur[cur] += amt
+            primary_cur = next(iter(sorted(emp_spend_by_cur.keys())), fallback_cur)
+            total_spend = emp_spend_by_cur.get(primary_cur, Decimal("0"))
             emp_bank_finding: dict[str, Any] = {
                 "id": f"VND-{finding_seq:03d}",
                 "kind": "vendor_employee_bank_overlap",
@@ -508,8 +508,8 @@ def check_vendor_beneficiaries(
                     "Authorized employee expense reimbursement vendor record or approved sole-proprietor contractor.",
                 ],
             }
-            if len(spend_by_cur) > 1:
-                emp_bank_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            if len(emp_spend_by_cur) > 1:
+                emp_bank_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(emp_spend_by_cur.items())}
             findings.append(emp_bank_finding)
 
     for v in all_vendors:
@@ -724,11 +724,11 @@ def check_vendor_beneficiaries(
                 for p in valid_payments_by_vid.get(eff_vid, [])
                 if ch1["change_date"] <= p["date"] <= ch2["change_date"] and p["ben"] == acc_b
             ]
-            spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+            ping_spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
             for p in temp_pays:
-                spend_by_cur[p["currency"]] += p["amount"]
-            primary_cur = next(iter(sorted(spend_by_cur.keys())), None) if len(spend_by_cur) == 1 else None
-            diverted_amt = spend_by_cur[primary_cur] if primary_cur else None
+                ping_spend_by_cur[p["currency"]] += p["amount"]
+            ping_cur = next(iter(sorted(ping_spend_by_cur.keys())), None) if len(ping_spend_by_cur) == 1 else None
+            diverted_amt = ping_spend_by_cur[ping_cur] if ping_cur else None
             v_master = by_id.get(ch1["vendor_id"])
             disp_vname = (
                 (v_master["vendor_name"] if v_master else "")
@@ -741,7 +741,7 @@ def check_vendor_beneficiaries(
             ] + [make_citation(p["row"], f"paid {p['currency']} {fmt_money(p['amount'])} to temp {p['raw_ben']}") for p in temp_pays]
 
             payout_summary = (
-                f" with {len(temp_pays)} payout(s) totaling {primary_cur} {fmt_money(diverted_amt)} routed to temporary account '{ch1['raw_new']}'"
+                f" with {len(temp_pays)} payout(s) totaling {ping_cur} {fmt_money(diverted_amt)} routed to temporary account '{ch1['raw_new']}'"
                 if diverted_amt is not None
                 else (
                     f" with {len(temp_pays)} payout(s) routed to temporary account '{ch1['raw_new']}'"
@@ -765,7 +765,7 @@ def check_vendor_beneficiaries(
                 "payout_ids_to_temp_account": [p["id"] for p in temp_pays],
                 "approved_by_change": ch1["approved_by"],
                 "approved_by_revert": ch2["approved_by"],
-                "currency": primary_cur,
+                "currency": ping_cur,
                 "excess_amount": fmt_money(diverted_amt) if diverted_amt is not None else None,
                 "calculation": (
                     f"Vendor '{disp_vname or eff_vid}' bank account switched '{ch1['raw_old']}' -> '{ch1['raw_new']}' "
@@ -782,8 +782,8 @@ def check_vendor_beneficiaries(
                     "Perform out-of-band callback verification using pre-change registered supplier telephone numbers and inspect ERP user/IP audit trail.",
                 ],
             }
-            if len(spend_by_cur) > 1:
-                pp_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            if len(ping_spend_by_cur) > 1:
+                pp_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(ping_spend_by_cur.items())}
             findings.append(pp_finding)
 
     if vendor_changes is None:
@@ -816,7 +816,7 @@ def check_vendor_beneficiaries(
             "payments_total": len(payments),
             "active_paid_vendors": len(active_paid_vendors),
             "paid_vendors_missing_bank": len(paid_vendors_missing_bank),
-            "approved_changes_matched": sum(1 for l in lookalikes if l["kind"] == "approved_bank_change"),
+            "approved_changes_matched": sum(1 for item in lookalikes if item["kind"] == "approved_bank_change"),
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

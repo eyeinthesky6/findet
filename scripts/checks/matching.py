@@ -724,8 +724,8 @@ def check_invoice_payment_matching(
             lo = bisect_left(s_amts, pay["amount"] - amount_tolerance)
             hi = bisect_right(s_amts, pay["amount"] + amount_tolerance)
             candidates = []
-            for pos in range(lo, hi):
-                iidx = s_idxs[pos]
+            for inv_pos in range(lo, hi):
+                iidx = s_idxs[inv_pos]
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]
@@ -766,8 +766,8 @@ def check_invoice_payment_matching(
                 hi_bound = exp_hi
             hi = bisect_right(s_amts, hi_bound)
             net_cands = []
-            for pos in range(lo, hi):
-                iidx = s_idxs[pos]
+            for inv_pos in range(lo, hi):
+                iidx = s_idxs[inv_pos]
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]

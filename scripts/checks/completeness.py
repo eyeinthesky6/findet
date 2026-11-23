@@ -9,6 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from finmath import (
+    FinDataError,
     detect_prompt_injection_markers,
     fmt_money,
     is_credit_or_reversal,
@@ -59,7 +60,7 @@ def _try_parse_opt_date(raw: Any, fmt: str) -> date | None:
         for dfmt in (fmt, "%Y-%m-%d", "%d-%m-%Y"):
             try:
                 return parse_date(cand, field_name="entry_date", fmt=dfmt)
-            except Exception:
+            except (FinDataError, ValueError):
                 continue
     return None
 
@@ -264,9 +265,12 @@ def check_completeness_and_controls(
         grn_inv_ids: set[str] = set()
         for r in goods_receipts:
             qty_raw = r.get("received_qty") if r.get("received_qty") not in (None, "") else r.get("qty")
-            if qty_raw is not None and str(qty_raw).strip() != "":
-                if parse_decimal(qty_raw, field_name="grn.received_qty") <= Decimal("0"):
-                    continue
+            if (
+                qty_raw is not None
+                and str(qty_raw).strip() != ""
+                and parse_decimal(qty_raw, field_name="grn.received_qty") <= Decimal("0")
+            ):
+                continue
             p_id = normalize_id(r.get("po_id") or "")
             i_id = normalize_id(r.get("invoice_id") or "")
             if p_id:

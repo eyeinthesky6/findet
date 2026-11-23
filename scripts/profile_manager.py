@@ -186,9 +186,12 @@ def _validate_mapping_preset(cfg: dict[str, Any]) -> None:
         sr = cfg["skip_rows"]
         if isinstance(sr, bool) or not isinstance(sr, int) or sr < 0:
             raise CaseError("Preset 'skip_rows' must be a non-negative integer.")
-    if "debit_credit_sign" in cfg and cfg["debit_credit_sign"]:
-        if str(cfg["debit_credit_sign"]).strip() not in VALID_SIGN_MODES:
-            raise CaseError(f"Preset 'debit_credit_sign' must be one of {sorted(VALID_SIGN_MODES)}.")
+    if (
+        "debit_credit_sign" in cfg
+        and cfg["debit_credit_sign"]
+        and str(cfg["debit_credit_sign"]).strip() not in VALID_SIGN_MODES
+    ):
+        raise CaseError(f"Preset 'debit_credit_sign' must be one of {sorted(VALID_SIGN_MODES)}.")
     for list_key in ("date_col", "excel_date_col", "require_cols"):
         if list_key in cfg and cfg[list_key] is not None:
             vals = cfg[list_key]

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from finmath import (
+    FinDataError,
     detect_prompt_injection_markers,
     fmt_money,
     id_similarity,
@@ -69,7 +70,7 @@ def _try_parse_gst_date(raw: Any, fmt: str = "%Y-%m-%d") -> date | None:
             continue
         try:
             return parse_date(text, field_name="gst.date", fmt=candidate_fmt)
-        except Exception:
+        except (FinDataError, ValueError):
             continue
     return None
 
@@ -343,8 +344,10 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
     if not isinstance(parsed, dict):
         raise ValueError(f"Unsupported GSTR-2B JSON structure in '{src}'.")
 
-    raw_data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
-    docdata = raw_data.get("docdata") if isinstance(raw_data.get("docdata"), dict) else raw_data
+    raw_data_val = parsed.get("data")
+    raw_data: dict[str, Any] = raw_data_val if isinstance(raw_data_val, dict) else parsed
+    docdata_val = raw_data.get("docdata")
+    docdata: dict[str, Any] = docdata_val if isinstance(docdata_val, dict) else raw_data
     rows: list[dict[str, Any]] = []
     for section, child_key, child_tag in (
         ("b2b", "inv", "inv"),
@@ -502,13 +505,13 @@ def _aggregate_multiline_rows(
             order.append((False, None, item))
 
     result: list[dict[str, Any]] = []
-    for is_keyed, key, unkeyed_item in order:
+    for is_keyed, order_key, unkeyed_item in order:
         if not is_keyed:
             if unkeyed_item is not None:
                 result.append(unkeyed_item)
             continue
-        assert key is not None
-        grp = grouped[key]
+        assert order_key is not None
+        grp = grouped[order_key]
         if any(g.get("is_amendment") for g in grp) and any(not g.get("is_amendment") for g in grp):
             grp = [g for g in grp if g.get("is_amendment")]
         if len(grp) == 1:
@@ -1516,13 +1519,15 @@ def check_gst_itc_reconciliation(
                 max_seen_dt = dt if max_seen_dt is None else max(max_seen_dt, dt)
         for prow in payments:
             p_amt = parse_optional_decimal(prow.get("amount"), "payment.amount")
+            if p_amt is None:
+                continue
             p_dt = _try_parse_gst_date(prow.get("date") or prow.get("payment_date"), date_format)
             if p_dt is not None:
                 max_seen_dt = p_dt if max_seen_dt is None else max(max_seen_dt, p_dt)
             p_inv = str(prow.get("invoice_ref") or prow.get("invoice_no") or prow.get("invoice_id") or prow.get("ref_no") or "").strip()
             p_gstin = str(prow.get("supplier_gstin") or prow.get("gstin") or prow.get("ctin") or "").strip().upper()
             p_vnorm = normalize_name(str(prow.get("vendor_name") or ""))
-            p_entry = {
+            p_entry: dict[str, Any] = {
                 "row": prow,
                 "amount": abs(p_amt),
                 "rem": abs(p_amt),
@@ -1572,6 +1577,12 @@ def check_gst_itc_reconciliation(
         ref_dt = _try_parse_gst_date(as_of_date, date_format) if as_of_date else None
         if ref_dt is None:
             ref_dt = max_seen_dt or date.today()
+            coverage.append(
+                {
+                    "kind": "as_of_date_inferred",
+                    "detail": f"No valid --as-of-date supplied for Rule 37 180-day test; reference date inferred as {ref_dt.isoformat()}.",
+                }
+            )
         missing_date_rows = 0
 
         eligible_rule37_rows: list[tuple[date, dict[str, Any]]] = []

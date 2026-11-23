@@ -12,14 +12,12 @@ from __future__ import annotations
 import argparse
 import ast
 import json
-import os
 import re
 import stat
 import subprocess
-import sys
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 MB for CSV/JSON/Excel/PDF
 DEFAULT_MAX_DUCKDB_FILE_BYTES = 500 * 1024 * 1024  # 500 MB for DuckDB streaming
@@ -55,7 +53,7 @@ class SecurityGuardError(ValueError):
     """Raised when an untrusted input or pattern fails security validation."""
 
 
-def _raise_err(message: str, error_cls: type[Exception] = SecurityGuardError) -> None:
+def _raise_err(message: str, error_cls: type[Exception] = SecurityGuardError) -> NoReturn:
     raise error_cls(message)
 
 

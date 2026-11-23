@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -84,7 +83,7 @@ def check_duplicates(
         rtype = str(row.get("record_type") or "").strip()
         vname = str(row.get("vendor_name") or "").strip()
 
-        item = {
+        item: dict[str, Any] = {
             "row": row,
             "id": record_id_of(row),
             "vendor_key": vkey,
@@ -242,7 +241,7 @@ def check_duplicates(
         exact_groups[key].append(idx)
 
     finding_seq = 0
-    for key, idxs in sorted(exact_groups.items(), key=lambda kv: (active[kv[1][0]]["date"], active[kv[1][0]]["id"])):
+    for _key, idxs in sorted(exact_groups.items(), key=lambda kv: (active[kv[1][0]]["date"], active[kv[1][0]]["id"])):
         if len(idxs) < 2:
             continue
         ordered = sorted(idxs, key=lambda i: (active[i]["date"], active[i]["id"]))
@@ -482,8 +481,8 @@ def check_duplicates(
             "active_positive_records": len(active),
             "credit_notes_seen": len(credits),
             "credit_notes_applied": len(used_credit_indices),
-            "petty_cash_excluded": sum(1 for l in lookalikes if l["kind"] == "petty_cash_excluded"),
-            "recurring_series_filtered": sum(1 for l in lookalikes if l["kind"] == "recurring_periodic_charge"),
+            "petty_cash_excluded": sum(1 for item in lookalikes if item["kind"] == "petty_cash_excluded"),
+            "recurring_series_filtered": sum(1 for item in lookalikes if item["kind"] == "recurring_periodic_charge"),
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

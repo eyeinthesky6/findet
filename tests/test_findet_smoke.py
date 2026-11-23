@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import argparse
 import csv
 import importlib.util
 import datetime as dt
@@ -18,6 +19,7 @@ import zipfile
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -41,7 +43,7 @@ from checks.forensics import check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import _extract_gstr2b_amounts, check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
-from export_excel import _parse_decimal_or_none, _safe_sheet_name, export_case_workbook, sanitize_excel_text  # noqa: E402
+from export_excel import _parse_decimal_or_none, _safe_sheet_name, sanitize_excel_text  # noqa: E402
 import extract_optional  # noqa: E402
 from finmath import (  # noqa: E402
     FINDET_VERSION,
@@ -62,7 +64,6 @@ from finmath import (  # noqa: E402
     normalize_name,
     parse_date,
     parse_decimal,
-    quantize_money,
     read_text_auto,
 )
 import install_skill  # noqa: E402
@@ -135,7 +136,7 @@ class TestVerificationChecks(unittest.TestCase):
         kinds = [f["kind"] for f in res["findings"]]
         self.assertEqual(kinds.count("exact_duplicate_invoice_or_payment"), 2)  # V1 + Cashew Traders
         self.assertEqual(kinds.count("near_duplicate_invoice_variant"), 1)  # V2
-        lookalike_kinds = {l["kind"] for l in res["lookalikes_filtered"]}
+        lookalike_kinds = {item["kind"] for item in res["lookalikes_filtered"]}
         self.assertEqual(lookalike_kinds, {"recurring_periodic_charge", "credit_note_reversal", "petty_cash_excluded"})
 
     def test_matching_split_settlement_and_unmatched_payment(self) -> None:
@@ -389,7 +390,7 @@ class TestCurrencyRefundMapperTriageInstaller(unittest.TestCase):
             {"invoice_id": "INV-2", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-02", "amount": "9000.00", "currency": "INR"},
             {"invoice_id": "RF-1", "vendor_id": "V1", "po_id": "PO-1", "date": "2026-02-03", "amount": "9000.00", "currency": "INR", "record_type": "refund"},
         ]
-        cmp_res = check_completeness_and_controls(
+        check_completeness_and_controls(
             invoices=refund_invs,
             goods_receipts=[{"grn_id": "G1", "po_id": "PO-1", "received_qty": "1"}],
             approval_threshold=Decimal("10000.00"),
@@ -1013,7 +1014,7 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             self.assertEqual(gres["input_summary"]["tax_head_mismatches_count"], 1)
             self.assertEqual(gres["input_summary"]["rcm_invoices_count"], 1)
             self.assertEqual(gres["input_summary"]["rcm_tax_total"], "5400.00")
-            self.assertTrue(any(l["kind"] == "multi_line_invoice_aggregated" for l in gres["lookalikes_filtered"]))
+            self.assertTrue(any(item["kind"] == "multi_line_invoice_aggregated" for item in gres["lookalikes_filtered"]))
 
     def test_bounded_stdout_xlsx_formula_safety_and_optional_helpers(self) -> None:
         self.assertEqual(sanitize_excel_text("=CMD|' /C calc'!A0"), "'=CMD|' /C calc'!A0")
@@ -1266,42 +1267,42 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
                     '<?xml version="1.0" encoding="UTF-8"?>'
                     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
                     f'<sheetData>{"".join(rows_xml)}</sheetData></worksheet>'
-                ).encode("utf-8")
+                ).encode()
 
             g2b_xlsx = auth / "portal_gstr2b.xlsx"
             with zipfile.ZipFile(g2b_xlsx, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("[Content_Types].xml", (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-                    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                    '<Default Extension="xml" ContentType="application/xml"/>'
-                    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-                    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-                    '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-                    '<Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-                    "</Types>"
-                ).encode("utf-8"))
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+                    b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+                    b'<Default Extension="xml" ContentType="application/xml"/>'
+                    b'<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+                    b'<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    b'<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    b'<Override PartName="/xl/worksheets/sheet3.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+                    b"</Types>"
+                ))
                 zf.writestr("_rels/.rels", (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
-                    "</Relationships>"
-                ).encode("utf-8"))
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+                    b"</Relationships>"
+                ))
                 zf.writestr("xl/workbook.xml", (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-                    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-                    '<sheets><sheet name="Read me" sheetId="1" r:id="rId1"/>'
-                    '<sheet name="B2B" sheetId="2" r:id="rId2"/><sheet name="CDNR" sheetId="3" r:id="rId3"/></sheets></workbook>'
-                ).encode("utf-8"))
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+                    b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    b'<sheets><sheet name="Read me" sheetId="1" r:id="rId1"/>'
+                    b'<sheet name="B2B" sheetId="2" r:id="rId2"/><sheet name="CDNR" sheetId="3" r:id="rId3"/></sheets></workbook>'
+                ))
                 zf.writestr("xl/_rels/workbook.xml.rels", (
-                    '<?xml version="1.0" encoding="UTF-8"?>'
-                    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-                    '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
-                    '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>'
-                    "</Relationships>"
-                ).encode("utf-8"))
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    b'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+                    b'<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
+                    b'<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet3.xml"/>'
+                    b"</Relationships>"
+                ))
                 zf.writestr("xl/worksheets/sheet1.xml", _ws_bytes([["Form GSTR-2B"]]))
                 zf.writestr("xl/worksheets/sheet2.xml", _ws_bytes([
                     ["FORM GSTR-2B - B2B"],
@@ -1375,7 +1376,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
         vres = check_vendor_beneficiaries(v_rows, p_rows, employees=e_rows, default_currency="INR")
         self.assertEqual(sorted(f["kind"] for f in vres["findings"]), ["vendor_employee_contact_overlap", "vendor_employee_pan_overlap"])
         self.assertEqual(vres["findings"][0]["excess_amount"], "15000.00")
-        self.assertTrue(any(l["kind"] == "credit_or_reversal_payment_excluded" for l in vres["lookalikes_filtered"]))
+        self.assertTrue(any(item["kind"] == "credit_or_reversal_payment_excluded" for item in vres["lookalikes_filtered"]))
 
         # 2. Duplicates: zero-amount excluded + close_same_amt reason + 24..37d recurring cadence
         d_rows = [
@@ -1389,7 +1390,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
         dres = check_duplicates(d_rows, default_currency="INR")
         self.assertEqual(len(dres["findings"]), 1)
         self.assertIn("same_vendor_same_amount_within_7d", dres["findings"][0]["calculation"] + " " + dres["findings"][0].get("reason", "") + " " + json.dumps(dres["findings"][0]))
-        self.assertEqual(sum(1 for l in dres["lookalikes_filtered"] if l["kind"] == "zero_amount_entry_excluded"), 2)
+        self.assertEqual(sum(1 for item in dres["lookalikes_filtered"] if item["kind"] == "zero_amount_entry_excluded"), 2)
 
         # 3. Discrepancies: derived unit_price when omitted (SAP invoice_receipts.csv pattern)
         dsc_res = check_amount_qty_rate(
@@ -1439,7 +1440,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
         self.assertIn("potential_round_trip_flow", kinds_f)
         rt_finding = next(f for f in f_lk["findings"] if f["kind"] == "potential_round_trip_flow")
         self.assertEqual(rt_finding["evidence_confidence"], "low")
-        lk_kinds = {l["kind"] for l in f_lk["lookalikes_filtered"]}
+        lk_kinds = {item["kind"] for item in f_lk["lookalikes_filtered"]}
         self.assertIn("punctuation_or_ampersand_variant", lk_kinds)
         self.assertIn("branch_or_regional_vendor_variant", lk_kinds)
         self.assertIn("same_pan_interstate_branch_vendor", lk_kinds)
@@ -1631,7 +1632,6 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
 
             # FINDET_PDF_PASSWORD forwarded when pdfplumber installed
             if importlib.util.find_spec("pdfplumber") is not None:
-                from types import SimpleNamespace
                 from unittest.mock import patch
                 import map_table as _mt
 
@@ -1639,7 +1639,7 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
 
                 class _DummyPDF:
                     pages: list[Any] = []
-                    def __enter__(self) -> "_DummyPDF":
+                    def __enter__(self) -> _DummyPDF:
                         return self
                     def __exit__(self, *args: Any) -> None:
                         return None
@@ -1650,11 +1650,13 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
 
                 dummy_pdf = tpath / "pw.pdf"
                 dummy_pdf.write_bytes(b"%PDF-1.4\n")
-                ns = SimpleNamespace(input=str(dummy_pdf), sheet="", skip_rows=0, preview_rows=5, rows=5, pdf_password="")
-                with patch.dict(os.environ, {"FINDET_PDF_PASSWORD": "env-pass-42"}):
-                    with patch("pdfplumber.open", side_effect=_fake_open):
-                        with self.assertRaises(FinDataError):
-                            _mt.cmd_inspect(ns)
+                ns = argparse.Namespace(input=str(dummy_pdf), sheet="", skip_rows=0, preview_rows=5, rows=5, pdf_password="")
+                with (
+                    patch.dict(os.environ, {"FINDET_PDF_PASSWORD": "env-pass-42"}),
+                    patch("pdfplumber.open", side_effect=_fake_open),
+                    self.assertRaises(FinDataError),
+                ):
+                    _mt.cmd_inspect(ns)
                 self.assertEqual(seen_pw, ["env-pass-42"])
 
     def test_state_export_gst_matching_ops_and_check_edge_cases(self) -> None:
@@ -1701,7 +1703,7 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
             default_currency="INR",
         )
         self.assertEqual(m_partial["findings"], [])
-        self.assertTrue(any(l["kind"] == "payment_reversal_netted" for l in m_partial["lookalikes_filtered"]))
+        self.assertTrue(any(item["kind"] == "payment_reversal_netted" for item in m_partial["lookalikes_filtered"]))
 
         # Finance ops: credit-netted monthly totals + MSME ageing_basis="invoice_date"
         ops = check_finance_ops_summary(
@@ -2257,7 +2259,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         self.assertNotIn("benford_first_two_digits_anomaly", {f["kind"] for f in clean_frd["findings"]})
 
         # 4. Verify triage _build_title has dedicated wording (not generic fallback) for all 10 V1.5 kinds
-        new_kinds = [
+        new_kinds: list[tuple[str, dict[str, Any]]] = [
             ("gst_sec17_5_blocked_credit_risk", {"invoice_no": "I1", "matched_term": "catering"}),
             ("gst_rule37_unpaid_180d_itc_risk", {"invoice_no": "I2", "days_elapsed": 210}),
             ("projected_cash_crunch", {"first_negative_week": 4, "currency": "INR", "trough_closing_cash": "-50000"}),
@@ -2307,7 +2309,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 self.assertEqual(rows[1][1], ["2026-04-01", "Acme Traders", "12500"])
 
                 out_csv = tpath / "xlsb_out.csv"
-                args = types.SimpleNamespace(
+                args = argparse.Namespace(
                     input=str(xlsb_path),
                     out=str(out_csv),
                     sheet="",
@@ -2363,7 +2365,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 self.assertIn("Vendor Invoice", ocr_rows[1][1][2])
 
                 ocr_json = tpath / "ocr.json"
-                o_args = types.SimpleNamespace(
+                o_args = argparse.Namespace(
                     input=str(scan_pdf),
                     out=str(ocr_json),
                     pdf_password="",
@@ -2440,7 +2442,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
 
             with patch.dict(sys.modules, {"duckdb": None}):
                 rc_miss, err_miss = extract_optional.cmd_duckdb_profile(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=[str(csv_file)],
                         amount_col="",
                         date_col="",
@@ -2502,7 +2504,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             with patch.dict(sys.modules, {"duckdb": fake_duckdb}):
                 prof_out = tpath / "prof.json"
                 rc_p, res_p = extract_optional.cmd_duckdb_profile(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=[str(csv_file)],
                         amount_col="Amount",
                         date_col="Date",
@@ -2522,7 +2524,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
 
                 q_out = tpath / "slice.csv"
                 rc_q, res_q = extract_optional.cmd_duckdb_query(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         table=[f"src={csv_file}"],
                         sql="SELECT Vendor AS vendor, SUM(Amount) AS total FROM src GROUP BY 1",
                         out=str(q_out),
@@ -2556,7 +2558,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             }
             with patch.object(map_table, "_read_raw_table", return_value=big_parsed):
                 insp_big = cmd_inspect(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=str(csv_file),
                         sheet="",
                         skip_rows=0,
@@ -2573,7 +2575,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             small_parsed = dict(big_parsed, total_rows=500)
             with patch.object(map_table, "_read_raw_table", return_value=small_parsed):
                 insp_small = cmd_inspect(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=str(csv_file),
                         sheet="",
                         skip_rows=0,
@@ -2586,7 +2588,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 self.assertIsNone(insp_small["scale_advisory"])
 
         # 6. extract_optional check & install_skill.py --dry-run expose scale keys
-        chk = extract_optional.cmd_check(types.SimpleNamespace())
+        chk = extract_optional.cmd_check(argparse.Namespace())
         self.assertEqual(set(chk["scale_packages"].keys()), {"duckdb", "rapidfuzz"})
         self.assertTrue(chk["scale_requirements_file"].endswith("requirements-scale.txt"))
         proc = subprocess.run(
@@ -4219,7 +4221,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             },
         ]
         f_res = check_forensic_red_flags(payments=ach_weekend_rows, weekend_min_total=Decimal("1000"), default_currency="USD")
-        excluded_ids = {l["citations"][0]["record_id"] for l in f_res["lookalikes_filtered"] if l["kind"] == "automated_weekend_debit_excluded"}
+        excluded_ids = {item["citations"][0]["record_id"] for item in f_res["lookalikes_filtered"] if item["kind"] == "automated_weekend_debit_excluded"}
         self.assertEqual(excluded_ids, {"ACH-1", "ACH-2", "ACH-3"})
         wknd_clusters = [f for f in f_res["findings"] if f["kind"] == "weekend_disbursement_cluster"]
         self.assertEqual(len(wknd_clusters), 1)
@@ -4273,7 +4275,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             }
         ]
         ops_res = check_finance_ops_summary(usd_cash, cash_daily_limit=Decimal("10000"), default_currency="USD")
-        self.assertFalse(any(l["kind"] == "sec_40a3_gta_35k_exception" for l in ops_res["lookalikes_filtered"]))
+        self.assertFalse(any(item["kind"] == "sec_40a3_gta_35k_exception" for item in ops_res["lookalikes_filtered"]))
         self.assertTrue(any(f["kind"] == "cash_daily_limit_exceeded" for f in ops_res["findings"]))
 
 
@@ -4349,7 +4351,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                 return_value=(["Sheet1"], "Sheet1", [(1, ["h1", "h2", "h3"]), (2, ["v1"]), (3, ["x", "y", "z"])]),
             ):
                 rc_x, _ = extract_optional.cmd_xlsb_to_csv(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=str(fake_xlsb),
                         sheet="",
                         out=str(xlsb_csv),
@@ -4365,7 +4367,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
 
             # Live DuckDB expression & unparseable_amount_rows counter when duckdb is installed
             if importlib.util.find_spec("duckdb") is not None:
-                import duckdb  # type: ignore
+                import duckdb
 
                 con = duckdb.connect(":memory:")
                 expr = extract_optional._duckdb_parsed_amount_expr("val")
@@ -4378,7 +4380,9 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                     ("-$125.00", "-125.00"),
                     ("bad", None),
                 ):
-                    got = con.execute(f"SELECT {expr} FROM (VALUES (?)) t(val)", [sample]).fetchone()[0]
+                    fetched = con.execute(f"SELECT {expr} FROM (VALUES (?)) t(val)", [sample]).fetchone()
+                    assert fetched is not None
+                    got = fetched[0]
                     self.assertEqual(str(got) if got is not None else None, exp, f"DuckDB parse failed for {sample!r}")
                 con.close()
 
@@ -4389,7 +4393,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                 )
                 prof_out = tpath / "duck_prof.json"
                 rc_p, res_p = extract_optional.cmd_duckdb_profile(
-                    types.SimpleNamespace(
+                    argparse.Namespace(
                         input=[str(bad_csv)],
                         amount_col="amount",
                         date_col="date",
@@ -4683,6 +4687,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             cur_txns=[],
         )
         self.assertEqual(min_bal, Decimal("1300"))
+        assert min_wk is not None
         self.assertEqual(min_wk["week"], 1)
         self.assertEqual(_infer_cashflow_signed_amount({"direction": "inflow", "record_type": "credit", "amount": "50000", "credit_amount": "   "}, False), Decimal("50000"))
         self.assertEqual(_infer_cashflow_signed_amount({"direction": "inflow", "record_type": "credit_note", "amount": "5000"}, False), Decimal("-5000"))
@@ -4936,19 +4941,19 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             pfile.write_text(json.dumps(pdoc), encoding="utf-8")
 
             ex_added = profile_manager.cmd_add_exception(
-                types.SimpleNamespace(profile_dir=str(prof_dir), kind="other", subject="S2", reason="R2", approved_by="CFO")
+                argparse.Namespace(profile_dir=str(prof_dir), kind="other", subject="S2", reason="R2", approved_by="CFO")
             )
             self.assertNotEqual(ex_added["id"], "EX-002")
 
             rfile = tpath / "recipe.json"
             rfile.write_text(json.dumps({"rules": [{"id": "R1", "type": "max_amount", "limit": "5000"}]}), encoding="utf-8")
             profile_manager.cmd_save_recipe(
-                types.SimpleNamespace(profile_dir=str(prof_dir), name="myrec", description="v1", rule_json=str(rfile), approved_by="CFO")
+                argparse.Namespace(profile_dir=str(prof_dir), name="myrec", description="v1", rule_json=str(rfile), approved_by="CFO")
             )
             created_v1 = json.loads((prof_dir / "recipes" / "myrec.json").read_text(encoding="utf-8"))["created_at"]
             time.sleep(0.02)
             profile_manager.cmd_save_recipe(
-                types.SimpleNamespace(profile_dir=str(prof_dir), name="myrec", description="v2", rule_json=str(rfile), approved_by="CFO")
+                argparse.Namespace(profile_dir=str(prof_dir), name="myrec", description="v2", rule_json=str(rfile), approved_by="CFO")
             )
             created_v2 = json.loads((prof_dir / "recipes" / "myrec.json").read_text(encoding="utf-8"))["created_at"]
             self.assertEqual(created_v1, created_v2)
@@ -5024,7 +5029,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                 "alternative_explanations": ["Timing difference"],
             }
             case_manager.upsert_finding_record(cdir, f_payload)
-            rep = case_manager.cmd_report(types.SimpleNamespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
+            rep = case_manager.cmd_report(argparse.Namespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
             rep_txt = Path(rep["report_path"]).read_text(encoding="utf-8")
             self.assertIn("INR 12,500.01", rep_txt)
             # Word-boundary ID guard: replacing F-001 with F-0010 must fail review_report
@@ -5085,7 +5090,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                     "alternative_explanations": ["Timing difference"],
                 },
             )
-            rep = case_manager.cmd_report(types.SimpleNamespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
+            rep = case_manager.cmd_report(argparse.Namespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
             summary_file = tpath / "summary.md"
             summary_file.write_text("Verified INR 9,000.00 at book.xlsx#Sheet1:2.\n", encoding="utf-8")
             rev = review_report.review_case_deliverables(

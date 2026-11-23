@@ -15,11 +15,12 @@ import os
 import re
 import tempfile
 import time
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 from security_guard import validate_safe_input_file
 
@@ -267,7 +268,7 @@ def normalize_name(value: Any) -> str:
 
 def _get_rapidfuzz_fuzz() -> Any | None:
     try:
-        from rapidfuzz import fuzz  # type: ignore
+        from rapidfuzz import fuzz
 
         return fuzz
     except ImportError:
@@ -310,10 +311,7 @@ def name_similarity(a: str, b: str) -> float:
 
 
 def is_petty_cash(*texts: Any) -> bool:
-    for item in texts:
-        if item and _CASH_WORD_RE.search(str(item)):
-            return True
-    return False
+    return any(item and _CASH_WORD_RE.search(str(item)) for item in texts)
 
 
 def vendor_key(row: dict[str, Any]) -> str:
@@ -499,7 +497,7 @@ def detect_prompt_injection_markers(
         keys = (
             fields
             if fields is not None
-            else [k for k in row.keys() if isinstance(k, str) and not k.startswith("_")]
+            else [k for k in row if isinstance(k, str) and not k.startswith("_")]
         )
         scan_pairs: list[tuple[str, Any]] = [(key, row.get(key)) for key in keys]
         if text_fields is None and isinstance(row.get("_extra_columns"), list):

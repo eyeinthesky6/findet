@@ -462,7 +462,7 @@ def _match_benign_exception(item: dict[str, Any], exceptions: list[dict[str, Any
         if not subject:
             continue
         ex_kind = str(ex.get("kind") or "other").strip()
-        allowed_kinds = _EXCEPTION_SCOPE.get(ex_kind, None)
+        allowed_kinds = _EXCEPTION_SCOPE.get(ex_kind)
         if allowed_kinds is not None and fkind not in allowed_kinds:
             continue
         name_tokens, id_tokens, bank_tokens = _collect_finding_match_tokens(item, ex_kind)
@@ -677,22 +677,22 @@ def _compute_detective_correlations(
     entity_convergence.sort(key=lambda e: (-len(e["distinct_check_kinds"]), -e["finding_count"], e["entity_key"]))
 
     actor_patterns: list[dict[str, Any]] = []
-    for norm_a, entries in sorted(actor_buckets.items()):
-        disp_actor = entries[0][2]
+    for norm_a, actor_entries in sorted(actor_buckets.items()):
+        disp_actor = actor_entries[0][2]
         events: set[tuple[str, str]] = set()
         distinct_recs: set[str] = set()
-        distinct_kinds: set[str] = set()
-        fids: list[str] = []
-        seen_fids: set[str] = set()
-        merged_cits: list[dict[str, Any]] = []
-        for raw, cf, _ in entries:
+        actor_kinds: set[str] = set()
+        actor_fids: list[str] = []
+        actor_seen_fids: set[str] = set()
+        actor_cits: list[dict[str, Any]] = []
+        for raw, cf, _ in actor_entries:
             kind = str(cf.get("check_kind") or "")
-            distinct_kinds.add(kind)
+            actor_kinds.add(kind)
             fid = cf["id"]
-            if fid not in seen_fids:
-                seen_fids.add(fid)
-                fids.append(fid)
-            merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
+            if fid not in actor_seen_fids:
+                actor_seen_fids.add(fid)
+                actor_fids.append(fid)
+            actor_cits = _merge_citations(actor_cits, cf.get("citations", []))
             rids: list[str] = []
             for lf in ("record_ids", "journal_ids"):
                 for v in raw.get(lf) or []:
@@ -710,7 +710,7 @@ def _compute_detective_correlations(
                 distinct_recs.add(rid)
         if len(events) < 3 or len(distinct_recs) < 2:
             continue
-        sorted_kinds = sorted(distinct_kinds)
+        sorted_kinds = sorted(actor_kinds)
         sorted_recs = sorted(distinct_recs)
         actor_patterns.append(
             {
@@ -718,10 +718,10 @@ def _compute_detective_correlations(
                 "actor_key": norm_a,
                 "bypass_event_count": len(events),
                 "distinct_check_kinds": sorted_kinds,
-                "finding_ids": fids,
+                "finding_ids": actor_fids,
                 "record_ids": sorted_recs,
                 "pattern_tier": PATTERN_TIER_NEGLIGENCE,
-                "citations": merged_cits,
+                "citations": actor_cits,
                 "summary": (
                     f"Actor '{disp_actor}' appears across {len(events)} control-bypass events on {len(sorted_recs)} "
                     f"distinct record(s) ({', '.join(sorted_kinds)}), indicating a recurring control-override pattern."
@@ -755,8 +755,6 @@ def consolidate_check_results(
 ) -> dict[str, Any]:
     """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
     dup_by_sig: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
-    dup_exact_inv_norms: dict[tuple[str, str, str], dict[str, Any]] = {}
-    dup_exact_by_cur_inv: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     consolidated_raw: list[dict[str, Any]] = []
     deferred_matches: list[dict[str, Any]] = []
     coverage_seen: set[tuple[str, str]] = set()
@@ -874,10 +872,8 @@ def consolidate_check_results(
     active_raw.sort(key=_rank_key)
 
     substantive_findings: list[dict[str, Any]] = []
-    seq = 0
     obj_id_by_tmp_fid: dict[str, int] = {}
-    for item in active_raw:
-        seq += 1
+    for seq, item in enumerate(active_raw, start=1):
         tmp_fid = f"F-{seq:03d}"
         obj_id_by_tmp_fid[tmp_fid] = id(item)
         substantive_findings.append(_to_case_finding(item, seq, tmp_fid, playbook))

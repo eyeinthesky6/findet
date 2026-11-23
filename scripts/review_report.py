@@ -13,6 +13,7 @@ import argparse
 import json
 import re
 import sys
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -303,29 +304,23 @@ def _collect_grounded_decimals(obj: Any, grounded: set[Decimal], *, parse_calc_e
         _add_grounded_decimal(grounded, Decimal(obj))
         return
     if isinstance(obj, float):
-        try:
+        with suppress(InvalidOperation):
             _add_grounded_decimal(grounded, Decimal(str(obj)))
-        except InvalidOperation:
-            pass
         return
     if isinstance(obj, str):
         stripped = obj.strip()
         if not stripped:
             return
         if _PURE_NUM_STR_RE.match(stripped):
-            try:
+            with suppress(ValueError, InvalidOperation):
                 _add_grounded_decimal(grounded, Decimal(stripped.replace(",", "")))
-            except (ValueError, InvalidOperation):
-                pass
             return
         for mention in _extract_monetary_mentions(stripped):
             _add_grounded_decimal(grounded, mention["value"])
         if parse_calc_exprs:
             for nm in _PLAIN_NUM_IN_EXPR_RE.finditer(stripped):
-                try:
+                with suppress(InvalidOperation):
                     _add_grounded_decimal(grounded, Decimal(nm.group(1).replace(",", "")))
-                except InvalidOperation:
-                    pass
         return
     if isinstance(obj, list):
         for item in obj:
@@ -579,8 +574,13 @@ def review_case_deliverables(
                     doc = read_json(wpath)
                     if isinstance(doc, dict):
                         working_json_docs.append(doc)
-                except (CaseError, json.JSONDecodeError, OSError):
-                    pass
+                except (CaseError, json.JSONDecodeError, OSError) as exc:
+                    _add_issue(
+                        warnings,
+                        "corrupt_working_json",
+                        f"Could not parse working JSON '{wpath.name}': {exc}",
+                        file=wpath.name,
+                    )
 
     # 3. Validate findings.json schema & source citations + non-accusation
     raw_findings = find_doc.get("findings", [])
@@ -612,15 +612,14 @@ def review_case_deliverables(
             row_val = cit.get("row")
             if row_val is not None:
                 row_str = str(row_val).strip()
-                if row_str.lstrip("+-").isdigit():
-                    if int(row_str) < 1:
-                        _add_issue(
-                            errors,
-                            "invalid_citation_row",
-                            f"Finding '{fid}' citation[{cidx}] has invalid row number {row_val!r} (must be >= 1).",
-                            finding_id=fid,
-                            file=cit_file,
-                        )
+                if row_str.lstrip("+-").isdigit() and int(row_str) < 1:
+                    _add_issue(
+                        errors,
+                        "invalid_citation_row",
+                        f"Finding '{fid}' citation[{cidx}] has invalid row number {row_val!r} (must be >= 1).",
+                        finding_id=fid,
+                        file=cit_file,
+                    )
 
     # 4. Report Markdown parity + non-accusation + totals check
     impact_by_currency: dict[str, Decimal] = {}

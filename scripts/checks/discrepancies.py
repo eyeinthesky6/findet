@@ -17,7 +17,6 @@ from finmath import (
     parse_date,
     parse_decimal,
     parse_optional_decimal,
-    record_id_of,
     resolve_currency,
     vendor_key,
 )
@@ -540,7 +539,11 @@ def check_amount_qty_rate(
                     "excess_amount": fmt_money(impact_val) if impact_val is not None else None,
                     "calculation": (
                         f"Order {po_raw} item {item_raw}: delivered qty {fmt_decimal(recv_qty)} has zero billed invoice lines"
-                        + (f" ({fmt_decimal(recv_qty)} * {cur} {fmt_money(ref_price)} = {fmt_money(impact_val)})." if impact_val is not None else ".")
+                        + (
+                            f" ({fmt_decimal(recv_qty)} * {cur} {fmt_money(ref_price)} = {fmt_money(impact_val)})."
+                            if ref_price is not None and impact_val is not None
+                            else "."
+                        )
                     ),
                     "citations": [make_citation(gr["row"], f"dispatched qty={fmt_decimal(gr['qty'])}, unbilled") for gr in grn_rows],
                     "alternative_explanations": [

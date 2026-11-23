@@ -54,12 +54,20 @@ def _scale_install_cmd() -> str:
 
 def _resolve_allow_non_private(args: argparse.Namespace) -> bool:
     allow = bool(getattr(args, "allow_non_private_dir", False))
-    if not allow and getattr(args, "case_dir", ""):
-        manifest_path = Path(args.case_dir).expanduser() / "evidence-manifest.json"
+    case_dir_val = str(getattr(args, "case_dir", "") or "")
+    if not allow and case_dir_val:
+        manifest_path = Path(case_dir_val).expanduser() / "evidence-manifest.json"
         if manifest_path.exists():
             manifest = read_json(manifest_path)
             allow = bool(manifest.get("case_meta", {}).get("allow_non_private_dir", False))
     return allow
+
+
+def _fetchone_required(cur: Any, label: str) -> tuple[Any, ...]:
+    row = cur.fetchone()
+    if row is None:
+        raise FinDataError(f"DuckDB query returned no row for {label}.")
+    return tuple(row)
 
 
 def cmd_check(_args: argparse.Namespace) -> dict[str, Any]:
@@ -102,7 +110,7 @@ def _missing_scale_pkg_error(pkg: str, purpose: str) -> dict[str, Any]:
 
 def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
-        import xlrd  # type: ignore
+        import xlrd
     except ImportError:
         return 2, _missing_pkg_error("xlrd", "legacy binary .xls spreadsheets")
 
@@ -177,7 +185,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
-        import pdfplumber  # type: ignore
+        import pdfplumber
     except ImportError:
         return 2, _missing_pkg_error("pdfplumber", "digital text PDF table/line extraction")
 
@@ -250,15 +258,17 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if args.mode == "tables":
             max_cols = max((len(r["cells"]) for r in records), default=0)
             hdr = ["source_file", "source_page", "table_index", "source_row"] + [f"col_{i}" for i in range(1, max_cols + 1)]
-            w = csv.writer(buf, lineterminator="\n")
-            w.writerow(hdr)
+            writer_tbl = csv.writer(buf, lineterminator="\n")
+            writer_tbl.writerow(hdr)
             for r in records:
                 padded = r["cells"] + [""] * (max_cols - len(r["cells"]))
-                w.writerow([r["source_file"], r["source_page"], r["table_index"], r["source_row"], *padded])
+                writer_tbl.writerow([r["source_file"], r["source_page"], r["table_index"], r["source_row"], *padded])
         else:
-            w = csv.DictWriter(buf, fieldnames=["source_file", "source_page", "line_no", "text"], lineterminator="\n")
-            w.writeheader()
-            w.writerows(records)
+            writer_lines = csv.DictWriter(
+                buf, fieldnames=["source_file", "source_page", "line_no", "text"], lineterminator="\n"
+            )
+            writer_lines.writeheader()
+            writer_lines.writerows(records)
         atomic_write_text(out_path, buf.getvalue())
     else:
         atomic_write_text(out_path, json.dumps(records, indent=2, ensure_ascii=False) + "\n")
@@ -353,7 +363,7 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         )
         return 2, {"code": code, "error": msg, "ocr_trial_install_command": _ocr_install_cmd()}
 
-    records = [
+    records: list[dict[str, Any]] = [
         {
             "source_file": src.name,
             "source_page": int(vals[0]),
@@ -385,6 +395,7 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "avg_confidence": avg_conf,
         "low_confidence_lines": low_conf,
         "conversion_notice": notice,
+        "security_warnings": security_warnings,
         "out_file": str(out_path),
     }
     if args.case_dir:
@@ -495,7 +506,7 @@ def _duckdb_parsed_amount_expr(acol_quoted: str) -> str:
 
 def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
-        import duckdb  # type: ignore
+        import duckdb
     except ImportError:
         return 2, _missing_scale_pkg_error("duckdb", "high-volume local SQL profiling")
 
@@ -526,21 +537,24 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             if col_val and col_val not in col_names:
                 raise FinDataError(f"Column '{col_val}' passed to {flag} not found. Available: {sorted(col_names)}")
 
-        row_count = int(con.execute("SELECT COUNT(*) FROM _src").fetchone()[0])
+        row_count = int(_fetchone_required(con.execute("SELECT COUNT(*) FROM _src"), "row_count")[0])
         unparseable_amount_rows: int | None = None
         if args.amount_col:
             acol_q = _quote_ident(args.amount_col)
             p_expr = _duckdb_parsed_amount_expr(acol_q)
             unparseable_amount_rows = int(
-                con.execute(
-                    f"SELECT COUNT(*) FROM _src WHERE {acol_q} IS NOT NULL AND TRIM(CAST({acol_q} AS VARCHAR)) <> '' AND {p_expr} IS NULL"
-                ).fetchone()[0]
+                _fetchone_required(
+                    con.execute(
+                        f"SELECT COUNT(*) FROM _src WHERE {acol_q} IS NOT NULL AND TRIM(CAST({acol_q} AS VARCHAR)) <> '' AND {p_expr} IS NULL"
+                    ),
+                    "unparseable_amount_rows",
+                )[0]
             )
         date_range: dict[str, Any] | None = None
         monthly_summary: list[dict[str, Any]] = []
         if args.date_col:
             dcol = _quote_ident(args.date_col)
-            mm_row = con.execute(f"SELECT MIN({dcol}), MAX({dcol}) FROM _src").fetchone()
+            mm_row = _fetchone_required(con.execute(f"SELECT MIN({dcol}), MAX({dcol}) FROM _src"), "date_range")
             date_range = {"min": _json_safe(mm_row[0]), "max": _json_safe(mm_row[1])}
             month_expr = f"SUBSTR(CAST({dcol} AS VARCHAR), 1, 7)"
             if args.amount_col:
@@ -564,7 +578,9 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         top_vendors: list[dict[str, Any]] = []
         if args.vendor_col:
             vcol = _quote_ident(args.vendor_col)
-            distinct_vendors = int(con.execute(f"SELECT COUNT(DISTINCT {vcol}) FROM _src").fetchone()[0])
+            distinct_vendors = int(
+                _fetchone_required(con.execute(f"SELECT COUNT(DISTINCT {vcol}) FROM _src"), "distinct_vendors")[0]
+            )
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
                 amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
@@ -588,13 +604,16 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             icol = _quote_ident(args.invoice_col)
             acol = _quote_ident(args.amount_col)
             exact_dup_groups = int(
-                con.execute(
-                    "SELECT COUNT(*) FROM ("
-                    f"SELECT {vcol}, {icol}, {acol} FROM _src "
-                    f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
-                    f"GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
-                    ") t"
-                ).fetchone()[0]
+                _fetchone_required(
+                    con.execute(
+                        "SELECT COUNT(*) FROM ("
+                        f"SELECT {vcol}, {icol}, {acol} FROM _src "
+                        f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
+                        f"GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
+                        ") t"
+                    ),
+                    "exact_dup_groups",
+                )[0]
             )
     finally:
         con.close()
@@ -630,7 +649,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
-        import duckdb  # type: ignore
+        import duckdb
     except ImportError:
         return 2, _missing_scale_pkg_error("duckdb", "high-volume read-only SQL slicing/joining")
 

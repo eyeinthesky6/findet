@@ -144,7 +144,13 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         if explicit_tax not in (None, "")
         else (igst + cgst + sgst + cess)
     )
-    raw_doc_type = str(row.get("doc_type") or row.get("record_type") or row.get("ntty") or "").strip().lower()
+    raw_doc_type = (
+        str(row.get("doc_type") or row.get("record_type") or row.get("ntty") or "")
+        .strip()
+        .lower()
+        .replace("-", "_")
+        .replace(" ", "_")
+    )
     cn_amount = total_tax if total_tax != Decimal("0") else taxable
     if raw_doc_type in {"credit_note", "cn", "c"} or is_credit_or_reversal(row, cn_amount) or taxable < Decimal("0"):
         doc_type = "credit_note"

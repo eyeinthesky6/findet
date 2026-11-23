@@ -22,12 +22,14 @@ from finmath import (
 )
 
 _GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
-_DIGITS_RE = re.compile(r"\D+")
+_TRAILING_DIGITS_RE = re.compile(r"(\d+)$")
 
 
 def _inv_numeric_tail(inv_no: str) -> str:
-    digits = _DIGITS_RE.sub("", inv_no or "").lstrip("0")
-    return digits
+    match = _TRAILING_DIGITS_RE.search((inv_no or "").strip())
+    if not match:
+        return ""
+    return match.group(1).lstrip("0") or match.group(1)
 
 
 def _is_valid_gstin(gstin: str) -> bool:
@@ -154,7 +156,7 @@ def check_gst_itc_reconciliation(
     g_rows = [_normalize_gst_row(r, default_currency) for r in gstr2b]
 
     finding_seq = 0
-    invalid_gstins: list[dict[str, Any]] = []
+    invalid_gstins: list[tuple[str, dict[str, Any]]] = []
     for label, coll in (("purchase_register", b_rows), ("gstr2b", g_rows)):
         for item in coll:
             if item["gstin"] and not _is_valid_gstin(item["gstin"]):

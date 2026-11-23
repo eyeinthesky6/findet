@@ -176,6 +176,7 @@ def _self_check(skill_dir: Path) -> None:
         "triage.py",
         "export_excel.py",
         "extract_optional.py",
+        "review_report.py",
     ):
         proc = subprocess.run(
             [sys.executable, str(skill_dir / "scripts" / script_name), "--help"],

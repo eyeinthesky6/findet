@@ -4,7 +4,7 @@
 
 FinDet is an **India-first**, local-first AI skill for startup founders, small finance teams, and CAs to run quick monthly finance checks, GST/TDS/payment-gateway reconciliations, pre-audit reviews, and deep forensic investigations on their own files—without uploading books to a new cloud app, creating accounts, or learning CLI commands. *(Built on a currency-agnostic core so additional countries can be added cleanly later.)*
 
-**Status:** V1.5 (`findet-v1.5.0`) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`33 / 33` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
+**Status:** V1.5.1 (`findet-v1.5.0` core) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`36 / 36` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, JSON reference-to-code parity checks, **mandatory pre-presentation number/report validation gate (`scripts/review_report.py`)**, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
 
 ---
 
@@ -69,11 +69,12 @@ python scripts/verify_checks.py spend-summary --input working\bank.csv --open-in
 python scripts/verify_checks.py custom-rules --input working\claims.csv --recipe C:\private\findet-profiles\acme\recipes\travel_cap.json --case-dir C:\private\findet-cases\apr26
 python scripts/verify_checks.py forensics --payments working\bank.csv --vendors working\vendors.csv --employees working\employees.csv --inflows working\inflows.csv --journals working\journals.csv --default-currency INR --out working\forensics.json --case-dir C:\private\findet-cases\apr26
 
-# Verify zero dropped tasks or uninspected files before Markdown + older-Office Excel (.xlsx) reporting
+# Verify zero dropped tasks or uninspected files, generate reports, and validate numbers before presenting
 python scripts/case_manager.py check-gaps --case-dir C:\private\findet-cases\apr26 --json
 python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26 --xlsx
+python scripts/review_report.py --case-dir C:\private\findet-cases\apr26 --json
 
-# Run 33 unit tests and 6-case blinded synthetic evaluation
+# Run 36 unit tests and 6-case blinded synthetic evaluation
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```

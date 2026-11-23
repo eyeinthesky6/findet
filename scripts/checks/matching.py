@@ -1,0 +1,448 @@
+"""Invoice-to-payment matching with credit-note netting and bounded subset-sum."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from finmath import (
+    detect_prompt_injection_markers,
+    fmt_money,
+    is_credit_or_reversal,
+    make_check_result,
+    make_citation,
+    normalize_id,
+    parse_date,
+    parse_decimal,
+    record_id_of,
+    resolve_currency,
+    vendor_key,
+)
+
+
+def _find_subsets(
+    candidates: list[dict[str, Any]],
+    target: Decimal,
+    tolerance: Decimal,
+    max_size: int,
+    max_solutions: int = 2,
+) -> list[tuple[int, ...]]:
+    """Bounded deterministic subset-sum returning up to max_solutions index tuples."""
+    solutions: list[tuple[int, ...]] = []
+    n = len(candidates)
+
+    # Sort ascending by amount for stable pruning & determinism
+    ordered = sorted(range(n), key=lambda i: (candidates[i]["amount"], candidates[i]["date"], candidates[i]["id"]))
+    reordered = [candidates[i] for i in ordered]
+    orig_map = ordered
+
+    def backtrack_ordered(start: int, chosen: list[int], running: Decimal) -> None:
+        if len(solutions) >= max_solutions:
+            return
+        if len(chosen) >= 2 and abs(running - target) <= tolerance:
+            solutions.append(tuple(orig_map[c] for c in chosen))
+            if len(solutions) >= max_solutions:
+                return
+        if len(chosen) >= max_size:
+            return
+        for pos in range(start, len(reordered)):
+            amt = reordered[pos]["amount"]
+            nxt = running + amt
+            if amt > Decimal("0") and nxt > target + tolerance:
+                break
+            chosen.append(pos)
+            backtrack_ordered(pos + 1, chosen, nxt)
+            chosen.pop()
+
+    backtrack_ordered(0, [], Decimal("0"))
+    return solutions
+
+
+def check_invoice_payment_matching(
+    invoices: list[dict[str, Any]],
+    payments: list[dict[str, Any]],
+    *,
+    amount_tolerance: Decimal = Decimal("0.00"),
+    min_days_before_invoice: int = 5,
+    max_days_after_invoice: int = 120,
+    max_subset_candidates: int = 20,
+    max_subset_size: int = 4,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
+) -> dict[str, Any]:
+    """Reconcile invoices against payments across exact, credit-netted, and split-settlement passes."""
+    warnings = detect_prompt_injection_markers(invoices) + detect_prompt_injection_markers(payments)
+    findings: list[dict[str, Any]] = []
+    lookalikes: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+
+    if not invoices or not payments:
+        if not invoices:
+            coverage.append({"kind": "missing_invoices", "detail": "No invoice rows supplied."})
+        if not payments:
+            coverage.append({"kind": "missing_payments", "detail": "No payment rows supplied."})
+        return make_check_result(
+            check_name="match",
+            parameters={},
+            input_summary={"invoices": len(invoices), "payments": len(payments)},
+            findings=[],
+            lookalikes_filtered=[],
+            coverage_limitations=coverage,
+            untrusted_text_warnings=warnings,
+            extra={"reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services."},
+        )
+
+    pos_invs: list[dict[str, Any]] = []
+    credit_invs: list[dict[str, Any]] = []
+    for row in invoices:
+        amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
+        dt = parse_date(row.get("date"), field_name="invoice.date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
+        inv_no = str(row.get("invoice_no") or row.get("invoice_id") or "").strip()
+        item = {
+            "row": row,
+            "id": record_id_of(row),
+            "vendor_key": vendor_key(row),
+            "vendor_name": str(row.get("vendor_name") or "").strip(),
+            "invoice_no": inv_no,
+            "norm_no": normalize_id(inv_no),
+            "invoice_ref": normalize_id(row.get("invoice_ref") or ""),
+            "date": dt,
+            "amount": amt,
+            "currency": cur,
+        }
+        if is_credit_or_reversal(row, amt):
+            credit_invs.append(item)
+        else:
+            pos_invs.append(item)
+
+    # Apply credit notes against matching positive invoices before payment matching.
+    cancelled_inv_ids: set[int] = set()
+    for cred in credit_invs:
+        abs_c = abs(cred["amount"])
+        for idx, inv in enumerate(pos_invs):
+            if idx in cancelled_inv_ids:
+                continue
+            if inv["vendor_key"] != cred["vendor_key"] or inv["currency"] != cred["currency"]:
+                continue
+            ref_match = bool(cred["invoice_ref"] and cred["invoice_ref"] == inv["norm_no"])
+            amt_match = abs(inv["amount"] - abs_c) <= amount_tolerance
+            if (ref_match and amt_match) or (not cred["invoice_ref"] and amt_match):
+                cancelled_inv_ids.add(idx)
+                lookalikes.append(
+                    {
+                        "kind": "credit_note_netted",
+                        "invoice_id": inv["id"],
+                        "credit_note_id": cred["id"],
+                        "amount": fmt_money(abs_c),
+                        "currency": inv["currency"],
+                        "reason": "Credit note cancelled gross invoice obligation prior to payment matching.",
+                        "citations": [make_citation(inv["row"]), make_citation(cred["row"])],
+                    }
+                )
+                break
+
+    active_invs = [inv for idx, inv in enumerate(pos_invs) if idx not in cancelled_inv_ids]
+
+    parsed_pays: list[dict[str, Any]] = []
+    for row in payments:
+        amt = parse_decimal(row.get("amount"), field_name="payment.amount")
+        dt = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
+        ref = str(row.get("invoice_ref") or "").strip()
+        parsed_pays.append(
+            {
+                "row": row,
+                "id": record_id_of(row),
+                "vendor_key": vendor_key(row),
+                "vendor_name": str(row.get("vendor_name") or "").strip(),
+                "invoice_ref": ref,
+                "norm_ref": normalize_id(ref),
+                "date": dt,
+                "amount": amt,
+                "currency": cur,
+            }
+        )
+
+    matched_inv_idxs: set[int] = set()
+    matched_pay_idxs: set[int] = set()
+    matched_exact_count = 0
+    matched_split_count = 0
+    partial_open_count = 0
+    early_payment_anomalies: list[dict[str, Any]] = []
+    finding_seq = 0
+
+    # Pass 1: Referenced grouping by (vendor_key, currency, norm_invoice_no).
+    inv_groups: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    for idx, inv in enumerate(active_invs):
+        if inv["norm_no"]:
+            inv_groups[(inv["vendor_key"], inv["currency"], inv["norm_no"])].append(idx)
+
+    pay_by_ref: dict[tuple[str, str, str], list[int]] = defaultdict(list)
+    for pidx, pay in enumerate(parsed_pays):
+        if pay["norm_ref"]:
+            pay_by_ref[(pay["vendor_key"], pay["currency"], pay["norm_ref"])].append(pidx)
+
+    for key, i_idxs in sorted(inv_groups.items()):
+        p_idxs = pay_by_ref.get(key, [])
+        if not p_idxs:
+            continue
+        inv_sum = sum((active_invs[i]["amount"] for i in i_idxs), Decimal("0"))
+        pay_sum = sum((parsed_pays[p]["amount"] for p in p_idxs), Decimal("0"))
+        diff = pay_sum - inv_sum
+        first_inv = active_invs[i_idxs[0]]
+        earliest_inv_date = min(active_invs[i]["date"] for i in i_idxs)
+        earliest_pay_date = min(parsed_pays[p]["date"] for p in p_idxs)
+
+        if abs(diff) <= amount_tolerance:
+            matched_inv_idxs.update(i_idxs)
+            matched_pay_idxs.update(p_idxs)
+            if len(p_idxs) >= 2 and len(i_idxs) == 1:
+                matched_split_count += 1
+                lookalikes.append(
+                    {
+                        "kind": "matched_split_settlement",
+                        "invoice_id": first_inv["id"],
+                        "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
+                        "amount": fmt_money(inv_sum),
+                        "currency": first_inv["currency"],
+                        "reason": f"{len(p_idxs)} partial payments sum exactly to invoice amount.",
+                        "citations": [make_citation(first_inv["row"])] + [make_citation(parsed_pays[p]["row"]) for p in p_idxs],
+                    }
+                )
+            else:
+                matched_exact_count += len(i_idxs)
+            if (earliest_inv_date - earliest_pay_date).days > min_days_before_invoice:
+                early_payment_anomalies.append(
+                    {
+                        "invoice_id": first_inv["id"],
+                        "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
+                        "days_before_invoice": (earliest_inv_date - earliest_pay_date).days,
+                    }
+                )
+        elif diff > amount_tolerance:
+            matched_inv_idxs.update(i_idxs)
+            matched_pay_idxs.update(p_idxs)
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"MCH-{finding_seq:03d}",
+                    "kind": "overpayment",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "vendor_key": first_inv["vendor_key"],
+                    "vendor_name": first_inv["vendor_name"],
+                    "currency": first_inv["currency"],
+                    "invoice_ids": [active_invs[i]["id"] for i in i_idxs],
+                    "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
+                    "excess_amount": fmt_money(diff),
+                    "calculation": (
+                        f"Payments ({', '.join(parsed_pays[p]['id'] for p in p_idxs)}) total "
+                        f"{first_inv['currency']} {fmt_money(pay_sum)} vs billed {fmt_money(inv_sum)}; "
+                        f"overpayment = {fmt_money(pay_sum)} - {fmt_money(inv_sum)} = {fmt_money(diff)}"
+                    ),
+                    "citations": [make_citation(active_invs[i]["row"], "billed") for i in i_idxs]
+                    + [make_citation(parsed_pays[p]["row"], "paid") for p in p_idxs],
+                    "alternative_explanations": [
+                        "Combined payment settled another open invoice not listed in invoice_ref.",
+                        "Advance retainer or deposit awaiting final credit offset.",
+                    ],
+                }
+            )
+        else:
+            # Partial payment (< invoice amount): consume payments against invoice and mark partial open
+            matched_inv_idxs.update(i_idxs)
+            matched_pay_idxs.update(p_idxs)
+            partial_open_count += 1
+
+    # Pass 2: Unreferenced 1-to-1 exact amount match within date window.
+    unmatched_invs_by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for i, inv in enumerate(active_invs):
+        if i not in matched_inv_idxs:
+            unmatched_invs_by_vc[(inv["vendor_key"], inv["currency"])].append(i)
+
+    unmatched_pays_by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
+    for p, pay in enumerate(parsed_pays):
+        if p not in matched_pay_idxs:
+            unmatched_pays_by_vc[(pay["vendor_key"], pay["currency"])].append(p)
+
+    for vc_key, p_list in sorted(unmatched_pays_by_vc.items()):
+        i_list = unmatched_invs_by_vc.get(vc_key, [])
+        for pidx in p_list:
+            if pidx in matched_pay_idxs:
+                continue
+            pay = parsed_pays[pidx]
+            candidates = []
+            for iidx in i_list:
+                if iidx in matched_inv_idxs:
+                    continue
+                inv = active_invs[iidx]
+                if pay["norm_ref"] and inv["norm_no"] and pay["norm_ref"] != inv["norm_no"]:
+                    continue
+                day_diff = (pay["date"] - inv["date"]).days
+                if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
+                    amt_diff = abs(pay["amount"] - inv["amount"])
+                    if amt_diff <= amount_tolerance:
+                        candidates.append((amt_diff, abs(day_diff), inv["id"], iidx))
+            if candidates:
+                candidates.sort()
+                chosen_iidx = candidates[0][3]
+                matched_inv_idxs.add(chosen_iidx)
+                matched_pay_idxs.add(pidx)
+                matched_exact_count += 1
+
+    # Pass 3: Bounded subset-sum (1 payment -> N invoices, then 1 invoice -> N payments).
+    skipped_subset_limit = 0
+    ambiguous_subsets = 0
+
+    for vc_key in sorted(set(unmatched_invs_by_vc.keys()) & set(unmatched_pays_by_vc.keys())):
+        rem_pays = [p for p in unmatched_pays_by_vc[vc_key] if p not in matched_pay_idxs]
+        rem_invs = [i for i in unmatched_invs_by_vc[vc_key] if i not in matched_inv_idxs]
+
+        # 3a. 1 payment -> N invoices
+        for pidx in rem_pays:
+            if pidx in matched_pay_idxs:
+                continue
+            pay = parsed_pays[pidx]
+            if pay["norm_ref"]:
+                continue
+            pool_idxs = [
+                i for i in rem_invs
+                if i not in matched_inv_idxs
+                and -min_days_before_invoice <= (pay["date"] - active_invs[i]["date"]).days <= max_days_after_invoice
+                and active_invs[i]["amount"] <= pay["amount"] + amount_tolerance
+            ]
+            if len(pool_idxs) > max_subset_candidates:
+                skipped_subset_limit += 1
+                continue
+            if len(pool_idxs) >= 2:
+                sols = _find_subsets(
+                    [active_invs[i] for i in pool_idxs],
+                    pay["amount"],
+                    amount_tolerance,
+                    max_subset_size,
+                )
+                if len(sols) == 1:
+                    chosen_invs = [pool_idxs[k] for k in sols[0]]
+                    matched_pay_idxs.add(pidx)
+                    matched_inv_idxs.update(chosen_invs)
+                    matched_split_count += 1
+                    lookalikes.append(
+                        {
+                            "kind": "matched_subset_settlement",
+                            "payment_id": pay["id"],
+                            "invoice_ids": [active_invs[i]["id"] for i in chosen_invs],
+                            "amount": fmt_money(pay["amount"]),
+                            "currency": pay["currency"],
+                            "reason": "Single batch payment equals sum of multiple open invoices.",
+                            "citations": [make_citation(pay["row"])] + [make_citation(active_invs[i]["row"]) for i in chosen_invs],
+                        }
+                    )
+                elif len(sols) > 1:
+                    ambiguous_subsets += 1
+
+        # 3b. 1 invoice -> N payments
+        rem_invs = [i for i in unmatched_invs_by_vc[vc_key] if i not in matched_inv_idxs]
+        rem_pays = [p for p in unmatched_pays_by_vc[vc_key] if p not in matched_pay_idxs]
+        for iidx in rem_invs:
+            if iidx in matched_inv_idxs:
+                continue
+            inv = active_invs[iidx]
+            pool_idxs = [
+                p for p in rem_pays
+                if p not in matched_pay_idxs
+                and (not parsed_pays[p]["norm_ref"] or parsed_pays[p]["norm_ref"] == inv["norm_no"])
+                and -min_days_before_invoice <= (parsed_pays[p]["date"] - inv["date"]).days <= max_days_after_invoice
+                and parsed_pays[p]["amount"] <= inv["amount"] + amount_tolerance
+            ]
+            if len(pool_idxs) > max_subset_candidates:
+                skipped_subset_limit += 1
+                continue
+            if len(pool_idxs) >= 2:
+                sols = _find_subsets(
+                    [parsed_pays[p] for p in pool_idxs],
+                    inv["amount"],
+                    amount_tolerance,
+                    max_subset_size,
+                )
+                if len(sols) == 1:
+                    chosen_pays = [pool_idxs[k] for k in sols[0]]
+                    matched_inv_idxs.add(iidx)
+                    matched_pay_idxs.update(chosen_pays)
+                    matched_split_count += 1
+                    lookalikes.append(
+                        {
+                            "kind": "matched_split_settlement",
+                            "invoice_id": inv["id"],
+                            "payment_ids": [parsed_pays[p]["id"] for p in chosen_pays],
+                            "amount": fmt_money(inv["amount"]),
+                            "currency": inv["currency"],
+                            "reason": "Multiple payments sum exactly to open invoice.",
+                            "citations": [make_citation(inv["row"])] + [make_citation(parsed_pays[p]["row"]) for p in chosen_pays],
+                        }
+                    )
+                elif len(sols) > 1:
+                    ambiguous_subsets += 1
+
+    # Residuals: unmatched payments are high-priority leads; unmatched invoices are open AP info.
+    residual_payments = [p for p in range(len(parsed_pays)) if p not in matched_pay_idxs]
+    for pidx in residual_payments:
+        pay = parsed_pays[pidx]
+        finding_seq += 1
+        findings.append(
+            {
+                "id": f"MCH-{finding_seq:03d}",
+                "kind": "unmatched_payment",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "medium",
+                "vendor_key": pay["vendor_key"],
+                "vendor_name": pay["vendor_name"],
+                "currency": pay["currency"],
+                "payment_id": pay["id"],
+                "invoice_ref": pay["invoice_ref"],
+                "excess_amount": fmt_money(pay["amount"]),
+                "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} on {pay['date'].isoformat()} has no matching invoice.",
+                "citations": [make_citation(pay["row"], f"invoice_ref={pay['invoice_ref'] or 'blank'}")],
+                "alternative_explanations": [
+                    "Advance payment / prepayment for an invoice issued after the extract cutoff.",
+                    "Invoice missing from extracted AP subledger or recorded under a different vendor alias.",
+                ],
+            }
+        )
+
+    residual_invoices = [active_invs[i] for i in range(len(active_invs)) if i not in matched_inv_idxs]
+
+    return make_check_result(
+        check_name="match",
+        parameters={
+            "amount_tolerance": fmt_money(amount_tolerance),
+            "min_days_before_invoice": min_days_before_invoice,
+            "max_days_after_invoice": max_days_after_invoice,
+            "max_subset_candidates": max_subset_candidates,
+            "max_subset_size": max_subset_size,
+            "default_currency": default_currency,
+            "date_format": date_format,
+        },
+        input_summary={
+            "invoices_total": len(invoices),
+            "active_invoices": len(active_invs),
+            "payments_total": len(payments),
+            "matched_exact": matched_exact_count,
+            "matched_split_or_batch": matched_split_count,
+            "partial_open_invoices": partial_open_count,
+            "unmatched_open_invoices": len(residual_invoices),
+            "unmatched_payments": len(residual_payments),
+            "ambiguous_subsets": ambiguous_subsets,
+            "skipped_subset_limit": skipped_subset_limit,
+            "early_payment_anomalies": early_payment_anomalies,
+        },
+        findings=findings,
+        lookalikes_filtered=lookalikes,
+        coverage_limitations=coverage,
+        untrusted_text_warnings=warnings,
+        extra={
+            "reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services."
+        },
+    )

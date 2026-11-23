@@ -29,5 +29,14 @@ Use synthetic accounting cases with known ground truth, benign lookalikes and in
 ## ADR-008 — Narrow validated claims, broad investigative literacy
 The agent may reason about many leakage categories but only claim verified detection procedures for benchmarked domains. No fraud accusation or certification claim.
 
+## ADR-010 — V0 stdlib verification toolkit & OSS adoption verdicts (2026-11-23)
+**Chosen:** Implement all V0 case state (`scripts/case_manager.py`) and deterministic verification checks (`scripts/verify_checks.py`) in pure Python 3.9+ standard library with `Decimal` arithmetic.
+**OSS verdicts (per source inspection in `docs/OSS-EVALUATION-RESULTS.md`):**
+- **ForensiQ:** Rejected as dependency/fork (heavy UI/AI stack, India/Tally coupling, 3 commits); generic concepts (word-boundary cash exclusion, vendor name normalization, shared bank/tax ID checks) reimplemented independently in stdlib.
+- **Reconify:** Deferred (MIT Go binary adds install friction; bounded subset-sum matching independently implemented in `scripts/checks/matching.py`). Wrap optionally later only if >100k-row performance requires it.
+- **LedgerLens:** Deferred (upstream GitHub returned 404; float arithmetic in `jet.py`; GL-only scope).
+- **PyOD:** Deferred (heavy scientific deps; no measured top-5 recall gap on V0 cases).
+- **Synthetic CFO:** Do not bundle or redistribute (dataset terms prohibit redistribution/competing-product eval); FinDet ships an MIT deterministic generator under `eval/`.
+
 ## Open decisions
-License compatibility and quality of each candidate; exact skill distribution conventions; offline encryption; minimum supported file types; how to handle unreadable scanned documents; performance and context budgets; commercial distribution terms.
+Exact skill distribution packaging; offline case-directory encryption; minimum supported unstructured file types (PDF/XLSX extraction boundaries); performance and context budgets above 50k rows; commercial distribution terms.

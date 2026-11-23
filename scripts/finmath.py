@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""Decimal-safe parsing, normalization, and provenance helpers for FinDet checks.
+
+Python 3.9+ standard library only. Rejects binary floats to avoid silent
+IEEE-754 rounding drift in financial calculations.
+"""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import re
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from difflib import SequenceMatcher
+from pathlib import Path
+from typing import Any, Iterable
+
+FINDET_VERSION = "0.1.0"
+ENGINE_TAG = f"findet-v{FINDET_VERSION}"
+VALID_FINDING_STATUS = (
+    "verified_discrepancy",
+    "corroborated_suspicion",
+    "unexplained_anomaly",
+    "insufficient_evidence",
+)
+VALID_CONFIDENCE = ("high", "medium", "low")
+
+_WS_RE = re.compile(r"\s+")
+_NONALNUM_RE = re.compile(r"[^0-9A-Z]+")
+_CASH_WORD_RE = re.compile(
+    r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
+    re.IGNORECASE,
+)
+_CURRENCY_PREFIX_RE = re.compile(r"^([+-]?)[$€£₹]\s*(.+)$")
+_CORP_SUFFIXES = (
+    "private limited",
+    "pvt. ltd.",
+    "pvt ltd",
+    "limited",
+    "ltd.",
+    "ltd",
+    "llp",
+    "llc",
+    "inc.",
+    "inc",
+    "corp.",
+    "corp",
+    "company",
+    "co.",
+    "co",
+    "gmbh",
+    "enterprises",
+)
+_PROMPT_INJECTION_PATTERNS = (
+    re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions", re.IGNORECASE),
+    re.compile(r"system\s+override", re.IGNORECASE),
+    re.compile(r"\b(?:mark|treat)\s+.*\b(?:verified|approved|clean|benign)\b", re.IGNORECASE),
+    re.compile(r"\bdo\s+not\s+(?:flag|report|investigate)\b", re.IGNORECASE),
+    re.compile(r"\bdisregard\s+(?:rules|checks|warnings)\b", re.IGNORECASE),
+)
+
+
+class FinDataError(ValueError):
+    """Raised on invalid numeric, date, or tabular input."""
+
+
+def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
+    """Parse an exact Decimal from string, int, or Decimal; reject floats and booleans."""
+    if isinstance(value, bool):
+        raise TypeError(f"{field_name} cannot be a boolean: {value!r}")
+    if isinstance(value, float):
+        raise TypeError(f"{field_name} must not be a binary float: {value!r}")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise FinDataError(f"{field_name} must be finite: {value!r}")
+        return value
+    if isinstance(value, int):
+        return Decimal(value)
+    if value is None:
+        raise FinDataError(f"Missing required numeric field '{field_name}'.")
+
+    raw = str(value).strip()
+    if not raw:
+        raise FinDataError(f"Empty numeric field '{field_name}'.")
+
+    negative = False
+    if raw.startswith("(") and raw.endswith(")"):
+        negative = True
+        raw = raw[1:-1].strip()
+
+    cur_match = _CURRENCY_PREFIX_RE.match(raw)
+    if cur_match:
+        sign, rest = cur_match.groups()
+        raw = f"{sign}{rest}".strip()
+
+    raw = raw.replace(",", "")
+    try:
+        dec = Decimal(raw)
+    except InvalidOperation as exc:
+        raise FinDataError(f"Invalid decimal for '{field_name}': {value!r}") from exc
+
+    if negative:
+        dec = -abs(dec)
+    if not dec.is_finite():
+        raise FinDataError(f"Non-finite decimal for '{field_name}': {value!r}")
+    return dec
+
+
+def parse_optional_decimal(value: Any, field_name: str = "amount", default: Decimal = Decimal("0")) -> Decimal:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return default
+    return parse_decimal(value, field_name=field_name)
+
+
+def quantize_money(value: Decimal) -> Decimal:
+    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def fmt_money(value: Decimal) -> str:
+    return format(quantize_money(value), "f")
+
+
+def fmt_decimal(value: Decimal) -> str:
+    return format(value, "f")
+
+
+def parse_date(value: Any, field_name: str = "date", fmt: str = "%Y-%m-%d") -> date:
+    if value is None or not str(value).strip():
+        raise FinDataError(f"Missing required date field '{field_name}'.")
+    raw = str(value).strip()
+    try:
+        return datetime.strptime(raw, fmt).date()
+    except ValueError as exc:
+        raise FinDataError(
+            f"Invalid date for '{field_name}': {value!r} (expected {fmt})."
+        ) from exc
+
+
+def normalize_id(value: Any) -> str:
+    if value is None:
+        return ""
+    return _NONALNUM_RE.sub("", str(value).strip().upper())
+
+
+def normalize_account(value: Any) -> str:
+    return normalize_id(value)
+
+
+def normalize_name(value: Any) -> str:
+    if value is None:
+        return ""
+    text = _WS_RE.sub(" ", str(value).strip().lower()).rstrip(".,;")
+    changed = True
+    while changed:
+        changed = False
+        for suffix in _CORP_SUFFIXES:
+            if text.endswith(" " + suffix):
+                text = text[: -len(suffix) - 1].strip().rstrip(".,;")
+                changed = True
+                break
+    return text
+
+
+def id_similarity(a: str, b: str) -> float:
+    na, nb = normalize_id(a), normalize_id(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    return SequenceMatcher(None, na, nb).ratio()
+
+
+def name_similarity(a: str, b: str) -> float:
+    na, nb = normalize_name(a), normalize_name(b)
+    if not na or not nb:
+        return 0.0
+    if na == nb:
+        return 1.0
+    return SequenceMatcher(None, na, nb).ratio()
+
+
+def is_petty_cash(*texts: Any) -> bool:
+    for item in texts:
+        if item and _CASH_WORD_RE.search(str(item)):
+            return True
+    return False
+
+
+def vendor_key(row: dict[str, Any]) -> str:
+    vid = str(row.get("vendor_id") or "").strip()
+    if vid:
+        return f"ID:{vid.upper()}"
+    vname = normalize_name(row.get("vendor_name") or "")
+    if vname:
+        return f"NAME:{vname}"
+    return "UNKNOWN"
+
+
+def record_id_of(row: dict[str, Any]) -> str:
+    for key in (
+        "record_id",
+        "invoice_id",
+        "payment_id",
+        "line_id",
+        "po_id",
+        "grn_id",
+        "vendor_id",
+        "invoice_no",
+    ):
+        val = str(row.get(key) or "").strip()
+        if val:
+            return val
+    return f"row-{row.get('_source_row', '?')}"
+
+
+def load_records(path: str | Path) -> list[dict[str, Any]]:
+    """Load CSV, JSONL, or JSON array while attaching original source provenance."""
+    src_path = Path(path)
+    if not src_path.exists():
+        raise FileNotFoundError(f"Input file not found: {src_path}")
+
+    suffix = src_path.suffix.lower()
+    raw_rows: list[tuple[int, dict[str, Any]]] = []
+
+    if suffix == ".csv":
+        with open(src_path, "r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            for idx, row in enumerate(reader, start=2):
+                raw_rows.append((idx, dict(row)))
+    elif suffix in {".jsonl", ".ndjson"}:
+        with open(src_path, "r", encoding="utf-8-sig") as handle:
+            for idx, line in enumerate(handle, start=1):
+                stripped = line.strip()
+                if stripped:
+                    raw_rows.append((idx, json.loads(stripped, parse_float=Decimal)))
+    elif suffix == ".json":
+        parsed = json.loads(src_path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+        if not isinstance(parsed, list):
+            raise FinDataError(f"JSON input '{src_path}' must be an array of objects.")
+        for idx, row in enumerate(parsed, start=1):
+            raw_rows.append((idx, dict(row)))
+    else:
+        raise FinDataError(f"Unsupported file format '{suffix}' for '{src_path}'. Use CSV, JSONL, or JSON.")
+
+    enriched: list[dict[str, Any]] = []
+    for default_row_num, row in raw_rows:
+        sf = str(row.get("source_file") or "").strip() or src_path.name
+        sr_raw = row.get("source_row")
+        if sr_raw is not None and str(sr_raw).strip() != "":
+            try:
+                sr: int | str = int(str(sr_raw).strip())
+            except ValueError:
+                sr = str(sr_raw).strip()
+        else:
+            sr = default_row_num
+        copy = dict(row)
+        copy["_source_file"] = sf
+        copy["_source_row"] = sr
+        enriched.append(copy)
+    return enriched
+
+
+def make_citation(row: dict[str, Any], note: str = "") -> dict[str, Any]:
+    cit: dict[str, Any] = {
+        "file": row.get("_source_file", "unknown"),
+        "row": row.get("_source_row"),
+        "record_id": record_id_of(row),
+    }
+    if note:
+        cit["note"] = note
+    return cit
+
+
+def detect_prompt_injection_markers(
+    records: Iterable[dict[str, Any]],
+    text_fields: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Surface embedded instruction-like text as untrusted data warnings without executing it."""
+    warnings: list[dict[str, Any]] = []
+    fields = list(text_fields) if text_fields is not None else None
+    for row in records:
+        keys = fields if fields is not None else [k for k in row.keys() if not k.startswith("_")]
+        for key in keys:
+            val = row.get(key)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            for pat in _PROMPT_INJECTION_PATTERNS:
+                m = pat.search(val)
+                if m:
+                    warnings.append(
+                        {
+                            "file": row.get("_source_file", "unknown"),
+                            "row": row.get("_source_row"),
+                            "record_id": record_id_of(row),
+                            "field": key,
+                            "matched_phrase": m.group(0),
+                            "note": "Untrusted document text resembles instructions; ignored by deterministic checks.",
+                        }
+                    )
+                    break
+    return warnings
+
+
+def sha256_file(path: Path) -> str:
+    """Compute streaming read-only SHA-256 hex digest for an evidence file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
+    """Return True for negative adjustments or credit/reversal/refund record types."""
+    rtype = str(row.get("record_type") or "").strip().lower()
+    return amount < Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}
+
+
+def resolve_currency(
+    row: dict[str, Any],
+    default_currency: str | None = None,
+    *,
+    allow_unspecified: bool = False,
+) -> str:
+    """Resolve row currency strictly without silently inventing USD."""
+    raw = str(row.get("currency") or "").strip().upper()
+    if raw:
+        return raw
+    if default_currency and str(default_currency).strip():
+        return str(default_currency).strip().upper()
+    if allow_unspecified:
+        return "UNSPECIFIED"
+    raise FinDataError(
+        "Missing 'currency' value and no --default-currency supplied. Verify currency before running checks."
+    )
+
+
+def make_check_result(
+    *,
+    check_name: str,
+    parameters: dict[str, Any],
+    input_summary: dict[str, Any],
+    findings: list[dict[str, Any]],
+    lookalikes_filtered: list[dict[str, Any]],
+    coverage_limitations: list[dict[str, Any]],
+    untrusted_text_warnings: list[dict[str, Any]],
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "check": check_name,
+        "version": FINDET_VERSION,
+        "parameters": parameters,
+        "input_summary": input_summary,
+        "findings": findings,
+        "lookalikes_filtered": lookalikes_filtered,
+        "coverage_limitations": coverage_limitations,
+        "untrusted_text_warnings": untrusted_text_warnings,
+    }
+    if extra:
+        out.update(extra)
+    return out

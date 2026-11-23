@@ -115,9 +115,12 @@ _AUTO_DEBIT_MARKERS = (
     "direct debit",
     "credit_card",
     "card_auto",
-    "nach",
-    "ecs",
+    "ach_debit",
+    "ach debit",
+    "ach_auto",
 )
+
+_AUTO_DEBIT_RAIL_TOKEN_RE = re.compile(r"(?<![a-z0-9])(?:nach|ecs|ach)(?![a-z0-9])", re.IGNORECASE)
 
 _REVERSAL_OR_REFUND_MARKERS = (
     "reversal",
@@ -225,7 +228,7 @@ def _is_automated_debit(row: dict[str, Any]) -> bool:
         str(row.get(k) or "").lower()
         for k in ("payment_method", "channel", "memo", "description", "record_type")
     )
-    return any(marker in haystack for marker in _AUTO_DEBIT_MARKERS)
+    return any(marker in haystack for marker in _AUTO_DEBIT_MARKERS) or bool(_AUTO_DEBIT_RAIL_TOKEN_RE.search(haystack))
 
 
 def _is_reversal_inflow(row: dict[str, Any], amt: Decimal) -> bool:
@@ -1006,7 +1009,7 @@ def check_forensic_red_flags(
                             make_citation(in_tx["row"], "returning inflow leg"),
                         ],
                         "alternative_explanations": [
-                            "Returned vendor security deposit, failed NEFT/RTGS return bounce not tagged as reversal, or two-way netting settlement.",
+                            "Returned vendor security deposit, failed NEFT/RTGS/wire bounce not tagged as reversal, or two-way netting settlement.",
                             "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
                         ],
                     }
@@ -1195,7 +1198,7 @@ def check_forensic_red_flags(
                         ),
                         "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in cluster[:12]],
                         "alternative_explanations": [
-                            "Scheduled Friday-evening NEFT/RTGS payment batch stamped with weekend settlement date.",
+                            "Scheduled Friday-evening NEFT/RTGS/ACH payment batch stamped with weekend settlement date.",
                             "Urgent approved operational payments processed during off-hours close.",
                         ],
                     }

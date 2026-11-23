@@ -3317,8 +3317,10 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
     def test_india_first_no_overseas_regulatory_contamination(self) -> None:
         import re
 
+        # Guard against foreign statutory/tax/audit regimes (PCAOB/SOX/IRS/HMRC) contaminating Indian rules,
+        # while allowing legitimate cross-border operational/FX terms (ACH, Stripe, QuickBooks, Xero, wire, DBA).
         forbidden_re = re.compile(
-            r"\b(?:PCAOB|AS\s*2401|Sarbanes|SOX|IRS|1099|W-2|HMRC|QuickBooks|Xero|Stripe|ACH)\b",
+            r"\b(?:PCAOB|AS\s*2401|Sarbanes|SOX|IRS|1099|W-2|HMRC)\b",
             re.IGNORECASE,
         )
         scan_files: list[Path] = [
@@ -4123,6 +4125,141 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             rev_json = json.loads(r_rev.stdout)
             self.assertEqual(rev_json["status"], "passed")
             self.assertTrue(rev_json["passed"])
+
+    def test_cross_border_ops_supported_without_statutory_contamination(self) -> None:
+        # 1. Automated weekend ACH debits for USD subsidiary must filter into automated_weekend_debit_excluded,
+        # while a regular weekend manual wire containing 'machine' substring must NOT false-exclude.
+        ach_weekend_rows = [
+            {
+                "payment_id": "ACH-1",
+                "vendor_id": "V-US",
+                "vendor_name": "Cloud SaaS US Inc",
+                "date": "2026-06-06",  # Saturday
+                "amount": "1500.00",
+                "currency": "USD",
+                "payment_method": "ACH",
+                "memo": "Monthly recurring ACH autopay",
+                "_source_file": "us_bank.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "ACH-2",
+                "vendor_id": "V-US",
+                "vendor_name": "Cloud SaaS US Inc",
+                "date": "2026-06-07",  # Sunday
+                "amount": "1500.00",
+                "currency": "USD",
+                "payment_method": "ACH_AUTO",
+                "memo": "Gateway settlement",
+                "_source_file": "us_bank.csv",
+                "_source_row": 3,
+            },
+            {
+                "payment_id": "ACH-3",
+                "vendor_id": "V-US",
+                "vendor_name": "Cloud SaaS US Inc",
+                "date": "2026-06-13",  # Saturday
+                "amount": "1500.00",
+                "currency": "USD",
+                "payment_method": "ach debit",
+                "memo": "Standing instruction",
+                "_source_file": "us_bank.csv",
+                "_source_row": 4,
+            },
+            {
+                "payment_id": "MAN-1",
+                "vendor_id": "V-MAN",
+                "vendor_name": "Overseas Parts Co",
+                "date": "2026-06-06",  # Saturday
+                "amount": "12000.00",
+                "currency": "USD",
+                "payment_method": "manual wire",
+                "memo": "Machine repair transfer",
+                "_source_file": "us_bank.csv",
+                "_source_row": 5,
+            },
+            {
+                "payment_id": "MAN-2",
+                "vendor_id": "V-MAN",
+                "vendor_name": "Overseas Parts Co",
+                "date": "2026-06-14",  # Sunday
+                "amount": "14000.00",
+                "currency": "USD",
+                "payment_method": "manual wire",
+                "memo": "Each unit urgent wire",
+                "_source_file": "us_bank.csv",
+                "_source_row": 6,
+            },
+            {
+                "payment_id": "MAN-3",
+                "vendor_id": "V-MAN",
+                "vendor_name": "Overseas Parts Co",
+                "date": "2026-06-21",  # Sunday
+                "amount": "15000.00",
+                "currency": "USD",
+                "payment_method": "manual wire",
+                "memo": "Reach target settlement",
+                "_source_file": "us_bank.csv",
+                "_source_row": 7,
+            },
+        ]
+        f_res = check_forensic_red_flags(payments=ach_weekend_rows, weekend_min_total=Decimal("1000"), default_currency="USD")
+        excluded_ids = {l["citations"][0]["record_id"] for l in f_res["lookalikes_filtered"] if l["kind"] == "automated_weekend_debit_excluded"}
+        self.assertEqual(excluded_ids, {"ACH-1", "ACH-2", "ACH-3"})
+        wknd_clusters = [f for f in f_res["findings"] if f["kind"] == "weekend_disbursement_cluster"]
+        self.assertEqual(len(wknd_clusters), 1)
+        self.assertEqual(wknd_clusters[0]["excess_amount"], "41000.00")
+
+        # 2. Foreign USD net-of-deduction match must NOT fire Indian Sec 194C PAN rate-class check.
+        usd_invs = [
+            {
+                "invoice_id": "INV-USD-1",
+                "invoice_no": "INV-USD-1",
+                "vendor_id": "V-FX",
+                "vendor_name": "Global Advisory Co",
+                "pan": "AABCA1234C",
+                "date": "2026-06-01",
+                "amount": "10000.00",
+                "taxable_amount": "10000.00",
+                "currency": "USD",
+                "_source_file": "usd_inv.csv",
+                "_source_row": 2,
+            }
+        ]
+        usd_pays = [
+            {
+                "payment_id": "PAY-USD-1",
+                "vendor_id": "V-FX",
+                "vendor_name": "Global Advisory Co",
+                "invoice_ref": "INV-USD-1",
+                "date": "2026-06-05",
+                "amount": "9900.00",
+                "currency": "USD",
+                "_source_file": "usd_pay.csv",
+                "_source_row": 2,
+            }
+        ]
+        m_res = check_invoice_payment_matching(usd_invs, usd_pays, deduction_rates=[Decimal("0.01")])
+        self.assertFalse(any(f["kind"] == "tds_pan_rate_class_mismatch" for f in m_res["findings"]))
+
+        # 3. Foreign USD GTA freight cash payment must NOT trigger India Sec 40A(3A) Rs 35k INR exemption.
+        usd_cash = [
+            {
+                "record_id": "USD-C1",
+                "vendor_id": "V-US-TRK",
+                "vendor_name": "Nevada Trucking GTA Carrier",
+                "date": "2026-06-08",
+                "amount": "15000.00",
+                "currency": "USD",
+                "payment_mode": "cash",
+                "category": "GTA goods carriage trucking",
+                "_source_file": "us_cash.csv",
+                "_source_row": 2,
+            }
+        ]
+        ops_res = check_finance_ops_summary(usd_cash, cash_daily_limit=Decimal("10000"), default_currency="USD")
+        self.assertFalse(any(l["kind"] == "sec_40a3_gta_35k_exception" for l in ops_res["lookalikes_filtered"]))
+        self.assertTrue(any(f["kind"] == "cash_daily_limit_exceeded" for f in ops_res["findings"]))
 
 
 if __name__ == "__main__":

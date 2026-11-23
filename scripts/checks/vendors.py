@@ -366,7 +366,7 @@ def check_vendor_beneficiaries(
                 "citations": [make_citation(v_entry["row"], "vendor master bank")]
                 + [make_citation(i["row"], f"paid to {i['raw_ben']}") for i in items],
                 "alternative_explanations": [
-                    "Authorized bank update or trade-receivables/intermediary assignment missing from the exported change log.",
+                    "Authorized bank update or factoring/trade-receivables/intermediary assignment missing from the exported change log.",
                     "Stale vendor master record that was updated in banking portal before ERP sync.",
                 ],
             }
@@ -468,8 +468,8 @@ def check_vendor_beneficiaries(
                 ),
                 "citations": [make_citation(v["row"], f"shared {kind_label}={ident}") for v in v_list],
                 "alternative_explanations": [
-                    "Subsidiary, branch, or trade-name rebranding under the same legal corporate parent or shared treasury account.",
-                    "Payment aggregator or treasury nodal account shared legitimately by unrelated suppliers.",
+                    "Subsidiary, branch, or DBA/trade-name rebranding under the same legal corporate parent or shared treasury account.",
+                    "Factoring firm, payment aggregator, or treasury nodal account shared legitimately by unrelated suppliers.",
                 ],
             }
             if len(spend_by_cur) > 1:

@@ -48,6 +48,7 @@ from finmath import (  # noqa: E402
     indian_pan_entity_type,
     is_valid_indian_gstin,
     is_valid_indian_ifsc,
+    is_valid_indian_udyam,
     load_records,
     name_similarity,
     normalize_name,
@@ -2584,6 +2585,91 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         self.assertIn("rapidfuzz_fast_matching", readiness)
         self.assertIn("enable_scale_libs_command", readiness)
         self.assertTrue(readiness["scale_requirements_file"].endswith("requirements-scale.txt"))
+
+    def test_udyam_hsn_sac_pan_entity_and_194c_tds_rate_class(self) -> None:
+        # 1. Udyam format validation
+        self.assertTrue(is_valid_indian_udyam("UDYAM-MH-01-0012345"))
+        self.assertTrue(is_valid_indian_udyam("udyam-ka-12-9876543"))
+        self.assertFalse(is_valid_indian_udyam("UDYAM-MH-1-12345"))
+
+        # 2. vendor_employee_pan_overlap carries decoded pan_entity_type
+        vnd_res = check_vendor_beneficiaries(
+            [{"vendor_id": "V1", "vendor_name": "Proprietor Services", "pan": "ABCPD1234F", "bank_account": "BA1", "status": "active"}],
+            [{"payment_id": "P1", "vendor_id": "V1", "vendor_name": "Proprietor Services", "date": "2026-04-05", "amount": "50000.00", "currency": "INR", "beneficiary_account": "BA1"}],
+            employees=[{"employee_id": "E1", "name": "Dev", "pan": "ABCPD1234F", "bank_account": "EB1"}],
+            default_currency="INR",
+        )
+        pan_hits = [f for f in vnd_res["findings"] if f["kind"] == "vendor_employee_pan_overlap"]
+        self.assertEqual(len(pan_hits), 1)
+        self.assertEqual(pan_hits[0]["pan_entity_type"], "Individual")
+        self.assertIn("PAN entity: Individual", pan_hits[0]["calculation"])
+
+        # 3. Sec 194C PAN rate-class check (1% vs Company/Firm C PAN flagged; 1% on P & 2% on C clean; explicit 194C 2% on P flagged)
+        m_invs = [
+            {"invoice_id": "INV-C-BAD1", "invoice_no": "INV-C-BAD1", "vendor_id": "VC", "vendor_name": "CoContractor", "date": "2026-04-01", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR", "supplier_gstin": "29AABCS1234E1ZP"},
+            {"invoice_id": "INV-C-OK2", "invoice_no": "INV-C-OK2", "vendor_id": "VC", "vendor_name": "CoContractor", "date": "2026-04-05", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR", "supplier_gstin": "29AABCS1234E1ZP"},
+            {"invoice_id": "INV-P-OK1", "invoice_no": "INV-P-OK1", "vendor_id": "VP", "vendor_name": "IndivContractor", "date": "2026-04-07", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR", "pan": "ABCPD1234F"},
+            {"invoice_id": "INV-P-BAD2", "invoice_no": "INV-P-BAD2", "vendor_id": "VP", "vendor_name": "IndivContractor", "date": "2026-04-09", "taxable_amount": "100000.00", "amount": "118000.00", "currency": "INR", "pan": "ABCPD1234F", "tds_section": "194C"},
+        ]
+        m_pays = [
+            {"payment_id": "PAY-C1", "vendor_id": "VC", "vendor_name": "CoContractor", "invoice_ref": "INV-C-BAD1", "date": "2026-04-10", "amount": "117000.00", "currency": "INR"},
+            {"payment_id": "PAY-C2", "vendor_id": "VC", "vendor_name": "CoContractor", "invoice_ref": "INV-C-OK2", "date": "2026-04-12", "amount": "116000.00", "currency": "INR"},
+            {"payment_id": "PAY-P1", "vendor_id": "VP", "vendor_name": "IndivContractor", "invoice_ref": "INV-P-OK1", "date": "2026-04-14", "amount": "117000.00", "currency": "INR"},
+            {"payment_id": "PAY-P2", "vendor_id": "VP", "vendor_name": "IndivContractor", "invoice_ref": "INV-P-BAD2", "date": "2026-04-16", "amount": "116000.00", "currency": "INR"},
+        ]
+        m_res = check_invoice_payment_matching(
+            m_invs,
+            m_pays,
+            deduction_rates=[Decimal("0.01"), Decimal("0.02")],
+            default_currency="INR",
+        )
+        tds_hits = [f for f in m_res["findings"] if f["kind"] == "tds_pan_rate_class_mismatch"]
+        self.assertEqual(len(tds_hits), 2)
+        by_inv = {f["invoice_ids"][0]: f for f in tds_hits}
+        self.assertEqual(by_inv["INV-C-BAD1"]["pan_entity_type"], "Company")
+        self.assertEqual(by_inv["INV-C-BAD1"]["expected_194c_rate"], "0.02")
+        self.assertEqual(by_inv["INV-C-BAD1"]["excess_amount"], "1000.00")
+        self.assertEqual(by_inv["INV-P-BAD2"]["pan_entity_type"], "Individual")
+        self.assertEqual(by_inv["INV-P-BAD2"]["expected_194c_rate"], "0.01")
+        self.assertNotIn("INV-C-OK2", by_inv)
+        self.assertNotIn("INV-P-OK1", by_inv)
+        self.assertIn("Company taxed at 0.01", _build_title(by_inv["INV-C-BAD1"], "F-1"))
+
+        # 4. Numeric HSN/SAC Sec 17(5) screening even when description is blank
+        hsn_books = [
+            {"invoice_no": "HSN-CAR", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "Motors", "hsn_code": "87032190", "taxable_value": "500000", "igst": "140000"},
+            {"invoice_no": "SAC-FNB", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "Dining", "sac_code": "996333", "taxable_value": "10000", "cgst": "250", "sgst": "250"},
+        ]
+        hsn_2b = [dict(r, doc_type="Invoice") for r in hsn_books]
+        hsn_res = check_gst_itc_reconciliation(hsn_books, hsn_2b, default_currency="INR")
+        sec17_hits = {f["invoice_no"]: f for f in hsn_res["findings"] if f["kind"] == "gst_sec17_5_blocked_credit_risk"}
+        self.assertEqual(set(sec17_hits.keys()), {"HSN-CAR", "SAC-FNB"})
+        self.assertEqual(sec17_hits["HSN-CAR"]["matched_hsn_sac"], "87032190")
+        self.assertEqual(sec17_hits["SAC-FNB"]["matched_hsn_sac"], "996333")
+
+        # 5. Udyam MSME filter when udyam_no column is present + Sec 40A(3A) freight advisory note
+        msme_open = [
+            {"record_id": "AP-UDYAM", "vendor_name": "Micro Precision", "date": "2026-04-01", "amount": "50000.00", "currency": "INR", "ledger_side": "AP", "udyam_no": "UDYAM-MH-01-0012345"},
+            {"record_id": "AP-NO-UDYAM", "vendor_name": "General Distributor", "date": "2026-04-01", "amount": "40000.00", "currency": "INR", "ledger_side": "AP", "udyam_no": ""},
+        ]
+        cash_rows = [
+            {"record_id": "CASH-FRT", "vendor_id": "VLOC", "vendor_name": "Local Logistics", "date": "2026-05-12", "amount": "15000.00", "currency": "INR", "payment_mode": "Cash", "category": "freight"},
+        ]
+        ops_u = check_finance_ops_summary(
+            cash_rows,
+            open_invoices=msme_open,
+            as_of_date="2026-06-15",
+            cash_daily_limit=Decimal("10000"),
+            overdue_alert_days=45,
+            ageing_basis="invoice_date",
+            default_currency="INR",
+        )
+        ap_hits = [f for f in ops_u["findings"] if f["kind"] == "overdue_receivable_or_payable"]
+        self.assertEqual([f["record_id"] for f in ap_hits], ["AP-UDYAM"])
+        self.assertTrue(ap_hits[0]["udyam_valid"])
+        self.assertIn("msme_43bh_missing_udyam_excluded", {lk["kind"] for lk in ops_u["lookalikes_filtered"]})
+        cash_hit = next(f for f in ops_u["findings"] if f["kind"] == "cash_daily_limit_exceeded")
+        self.assertIn("Rs 35,000", " ".join(cash_hit["alternative_explanations"]))
 
 
 if __name__ == "__main__":

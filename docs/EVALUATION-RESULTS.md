@@ -67,7 +67,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke, V1.5 statutory/CFO/GL/calamine/OCR-trial/DuckDB-RapidFuzz scale mocks, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **31 / 31 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
+Smoke, V1.5 statutory (including Udyam, HSN/SAC Sec 17(5), 194C PAN rate-class), CFO/GL, calamine/OCR-trial, DuckDB-RapidFuzz scale mocks, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **32 / 32 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 

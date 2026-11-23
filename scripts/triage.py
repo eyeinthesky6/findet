@@ -163,6 +163,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Unbalanced journal entry {raw.get('journal_id')} (Dr {raw.get('total_debit')} vs Cr {raw.get('total_credit')})"
     if kind == "period_end_journal_spike":
         return f"Period-end manual journal spike in {raw.get('month')} ({raw.get('period_end_share_pct')}% in final 2 days)"
+    if kind == "tds_pan_rate_class_mismatch":
+        return f"TDS Sec 194C rate mismatch vs PAN entity ({raw.get('pan_entity_type', '?')} taxed at {raw.get('matched_rate')})"
     return f"{kind} ({raw.get('id', fid)})"
 
 

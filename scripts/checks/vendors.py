@@ -11,6 +11,7 @@ from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
     fmt_money,
+    indian_pan_entity_type,
     is_credit_or_reversal,
     is_petty_cash,
     is_valid_indian_ifsc,
@@ -472,6 +473,7 @@ def check_vendor_beneficiaries(
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
             finding_seq += 1
+            entity_type = indian_pan_entity_type(v_pan) or "Unknown"
             emp_pan_finding: dict[str, Any] = {
                 "id": f"VND-{finding_seq:03d}",
                 "kind": "vendor_employee_pan_overlap",
@@ -480,11 +482,13 @@ def check_vendor_beneficiaries(
                 "vendor_ids": [v["effective_vendor_id"]],
                 "vendor_names": [v["vendor_name"]],
                 "shared_pan": v_pan,
+                "pan_entity_type": entity_type,
                 "currency": primary_cur,
                 "excess_amount": fmt_money(total_spend),
                 "calculation": (
                     f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
-                    f"(direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                    f"(PAN entity: {entity_type}; direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); "
+                    f"paid spend = {primary_cur} {fmt_money(total_spend)}."
                 ),
                 "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
                 + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],

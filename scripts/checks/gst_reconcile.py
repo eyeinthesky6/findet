@@ -38,6 +38,14 @@ _BLOCKED_CREDIT_17_5_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+_BLOCKED_HSN_SAC_PREFIXES: tuple[tuple[str, str], ...] = (
+    ("8703", "HSN 8703 (passenger motor vehicle — Sec 17(5)(a))"),
+    ("99633", "SAC 99633x (restaurant / outdoor catering / F&B — Sec 17(5)(b)(i))"),
+    ("99965", "SAC 99965x (club / health & fitness membership — Sec 17(5)(b)(ii))"),
+    ("99972", "SAC 99972x (beauty / cosmetic / wellness treatment — Sec 17(5)(b)(i))"),
+    ("997132", "SAC 997132 (health insurance — Sec 17(5)(b)(i))"),
+    ("997133", "SAC 997133 (life insurance — Sec 17(5)(b)(i))"),
+)
 
 
 def _inv_numeric_tail(inv_no: str) -> str:
@@ -396,6 +404,13 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         for k in ("description", "category", "memo", "ledger_name", "narration", "item_description", "hsn_description")
         if str(row.get(k) or "").strip()
     ]
+    hsn_codes: list[str] = []
+    for k in ("hsn", "hsn_code", "hsn_sac", "sac", "sac_code", "itm_hsn"):
+        raw_h = str(row.get(k) or "").strip()
+        if raw_h:
+            digits = re.sub(r"\D+", "", raw_h)
+            if len(digits) >= 4:
+                hsn_codes.append(digits)
     return {
         "row": row,
         "rows": [row],
@@ -413,6 +428,7 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         "raw_date": raw_date,
         "invoice_value": invoice_value,
         "descriptions": list(dict.fromkeys(descriptions)),
+        "hsn_codes": list(dict.fromkeys(hsn_codes)),
         "taxable": taxable,
         "abs_taxable": abs(taxable),
         "igst": igst,
@@ -490,6 +506,7 @@ def _aggregate_multiline_rows(
         merged["raw_date"] = next((g.get("raw_date", "") for g in grp if g.get("raw_date")), "")
         merged["invoice_value"] = max((g.get("invoice_value", Decimal("0")) for g in grp), default=Decimal("0"))
         merged["descriptions"] = list(dict.fromkeys(d for g in grp for d in g.get("descriptions", [])))
+        merged["hsn_codes"] = list(dict.fromkeys(c for g in grp for c in g.get("hsn_codes", [])))
         merged["rows"] = [r for g in grp for r in g["rows"]]
         result.append(merged)
         lookalikes.append(
@@ -1160,19 +1177,36 @@ def check_gst_itc_reconciliation(
         for v in sorted(vendor_followup.values(), key=lambda x: -x["itc_at_risk"])
     ]
 
-    # CGST Sec 17(5) blocked-credit keyword screening on purchase register ITC claims
+    # CGST Sec 17(5) blocked-credit keyword & numeric HSN/SAC screening on purchase register ITC claims
     sec17_5_tax = Decimal("0")
     if screen_blocked_credits:
         for item in b_rows:
             if item["doc_type"] == "credit_note" or item["itcavl"] == "N" or item["abs_total_tax"] <= Decimal("0"):
                 continue
             desc_text = " ".join(item.get("descriptions") or [])
-            if not desc_text:
-                continue
-            hit = _BLOCKED_CREDIT_17_5_RE.search(desc_text)
-            if hit:
+            hit = _BLOCKED_CREDIT_17_5_RE.search(desc_text) if desc_text else None
+            hsn_codes = item.get("hsn_codes") or []
+            matched_code = ""
+            matched_hsn_desc = ""
+            for c_val in hsn_codes:
+                for pfx, desc_lbl in _BLOCKED_HSN_SAC_PREFIXES:
+                    if c_val.startswith(pfx):
+                        matched_code = c_val
+                        matched_hsn_desc = desc_lbl
+                        break
+                if matched_code:
+                    break
+            if hit or matched_code:
                 finding_seq += 1
                 sec17_5_tax += item["abs_total_tax"]
+                reasons_17_5: list[str] = []
+                cite_tags: list[str] = []
+                if hit:
+                    reasons_17_5.append(f"keyword '{hit.group(0)}'")
+                    cite_tags.append(f"keyword='{hit.group(0)}'")
+                if matched_code:
+                    reasons_17_5.append(matched_hsn_desc)
+                    cite_tags.append(f"hsn_sac={matched_code}")
                 findings.append(
                     {
                         "id": f"GST-{finding_seq:03d}",
@@ -1182,16 +1216,17 @@ def check_gst_itc_reconciliation(
                         "gstin": item["gstin"],
                         "vendor_name": item["vendor_name"],
                         "invoice_no": item["invoice_no"],
-                        "matched_term": hit.group(0).lower(),
+                        "matched_term": hit.group(0).lower() if hit else "",
+                        "matched_hsn_sac": matched_code,
                         "currency": item["currency"],
                         "excess_amount": fmt_money(item["abs_total_tax"]),
                         "calculation": (
                             f"Purchase register invoice {item['invoice_no']} ({item['vendor_name'] or item['gstin']}) "
-                            f"claims ITC of {item['currency']} {fmt_money(item['abs_total_tax'])} on expense matching "
-                            f"CGST Sec 17(5) blocked-credit keyword '{hit.group(0)}'."
+                            f"claims ITC of {item['currency']} {fmt_money(item['abs_total_tax'])} matching "
+                            f"CGST Sec 17(5) blocked-credit {' and '.join(reasons_17_5)}."
                         ),
                         "citations": [
-                            make_citation(r, f"Sec 17(5) keyword='{hit.group(0)}', tax={fmt_money(item['abs_total_tax'])}")
+                            make_citation(r, f"Sec 17(5) {', '.join(cite_tags)}, tax={fmt_money(item['abs_total_tax'])}")
                             for r in item["rows"]
                         ],
                         "alternative_explanations": [

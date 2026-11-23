@@ -13,6 +13,7 @@ from finmath import (
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
+    is_valid_indian_udyam,
     make_check_result,
     make_citation,
     normalize_name,
@@ -103,6 +104,7 @@ def check_finance_ops_summary(
                     "amount": amt,
                     "vendor_name": vname,
                     "is_gta": bool(_GTA_TRANSPORT_RE.search(gta_text)),
+                    "has_freight_hint": bool(re.search(r"\b(?:freight|logistics|transport)\b", gta_text, re.IGNORECASE)),
                 }
             )
 
@@ -178,6 +180,15 @@ def check_finance_ops_summary(
                     continue
                 eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
                 limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if eff_limit == Decimal("35000") else ""
+                has_freight_hint = any(i["has_freight_hint"] for i in items)
+                alt_notes = [
+                    "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
+                ]
+                if cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                    alt_notes.insert(
+                        0,
+                        "Income Tax Sec 40A(3A) / 2nd proviso raises the daily cash limit to Rs 35,000 specifically for plying, hiring, or leasing goods carriages (GTA); verify whether this freight/logistics vendor qualifies as a GTA carriage payment.",
+                    )
                 finding_seq += 1
                 findings.append(
                     {
@@ -195,9 +206,7 @@ def check_finance_ops_summary(
                             f"{cur} {fmt_money(day_sum)}, exceeding daily limit {fmt_money(eff_limit)}{limit_note}."
                         ),
                         "citations": [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for i in items],
-                        "alternative_explanations": [
-                            "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
-                        ],
+                        "alternative_explanations": alt_notes,
                     }
                 )
 
@@ -206,6 +215,10 @@ def check_finance_ops_summary(
     if open_invoices:
         parsed_open: list[dict[str, Any]] = []
         max_seen_dt: date | None = None
+        has_udyam_column = any(
+            any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
+            for r in open_invoices
+        )
         for row in open_invoices:
             amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
             inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
@@ -229,6 +242,11 @@ def check_finance_ops_summary(
                     .strip()
                     .lower()
                     .replace(" ", "_"),
+                    "udyam_no": str(
+                        row.get("udyam_no") or row.get("udyam_reg_no") or row.get("udyam_registration") or row.get("udyam") or ""
+                    )
+                    .strip()
+                    .upper(),
                     "amount": amt,
                     "currency": cur,
                 }
@@ -271,30 +289,55 @@ def check_finance_ops_summary(
                         }
                     )
                     continue
+                if (
+                    ageing_basis == "invoice_date"
+                    and item["side"] == "AP"
+                    and has_udyam_column
+                    and item["udyam_no"] in {"", "N/A", "NA", "NONE", "NIL", "-"}
+                    and item["msme_cat"] not in {"micro", "small", "micro_enterprise", "small_enterprise"}
+                ):
+                    lookalikes.append(
+                        {
+                            "kind": "msme_43bh_missing_udyam_excluded",
+                            "record_id": item["id"],
+                            "party": item["party"],
+                            "msme_category": item["msme_cat"],
+                            "currency": item["currency"],
+                            "amount": fmt_money(item["amount"]),
+                            "reason": (
+                                "Open AP extract includes an Udyam registration column, and this supplier has no Udyam number "
+                                "or Micro/Small tag; excluded from Sec 43B(h) overdue alert to prevent non-MSME false positives."
+                            ),
+                            "citations": [make_citation(item["row"], "udyam_no=missing")],
+                        }
+                    )
+                    continue
                 finding_seq += 1
                 basis_lbl = "invoice date" if ageing_basis == "invoice_date" else "due date"
-                findings.append(
-                    {
-                        "id": f"OPS-{finding_seq:03d}",
-                        "kind": "overdue_receivable_or_payable",
-                        "status": "corroborated_suspicion",
-                        "evidence_confidence": "high",
-                        "record_id": item["id"],
-                        "party": item["party"],
-                        "ledger_side": item["side"],
-                        "days_overdue": overdue,
-                        "currency": item["currency"],
-                        "excess_amount": fmt_money(item["amount"]),
-                        "calculation": (
-                            f"Open {item['side']} item {item['id']} ({item['party']}) for "
-                            f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
-                        ),
-                        "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
-                        "alternative_explanations": [
-                            "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
-                        ],
-                    }
-                )
+                ops_finding: dict[str, Any] = {
+                    "id": f"OPS-{finding_seq:03d}",
+                    "kind": "overdue_receivable_or_payable",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "record_id": item["id"],
+                    "party": item["party"],
+                    "ledger_side": item["side"],
+                    "days_overdue": overdue,
+                    "currency": item["currency"],
+                    "excess_amount": fmt_money(item["amount"]),
+                    "calculation": (
+                        f"Open {item['side']} item {item['id']} ({item['party']}) for "
+                        f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
+                    ),
+                    "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
+                    "alternative_explanations": [
+                        "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
+                    ],
+                }
+                if item["udyam_no"] not in {"", "N/A", "NA", "NONE", "NIL", "-"}:
+                    ops_finding["udyam_no"] = item["udyam_no"]
+                    ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
+                findings.append(ops_finding)
         ageing_summary = {cur: {b: fmt_money(v) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
 
     monthly_out = {cur: {m: fmt_money(v) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}

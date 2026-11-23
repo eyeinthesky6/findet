@@ -37,6 +37,7 @@ _INDIAN_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 _INDIAN_GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 _GSTN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 _INDIAN_IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+_INDIAN_UDYAM_RE = re.compile(r"^UDYAM-[A-Z]{2}-\d{2}-\d{7}$")
 _PAN_ENTITY_TYPES: dict[str, str] = {
     "P": "Individual",
     "C": "Company",
@@ -217,6 +218,12 @@ def is_valid_indian_ifsc(value: Any) -> bool:
     """Return True if value matches RBI 11-character IFSC format (e.g. HDFC0001234)."""
     clean = str(value or "").strip().upper()
     return bool(_INDIAN_IFSC_RE.match(clean))
+
+
+def is_valid_indian_udyam(value: Any) -> bool:
+    """Return True if value matches official MSME Udyam format (UDYAM-XX-00-0000000)."""
+    clean = str(value or "").strip().upper()
+    return bool(_INDIAN_UDYAM_RE.match(clean))
 
 
 def extract_indian_pan(value: Any) -> str:

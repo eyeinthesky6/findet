@@ -270,9 +270,6 @@ def check_vendor_beneficiaries(
         if not ben:
             continue
 
-        if ben in master_banks:
-            continue
-
         # Check effective approved bank account on payment date (chronologically superseded changes do not remain valid).
         changes = approved_changes.get(v_entry["vendor_id"]) or approved_changes.get(vid) or approved_changes.get(effective_vid) or []
         approved_match = None
@@ -317,6 +314,8 @@ def check_vendor_beneficiaries(
                     }
                 )
                 continue
+            if ben in master_banks:
+                continue
             lookalikes.append(
                 {
                     "kind": "approved_bank_change",
@@ -330,6 +329,9 @@ def check_vendor_beneficiaries(
                     "citations": [make_citation(row), make_citation(approved_match["row"])],
                 }
             )
+            continue
+
+        if ben in master_banks:
             continue
 
         mismatch_groups[(effective_vid, cur, ben)].append(
@@ -437,7 +439,7 @@ def check_vendor_beneficiaries(
 
             # Collect all currencies spent across linked vendors via O(1) per-vendor lookup
             spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-            for vid in vids_tuple:
+            for vid in dict.fromkeys(vids_tuple):
                 for cur, amt in spend_by_vendor.get(vid, {}).items():
                     spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
@@ -481,8 +483,8 @@ def check_vendor_beneficiaries(
             finding_seq += 1
             emp_rows = emp_banks[b_acct]
             spend_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-            for v in v_list:
-                for cur, amt in spend_by_vendor.get(v["effective_vendor_id"], {}).items():
+            for vid in dict.fromkeys(v["effective_vendor_id"] for v in v_list):
+                for cur, amt in spend_by_vendor.get(vid, {}).items():
                     spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))

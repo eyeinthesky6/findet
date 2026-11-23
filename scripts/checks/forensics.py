@@ -1077,7 +1077,10 @@ def check_forensic_red_flags(
                 for dkey, grp in sorted(by_dest.items()):
                     if len(grp) < 2:
                         continue
-                    bounded_grp = grp[:6]
+                    bounded_grp = sorted(
+                        grp,
+                        key=lambda item: (-item[1]["amount"], item[1]["date"], item[0]),
+                    )[:6]
                     for r in (2, 3):
                         if len(bounded_grp) < r:
                             continue
@@ -1086,7 +1089,7 @@ def check_forensic_red_flags(
                             if low_amt <= s_amt <= high_amt:
                                 closeness = abs(Decimal("1") - (s_amt / in_amt))
                                 max_lag = max((item[1]["date"] - in_tx["date"]).days for item in comb)
-                                cand_sp = (closeness, max_lag, dkey, list(comb), s_amt)
+                                cand_sp = (closeness, max_lag, dkey, sorted(comb, key=lambda it: it[0]), s_amt)
                                 if split_best is None or cand_sp[:3] < split_best[:3]:
                                     split_best = cand_sp
                 if split_best is not None:
@@ -1411,9 +1414,9 @@ def check_forensic_red_flags(
                 raw_amt = parse_decimal(row.get("amount"), field_name="journal.amount")
                 side_tok = str(row.get("dc") or row.get("dr_cr") or row.get("entry_side") or "").strip().lower()
                 if side_tok in {"dr", "debit", "d"}:
-                    dr = abs(raw_amt)
+                    dr = raw_amt
                 elif side_tok in {"cr", "credit", "c"}:
-                    cr = abs(raw_amt)
+                    cr = raw_amt
             jdate_raw = str(row.get("date") or row.get("posting_date") or row.get("entry_date") or "").strip()
             jdate = parse_date(jdate_raw, field_name="journal.date", fmt=date_format) if jdate_raw else None
             src_tok = str(row.get("source") or row.get("entry_type") or row.get("batch_type") or "").strip().lower()
@@ -1457,9 +1460,9 @@ def check_forensic_red_flags(
             if narr_txt:
                 grp["narrations"].append(narr_txt)
             if acct_tok:
-                if dr > Decimal("0"):
+                if dr > Decimal("0") or cr < Decimal("0"):
                     grp["dr_accounts"].add(acct_tok)
-                if cr > Decimal("0"):
+                if cr > Decimal("0") or dr < Decimal("0"):
                     grp["cr_accounts"].add(acct_tok)
             if maker_tok:
                 grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
@@ -1469,7 +1472,7 @@ def check_forensic_red_flags(
 
         for _, grp in sorted(je_groups.items()):
             diff = abs(grp["dr"] - grp["cr"])
-            should_check_balance = grp["has_explicit_id"] or (grp["dr"] > Decimal("0") and grp["cr"] > Decimal("0"))
+            should_check_balance = grp["has_explicit_id"] or (grp["dr"] != Decimal("0") and grp["cr"] != Decimal("0"))
             if should_check_balance and diff > Decimal("0.01"):
                 finding_seq += 1
                 findings.append(
@@ -1494,14 +1497,14 @@ def check_forensic_red_flags(
                     }
                 )
             if not grp["is_auto"]:
-                entry_val = max(grp["dr"], grp["cr"])
-                m_entry_val = entry_val if grp["has_explicit_id"] else grp["dr"]
-                if entry_val > Decimal("0"):
+                entry_val = max(abs(grp["dr"]), abs(grp["cr"]))
+                eff_val = entry_val if grp["has_explicit_id"] else max(Decimal("0"), grp["dr"])
+                if eff_val > Decimal("0"):
                     je_rec = {
                         "journal_id": grp["journal_id"],
                         "currency": grp["currency"],
                         "date": grp["date"],
-                        "amount": entry_val,
+                        "amount": eff_val,
                         "narrations": grp["narrations"],
                         "dr_accounts": grp["dr_accounts"],
                         "cr_accounts": grp["cr_accounts"],
@@ -1510,9 +1513,9 @@ def check_forensic_red_flags(
                         "rows": grp["rows"],
                     }
                     all_manual_jes.append(je_rec)
-                    if grp["date"] is not None and m_entry_val > Decimal("0"):
+                    if grp["date"] is not None:
                         ym = grp["date"].strftime("%Y-%m")
-                        manual_month_totals[(grp["currency"], ym)] += m_entry_val
+                        manual_month_totals[(grp["currency"], ym)] += eff_val
                         manual_month_entries[(grp["currency"], ym)].append(je_rec)
 
         for (cur, ym), m_total in sorted(manual_month_totals.items()):
@@ -1620,11 +1623,19 @@ def check_forensic_red_flags(
                     continue
                 rev_all = rev["dr_accounts"] | rev["cr_accounts"]
                 if orig_all and rev_all:
-                    swapped = bool(
-                        (orig["dr_accounts"] & rev["cr_accounts"])
-                        or (orig["cr_accounts"] & rev["dr_accounts"])
-                        or (orig_all & rev_all)
-                    )
+                    orig_both = bool(orig["dr_accounts"] and orig["cr_accounts"])
+                    rev_both = bool(rev["dr_accounts"] and rev["cr_accounts"])
+                    if orig_both and rev_both:
+                        swapped = bool(
+                            (orig["dr_accounts"] & rev["cr_accounts"])
+                            or (orig["cr_accounts"] & rev["dr_accounts"])
+                        )
+                    else:
+                        swapped = bool(
+                            (orig["dr_accounts"] & rev["cr_accounts"])
+                            or (orig["cr_accounts"] & rev["dr_accounts"])
+                            or (orig_all & rev_all)
+                        )
                     if not swapped:
                         continue
                 used_rev_indices.add(oi)

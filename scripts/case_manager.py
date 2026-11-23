@@ -38,6 +38,7 @@ from finmath import (
     VALID_FINDING_STATUS,
     atomic_write_text,
     parse_decimal,
+    quantize_money,
     read_text_auto,
     sha256_file,
 )
@@ -134,20 +135,37 @@ def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.
 
     resolved.mkdir(parents=True, exist_ok=True)
     lock_path = resolved / ".findet.lock"
+    evict_lock_path = resolved / ".findet.evict.lock"
+    open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    lock_token = f"{os.getpid()}:{threading.get_ident()}:{time.time_ns()}".encode("ascii")
     deadline = time.monotonic() + timeout_sec
     while True:
         try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(str(lock_path), open_flags)
             try:
-                os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+                os.write(fd, lock_token)
             finally:
                 os.close(fd)
             break
         except FileExistsError:
             try:
                 if time.time() - lock_path.stat().st_mtime > stale_sec:
-                    lock_path.unlink(missing_ok=True)
-                    continue
+                    try:
+                        efd = os.open(str(evict_lock_path), open_flags)
+                        os.close(efd)
+                    except FileExistsError:
+                        try:
+                            if time.time() - evict_lock_path.stat().st_mtime > min(stale_sec, 10.0):
+                                evict_lock_path.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    else:
+                        try:
+                            if lock_path.exists() and (time.time() - lock_path.stat().st_mtime > stale_sec):
+                                lock_path.unlink(missing_ok=True)
+                        finally:
+                            evict_lock_path.unlink(missing_ok=True)
+                        continue
             except OSError:
                 pass
             if time.monotonic() >= deadline:
@@ -158,7 +176,11 @@ def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.
         yield
     finally:
         depths.pop(key, None)
-        lock_path.unlink(missing_ok=True)
+        try:
+            if lock_path.read_bytes().strip() == lock_token:
+                lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _validate_case_id(raw_id: Any) -> str:
@@ -534,8 +556,23 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
         now = _utc_now()
 
         evidence_list: list[dict[str, Any]] = manifest.get("evidence", [])
-        existing = next((e for e in evidence_list if e.get("resolved_path") == str(resolved)), None)
-        ev_id = args.evidence_id or (existing["evidence_id"] if existing else f"EV-{len(evidence_list) + 1:03d}")
+        norm_resolved = os.path.normcase(str(resolved))
+        existing = next(
+            (e for e in evidence_list if os.path.normcase(str(e.get("resolved_path") or "")) == norm_resolved),
+            None,
+        )
+        existing_ids = {str(e.get("evidence_id") or "").strip() for e in evidence_list if e is not existing}
+        if args.evidence_id:
+            ev_id = str(args.evidence_id).strip()
+            if ev_id in existing_ids:
+                raise CaseError(f"Duplicate evidence_id '{ev_id}' already registered for another evidence file.")
+        elif existing is not None:
+            ev_id = str(existing["evidence_id"])
+        else:
+            seq_num = len(evidence_list) + 1
+            while f"EV-{seq_num:03d}" in existing_ids:
+                seq_num += 1
+            ev_id = f"EV-{seq_num:03d}"
 
         entry = {
             "evidence_id": ev_id,
@@ -675,15 +712,27 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     for alt in alternatives:
         _check_non_accusatory(str(alt), "alternative_explanations")
 
-    calcs = [str(c) for c in (raw.get("calculations") or [])]
-    for c in calcs:
-        _check_non_accusatory(c, "finding calculations")
-    missing_ev = [str(m) for m in (raw.get("missing_evidence") or [])]
+    raw_calcs = raw.get("calculations")
+    if raw_calcs is not None and not isinstance(raw_calcs, list):
+        raise CaseError(f"Finding '{fid}' calculations must be a JSON array.")
+    calcs_list = raw_calcs or []
+    for c in calcs_list:
+        _check_non_accusatory(str(c), "finding calculations")
+
+    raw_missing = raw.get("missing_evidence")
+    if raw_missing is not None and not isinstance(raw_missing, list):
+        raise CaseError(f"Finding '{fid}' missing_evidence must be a JSON array.")
+    missing_ev = [str(m) for m in (raw_missing or [])]
     for m in missing_ev:
         _check_non_accusatory(m, "finding missing_evidence")
 
+    raw_hyps = raw.get("hypothesis_ids")
+    if raw_hyps is not None and not isinstance(raw_hyps, list):
+        raise CaseError(f"Finding '{fid}' hypothesis_ids must be a JSON array.")
+    hyp_ids = [str(h) for h in (raw_hyps or [])]
+
     impact_dec = _parse_impact(raw.get("financial_impact"))
-    currency = str(raw.get("currency") or "").strip()
+    currency = str(raw.get("currency") or "").strip().upper()
     if impact_dec is not None and not currency:
         raise CaseError(f"Finding '{fid}' specifies financial_impact without currency.")
 
@@ -703,10 +752,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "currency": currency or None,
         "summary": summary,
         "citations": citations,
-        "calculations": raw.get("calculations") or [],
+        "calculations": calcs_list,
         "alternative_explanations": [str(a) for a in alternatives],
         "missing_evidence": missing_ev,
-        "hypothesis_ids": [str(h) for h in (raw.get("hypothesis_ids") or [])],
+        "hypothesis_ids": hyp_ids,
         "playbook": str(raw.get("playbook") or ""),
     }
     check_kind = str(raw.get("check_kind") or "").strip()
@@ -1126,276 +1175,288 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
 
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-    hyp_doc = _read_json(case_dir / "hypotheses.json")
-    find_doc = _read_json(case_dir / "findings.json")
-    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
-    user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
-    journal = _read_jsonl(case_dir / "investigation-log.jsonl")
-    feedback = _read_jsonl(case_dir / "feedback.jsonl")
-    integrity_rows = _verify_evidence_integrity(manifest)
-    gap_summary = _compute_case_gaps(
-        manifest=manifest,
-        hyp_doc=hyp_doc,
-        tasks_doc=tasks_doc,
-        journal=journal,
-        integrity_rows=integrity_rows,
-    )
-
-    meta = manifest.get("case_meta", {})
-    case_id = manifest["case_id"]
-    findings = sorted(find_doc.get("findings", []), key=lambda f: (f.get("rank", 999), f.get("id", "")))
-    hypotheses = hyp_doc.get("hypotheses", [])
-
-    impact_by_currency: dict[str, Decimal] = {}
-    for f in findings:
-        if f.get("financial_impact") is not None and f.get("currency"):
-            cur = f["currency"]
-            impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + Decimal(
-                str(f["financial_impact"])
-            )
-
-    alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
-    insufficient = [f for f in findings if f["status"] == "insufficient_evidence"]
-    ev_gaps = [r for r in integrity_rows if r["coverage_gaps"]]
-    has_operational = any(r["independence"] == "independent_operational" for r in integrity_rows)
-
-    lines: list[str] = [
-        f"# FinDet Investigation Report — {meta.get('title', case_id)} (`{case_id}`)",
-        "",
-        f"- **Generated (UTC):** {_utc_now()}",
-        f"- **Business / Process:** {meta.get('business', 'N/A')}",
-        f"- **Period in Scope:** {meta.get('period', 'N/A')}",
-        "- **Important Notice:** FinDet is an investigative screening tool, not a certified audit or legal finding. "
-        "Reconciled entries do not prove legitimacy, anomalies do not prove fraud, and no individual is accused of wrongdoing.",
-        "- **Privacy Disclosure:** Local evidence was inspected read-only with zero FinDet telemetry; "
-        "cloud-hosted model sessions may transmit inspected excerpts to the user's model provider.",
-        "",
-        "## 1. Case Brief & Objective",
-        f"- **Stated concern:** {meta.get('concern', '')}",
-        f"- **Objective:** {meta.get('objective', '')}",
-        "",
-        "## 2. Executive Checkpoint Summary",
-        f"- **Total findings recorded:** {len(findings)}",
-    ]
-    if impact_by_currency:
-        totals_str = ", ".join(f"{cur} {amt:,.2f}" for cur, amt in sorted(impact_by_currency.items()))
-        lines.append(f"- **Quantified discrepancy/exposure across leads (non-additive across overlapping schemes):** {totals_str}")
-    if insufficient or ev_gaps or not has_operational:
-        lines.append(
-            "- **Coverage warning:** Evidence gaps or missing independent operational proof exist (see Section 6). "
-            "No 'all clear' conclusion is claimed for unverified areas."
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        hyp_doc = _read_json(case_dir / "hypotheses.json")
+        find_doc = _read_json(case_dir / "findings.json")
+        tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+        user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
+        journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+        feedback = _read_jsonl(case_dir / "feedback.jsonl")
+        integrity_rows = _verify_evidence_integrity(manifest)
+        gap_summary = _compute_case_gaps(
+            manifest=manifest,
+            hyp_doc=hyp_doc,
+            tasks_doc=tasks_doc,
+            journal=journal,
+            integrity_rows=integrity_rows,
         )
-    if alerts:
-        lines.append(f"- **INTEGRITY ALERT:** {len(alerts)} source file(s) changed or missing since initial intake!")
-    lines.append("")
 
-    top_five = findings[:5]
-    lines.append("### Top Ranked Leads (Checkpoint Selection)")
-    if not top_five:
-        lines.append("_No findings recorded._")
-    else:
-        lines.append("| Rank | ID | Status | Evidence Confidence | Quantified Impact | Title |")
-        lines.append("| --- | --- | --- | --- | --- | --- |")
-        for f in top_five:
-            imp = f"{f['currency']} {Decimal(str(f['financial_impact'])):,.2f}" if f.get("financial_impact") is not None else "N/A"
+        meta = manifest.get("case_meta", {})
+        case_id = manifest["case_id"]
+        findings = sorted(find_doc.get("findings", []), key=lambda f: (f.get("rank", 999), f.get("id", "")))
+        hypotheses = hyp_doc.get("hypotheses", [])
+
+        impact_by_currency: dict[str, Decimal] = {}
+        for f in findings:
+            if f.get("financial_impact") is not None and f.get("currency"):
+                cur = str(f["currency"]).strip().upper()
+                impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + Decimal(
+                    str(f["financial_impact"])
+                )
+
+        alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
+        insufficient = [f for f in findings if f["status"] == "insufficient_evidence"]
+        ev_gaps = [r for r in integrity_rows if r["coverage_gaps"]]
+        has_operational = any(r["independence"] == "independent_operational" for r in integrity_rows)
+
+        lines: list[str] = [
+            f"# FinDet Investigation Report — {meta.get('title', case_id)} (`{case_id}`)",
+            "",
+            f"- **Generated (UTC):** {_utc_now()}",
+            f"- **Business / Process:** {meta.get('business', 'N/A')}",
+            f"- **Period in Scope:** {meta.get('period', 'N/A')}",
+            "- **Important Notice:** FinDet is an investigative screening tool, not a certified audit or legal finding. "
+            "Reconciled entries do not prove legitimacy, anomalies do not prove fraud, and no individual is accused of wrongdoing.",
+            "- **Privacy Disclosure:** Local evidence was inspected read-only with zero FinDet telemetry; "
+            "cloud-hosted model sessions may transmit inspected excerpts to the user's model provider.",
+            "",
+            "## 1. Case Brief & Objective",
+            f"- **Stated concern:** {meta.get('concern', '')}",
+            f"- **Objective:** {meta.get('objective', '')}",
+            "",
+            "## 2. Executive Checkpoint Summary",
+            f"- **Total findings recorded:** {len(findings)}",
+        ]
+        if impact_by_currency:
+            totals_str = ", ".join(f"{cur} {quantize_money(amt):,.2f}" for cur, amt in sorted(impact_by_currency.items()))
+            lines.append(f"- **Quantified discrepancy/exposure across leads (non-additive across overlapping schemes):** {totals_str}")
+        if insufficient or ev_gaps or not has_operational:
             lines.append(
-                f"| {f.get('rank')} | `{f['id']}` | `{f['status']}` | `{f['evidence_confidence']}` | {imp} | {f['title']} |"
+                "- **Coverage warning:** Evidence gaps or missing independent operational proof exist (see Section 6). "
+                "No 'all clear' conclusion is claimed for unverified areas."
             )
-    lines.append("")
+        if alerts:
+            lines.append(f"- **INTEGRITY ALERT:** {len(alerts)} source file(s) changed or missing since initial intake!")
+        lines.append("")
 
-    corr_path = case_dir / "working" / "correlations.json"
-    if corr_path.is_file():
-        try:
-            corr_doc = _read_json(corr_path)
-        except (CaseError, json.JSONDecodeError, OSError):
-            corr_doc = {}
-        if isinstance(corr_doc, dict) and corr_doc:
-            tiers = corr_doc.get("tier_counts") or {}
-            ent_corrs = corr_doc.get("entity_convergence") or []
-            actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
+        top_five = findings[:5]
+        lines.append("### Top Ranked Leads (Checkpoint Selection)")
+        if not top_five:
+            lines.append("_No findings recorded._")
+        else:
+            lines.append("| Rank | ID | Status | Evidence Confidence | Quantified Impact | Title |")
+            lines.append("| --- | --- | --- | --- | --- | --- |")
+            for f in top_five:
+                imp = (
+                    f"{str(f['currency']).strip().upper()} {quantize_money(Decimal(str(f['financial_impact']))):,.2f}"
+                    if f.get("financial_impact") is not None
+                    else "N/A"
+                )
+                lines.append(
+                    f"| {f.get('rank')} | `{f['id']}` | `{f['status']}` | `{f['evidence_confidence']}` | {imp} | {f['title']} |"
+                )
+        lines.append("")
+
+        corr_path = case_dir / "working" / "correlations.json"
+        if corr_path.is_file():
+            try:
+                corr_doc = _read_json(corr_path)
+            except (CaseError, json.JSONDecodeError, OSError):
+                corr_doc = {}
+            if isinstance(corr_doc, dict) and corr_doc:
+                tiers = corr_doc.get("tier_counts") or {}
+                ent_corrs = corr_doc.get("entity_convergence") or []
+                actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
+                lines.extend(
+                    [
+                        "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
+                        "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
+                        f"- **Signal distribution:** "
+                        f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
+                        f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
+                        f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
+                    ]
+                )
+                if ent_corrs:
+                    lines.append("")
+                    lines.append("### Multi-Signal Counterparty Convergence")
+                    lines.append("| Entity | Distinct Check Kinds | Check Families | Linked Findings | Combined Exposure (Non-Additive) |")
+                    lines.append("| --- | --- | --- | --- | --- |")
+                    for ec in ent_corrs:
+                        exp_map = ec.get("combined_exposure_by_currency") or {}
+                        exp_str = ", ".join(
+                            f"{str(c).strip().upper()} {quantize_money(Decimal(str(a))):,.2f}"
+                            for c, a in sorted(exp_map.items())
+                        ) or "N/A"
+                        lines.append(
+                            f"| {ec.get('display_name') or ec.get('entity_key')} "
+                            f"| {', '.join(ec.get('distinct_check_kinds') or [])} "
+                            f"| {', '.join(ec.get('distinct_check_families') or [])} "
+                            f"| {', '.join(ec.get('finding_ids') or [])} "
+                            f"| {exp_str} |"
+                        )
+                if actor_corrs:
+                    lines.append("")
+                    lines.append("### Repeated Actor Control-Bypass Patterns")
+                    lines.append("| Actor | Bypass Events | Check Kinds | Linked Findings |")
+                    lines.append("| --- | --- | --- | --- |")
+                    for ac in actor_corrs:
+                        lines.append(
+                            f"| {ac.get('actor')} "
+                            f"| {ac.get('bypass_event_count', 0)} "
+                            f"| {', '.join(ac.get('distinct_check_kinds') or [])} "
+                            f"| {', '.join(ac.get('finding_ids') or [])} |"
+                        )
+                lines.append("")
+
+        lines.append("## 3. Detailed Evidence-Backed Findings")
+        if not findings:
+            lines.append("_No findings recorded._")
+        for f in findings:
+            imp = (
+                f"{str(f['currency']).strip().upper()} {quantize_money(Decimal(str(f['financial_impact']))):,.2f}"
+                if f.get("financial_impact") is not None
+                else "Not quantified"
+            )
             lines.extend(
                 [
-                    "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
-                    "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
-                    f"- **Signal distribution:** "
-                    f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
-                    f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
-                    f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
+                    f"### {f['id']}: {f['title']}",
+                    f"- **Classification:** `{f['status']}` | **Evidence confidence:** `{f['evidence_confidence']}` | **Quantified impact:** {imp}",
+                    f"- **Summary:** {f['summary']}",
+                    "- **Source citations:**",
                 ]
             )
-            if ent_corrs:
-                lines.append("")
-                lines.append("### Multi-Signal Counterparty Convergence")
-                lines.append("| Entity | Distinct Check Kinds | Check Families | Linked Findings | Combined Exposure (Non-Additive) |")
-                lines.append("| --- | --- | --- | --- | --- |")
-                for ec in ent_corrs:
-                    exp_map = ec.get("combined_exposure_by_currency") or {}
-                    exp_str = ", ".join(f"{c} {Decimal(str(a)):,.2f}" for c, a in sorted(exp_map.items())) or "N/A"
-                    lines.append(
-                        f"| {ec.get('display_name') or ec.get('entity_key')} "
-                        f"| {', '.join(ec.get('distinct_check_kinds') or [])} "
-                        f"| {', '.join(ec.get('distinct_check_families') or [])} "
-                        f"| {', '.join(ec.get('finding_ids') or [])} "
-                        f"| {exp_str} |"
-                    )
-            if actor_corrs:
-                lines.append("")
-                lines.append("### Repeated Actor Control-Bypass Patterns")
-                lines.append("| Actor | Bypass Events | Check Kinds | Linked Findings |")
-                lines.append("| --- | --- | --- | --- |")
-                for ac in actor_corrs:
-                    lines.append(
-                        f"| {ac.get('actor')} "
-                        f"| {ac.get('bypass_event_count', 0)} "
-                        f"| {', '.join(ac.get('distinct_check_kinds') or [])} "
-                        f"| {', '.join(ac.get('finding_ids') or [])} |"
-                    )
+            if f["citations"]:
+                for cit in f["citations"]:
+                    loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])
+                    rec_part = f" (record `{cit['record_id']}`)" if cit.get("record_id") else ""
+                    note_part = f" — {cit['note']}" if cit.get("note") else ""
+                    lines.append(f"  - `{loc}`{rec_part}{note_part}")
+            else:
+                lines.append("  - None (insufficient evidence)")
+
+            if f.get("calculations"):
+                lines.append("- **Reproducible calculations:**")
+                for calc in f["calculations"]:
+                    lines.append(f"  - {calc if isinstance(calc, str) else json.dumps(calc, default=_json_default)}")
+
+            lines.append("- **Legitimate alternative explanations:**")
+            for alt in f["alternative_explanations"]:
+                lines.append(f"  - {alt}")
+
+            if f.get("missing_evidence"):
+                lines.append("- **Next evidence required:**")
+                for miss in f["missing_evidence"]:
+                    lines.append(f"  - {miss}")
             lines.append("")
 
-    lines.append("## 3. Detailed Evidence-Backed Findings")
-    if not findings:
-        lines.append("_No findings recorded._")
-    for f in findings:
-        imp = f"{f['currency']} {Decimal(str(f['financial_impact'])):,.2f}" if f.get("financial_impact") is not None else "Not quantified"
-        lines.extend(
-            [
-                f"### {f['id']}: {f['title']}",
-                f"- **Classification:** `{f['status']}` | **Evidence confidence:** `{f['evidence_confidence']}` | **Quantified impact:** {imp}",
-                f"- **Summary:** {f['summary']}",
-                "- **Source citations:**",
-            ]
-        )
-        if f["citations"]:
-            for cit in f["citations"]:
-                loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])
-                rec_part = f" (record `{cit['record_id']}`)" if cit.get("record_id") else ""
-                note_part = f" — {cit['note']}" if cit.get("note") else ""
-                lines.append(f"  - `{loc}`{rec_part}{note_part}")
+        lines.append("## 4. Hypothesis Register")
+        if not hypotheses:
+            lines.append("_No hypotheses recorded._")
         else:
-            lines.append("  - None (insufficient evidence)")
-
-        if f.get("calculations"):
-            lines.append("- **Reproducible calculations:**")
-            for calc in f["calculations"]:
-                lines.append(f"  - {calc if isinstance(calc, str) else json.dumps(calc, default=_json_default)}")
-
-        lines.append("- **Legitimate alternative explanations:**")
-        for alt in f["alternative_explanations"]:
-            lines.append(f"  - {alt}")
-
-        if f.get("missing_evidence"):
-            lines.append("- **Next evidence required:**")
-            for miss in f["missing_evidence"]:
-                lines.append(f"  - {miss}")
+            for h in hypotheses:
+                lines.append(f"- **`{h['id']}` [{h['status']}]:** {h['statement']}")
         lines.append("")
 
-    lines.append("## 4. Hypothesis Register")
-    if not hypotheses:
-        lines.append("_No hypotheses recorded._")
-    else:
-        for h in hypotheses:
-            lines.append(f"- **`{h['id']}` [{h['status']}]:** {h['statement']}")
-    lines.append("")
-
-    lines.append("## 5. Evidence Inventory & Integrity Verification")
-    lines.append("| ID | File | Independence | Period | Live Integrity | SHA-256 (prefix) |")
-    lines.append("| --- | --- | --- | --- | --- | --- |")
-    for r in integrity_rows:
-        lines.append(
-            f"| `{r['evidence_id']}` | `{r['filename']}` | `{r['independence']}` | {r['period']} | `{r['integrity']}` | `{r['recorded_sha256'][:12]}...` |"
-        )
-    lines.append("")
-
-    lines.append("## 6. Coverage & Missing-Evidence Map")
-    if not has_operational:
-        lines.append("- **Missing independent operational proof:** No `independent_operational` evidence was supplied.")
-    for r in ev_gaps:
-        lines.append(f"- `{r['filename']}` ({r['evidence_id']}): {r['coverage_gaps']}")
-    for f in insufficient:
-        reqs = "; ".join(f.get("missing_evidence") or ["Supporting records not yet supplied."])
-        lines.append(f"- `{f['id']}` (`insufficient_evidence`): {reqs}")
-    if has_operational and not ev_gaps and not insufficient:
-        lines.append("- Authorized files matched requested scope without documented period gaps; hidden off-book collusion remains outside single-source detection.")
-    lines.append("")
-
-    lines.append("## 7. Recommended Deepening Options")
-    lines.append("Select one, several, or all ranked leads above to deepen with targeted operational confirmations, contracts, or system audit logs.")
-    lines.append("")
-
-    lines.append("## 8. Local Feedback Log")
-    if not feedback:
-        lines.append("_No user outcome feedback recorded yet._")
-    else:
-        for fb in feedback:
+        lines.append("## 5. Evidence Inventory & Integrity Verification")
+        lines.append("| ID | File | Independence | Period | Live Integrity | SHA-256 (prefix) |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for r in integrity_rows:
             lines.append(
-                f"- `{fb['finding_id']}` → **{fb['outcome']}** ({fb['timestamp']}): {fb['explanation']} [basis: {fb['verification_basis']}]"
+                f"| `{r['evidence_id']}` | `{r['filename']}` | `{r['independence']}` | {r['period']} | `{r['integrity']}` | `{r['recorded_sha256'][:12]}...` |"
             )
-    lines.append("")
-
-    lines.append("## 9. User Requests & Task Completion Ledger")
-    tasks = tasks_doc.get("tasks", [])
-    if user_inputs:
-        lines.append("### Verbatim User Inputs & Constraints")
-        for inp in user_inputs:
-            lines.append(f"- `{inp.get('id', 'INP')}` (`{inp.get('kind', 'note')}`): {inp.get('text', '')}")
         lines.append("")
-    if not tasks:
-        lines.append("_No explicit task ledger items recorded._")
-    else:
-        lines.append("| Task ID | Status | Request / Task | Linked IDs | Blocker / Notes |")
-        lines.append("| --- | --- | --- | --- | --- |")
-        for t in tasks:
-            linked = ", ".join(t.get("linked_ids") or []) or "-"
-            blocker = t.get("blocker") or "-"
-            lines.append(f"| `{t['id']}` | `{t['status']}` | {t['title']} | {linked} | {blocker} |")
-    if gap_summary["gap_count"] > 0:
+
+        lines.append("## 6. Coverage & Missing-Evidence Map")
+        if not has_operational:
+            lines.append("- **Missing independent operational proof:** No `independent_operational` evidence was supplied.")
+        for r in ev_gaps:
+            lines.append(f"- `{r['filename']}` ({r['evidence_id']}): {r['coverage_gaps']}")
+        for f in insufficient:
+            reqs = "; ".join(f.get("missing_evidence") or ["Supporting records not yet supplied."])
+            lines.append(f"- `{f['id']}` (`insufficient_evidence`): {reqs}")
+        if has_operational and not ev_gaps and not insufficient:
+            lines.append("- Authorized files matched requested scope without documented period gaps; hidden off-book collusion remains outside single-source detection.")
         lines.append("")
-        lines.append("### Unresolved Anti-Gap Checks")
-        for g in gap_summary["gaps"]:
-            lines.append(f"- **{g['kind']}** (`{g['id']}`): {g['detail']}")
-    lines.append("")
 
-    allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
-    out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
-    check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
-    _atomic_write_text(out_path, "\n".join(lines))
-    xlsx_path_str: str | None = None
-    if getattr(args, "xlsx", False):
-        from export_excel import export_case_workbook
+        lines.append("## 7. Recommended Deepening Options")
+        lines.append("Select one, several, or all ranked leads above to deepen with targeted operational confirmations, contracts, or system audit logs.")
+        lines.append("")
 
-        xlsx_res = export_case_workbook(
-            case_dir,
-            out_path.with_suffix(".xlsx"),
-            allow_non_private=allow_non_private,
+        lines.append("## 8. Local Feedback Log")
+        if not feedback:
+            lines.append("_No user outcome feedback recorded yet._")
+        else:
+            for fb in feedback:
+                lines.append(
+                    f"- `{fb['finding_id']}` → **{fb['outcome']}** ({fb['timestamp']}): {fb['explanation']} [basis: {fb['verification_basis']}]"
+                )
+        lines.append("")
+
+        lines.append("## 9. User Requests & Task Completion Ledger")
+        tasks = tasks_doc.get("tasks", [])
+        if user_inputs:
+            lines.append("### Verbatim User Inputs & Constraints")
+            for inp in user_inputs:
+                lines.append(f"- `{inp.get('id', 'INP')}` (`{inp.get('kind', 'note')}`): {inp.get('text', '')}")
+            lines.append("")
+        if not tasks:
+            lines.append("_No explicit task ledger items recorded._")
+        else:
+            lines.append("| Task ID | Status | Request / Task | Linked IDs | Blocker / Notes |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for t in tasks:
+                linked = ", ".join(str(x) for x in (t.get("linked_ids") or [])) or "-"
+                blocker = t.get("blocker") or "-"
+                lines.append(f"| `{t['id']}` | `{t['status']}` | {t['title']} | {linked} | {blocker} |")
+        if gap_summary["gap_count"] > 0:
+            lines.append("")
+            lines.append("### Unresolved Anti-Gap Checks")
+            for g in gap_summary["gaps"]:
+                lines.append(f"- **{g['kind']}** (`{g['id']}`): {g['detail']}")
+        lines.append("")
+
+        allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
+        out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
+        check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
+        _atomic_write_text(out_path, "\n".join(lines))
+        xlsx_path_str: str | None = None
+        if getattr(args, "xlsx", False):
+            from export_excel import export_case_workbook
+
+            xlsx_res = export_case_workbook(
+                case_dir,
+                out_path.with_suffix(".xlsx"),
+                allow_non_private=allow_non_private,
+            )
+            xlsx_path_str = xlsx_res["xlsx_path"]
+
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "generate_report",
+                "report_path": str(out_path.resolve()),
+                "xlsx_path": xlsx_path_str,
+                "findings_count": len(findings),
+                "summary": f"Generated defensible report at {out_path.name}.",
+            },
         )
-        xlsx_path_str = xlsx_res["xlsx_path"]
-
-    _append_jsonl(
-        case_dir / "investigation-log.jsonl",
-        {
-            "action": "generate_report",
+        out_res: dict[str, Any] = {
+            "status": "reported",
             "report_path": str(out_path.resolve()),
-            "xlsx_path": xlsx_path_str,
             "findings_count": len(findings),
-            "summary": f"Generated defensible report at {out_path.name}.",
-        },
-    )
-    out_res: dict[str, Any] = {
-        "status": "reported",
-        "report_path": str(out_path.resolve()),
-        "findings_count": len(findings),
-        "integrity_alerts": len(alerts),
-        "locations": _locations_summary(
-            case_dir,
-            manifest,
-            report_path=out_path,
-            xlsx_path=Path(xlsx_path_str) if xlsx_path_str else None,
-        ),
-    }
-    if xlsx_path_str:
-        out_res["xlsx_path"] = xlsx_path_str
-    return out_res
+            "integrity_alerts": len(alerts),
+            "locations": _locations_summary(
+                case_dir,
+                manifest,
+                report_path=out_path,
+                xlsx_path=Path(xlsx_path_str) if xlsx_path_str else None,
+            ),
+        }
+        if xlsx_path_str:
+            out_res["xlsx_path"] = xlsx_path_str
+        return out_res
 
 
 def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:

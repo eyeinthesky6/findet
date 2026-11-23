@@ -118,6 +118,11 @@ def validate_recipe_doc(doc: dict[str, Any]) -> list[dict[str, Any]]:
             if max_ratio <= Decimal("0") or max_ratio >= Decimal("1"):
                 raise CaseError(f"Rule[{idx}] max_ratio must be between 0 and 1.")
             out["max_ratio"] = format(max_ratio, "f")
+            if rule.get("tolerance") not in (None, ""):
+                tol = parse_decimal(rule.get("tolerance"), f"rule[{idx}].tolerance")
+                if tol < Decimal("0"):
+                    raise CaseError(f"Rule[{idx}] tolerance cannot be negative.")
+                out["tolerance"] = format(tol, "f")
 
         validated.append(out)
     return validated
@@ -220,8 +225,12 @@ def cmd_add_exception(args: argparse.Namespace) -> dict[str, Any]:
     with dir_lock(profile_dir):
         profile = read_json(pfile)
         ex_list: list[dict[str, Any]] = profile.setdefault("benign_exceptions", [])
+        used_ex_ids = {str(ex.get("id") or "").strip() for ex in ex_list}
+        seq = len(ex_list) + 1
+        while f"EX-{seq:03d}" in used_ex_ids:
+            seq += 1
         entry = {
-            "id": f"EX-{len(ex_list) + 1:03d}",
+            "id": f"EX-{seq:03d}",
             "kind": args.kind,
             "subject": subject,
             "reason": reason,
@@ -244,27 +253,36 @@ def cmd_save_recipe(args: argparse.Namespace) -> dict[str, Any]:
     with dir_lock(profile_dir):
         profile = read_json(pfile)
         now = utc_now()
+        meta_list: list[dict[str, Any]] = profile.setdefault("recipes", [])
+        existing = next((r for r in meta_list if r.get("name") == recipe_name), None)
+        recipe_path = profile_dir / "recipes" / f"{recipe_name}.json"
+        created_at = (existing or {}).get("created_at")
+        if not created_at and recipe_path.is_file():
+            try:
+                created_at = read_json(recipe_path).get("created_at")
+            except (CaseError, json.JSONDecodeError, OSError):
+                created_at = None
+        created_at = str(created_at or now)
         recipe_doc = {
             "schema_version": SCHEMA_VERSION,
             "name": recipe_name,
             "description": args.description,
             "approved_by": args.approved_by or "",
-            "created_at": now,
+            "created_at": created_at,
+            "updated_at": now,
             "rules": rules,
         }
-        recipe_path = profile_dir / "recipes" / f"{recipe_name}.json"
         atomic_write_json(recipe_path, recipe_doc)
 
-        meta_list: list[dict[str, Any]] = profile.setdefault("recipes", [])
         meta_entry = {
             "name": recipe_name,
             "description": args.description,
             "approved_by": args.approved_by or "",
             "rule_count": len(rules),
             "path": str(recipe_path.resolve()),
+            "created_at": created_at,
             "updated_at": now,
         }
-        existing = next((r for r in meta_list if r.get("name") == recipe_name), None)
         if existing is not None:
             meta_list[meta_list.index(existing)] = meta_entry
         else:

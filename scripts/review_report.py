@@ -186,6 +186,11 @@ def _format_variants_for_amount(currency: str, amount: Decimal) -> list[str]:
     return out
 
 
+_TRAILING_SCALE_SUFFIX_RE = re.compile(
+    r"^(?:\s*(?:k|m|b|bn|mn|cr|lakh|lakhs|crore|crores|thousand|thousands|million|millions|billion|billions)(?![a-z0-9]))"
+)
+
+
 def _contains_any_variant(haystack_lower: str, variants: list[str]) -> bool:
     for v in variants:
         vl = v.lower()
@@ -194,10 +199,24 @@ def _contains_any_variant(haystack_lower: str, variants: list[str]) -> bool:
             idx = haystack_lower.find(vl, pos)
             if idx == -1:
                 break
+            if idx > 0 and vl and vl[0].isdigit():
+                prev_ch = haystack_lower[idx - 1]
+                if prev_ch.isdigit() or prev_ch in {".", ",", "-"}:
+                    pos = idx + 1
+                    continue
             end = idx + len(vl)
-            if end >= len(haystack_lower) or not (haystack_lower[end].isdigit() or haystack_lower[end] == "."):
-                return True
-            pos = idx + 1
+            if end < len(haystack_lower):
+                nxt = haystack_lower[end]
+                if nxt.isdigit() or nxt == ".":
+                    pos = idx + 1
+                    continue
+                if nxt == "," and end + 1 < len(haystack_lower) and haystack_lower[end + 1].isdigit():
+                    pos = idx + 1
+                    continue
+                if _TRAILING_SCALE_SUFFIX_RE.match(haystack_lower[end:]):
+                    pos = idx + 1
+                    continue
+            return True
     return False
 
 
@@ -341,14 +360,15 @@ def _is_tracked_file(file_ref: str, tracked_paths: set[str], tracked_names: set[
     norm = _norm_path_token(file_ref)
     if not norm:
         return False
-    if norm in tracked_paths or norm in tracked_names:
+    if norm in tracked_paths:
         return True
-    base = Path(norm).name
-    if base in tracked_names and "/" not in norm:
+    if "/" not in norm and norm in tracked_names:
         return True
-    for tp in tracked_paths:
-        if tp.endswith("/" + norm) or norm.endswith("/" + tp):
-            return True
+    is_abs = bool(re.match(r"^(?:[a-z]:/|/)", norm))
+    if not is_abs:
+        for tp in tracked_paths:
+            if tp.endswith("/" + norm):
+                return True
     return False
 
 
@@ -509,9 +529,11 @@ def review_case_deliverables(
                     if ev["evidence_id"] == gap["id"]:
                         extra_token = str(ev["filename"]).lower()
                         break
-            disclosed = (id_token and id_token in combined_text_lower) or (
-                extra_token and extra_token in combined_text_lower
+            disclosed_id = bool(
+                id_token and re.search(rf"(?<![a-z0-9_-]){re.escape(id_token)}(?![a-z0-9_-])", combined_text_lower)
             )
+            disclosed_extra = bool(extra_token and extra_token in combined_text_lower)
+            disclosed = disclosed_id or disclosed_extra
             if disclosed:
                 _add_issue(
                     warnings,
@@ -604,7 +626,7 @@ def review_case_deliverables(
     impact_by_currency: dict[str, Decimal] = {}
     for vf in validated_findings:
         if vf.get("financial_impact") is not None and vf.get("currency"):
-            cur = str(vf["currency"]).strip()
+            cur = str(vf["currency"]).strip().upper()
             impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + Decimal(str(vf["financial_impact"]))
 
     if report_text.strip():
@@ -620,7 +642,8 @@ def review_case_deliverables(
         report_lower = report_text.lower()
         for vf in validated_findings:
             fid = vf["id"]
-            if fid not in report_text:
+            fid_re = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(fid)}(?![A-Za-z0-9_-])")
+            if not fid_re.search(report_text):
                 _add_issue(
                     errors,
                     "missing_finding_in_report",
@@ -630,18 +653,23 @@ def review_case_deliverables(
                 continue
 
             if vf.get("financial_impact") is not None and vf.get("currency"):
-                cur = str(vf["currency"]).strip()
+                cur = str(vf["currency"]).strip().upper()
                 amt = Decimal(str(vf["financial_impact"]))
                 variants = _format_variants_for_amount(cur, amt)
                 block = _extract_finding_block(report_text, fid)
+                table_rows = _extract_finding_table_rows(report_text, fid)
                 impact_lines = [ln for ln in block.splitlines() if "quantified impact:" in ln.lower()] if block else []
                 if impact_lines:
                     search_target = "\n".join(impact_lines).lower()
+                elif block:
+                    search_target = block.lower()
+                elif table_rows:
+                    search_target = "\n".join(table_rows).lower()
                 else:
-                    search_target = block.lower() if block else report_lower
-                table_rows = _extract_finding_table_rows(report_text, fid)
+                    fid_lines = [ln for ln in report_text.splitlines() if fid_re.search(ln)]
+                    search_target = "\n".join(fid_lines).lower()
                 table_ok = all(_contains_any_variant(row.lower(), variants) for row in table_rows) if table_rows else True
-                if not _contains_any_variant(search_target, variants) or not table_ok:
+                if (not search_target) or (not _contains_any_variant(search_target, variants)) or (not table_ok):
                     _add_issue(
                         errors,
                         "report_impact_mismatch",

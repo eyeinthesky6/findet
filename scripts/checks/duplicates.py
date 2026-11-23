@@ -429,8 +429,14 @@ def check_duplicates(
             distinct_vkeys = list(dict.fromkeys(active[i]["vendor_key"] for i in cl))
             if len(distinct_vkeys) < 2:
                 continue
-            first = active[cl[0]]
-            total_amt = sum((active[i]["amount"] for i in cl), Decimal("0"))
+            by_vkey: dict[str, int] = {}
+            for i in cl:
+                vk = active[i]["vendor_key"]
+                if vk not in by_vkey:
+                    by_vkey[vk] = i
+            rep_cl = list(by_vkey.values())
+            first = active[rep_cl[0]]
+            total_amt = sum((active[i]["amount"] for i in rep_cl), Decimal("0"))
             excess_amt = total_amt - first["amount"]
             finding_seq += 1
             findings.append(
@@ -440,10 +446,10 @@ def check_duplicates(
                     "status": "corroborated_suspicion",
                     "evidence_confidence": "high",
                     "vendor_ids": distinct_vkeys,
-                    "vendor_names": list(dict.fromkeys(active[i]["vendor_name"] or active[i]["vendor_key"] for i in cl)),
+                    "vendor_names": list(dict.fromkeys(active[i]["vendor_name"] or active[i]["vendor_key"] for i in rep_cl)),
                     "currency": cur,
-                    "record_ids": [active[i]["id"] for i in cl],
-                    "invoice_numbers": [active[i]["invoice_no"] for i in cl],
+                    "record_ids": [active[i]["id"] for i in rep_cl],
+                    "invoice_numbers": [active[i]["invoice_no"] for i in rep_cl],
                     "excess_amount": fmt_money(excess_amt),
                     "calculation": (
                         f"Identical normalized invoice reference '{first['invoice_no']}' for {cur} {fmt_money(amt)} "
@@ -452,7 +458,7 @@ def check_duplicates(
                     ),
                     "citations": [
                         make_citation(active[i]["row"], f"vendor={active[i]['vendor_key']} inv={active[i]['invoice_no']}")
-                        for i in cl
+                        for i in rep_cl
                     ],
                     "alternative_explanations": [
                         "Same supplier registered twice in vendor master (e.g., legal vs trade name) receiving double payment.",

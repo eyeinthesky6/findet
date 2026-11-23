@@ -329,10 +329,14 @@ def check_completeness_and_controls(
             if lower_bound <= amt < thresh:
                 dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
                 cur = resolve_currency(row, default_currency)
+                doc_id = normalize_id(
+                    row.get("invoice_no") or row.get("invoice_id") or row.get("po_id") or row.get("record_id") or ""
+                )
                 by_vc[(vendor_key(row), cur)].append(
                     {
                         "row": row,
                         "id": record_id_of(row),
+                        "doc_id": doc_id,
                         "date": dt,
                         "amount": amt,
                         "currency": cur,
@@ -350,6 +354,10 @@ def check_completeness_and_controls(
                     window.append(items[j])
                     j += 1
                 if len(window) >= 2:
+                    distinct_doc_ids = {w["doc_id"] for w in window if w["doc_id"]}
+                    if all(w["doc_id"] for w in window) and len(distinct_doc_ids) == 1:
+                        i += 1
+                        continue
                     # Do not misclassify an identical-amount alpha-suffix duplicate (e.g. INV-8820 / INV-8820A) as split approvals,
                     # without suppressing numeric extensions like INV-1 / INV-10.
                     distinct_amounts = {w["amount"] for w in window}
@@ -400,11 +408,11 @@ def check_completeness_and_controls(
                 i += 1
 
     # 5. Segregation of Duties (SoD): creator/requester == approver on operational records
-    sod_seen: set[tuple[str, str]] = set()
+    sod_seen: set[tuple[str, str, str, str]] = set()
     for tbl_name, tbl in (("invoices", invoices), ("payments", payments), ("purchase_orders", purchase_orders)):
         if not tbl:
             continue
-        for row in tbl:
+        for row_idx, row in enumerate(tbl, start=1):
             maker = (
                 row.get("created_by")
                 or row.get("entered_by")
@@ -421,7 +429,16 @@ def check_completeness_and_controls(
             if not _same_actor(maker, checker):
                 continue
             rid = record_id_of(row)
-            skey = (tbl_name, rid)
+            explicit_doc_id = normalize_id(
+                row.get("record_id")
+                or row.get("invoice_id")
+                or row.get("payment_id")
+                or row.get("po_id")
+                or row.get("invoice_no")
+                or ""
+            )
+            dedup_key = explicit_doc_id if explicit_doc_id else f"__ROW_{row_idx}"
+            skey = (tbl_name, dedup_key, _norm_actor(maker), _norm_actor(checker))
             if skey in sod_seen:
                 continue
             sod_seen.add(skey)

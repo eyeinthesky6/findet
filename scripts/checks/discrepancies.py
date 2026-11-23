@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -20,6 +21,48 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+
+
+def _select_po_baseline(po_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    pos_rows = [pr for pr in po_rows if pr["qty"] > Decimal("0") and pr["unit_price"] > Decimal("0")]
+    if pos_rows:
+        total_qty = sum((pr["qty"] for pr in pos_rows), Decimal("0"))
+        weighted_price = sum((pr["qty"] * pr["unit_price"] for pr in pos_rows), Decimal("0")) / total_qty
+        return {
+            "row": pos_rows[0]["row"],
+            "unit_price": weighted_price,
+            "currency": pos_rows[0]["currency"],
+        }
+    pos_price = [pr for pr in po_rows if pr["unit_price"] > Decimal("0")]
+    if pos_price:
+        return pos_price[0]
+    return po_rows[0]
+
+
+def _select_rate_card(rc_list: list[dict[str, Any]], ref_date: date | None) -> dict[str, Any] | None:
+    if not rc_list:
+        return None
+    undated = [rc for rc in rc_list if rc["effective_from"] is None and rc["effective_to"] is None]
+    dated = [rc for rc in rc_list if rc["effective_from"] is not None or rc["effective_to"] is not None]
+    if ref_date is not None:
+        matched_dated = [
+            rc for rc in dated
+            if (rc["effective_from"] is None or ref_date >= rc["effective_from"])
+            and (rc["effective_to"] is None or ref_date <= rc["effective_to"])
+        ]
+        if matched_dated:
+            matched_dated.sort(
+                key=lambda rc: (rc["effective_from"] or date.min, rc["effective_to"] or date.max),
+                reverse=True,
+            )
+            return matched_dated[0]
+        return undated[0] if undated else None
+    if undated:
+        return undated[0]
+    distinct_terms = {(rc["currency"], rc["unit_price"]) for rc in rc_list}
+    if len(distinct_terms) == 1:
+        return rc_list[0]
+    return None
 
 
 def check_amount_qty_rate(
@@ -94,6 +137,7 @@ def check_amount_qty_rate(
         item_key = normalize_id(row.get("item_code") or "")
         if po_key:
             qty_raw = row.get("received_qty") if row.get("received_qty") not in (None, "") else row.get("qty")
+            grn_dt = parse_date(row["date"], field_name="grn.date", fmt=date_format) if str(row.get("date") or "").strip() else None
             grn_index[(po_key, item_key)].append(
                 {
                     "row": row,
@@ -102,6 +146,7 @@ def check_amount_qty_rate(
                     "item_raw": str(row.get("item_code") or "").strip(),
                     "vendor_key": vendor_key(row),
                     "currency": resolve_currency(row, default_currency, allow_unspecified=True),
+                    "date": grn_dt,
                 }
             )
 
@@ -188,17 +233,12 @@ def check_amount_qty_rate(
         ref_entry = None
         ref_source = ""
         if po_norm and (po_norm, item_norm) in po_index:
-            ref_entry = po_index[(po_norm, item_norm)][0]
+            ref_entry = _select_po_baseline(po_index[(po_norm, item_norm)])
             ref_source = "PO line"
         elif (vkey, item_norm) in rate_index:
-            for rc in rate_index[(vkey, item_norm)]:
-                if line_date and rc["effective_from"] and line_date < rc["effective_from"]:
-                    continue
-                if line_date and rc["effective_to"] and line_date > rc["effective_to"]:
-                    continue
-                ref_entry = rc
+            ref_entry = _select_rate_card(rate_index[(vkey, item_norm)], line_date)
+            if ref_entry is not None:
                 ref_source = "contract rate card"
-                break
 
         if ref_entry is not None and ref_entry["currency"] != cur:
             finding_seq += 1
@@ -412,7 +452,7 @@ def check_amount_qty_rate(
                 )
             elif billed_qty > recv_qty + qty_tol:
                 excess_qty = billed_qty - recv_qty
-                ref_price = po_rows[0]["unit_price"] if po_rows else rep_inv["unit_price"]
+                ref_price = _select_po_baseline(po_rows)["unit_price"] if po_rows else rep_inv["unit_price"]
                 cur = rep_inv["currency"]
                 impact = excess_qty * ref_price
                 finding_seq += 1
@@ -477,10 +517,13 @@ def check_amount_qty_rate(
             item_raw = grn_rows[0]["item_raw"]
             vkey = grn_rows[0]["vendor_key"]
             rc_list = rate_index.get((vkey, item_key), [])
+            grn_date = next((gr.get("date") for gr in grn_rows if gr.get("date") is not None), None)
+            rc_entry = _select_rate_card(rc_list, grn_date)
+            po_base = _select_po_baseline(po_rows) if po_rows else None
             cur = grn_rows[0]["currency"]
             if cur == "UNSPECIFIED":
-                cur = po_rows[0]["currency"] if po_rows else (rc_list[0]["currency"] if rc_list else "UNSPECIFIED")
-            ref_price = po_rows[0]["unit_price"] if po_rows else (rc_list[0]["unit_price"] if rc_list else None)
+                cur = po_base["currency"] if po_base is not None else (rc_entry["currency"] if rc_entry is not None else "UNSPECIFIED")
+            ref_price = po_base["unit_price"] if po_base is not None else (rc_entry["unit_price"] if rc_entry is not None else None)
             impact_val = recv_qty * ref_price if ref_price is not None else None
             finding_seq += 1
             findings.append(
@@ -509,7 +552,7 @@ def check_amount_qty_rate(
 
         if po_rows and inv_lines and rep_inv is not None and billed_qty > po_qty + qty_tol:
             excess_qty = billed_qty - po_qty
-            ref_price = po_rows[0]["unit_price"]
+            ref_price = _select_po_baseline(po_rows)["unit_price"]
             cur = rep_inv["currency"]
             impact = excess_qty * ref_price
             finding_seq += 1

@@ -402,15 +402,22 @@ def _collect_finding_match_tokens(item: dict[str, Any], ex_kind: str) -> tuple[s
 
     vkey = str(item.get("vendor_key") or "").strip()
     if vkey:
-        if vkey.upper().startswith("NAME:"):
+        vk_up = vkey.upper()
+        if vk_up.startswith("NAME:"):
             nm = normalize_name(vkey[5:])
             if nm:
                 name_tokens.add(nm)
         else:
-            id_tokens.add(vkey.upper())
-            nid = normalize_id(vkey)
-            if nid:
-                id_tokens.add(nid)
+            raw_vk = (
+                vkey[3:].strip()
+                if vk_up.startswith("ID:")
+                else (vkey[6:].strip() if vk_up.startswith("GSTIN:") else vkey)
+            )
+            if raw_vk:
+                id_tokens.add(raw_vk.upper())
+                nid = normalize_id(raw_vk)
+                if nid:
+                    id_tokens.add(nid)
 
     vendor_id_fields = ("vendor_id", "gstin")
     doc_id_fields = ("invoice_id", "invoice_no", "po_id", "payment_id", "record_id", "item_code", "journal_id")
@@ -476,6 +483,7 @@ def _match_benign_exception(item: dict[str, Any], exceptions: list[dict[str, Any
 def _extract_entity_candidates(
     raw: dict[str, Any],
     name_to_id: dict[str, str],
+    gstin_to_id: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Extract canonicalized entity (key, display_name) pairs from a check finding."""
     results: list[tuple[str, str]] = []
@@ -518,12 +526,6 @@ def _extract_entity_candidates(
 
     if not results:
         gst = str(raw.get("gstin") or "").strip().upper()
-        if gst:
-            key = f"GSTIN:{gst}"
-            seen_keys.add(key)
-            results.append((key, disp_fallback or gst))
-
-    if not results:
         cand_names: list[str] = []
         if vkey.upper().startswith("NAME:"):
             cand_names.append(vkey[5:].strip())
@@ -532,14 +534,21 @@ def _extract_entity_candidates(
             if nv:
                 cand_names.append(nv)
         cand_names.extend(v_names)
+
+        resolved_from_gstin = gstin_to_id.get(gst) if (gst and gstin_to_id) else None
         for nm in cand_names:
             norm = normalize_name(nm)
             if not norm or norm.lower() in _GENERIC_ENTITY_NAMES:
                 continue
-            key = name_to_id.get(norm, f"NAME:{norm}")
+            key = name_to_id.get(norm) or resolved_from_gstin or (f"GSTIN:{gst}" if gst else f"NAME:{norm}")
             if key not in seen_keys:
                 seen_keys.add(key)
                 results.append((key, nm))
+
+        if not results and gst:
+            key = resolved_from_gstin or f"GSTIN:{gst}"
+            seen_keys.add(key)
+            results.append((key, disp_fallback or gst))
 
     return results
 
@@ -551,6 +560,7 @@ def _compute_detective_correlations(
 ) -> dict[str, Any]:
     """Correlate findings across independent checks by entity and actor, and classify pattern tiers."""
     name_to_id: dict[str, str] = {}
+    gstin_to_id: dict[str, str] = {}
     for raw in raw_items:
         vid_key = ""
         for id_fld in ("vendor_id", "outflow_vendor_id"):
@@ -561,12 +571,17 @@ def _compute_detective_correlations(
         if not vid_key:
             vk = str(raw.get("vendor_key") or "").strip()
             if vk.upper().startswith("ID:"):
-                vid_key = vk.upper()
+                raw_vk = vk[3:].strip()
+                if raw_vk and raw_vk.lower() not in _GENERIC_ENTITY_NAMES:
+                    vid_key = f"ID:{raw_vk.upper()}"
         if vid_key:
             for n_fld in ("vendor_name", "outflow_vendor_name"):
                 nm = normalize_name(str(raw.get(n_fld) or ""))
                 if nm and nm.lower() not in _GENERIC_ENTITY_NAMES and nm not in name_to_id:
                     name_to_id[nm] = vid_key
+            gst = str(raw.get("gstin") or "").strip().upper()
+            if gst and gst not in gstin_to_id:
+                gstin_to_id[gst] = vid_key
 
     entity_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str, str]]] = defaultdict(list)
     actor_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str]]] = defaultdict(list)
@@ -588,7 +603,7 @@ def _compute_detective_correlations(
             "pattern_tier": tier,
         }
 
-        for ekey, edisp in _extract_entity_candidates(raw, name_to_id):
+        for ekey, edisp in _extract_entity_candidates(raw, name_to_id, gstin_to_id):
             entity_buckets[ekey].append((raw, cf, fam, edisp))
 
         if kind in _CONTROL_BYPASS_KINDS:
@@ -628,7 +643,7 @@ def _compute_detective_correlations(
             fids.append(fid)
             merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
             if cf.get("financial_impact") is not None and cf.get("currency"):
-                cur = str(cf["currency"]).strip()
+                cur = str(cf["currency"]).strip().upper()
                 exp_by_cur[cur] += parse_decimal(cf["financial_impact"], "financial_impact")
 
         exp_formatted = {c: fmt_money(a) for c, a in sorted(exp_by_cur.items())}
@@ -778,10 +793,6 @@ def consolidate_check_results(
                     dup_by_sig[sig_key] = copy
                     family_by_obj[id(copy)] = fam
                     consolidated_raw.append(copy)
-                    if kind == "exact_duplicate_invoice_or_payment":
-                        for inv in inv_nums:
-                            dup_exact_inv_norms[(vkey, cur, inv)] = copy
-                            dup_exact_by_cur_inv[(cur, inv)].append(copy)
             elif check_name == "match" and kind == "overpayment":
                 family_by_obj[id(f)] = fam
                 deferred_matches.append(f)
@@ -789,32 +800,12 @@ def consolidate_check_results(
                 family_by_obj[id(f)] = fam
                 consolidated_raw.append(f)
 
-    for mf in deferred_matches:
-        matched_dup = None
-        mf_vkey = str(mf.get("vendor_key") or "").strip().upper()
-        mf_cur = str(mf.get("currency") or "").strip().upper()
-        for iid in mf.get("invoice_ids", []):
-            norm = normalize_id(iid)
-            if not norm:
-                continue
-            if (mf_vkey, mf_cur, norm) in dup_exact_inv_norms:
-                matched_dup = dup_exact_inv_norms[(mf_vkey, mf_cur, norm)]
-                break
-            if not mf_vkey:
-                cands = dup_exact_by_cur_inv.get((mf_cur, norm), [])
-                if len(cands) == 1:
-                    matched_dup = cands[0]
-                    break
-        if matched_dup is not None:
-            matched_dup["citations"] = _merge_citations(
-                matched_dup.get("citations", []), mf.get("citations", [])
-            )
-        else:
-            consolidated_raw.append(mf)
-
     profile_exceptions = list((profile or {}).get("benign_exceptions") or [])
     active_raw: list[dict[str, Any]] = []
     exceptions_applied: list[dict[str, Any]] = []
+    active_dup_exact_inv_norms: dict[tuple[str, str, str], dict[str, Any]] = {}
+    active_dup_exact_by_cur_inv: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
     for item in consolidated_raw:
         matched_ex = _match_benign_exception(item, profile_exceptions)
         if matched_ex is not None:
@@ -833,14 +824,63 @@ def consolidate_check_results(
             lookalikes_count += 1
         else:
             active_raw.append(item)
+            if str(item.get("kind") or "") == "exact_duplicate_invoice_or_payment":
+                vkey = str(item.get("vendor_key") or "").strip().upper()
+                cur = str(item.get("currency") or "").strip().upper()
+                for inv in (normalize_id(x) for x in item.get("invoice_numbers", []) if x):
+                    if inv:
+                        active_dup_exact_inv_norms[(vkey, cur, inv)] = item
+                        active_dup_exact_by_cur_inv[(cur, inv)].append(item)
+
+    for mf in deferred_matches:
+        matched_dup = None
+        mf_vkey = str(mf.get("vendor_key") or "").strip().upper()
+        mf_cur = str(mf.get("currency") or "").strip().upper()
+        for iid in mf.get("invoice_ids", []):
+            norm = normalize_id(iid)
+            if not norm:
+                continue
+            if (mf_vkey, mf_cur, norm) in active_dup_exact_inv_norms:
+                matched_dup = active_dup_exact_inv_norms[(mf_vkey, mf_cur, norm)]
+                break
+            if not mf_vkey:
+                cands = active_dup_exact_by_cur_inv.get((mf_cur, norm), [])
+                if len(cands) == 1:
+                    matched_dup = cands[0]
+                    break
+        if matched_dup is not None:
+            matched_dup["citations"] = _merge_citations(
+                matched_dup.get("citations", []), mf.get("citations", [])
+            )
+            continue
+        matched_ex = _match_benign_exception(mf, profile_exceptions)
+        if matched_ex is not None:
+            exceptions_applied.append(
+                {
+                    "exception_id": matched_ex.get("id", ""),
+                    "exception_kind": matched_ex.get("kind", "other"),
+                    "subject": matched_ex.get("subject", ""),
+                    "approved_by": matched_ex.get("approved_by", ""),
+                    "reason": matched_ex.get("reason", ""),
+                    "suppressed_finding_kind": str(mf.get("kind") or "unknown"),
+                    "suppressed_finding_id": str(mf.get("id") or ""),
+                    "citations": list(mf.get("citations", [])),
+                }
+            )
+            lookalikes_count += 1
+        else:
+            active_raw.append(mf)
 
     active_raw.sort(key=_rank_key)
 
     substantive_findings: list[dict[str, Any]] = []
     seq = 0
+    obj_id_by_tmp_fid: dict[str, int] = {}
     for item in active_raw:
         seq += 1
-        substantive_findings.append(_to_case_finding(item, seq, f"F-{seq:03d}", playbook))
+        tmp_fid = f"F-{seq:03d}"
+        obj_id_by_tmp_fid[tmp_fid] = id(item)
+        substantive_findings.append(_to_case_finding(item, seq, tmp_fid, playbook))
 
     detective_correlations = _compute_detective_correlations(active_raw, substantive_findings, family_by_obj)
 
@@ -850,7 +890,6 @@ def consolidate_check_results(
         promoted_raw: list[dict[str, Any]] = []
         for ec in detective_correlations["entity_convergence"]:
             exp_map = ec.get("combined_exposure_by_currency") or {}
-            p_cur = next(iter(sorted(exp_map.keys())), None) if len(exp_map) == 1 else None
             p_raw = {
                 "kind": "multi_signal_entity_convergence",
                 "status": "corroborated_suspicion",
@@ -860,8 +899,9 @@ def consolidate_check_results(
                 "vendor_name": ec["display_name"],
                 "distinct_check_kinds": ec["distinct_check_kinds"],
                 "distinct_check_families": ec["distinct_check_families"],
-                "currency": p_cur,
-                "excess_amount": exp_map[p_cur] if p_cur else None,
+                "non_additive_exposure_by_currency": exp_map,
+                "currency": None,
+                "excess_amount": None,
                 "calculation": ec["summary"],
                 "citations": ec["citations"],
                 "alternative_explanations": ec["alternative_explanations"],
@@ -886,16 +926,34 @@ def consolidate_check_results(
             family_by_obj[id(a_raw)] = "triage_correlation"
             promoted_raw.append(a_raw)
 
-        for p_item in promoted_raw:
+        combined_raw = list(active_raw) + promoted_raw
+        combined_raw.sort(key=_rank_key)
+        substantive_findings = []
+        seq = 0
+        new_fid_by_obj_id: dict[int, str] = {}
+        new_profiles: dict[str, dict[str, Any]] = {}
+        for item in combined_raw:
             seq += 1
-            substantive_findings.append(_to_case_finding(p_item, seq, f"F-{seq:03d}", playbook))
-            tier_val = classify_pattern_tier(p_item["kind"])
-            detective_correlations["finding_pattern_profiles"][f"F-{seq:03d}"] = {
-                "check_kind": p_item["kind"],
-                "check_family": "triage_correlation",
-                "pattern_tier": tier_val,
+            new_fid = f"F-{seq:03d}"
+            new_fid_by_obj_id[id(item)] = new_fid
+            cf = _to_case_finding(item, seq, new_fid, playbook)
+            substantive_findings.append(cf)
+            fam_val = family_by_obj.get(id(item)) or _infer_check_family("", cf["check_kind"])
+            new_profiles[new_fid] = {
+                "check_kind": cf["check_kind"],
+                "check_family": fam_val,
+                "pattern_tier": classify_pattern_tier(cf["check_kind"]),
             }
-            detective_correlations["tier_counts"][tier_val] += 1
+
+        for grp_key in ("entity_convergence", "actor_control_bypass_patterns"):
+            for entry in detective_correlations[grp_key]:
+                entry["finding_ids"] = [
+                    new_fid_by_obj_id.get(obj_id_by_tmp_fid.get(old_fid, -1), old_fid)
+                    for old_fid in entry.get("finding_ids", [])
+                ]
+        detective_correlations["finding_pattern_profiles"] = new_profiles
+        for p_item in promoted_raw:
+            detective_correlations["tier_counts"][classify_pattern_tier(p_item["kind"])] += 1
 
     insufficient_findings: list[dict[str, Any]] = []
     for cov in coverage_items:

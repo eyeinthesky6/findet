@@ -123,6 +123,9 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
     if cur_match:
         sign, rest = cur_match.groups()
         raw = f"{sign}{rest}".strip()
+        if raw.startswith("(") and raw.endswith(")"):
+            negative = True
+            raw = raw[1:-1].strip()
 
     if raw.endswith("/-"):
         raw = raw[:-2].strip()
@@ -535,8 +538,8 @@ def load_json_object(raw_arg: str) -> dict[str, Any]:
 
 def is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
     """Return True for negative adjustments or credit/reversal/refund record types."""
-    rtype = str(row.get("record_type") or "").strip().lower()
-    return amount < Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}
+    rtype = re.sub(r"[\s-]+", "_", str(row.get("record_type") or "").strip().lower())
+    return amount < Decimal("0") or rtype in {"credit_note", "credit", "cn", "reversal", "refund"}
 
 
 def resolve_currency(

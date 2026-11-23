@@ -18,7 +18,9 @@ FinDet automates deterministic matching, formatting normalization (`INV/001` vs 
 3. **Review Section 16(2)(aa) / Rule 36(4) buckets & CDNR/eligibility checks:**
    - **Matched (within ₹1 tolerance):** Safe ITC basis (invoices and booked credit notes) to confirm with CA.
    - **`gst_value_or_tax_mismatch`:** Taxable value or IGST/CGST/SGST differs beyond tolerance; flag excess ITC at risk.
-   - **`in_books_missing_in_gstr2b`:** Supplier has not filed or uploaded after cutoff (or QRMP quarterly filer); surface the grouped `vendor_followup_summary` (`issue_count`, `issue_types`, `issue_docs`) to chase vendors.
+   - **`gst_probable_invoice_typo_match`:** Strict 1-to-1 unmatched pair sharing GSTIN, taxable value, and tax within `<= 15` days (`id_similarity >= 0.78`) — surface probable typo instead of false dual missing alerts.
+   - **`in_books_missing_in_gstr2b`:** Supplier has not filed or uploaded after cutoff (or QRMP quarterly filer), while excluding book Reverse Charge (`rcm="Y"`) self-invoices (`rcm_self_invoice_excluded_from_2b_match`); surface `vendor_followup_summary` to chase vendors.
+   - **`gst_sec16_4_time_barred_itc` & `gst_rule37a_supplier_3b_unfiled_risk`:** When `--as-of-date` exceeds Nov 30 of the following FY, flag stale ITC under CGST Sec 16(4); when GSTR-2B includes supplier GSTR-3B non-filing status, flag Rule 37A Table 4(B)(2) reversal risk.
    - **`in_gstr2b_missing_in_books`:** Unbooked expense or misdirected supplier GSTIN to verify before accepting/rejecting on GST IMS.
    - **`gstr2b_itc_ineligible`:** Invoice appears in GSTR-2B with `itcavl="N"` (e.g., Section 16(4) late filing or POS/17(5) restriction); flag full books tax as ineligible ITC at risk.
    - **`gstr2b_credit_note_missing_in_books`:** Supplier uploaded a credit note in `cdnr[]` that is missing from your purchase register, risking overclaimed ITC if unreversed.

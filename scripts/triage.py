@@ -59,8 +59,14 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Duplicate payment/invoice on {', '.join(refs)}"
     if kind == "near_duplicate_invoice_variant":
         return f"Near-duplicate invoice variant ({', '.join(raw.get('invoice_numbers', []))})"
+    if kind == "cross_vendor_duplicate_invoice":
+        return f"Cross-vendor identical invoice reference ({', '.join(raw.get('vendor_ids', []))})"
     if kind == "beneficiary_account_mismatch":
         return f"Unlisted beneficiary account for {raw.get('vendor_name') or raw.get('vendor_id')}"
+    if kind == "self_approved_bank_change_payout":
+        return f"Bank-change SoD conflict on payout to {raw.get('vendor_name') or raw.get('vendor_id')}"
+    if kind == "vendor_gstin_pan_mismatch":
+        return f"Vendor GSTIN-PAN mismatch for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "shared_beneficiary_or_tax_id":
         return f"Shared bank/tax ID across {', '.join(raw.get('vendor_ids', []))}"
     if kind == "vendor_employee_bank_overlap":
@@ -165,6 +171,28 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Period-end manual journal spike in {raw.get('month')} ({raw.get('period_end_share_pct')}% in final 2 days)"
     if kind == "tds_pan_rate_class_mismatch":
         return f"TDS Sec 194C rate mismatch vs PAN entity ({raw.get('pan_entity_type', '?')} taxed at {raw.get('matched_rate')})"
+    if kind == "credit_note_exceeds_invoice":
+        return f"Credit note {raw.get('credit_note_id')} exceeds invoice {raw.get('invoice_id')} balance"
+    if kind == "gst_probable_invoice_typo_match":
+        return f"Probable GST invoice typo match ({raw.get('books_invoice_no')} vs {raw.get('gstr2b_invoice_no')})"
+    if kind == "gst_sec16_4_time_barred_itc":
+        return f"CGST Sec 16(4) Nov-30 time-barred ITC risk on {raw.get('invoice_no')} ({raw.get('financial_year', '?')})"
+    if kind == "gst_rule37a_supplier_3b_unfiled_risk":
+        return f"CGST Rule 37A unfiled GSTR-3B ITC reversal risk on {raw.get('invoice_no')}"
+    if kind == "suspicious_journal_narration":
+        return f"Manual journal {raw.get('journal_id')} flagged for narration/keyword ({raw.get('matched_term', '?')})"
+    if kind == "period_end_reversing_journal":
+        return f"Period-end manual journal {raw.get('journal_id')} reversed by {raw.get('reversing_journal_id')}"
+    if kind == "journal_entry_sod_violation":
+        return f"Manual journal {raw.get('journal_id')} maker-equals-checker SoD conflict ({raw.get('actor', '?')})"
+    if kind == "weekend_manual_journal_entries":
+        return f"Weekend manual journal cluster ({raw.get('count', 0)} entries)"
+    if kind == "cash_buffer_breach":
+        return f"13-week cash trough dips below safety buffer in Week {raw.get('trough_week')}"
+    if kind == "cashflow_stress_vulnerability":
+        return f"13-week cash stress test turns negative in Week {raw.get('first_negative_week')} under 14d AR delay"
+    if kind == "counterparty_concentration_risk":
+        return f"{raw.get('ledger_side', 'Counterparty')} concentration risk on {raw.get('counterparty')} ({raw.get('share_pct', '?')}%)"
     return f"{kind} ({raw.get('id', fid)})"
 
 

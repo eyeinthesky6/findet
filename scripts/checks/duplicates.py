@@ -395,6 +395,72 @@ def check_duplicates(
                 }
             )
 
+    # 3. Cross-vendor identical invoice detection (same normalized invoice_no >=5 chars w/ digit & exact amount across >=2 vendors).
+    xv_window = max(date_window_days, 90)
+    xv_groups: dict[tuple[str, str, Decimal], list[int]] = defaultdict(list)
+    for idx, item in enumerate(active):
+        if idx in recurring_indices:
+            continue
+        inv_tok = item["norm_inv"]
+        if len(inv_tok) < 5 or not any(ch.isdigit() for ch in inv_tok):
+            continue
+        if item["amount"] <= Decimal("0"):
+            continue
+        xv_groups[(item["currency"], inv_tok, item["amount"])].append(idx)
+
+    for (cur, _inv_tok, amt), idxs in sorted(xv_groups.items(), key=lambda kv: (active[kv[1][0]]["date"], kv[0][1])):
+        if len(idxs) < 2:
+            continue
+        ordered = sorted(idxs, key=lambda i: (active[i]["date"], active[i]["id"]))
+        # Cluster temporally within xv_window days so recycled years-apart numbers stay ignored
+        cur_cluster = [ordered[0]]
+        clusters: list[list[int]] = []
+        for ni in ordered[1:]:
+            if (active[ni]["date"] - active[cur_cluster[0]]["date"]).days <= xv_window:
+                cur_cluster.append(ni)
+            else:
+                if len(cur_cluster) >= 2:
+                    clusters.append(cur_cluster)
+                cur_cluster = [ni]
+        if len(cur_cluster) >= 2:
+            clusters.append(cur_cluster)
+
+        for cl in clusters:
+            distinct_vkeys = list(dict.fromkeys(active[i]["vendor_key"] for i in cl))
+            if len(distinct_vkeys) < 2:
+                continue
+            first = active[cl[0]]
+            total_amt = sum((active[i]["amount"] for i in cl), Decimal("0"))
+            excess_amt = total_amt - first["amount"]
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"DUP-{finding_seq:03d}",
+                    "kind": "cross_vendor_duplicate_invoice",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "vendor_ids": distinct_vkeys,
+                    "vendor_names": list(dict.fromkeys(active[i]["vendor_name"] or active[i]["vendor_key"] for i in cl)),
+                    "currency": cur,
+                    "record_ids": [active[i]["id"] for i in cl],
+                    "invoice_numbers": [active[i]["invoice_no"] for i in cl],
+                    "excess_amount": fmt_money(excess_amt),
+                    "calculation": (
+                        f"Identical normalized invoice reference '{first['invoice_no']}' for {cur} {fmt_money(amt)} "
+                        f"appears across {len(distinct_vkeys)} distinct vendor profiles ({', '.join(distinct_vkeys)}) within {xv_window} days; "
+                        f"excess over 1 unique bill = {fmt_money(excess_amt)}."
+                    ),
+                    "citations": [
+                        make_citation(active[i]["row"], f"vendor={active[i]['vendor_key']} inv={active[i]['invoice_no']}")
+                        for i in cl
+                    ],
+                    "alternative_explanations": [
+                        "Same supplier registered twice in vendor master (e.g., legal vs trade name) receiving double payment.",
+                        "Independent vendors using coincidentally identical standard numeric sequences for an identical contractual fee (verify PO/GSTIN).",
+                    ],
+                }
+            )
+
     return make_check_result(
         check_name="duplicates",
         parameters={

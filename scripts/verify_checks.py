@@ -141,6 +141,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="due_date",
         help="Date basis for overdue AR/AP ageing checks (use invoice_date for MSME Sec 43B(h)).",
     )
+    p_ops.add_argument(
+        "--concentration-alert-pct",
+        default="",
+        help="Optional top vendor/AR customer share threshold pct (e.g. 40) to flag concentration risk when >=4 counterparties exist.",
+    )
     _add_common_flags(p_ops)
 
     p_cfo = sub.add_parser("cfo-cashflow", help="Build historical burn/runway metrics and a 13-week rolling cash flow forecast.")
@@ -151,6 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfo.add_argument("--as-of-date", default="")
     p_cfo.add_argument("--horizon-weeks", type=int, default=13)
     p_cfo.add_argument("--min-runway-weeks", default="12")
+    p_cfo.add_argument("--min-cash-buffer", default="0", help="Minimum operating safety cash buffer in primary currency.")
     _add_common_flags(p_cfo)
 
     p_rul = sub.add_parser("custom-rules", help="Run a saved declarative JSON rule recipe.")
@@ -286,6 +292,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         if (not raw_cash_lim) and profile and profile.get("cash_daily_limit") not in (None, ""):
             raw_cash_lim = str(profile["cash_daily_limit"])
         cash_lim = parse_decimal(raw_cash_lim, "cash_daily_limit") if raw_cash_lim else None
+        conc_pct = parse_decimal(args.concentration_alert_pct, "concentration_alert_pct") if args.concentration_alert_pct else None
         return check_finance_ops_summary(
             load_records(args.input),
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
@@ -295,6 +302,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             cash_daily_limit=cash_lim,
             overdue_alert_days=args.overdue_alert_days,
             ageing_basis=args.ageing_basis,
+            concentration_alert_pct=conc_pct,
             default_currency=default_cur,
             date_format=date_fmt,
         )
@@ -306,6 +314,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         raw_cash_bal = args.cash_balance
         if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
             raw_cash_bal = str(profile["cash_balance"])
+        raw_buf = args.min_cash_buffer
+        if raw_buf in ("", "0") and profile and profile.get("min_cash_buffer") not in (None, ""):
+            raw_buf = str(profile["min_cash_buffer"])
         return check_cfo_cashflow_forecast(
             load_records(args.input) if args.input else [],
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
@@ -314,6 +325,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             as_of_date=args.as_of_date or None,
             horizon_weeks=args.horizon_weeks,
             min_runway_weeks=parse_decimal(args.min_runway_weeks, "min_runway_weeks"),
+            min_cash_buffer=parse_decimal(raw_buf or "0", "min_cash_buffer"),
             default_currency=default_cur,
             date_format=date_fmt,
         )

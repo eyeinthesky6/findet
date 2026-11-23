@@ -19,6 +19,7 @@ Use when a founder, controller, or Virtual CFO asks for:
      --input "<working/bank_txns.csv>" `
      --open-invoices "<working/open_ar_ap.csv>" `
      --cash-balance "1250000" `
+     --min-cash-buffer "250000" `
      --as-of-date "2026-06-01" `
      --horizon-weeks 13 `
      --min-runway-weeks 12 `
@@ -26,9 +27,10 @@ Use when a founder, controller, or Virtual CFO asks for:
      --out "<working/cfo_cashflow.json>" `
      --case-dir "<case-dir>"
    ```
-3. **Challenge conservative assumptions before reporting:**
+3. **Challenge conservative assumptions & stress sensitivity before reporting:**
    - **Past-due AP vs. past-due AR:** Past-due AP payables (`due_date < as_of_date`) are placed in **Week 1** as immediate obligations, while past-due AR (`due_date < as_of_date`) is held **out** of assumed Week 1–13 receipts (`overdue_ar_excluded_from_assumed_collections`) so slow collections never hide an upcoming cash crunch.
-   - **Check innocent working-capital buffers:** An interim `projected_cash_crunch` or `short_cash_runway` alert may be covered by an undrawn overdraft/CC facility, committed investor tranche, or negotiable vendor terms. Always inspect both historical monthly net burn and exact Week 1–13 trough invoices cited.
+   - **Safety buffer & AR slippage stress tests:** Pass `--min-cash-buffer` (or inherit from `--profile-dir`) to flag `cash_buffer_breach` even before cash hits zero. Always inspect deterministic `stress_scenarios` (`ar_delayed_2_weeks` and `ar_haircut_20pct`); `cashflow_stress_vulnerability` warns when a 14-day AR slip pushes a fragile positive schedule below zero.
+   - **Check innocent working-capital buffers:** An interim `projected_cash_crunch`, `cash_buffer_breach`, or `short_cash_runway` alert may be covered by an undrawn overdraft/CC facility, committed investor tranche, or negotiable vendor terms. Also check `spend-summary --concentration-alert-pct 40` (`counterparty_concentration_risk`) when a single buyer/supplier drives working-capital fragility.
 4. **Consolidate via `triage.py`:** Include `--input "<working/cfo_cashflow.json>"` alongside `spend-summary` and `gst-itc` outputs when preparing the monthly founder checkpoint.
 
 ## Checkpoint Deliverable

@@ -49,7 +49,9 @@
       "findet_check_kinds": [
         "exact_duplicate_invoice_or_payment",
         "near_duplicate_invoice_variant",
+        "cross_vendor_duplicate_invoice",
         "overpayment",
+        "credit_note_exceeds_invoice",
         "rate_overbilling",
         "quantity_overbilling_vs_delivery",
         "quantity_overbilling_vs_po",
@@ -172,8 +174,10 @@
       ],
       "findet_check_kinds": [
         "beneficiary_account_mismatch",
+        "self_approved_bank_change_payout",
         "vendor_impersonation_lookalike",
-        "invalid_vendor_ifsc"
+        "invalid_vendor_ifsc",
+        "vendor_gstin_pan_mismatch"
       ],
       "built_in_lookalike_guards": [
         "Lookalike detector filters branch/regional/unit pairs, punctuation/'&'-vs-'and' variants, and interstate branch GSTINs sharing the same 10-char PAN."
@@ -195,6 +199,10 @@
       "findet_check_kinds": [
         "unbalanced_journal_entry",
         "period_end_journal_spike",
+        "suspicious_journal_narration",
+        "period_end_reversing_journal",
+        "journal_entry_sod_violation",
+        "weekend_manual_journal_entries",
         "self_approved_transaction_sod",
         "backdated_entry_anomaly",
         "benford_first_digit_anomaly",

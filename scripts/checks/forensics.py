@@ -8,6 +8,7 @@ from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 import math
+import re
 from typing import Any
 
 from finmath import (
@@ -55,6 +56,15 @@ _AUTO_JOURNAL_SOURCES = {
     "depreciation_auto",
     "bank_feed",
 }
+_SUSPICIOUS_JE_KEYWORD_RE = re.compile(
+    r"\b("
+    r"override|plug|quick\s*fix|last\s*minute|force\s*balanc\w*|"
+    r"manual\s+adj\w*|rectif\w+|suspense|clearing\s+adj\w*|"
+    r"write[\s-]?off|provision\s+revers\w*|top[\s-]?side|"
+    r"window\s+dress\w*|management\s+adj\w*|ceo\s+request|cfo\s+request|do\s+not\s+question"
+    r")\b",
+    re.IGNORECASE,
+)
 
 _BRANCH_OR_REGION_TOKENS = {
     "north",
@@ -1143,11 +1153,17 @@ def check_forensic_red_flags(
                         }
                     )
 
-    # 8. GL / Manual Journal Entry forensics: unbalanced entries & period-end manual spikes
+    # 8. GL / Manual Journal Entry forensics: unbalanced entries, period-end spikes, keywords, reversals, SoD, weekends
     if journal_rows:
         je_groups: dict[tuple[str, str], dict[str, Any]] = {}
         manual_month_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
         manual_month_entries: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        all_manual_jes: list[dict[str, Any]] = []
+        any_journal_has_narration = False
+
+        def _norm_je_actor(raw_val: Any) -> str:
+            txt = re.sub(r"[._-]+", " ", str(raw_val or "").strip())
+            return normalize_name(txt)
 
         for idx_j, row in enumerate(journal_rows):
             jid = str(row.get("journal_id") or row.get("entry_id") or row.get("voucher_no") or row.get("je_id") or "").strip()
@@ -1172,6 +1188,16 @@ def check_forensic_red_flags(
             src_tok = str(row.get("source") or row.get("entry_type") or row.get("batch_type") or "").strip().lower()
             is_manual_raw = str(row.get("is_manual") or "").strip().lower()
             is_auto = (src_tok in _AUTO_JOURNAL_SOURCES) or (is_manual_raw in {"false", "0", "no", "n"})
+            narr_txt = " ".join(
+                str(row.get(k) or "").strip()
+                for k in ("narration", "description", "memo", "remarks", "line_desc")
+                if str(row.get(k) or "").strip()
+            )
+            if narr_txt:
+                any_journal_has_narration = True
+            acct_tok = normalize_name(str(row.get("account") or row.get("account_code") or row.get("ledger") or row.get("gl_account") or ""))
+            maker_tok = str(row.get("created_by") or row.get("entered_by") or row.get("prepared_by") or row.get("user_id") or "").strip()
+            checker_tok = str(row.get("approved_by") or row.get("posted_by") or row.get("authorized_by") or row.get("reviewer") or "").strip()
 
             gkey = (jid, cur) if jid else (f"__UNKEYED_ROW_{idx_j}", cur)
             grp = je_groups.get(gkey)
@@ -1184,6 +1210,11 @@ def check_forensic_red_flags(
                     "cr": Decimal("0"),
                     "date": jdate,
                     "is_auto": is_auto,
+                    "narrations": [],
+                    "dr_accounts": set(),
+                    "cr_accounts": set(),
+                    "makers": set(),
+                    "checkers": set(),
                     "rows": [],
                 }
                 je_groups[gkey] = grp
@@ -1192,6 +1223,17 @@ def check_forensic_red_flags(
             grp["is_auto"] = grp["is_auto"] or is_auto
             if grp["date"] is None and jdate is not None:
                 grp["date"] = jdate
+            if narr_txt:
+                grp["narrations"].append(narr_txt)
+            if acct_tok:
+                if dr > Decimal("0"):
+                    grp["dr_accounts"].add(acct_tok)
+                if cr > Decimal("0"):
+                    grp["cr_accounts"].add(acct_tok)
+            if maker_tok:
+                grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
+            if checker_tok:
+                grp["checkers"].add((_norm_je_actor(checker_tok), checker_tok))
             grp["rows"].append(row)
 
         for _, grp in sorted(je_groups.items()):
@@ -1220,14 +1262,27 @@ def check_forensic_red_flags(
                         ],
                     }
                 )
-            if not grp["is_auto"] and grp["date"] is not None:
-                entry_val = max(grp["dr"], grp["cr"]) if grp["has_explicit_id"] else grp["dr"]
+            if not grp["is_auto"]:
+                entry_val = max(grp["dr"], grp["cr"])
+                m_entry_val = entry_val if grp["has_explicit_id"] else grp["dr"]
                 if entry_val > Decimal("0"):
-                    ym = grp["date"].strftime("%Y-%m")
-                    manual_month_totals[(grp["currency"], ym)] += entry_val
-                    manual_month_entries[(grp["currency"], ym)].append(
-                        {"journal_id": grp["journal_id"], "date": grp["date"], "amount": entry_val, "rows": grp["rows"]}
-                    )
+                    je_rec = {
+                        "journal_id": grp["journal_id"],
+                        "currency": grp["currency"],
+                        "date": grp["date"],
+                        "amount": entry_val,
+                        "narrations": grp["narrations"],
+                        "dr_accounts": grp["dr_accounts"],
+                        "cr_accounts": grp["cr_accounts"],
+                        "makers": grp["makers"],
+                        "checkers": grp["checkers"],
+                        "rows": grp["rows"],
+                    }
+                    all_manual_jes.append(je_rec)
+                    if grp["date"] is not None and m_entry_val > Decimal("0"):
+                        ym = grp["date"].strftime("%Y-%m")
+                        manual_month_totals[(grp["currency"], ym)] += m_entry_val
+                        manual_month_entries[(grp["currency"], ym)].append(je_rec)
 
         for (cur, ym), m_total in sorted(manual_month_totals.items()):
             entries = manual_month_entries[(cur, ym)]
@@ -1260,6 +1315,172 @@ def check_forensic_red_flags(
                         ],
                         "alternative_explanations": [
                             "Standard month-end accrual, depreciation, or payroll closing entries posted manually.",
+                        ],
+                    }
+                )
+
+        # 8a. Suspicious / missing narration keywords on manual JEs >= min_round_amount (PCAOB AS 2401 / ICAI SA 240)
+        for je in all_manual_jes:
+            if je["amount"] < min_round_amount:
+                continue
+            joined_narr = " | ".join(je["narrations"]).strip()
+            kw_hit = _SUSPICIOUS_JE_KEYWORD_RE.search(joined_narr) if joined_narr else None
+            is_blank_narr = any_journal_has_narration and not joined_narr
+            if kw_hit or is_blank_narr:
+                matched_term = kw_hit.group(0).lower() if kw_hit else "blank_narration"
+                jdt = je["date"]
+                corroborated = False
+                if jdt is not None:
+                    last_d = calendar.monthrange(jdt.year, jdt.month)[1]
+                    corroborated = (jdt.weekday() >= 5) or (jdt.day >= last_d - 2)
+                finding_seq += 1
+                desc_reason = (
+                    f"matches high-risk override keyword '{matched_term}'"
+                    if kw_hit
+                    else "contains blank narration while sibling journal entries carry descriptions"
+                )
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "suspicious_journal_narration",
+                        "status": "corroborated_suspicion" if corroborated else "unexplained_anomaly",
+                        "evidence_confidence": "medium",
+                        "journal_id": je["journal_id"],
+                        "matched_term": matched_term,
+                        "currency": je["currency"],
+                        "excess_amount": fmt_money(je["amount"]),
+                        "calculation": (
+                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_money(je['amount'])}) {desc_reason}."
+                        ),
+                        "citations": [make_citation(je["rows"][0], f"{je['journal_id']} term={matched_term}")],
+                        "alternative_explanations": [
+                            "Standard period-end adjustment or reclassification entry already reviewed by Controller/CA with supporting working papers.",
+                        ],
+                    }
+                )
+
+        # 8b. Period-end reversing journal entries (month-end final 5 days -> next month days 1..7)
+        dated_manual = sorted(
+            [je for je in all_manual_jes if je["date"] is not None and je["amount"] >= min_round_amount],
+            key=lambda x: (x["date"], x["journal_id"]),
+        )
+        used_rev_indices: set[int] = set()
+        for oi, orig in enumerate(dated_manual):
+            if oi in used_rev_indices:
+                continue
+            odt = orig["date"]
+            last_dom_o = calendar.monthrange(odt.year, odt.month)[1]
+            if odt.day < last_dom_o - 4:
+                continue
+            orig_all = orig["dr_accounts"] | orig["cr_accounts"]
+            for ri in range(oi + 1, len(dated_manual)):
+                if ri in used_rev_indices:
+                    continue
+                rev = dated_manual[ri]
+                rdt = rev["date"]
+                day_delta = (rdt - odt).days
+                if day_delta > 12:
+                    break
+                if day_delta < 1 or rdt.day > 7 or rdt.month == odt.month:
+                    continue
+                if rev["currency"] != orig["currency"]:
+                    continue
+                if abs(rev["amount"] - orig["amount"]) > Decimal("0.01"):
+                    continue
+                rev_all = rev["dr_accounts"] | rev["cr_accounts"]
+                if orig_all and rev_all:
+                    swapped = bool(
+                        (orig["dr_accounts"] & rev["cr_accounts"])
+                        or (orig["cr_accounts"] & rev["dr_accounts"])
+                        or (orig_all & rev_all)
+                    )
+                    if not swapped:
+                        continue
+                used_rev_indices.add(oi)
+                used_rev_indices.add(ri)
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "period_end_reversing_journal",
+                        "status": "corroborated_suspicion",
+                        "evidence_confidence": "high",
+                        "journal_id": orig["journal_id"],
+                        "reversing_journal_id": rev["journal_id"],
+                        "currency": orig["currency"],
+                        "excess_amount": fmt_money(orig["amount"]),
+                        "calculation": (
+                            f"Period-end manual journal {orig['journal_id']} on {odt.isoformat()} for "
+                            f"{orig['currency']} {fmt_money(orig['amount'])} appears reversed by {rev['journal_id']} "
+                            f"on {rdt.isoformat()} (+{day_delta}d) at opening of the new period."
+                        ),
+                        "citations": [
+                            make_citation(orig["rows"][0], f"period-end {orig['journal_id']} {odt.isoformat()}"),
+                            make_citation(rev["rows"][0], f"opening reversal {rev['journal_id']} {rdt.isoformat()}"),
+                        ],
+                        "alternative_explanations": [
+                            "Standard month-end accrual (e.g., unbilled vendor expense or payroll accrual) reversed on Day 1 upon formal invoice posting.",
+                        ],
+                    }
+                )
+                break
+
+        # 8c. Journal entry Segregation-of-Duties (SoD) conflict (maker == checker)
+        for je in all_manual_jes:
+            maker_norm_map = {n: raw for n, raw in je["makers"] if n}
+            checker_norm_map = {n: raw for n, raw in je["checkers"] if n}
+            shared_actors = sorted(set(maker_norm_map.keys()) & set(checker_norm_map.keys()))
+            if shared_actors:
+                act_lbl = maker_norm_map[shared_actors[0]]
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "journal_entry_sod_violation",
+                        "status": "corroborated_suspicion",
+                        "evidence_confidence": "high",
+                        "journal_id": je["journal_id"],
+                        "actor": act_lbl,
+                        "currency": je["currency"],
+                        "excess_amount": fmt_money(je["amount"]),
+                        "calculation": (
+                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_money(je['amount'])}) "
+                            f"shows the same actor '{act_lbl}' recorded as both creator/maker and approver/poster."
+                        ),
+                        "citations": [make_citation(je["rows"][0], f"maker=checker={act_lbl}")],
+                        "alternative_explanations": [
+                            "Small-team ERP user configuration where admin/founder imports batch entries under a single super-user login.",
+                        ],
+                    }
+                )
+
+        # 8d. Weekend manual journal entries (>= 2 distinct entries totaling >= min_round_amount)
+        wknd_by_cur: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for je in all_manual_jes:
+            if je["date"] is not None and je["date"].weekday() >= 5:
+                wknd_by_cur[je["currency"]].append(je)
+        for cur, wjes in sorted(wknd_by_cur.items()):
+            w_tot = sum((j["amount"] for j in wjes), Decimal("0"))
+            if len(wjes) >= 2 and w_tot >= min_round_amount:
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "weekend_manual_journal_entries",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "medium",
+                        "count": len(wjes),
+                        "currency": cur,
+                        "excess_amount": fmt_money(w_tot),
+                        "calculation": (
+                            f"{len(wjes)} manual journal entries posted on Saturdays/Sundays total {cur} {fmt_money(w_tot)}."
+                        ),
+                        "citations": [
+                            make_citation(j["rows"][0], f"{j['journal_id']} on {j['date'].isoformat()}")
+                            for j in wjes[:10]
+                        ],
+                        "alternative_explanations": [
+                            "Accountant or external CA completing monthly closing reconciliations over the weekend.",
                         ],
                     }
                 )

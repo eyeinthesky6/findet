@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
+import re
 from typing import Any
 
 from finmath import (
@@ -14,6 +15,7 @@ from finmath import (
     indian_pan_entity_type,
     is_credit_or_reversal,
     is_petty_cash,
+    is_valid_indian_gstin,
     is_valid_indian_ifsc,
     make_check_result,
     make_citation,
@@ -43,6 +45,11 @@ def _norm_address(value: Any) -> str:
     return text if len(text) >= 10 else ""
 
 
+def _norm_vendor_actor(raw: Any) -> str:
+    txt = re.sub(r"[._-]+", " ", str(raw or "").strip())
+    return normalize_name(txt)
+
+
 def _build_vendor_directory(
     vendors: list[dict[str, Any]],
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
@@ -55,6 +62,18 @@ def _build_vendor_directory(
         nname = normalize_name(vname)
         effective_vid = vid or (f"NAME:{nname}" if nname else f"ROW:{row.get('_source_row', len(all_vendors) + 1)}")
         bank_acct = normalize_account(row.get("bank_account") or "")
+        explicit_gstin = ""
+        for gk in ("gstin", "supplier_gstin", "tax_id"):
+            gcand = str(row.get(gk) or "").strip().upper()
+            if gcand and is_valid_indian_gstin(gcand, verify_checksum=False):
+                explicit_gstin = gcand
+                break
+        explicit_pan = ""
+        for pk in ("pan", "pan_no", "vendor_pan", "tax_id"):
+            pcand = str(row.get(pk) or "").strip().upper()
+            if len(pcand) == 10 and extract_indian_pan(pcand) == pcand:
+                explicit_pan = pcand
+                break
         entry = {
             "row": row,
             "vendor_id": vid,
@@ -65,6 +84,8 @@ def _build_vendor_directory(
             "bank_accounts": {bank_acct} if bank_acct else set(),
             "raw_bank_account": str(row.get("bank_account") or "").strip(),
             "ifsc": str(row.get("ifsc") or row.get("ifsc_code") or "").strip().upper(),
+            "gstin": explicit_gstin,
+            "explicit_pan": explicit_pan,
             "tax_id": normalize_account(row.get("tax_id") or ""),
             "raw_tax_id": str(row.get("tax_id") or "").strip(),
             "pan": (
@@ -141,6 +162,13 @@ def check_vendor_beneficiaries(
                     "change_date": cdate,
                     "old_val": normalize_account(row.get("old_value") or ""),
                     "new_val": normalize_account(row.get("new_value") or ""),
+                    "changed_by": str(
+                        row.get("changed_by")
+                        or row.get("created_by")
+                        or row.get("requested_by")
+                        or row.get("modified_by")
+                        or ""
+                    ).strip(),
                     "approved_by": approved_by,
                 }
             )
@@ -151,6 +179,7 @@ def check_vendor_beneficiaries(
     vendor_spend: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
     spend_by_vendor: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     mismatch_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    sod_change_groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     unregistered_groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     paid_vendors_missing_bank: set[str] = set()
     active_paid_vendors: set[str] = set()
@@ -230,6 +259,36 @@ def check_vendor_beneficiaries(
                 if earliest_ch["old_val"] and ben == earliest_ch["old_val"]:
                     approved_match = earliest_ch
         if approved_match is not None:
+            is_after_change = pdate >= approved_match["change_date"] and approved_match["new_val"] and ben == approved_match["new_val"]
+            mc = _norm_vendor_actor(approved_match.get("changed_by"))
+            ma = _norm_vendor_actor(approved_match.get("approved_by"))
+            p_maker = _norm_vendor_actor(row.get("created_by") or row.get("entered_by") or row.get("requested_by") or row.get("prepared_by"))
+            p_checker = _norm_vendor_actor(row.get("approved_by") or row.get("authorized_by"))
+            within_30d = 0 <= (pdate - approved_match["change_date"]).days <= 30
+            self_approved_change = bool(mc and ma and mc == ma)
+            pay_actor_conflict = within_30d and any(
+                pa and pc and pa == pc
+                for pa in (p_maker, p_checker)
+                for pc in (mc, ma)
+                if pa
+            )
+            if is_after_change and (self_approved_change or pay_actor_conflict):
+                sod_change_groups[(effective_vid, cur, ben)].append(
+                    {
+                        "row": row,
+                        "amount": amt,
+                        "date": pdate,
+                        "raw_ben": raw_ben,
+                        "vendor_entry": v_entry,
+                        "change": approved_match,
+                        "reason": (
+                            f"change maker=approver '{approved_match['approved_by']}'"
+                            if self_approved_change
+                            else f"payment actor overlaps change log actor ({approved_match.get('changed_by') or approved_match['approved_by']}) within 30d"
+                        ),
+                    }
+                )
+                continue
             lookalikes.append(
                 {
                     "kind": "approved_bank_change",
@@ -535,6 +594,77 @@ def check_vendor_beneficiaries(
                     "citations": [make_citation(v_entry["row"], f"ifsc={raw_ifsc}")],
                     "alternative_explanations": [
                         "Typo swapping digit '0' and letter 'O' in master onboarding form, or non-Indian SWIFT/BIC entered into IFSC field.",
+                    ],
+                }
+            )
+
+    # Flag payouts routed to changed bank accounts with SoD / maker=checker actor overlap
+    for (vid, cur, _ben), items in sorted(sod_change_groups.items()):
+        v_entry = items[0]["vendor_entry"]
+        ch = items[0]["change"]
+        total_amt = sum((i["amount"] for i in items), Decimal("0"))
+        finding_seq += 1
+        findings.append(
+            {
+                "id": f"VND-{finding_seq:03d}",
+                "kind": "self_approved_bank_change_payout",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "vendor_id": vid,
+                "vendor_name": v_entry["vendor_name"],
+                "payment_beneficiary_account": items[0]["raw_ben"],
+                "currency": cur,
+                "excess_amount": fmt_money(total_amt),
+                "calculation": (
+                    f"{len(items)} payment(s) totaling {cur} {fmt_money(total_amt)} routed to changed beneficiary account "
+                    f"{items[0]['raw_ben']} after bank-change entry with SoD actor conflict ({items[0]['reason']})."
+                ),
+                "citations": [make_citation(ch["row"], f"change date={ch['change_date'].isoformat()}")]
+                + [make_citation(i["row"], f"paid to {i['raw_ben']}") for i in items],
+                "alternative_explanations": [
+                    "Small finance team where CFO/controller both initiates master-data updates and approves treasury payouts under single login.",
+                    "Dual authorization documented in signed email/ticket outside ERP audit columns.",
+                ],
+            }
+        )
+
+    # Check GSTIN[2:12] vs explicit vendor PAN consistency
+    seen_gstin_pan: set[tuple[str, str, str]] = set()
+    for v_entry in all_vendors:
+        g = v_entry.get("gstin") or ""
+        p = v_entry.get("explicit_pan") or ""
+        if g and p and g[2:12] != p:
+            gp_key = (v_entry["effective_vendor_id"], g, p)
+            if gp_key in seen_gstin_pan:
+                continue
+            seen_gstin_pan.add(gp_key)
+            spend_by_cur = dict(spend_by_vendor.get(v_entry["effective_vendor_id"], {}))
+            primary_cur = (
+                next(iter(sorted(spend_by_cur.keys())), fallback_cur)
+                if spend_by_cur
+                else resolve_currency(v_entry["row"], default_currency)
+            )
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"VND-{finding_seq:03d}",
+                    "kind": "vendor_gstin_pan_mismatch",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "vendor_id": v_entry["vendor_id"] or v_entry["effective_vendor_id"],
+                    "vendor_name": v_entry["vendor_name"],
+                    "gstin": g,
+                    "pan": p,
+                    "gstin_embedded_pan": g[2:12],
+                    "currency": primary_cur,
+                    "excess_amount": fmt_money(spend_by_cur[primary_cur]) if primary_cur in spend_by_cur else None,
+                    "calculation": (
+                        f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists GSTIN '{g}' (embedded PAN '{g[2:12]}') "
+                        f"which conflicts with vendor PAN '{p}'."
+                    ),
+                    "citations": [make_citation(v_entry["row"], f"gstin={g}, pan={p}")],
+                    "alternative_explanations": [
+                        "Data-entry mismatch during vendor onboarding or proprietor billing under personal PAN vs entity GSTIN.",
                     ],
                 }
             )

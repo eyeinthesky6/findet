@@ -96,7 +96,12 @@
           "findet_check_kinds": [
             "unbalanced_journal_entry",
             "period_end_journal_spike",
+            "suspicious_journal_narration",
+            "period_end_reversing_journal",
+            "journal_entry_sod_violation",
+            "weekend_manual_journal_entries",
             "self_approved_transaction_sod",
+            "self_approved_bank_change_payout",
             "backdated_entry_anomaly",
             "possible_approval_threshold_splitting"
           ]

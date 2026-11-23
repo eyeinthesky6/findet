@@ -14,7 +14,8 @@
       "findet_helper": "finmath.is_valid_indian_gstin",
       "bypass_flag_for_redacted_mocks": "--skip-gstin-checksum",
       "findet_check_kinds": [
-        "invalid_gstin_format"
+        "invalid_gstin_format",
+        "vendor_gstin_pan_mismatch"
       ]
     },
     "pan": {
@@ -101,13 +102,29 @@
       "findet_check_kinds": [
         "in_books_missing_in_gstr2b",
         "gst_value_or_tax_mismatch",
+        "gst_probable_invoice_typo_match",
         "gstr2b_itc_ineligible",
         "gstr2b_credit_note_missing_in_books"
       ]
     },
     "sec_16_4": {
       "summary": "Time limit to claim ITC for invoices/debit notes pertaining to a financial year: 30th November following the end of that FY or the date of furnishing the annual return, whichever is earlier.",
-      "agent_note": "When purchase register invoices span prior FY cutoffs, highlight late-availment statute risk in case notes before finalizing GSTR-3B claims."
+      "cutoff_month": 11,
+      "cutoff_day": 30,
+      "agent_note": "Supply --as-of-date to gst-itc to detect purchase-register ITC invoices past the November 30 statutory FY cutoff.",
+      "findet_check_kinds": [
+        "gst_sec16_4_time_barred_itc"
+      ]
+    },
+    "rule_37a": {
+      "summary": "If a supplier furnished an invoice in GSTR-1/2B but failed to file GSTR-3B by September 30 following the end of the FY, the recipient must reverse that ITC in GSTR-3B Table 4(B)(2) by November 30 (re-avail once supplier files GSTR-3B).",
+      "findet_check_kinds": [
+        "gst_rule37a_supplier_3b_unfiled_risk"
+      ]
+    },
+    "rcm_self_invoice_exclusion": {
+      "summary": "Reverse Charge (RCM) book entries do not auto-populate as normal B2B forward-charge bills and are excluded from false in_books_missing_in_gstr2b alerts.",
+      "lookalike_kind": "rcm_self_invoice_excluded_from_2b_match"
     },
     "sec_17_5": {
       "summary": "Blocked input tax credits ineligible even when appearing as itcavl='Y' in GSTR-2B (unless covered by statutory provisos).",

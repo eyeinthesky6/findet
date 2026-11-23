@@ -261,6 +261,7 @@ def check_invoice_payment_matching(
     # Apply full and partial credit notes against matching positive invoices before payment matching.
     cancelled_inv_ids: set[int] = set()
     unapplied_credit_notes_count = 0
+    finding_seq = 0
     for cred in credit_invs:
         rem_c = abs(cred["amount"])
         if rem_c <= Decimal("0"):
@@ -268,18 +269,23 @@ def check_invoice_payment_matching(
         matched_credit = False
         # Prefer explicit invoice_ref matches, then exact full-amount match, then partial reductions on earlier invoices
         cands: list[tuple[int, int, date, int]] = []
+        ref_excess_cands: list[int] = []
         for idx, inv in enumerate(pos_invs):
-            if idx in cancelled_inv_ids or inv["amount"] <= Decimal("0"):
-                continue
             if inv["vendor_key"] != cred["vendor_key"] or inv["currency"] != cred["currency"]:
                 continue
             ref_match = bool(cred["invoice_ref"] and cred["invoice_ref"] == inv["norm_no"])
+            if idx in cancelled_inv_ids or inv["amount"] <= Decimal("0"):
+                if ref_match:
+                    ref_excess_cands.append(idx)
+                continue
             if cred["invoice_ref"] and not ref_match:
                 continue
             if not cred["invoice_ref"] and inv["date"] > cred["date"]:
                 continue
             amt_exact = 0 if abs(inv["amount"] - rem_c) <= amount_tolerance else (1 if inv["amount"] > rem_c + amount_tolerance else 2)
             if amt_exact == 2:
+                if ref_match:
+                    ref_excess_cands.append(idx)
                 continue
             cands.append((0 if ref_match else 1, amt_exact, -inv["date"].toordinal() if isinstance(inv["date"], date) else 0, idx))  # type: ignore[arg-type]
         cands.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
@@ -307,6 +313,40 @@ def check_invoice_payment_matching(
                     "citations": [make_citation(inv["row"]), make_citation(cred["row"])],
                 }
             )
+        elif ref_excess_cands:
+            idx = ref_excess_cands[0]
+            inv = pos_invs[idx]
+            rem_inv_amt = Decimal("0") if idx in cancelled_inv_ids else inv["amount"]
+            if rem_c > rem_inv_amt + amount_tolerance:
+                matched_credit = True
+                excess_cn = rem_c - rem_inv_amt
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"MCH-{finding_seq:03d}",
+                        "kind": "credit_note_exceeds_invoice",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "vendor_key": inv["vendor_key"],
+                        "vendor_name": inv["vendor_name"],
+                        "currency": inv["currency"],
+                        "invoice_id": inv["id"],
+                        "credit_note_id": cred["id"],
+                        "excess_amount": fmt_money(excess_cn),
+                        "calculation": (
+                            f"Credit note {cred['id']} ({inv['currency']} {fmt_money(rem_c)}) referencing invoice {inv['id']} "
+                            f"exceeds remaining invoice balance {fmt_money(rem_inv_amt)} by {fmt_money(excess_cn)}."
+                        ),
+                        "citations": [
+                            make_citation(inv["row"], f"inv_orig={fmt_money(inv['original_amount'])} rem={fmt_money(rem_inv_amt)}"),
+                            make_citation(cred["row"], f"cn={fmt_money(rem_c)}"),
+                        ],
+                        "alternative_explanations": [
+                            "Consolidated multi-invoice volume rebate or penalty credit note referencing only the first invoice number.",
+                            "Duplicate reversal or write-off memo entered twice in subledger (verify against supplier statement).",
+                        ],
+                    }
+                )
         if not matched_credit:
             unapplied_credit_notes_count += 1
 
@@ -405,7 +445,6 @@ def check_invoice_payment_matching(
     matched_net_deduction_count = 0
     partial_multi_open_count = 0
     early_payment_anomalies: list[dict[str, Any]] = []
-    finding_seq = 0
 
     # Pass 1: Referenced grouping by (vendor_key, currency, norm_invoice_no).
     inv_groups: dict[tuple[str, str, str], list[int]] = defaultdict(list)

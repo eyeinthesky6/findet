@@ -3061,5 +3061,246 @@ class TestPrePresentationReviewGate(unittest.TestCase):
             self.assertIn("evidence_integrity", tamper_kinds)
 
 
+class TestV152StrengthenedCapabilities(unittest.TestCase):
+    def test_cross_vendor_duplicate_invoice_and_generic_id_guard(self) -> None:
+        from checks.duplicates import check_duplicates  # noqa: E402
+
+        records = [
+            {"record_id": "P-1", "vendor_id": "V1", "vendor_name": "Alpha Supplies", "invoice_no": "INV-9001", "date": "2026-05-01", "amount": "50000.00", "currency": "INR"},
+            {"record_id": "P-2", "vendor_id": "V2", "vendor_name": "Omega Traders", "invoice_no": "INV/9001", "date": "2026-05-14", "amount": "50000.00", "currency": "INR"},
+            # Generic short / non-digit IDs across vendors should NOT false-trigger cross-vendor duplicate alert
+            {"record_id": "P-3", "vendor_id": "V3", "vendor_name": "Cab Co", "invoice_no": "001", "date": "2026-05-03", "amount": "1500.00", "currency": "INR"},
+            {"record_id": "P-4", "vendor_id": "V4", "vendor_name": "Cafe Co", "invoice_no": "001", "date": "2026-05-05", "amount": "1500.00", "currency": "INR"},
+            {"record_id": "P-5", "vendor_id": "V5", "vendor_name": "Stationery", "invoice_no": "CASH", "date": "2026-05-06", "amount": "800.00", "currency": "INR"},
+            {"record_id": "P-6", "vendor_id": "V6", "vendor_name": "Courier", "invoice_no": "CASH", "date": "2026-05-07", "amount": "800.00", "currency": "INR"},
+        ]
+        res = check_duplicates(records, default_currency="INR")
+        xv = [f for f in res["findings"] if f["kind"] == "cross_vendor_duplicate_invoice"]
+        self.assertEqual(len(xv), 1)
+        self.assertEqual(xv[0]["excess_amount"], "50000.00")
+        self.assertEqual(set(xv[0]["vendor_ids"]), {"ID:V1", "ID:V2"})
+
+    def test_gst_rcm_self_invoice_typo_match_sec16_4_and_rule37a(self) -> None:
+        from checks.gst_reconcile import check_gst_itc_reconciliation  # noqa: E402
+
+        books = [
+            {
+                "invoice_no": "RCM-SELF-001",
+                "supplier_gstin": "29AAJKL8899J1ZV",
+                "vendor_name": "Legal Counsel LLP",
+                "date": "2025-12-10",
+                "taxable_value": "100000.00",
+                "igst": "18000.00",
+                "rcm": "Y",
+            },
+            {
+                "invoice_no": "INV/25/0189",
+                "supplier_gstin": "27AADCB2233F1Z5",
+                "vendor_name": "SupTypo Pvt Ltd",
+                "date": "2025-12-10",
+                "taxable_value": "100000.00",
+                "igst": "18000.00",
+            },
+            {
+                "invoice_no": "INV-OLD-FY",
+                "supplier_gstin": "29AAJKL8899J1ZV",
+                "vendor_name": "Old Vendor",
+                "date": "2025-02-10",
+                "taxable_value": "50000.00",
+                "igst": "9000.00",
+            },
+        ]
+        gstr2b = [
+            {
+                "invoice_no": "INV/25/0198",
+                "supplier_gstin": "27AADCB2233F1Z5",
+                "vendor_name": "SupTypo Pvt Ltd",
+                "date": "2025-12-12",
+                "taxable_value": "100000.00",
+                "igst": "18000.00",
+                "gstr3b_filed": "No",
+            },
+            {
+                "invoice_no": "INV-OLD-FY",
+                "supplier_gstin": "29AAJKL8899J1ZV",
+                "vendor_name": "Old Vendor",
+                "date": "2025-02-10",
+                "taxable_value": "50000.00",
+                "igst": "9000.00",
+            },
+        ]
+        res = check_gst_itc_reconciliation(books, gstr2b, as_of_date="2026-01-15", default_currency="INR")
+        kinds = [f["kind"] for f in res["findings"]]
+        self.assertNotIn("in_books_missing_in_gstr2b", kinds)
+        self.assertNotIn("in_gstr2b_missing_in_books", kinds)
+        self.assertIn("gst_probable_invoice_typo_match", kinds)
+        self.assertIn("gst_rule37a_supplier_3b_unfiled_risk", kinds)
+        self.assertIn("gst_sec16_4_time_barred_itc", kinds)
+        s16 = next(f for f in res["findings"] if f["kind"] == "gst_sec16_4_time_barred_itc")
+        self.assertEqual(s16["invoice_no"], "INV-OLD-FY")
+        self.assertEqual(s16["cutoff_date"], "2025-11-30")
+        lk_kinds = {lk["kind"] for lk in res["lookalikes_filtered"]}
+        self.assertIn("rcm_self_invoice_excluded_from_2b_match", lk_kinds)
+
+    def test_gl_journals_suspicious_narration_reversing_sod_and_weekend(self) -> None:
+        from checks.forensics import check_forensic_red_flags  # noqa: E402
+
+        journals = [
+            # JE-1: Weekend manual override + SoD maker=checker + suspicious keyword
+            {"journal_id": "JE-1", "date": "2026-05-30", "account": "Suspense", "debit": "50000.00", "credit": "0.00", "narration": "Month end override plug", "created_by": "Amit Shah", "approved_by": "Amit.Shah", "source": "manual"},
+            {"journal_id": "JE-1", "date": "2026-05-30", "account": "Revenue", "debit": "0.00", "credit": "50000.00", "narration": "Month end override plug", "created_by": "Amit Shah", "approved_by": "Amit.Shah", "source": "manual"},
+            # JE-2: Weekend period-end blank narration, later reversed by JE-3
+            {"journal_id": "JE-2", "date": "2026-05-31", "account": "Prepaid", "debit": "60000.00", "credit": "0.00", "narration": "", "created_by": "Riya", "approved_by": "Vikram", "source": "manual"},
+            {"journal_id": "JE-2", "date": "2026-05-31", "account": "Expense", "debit": "0.00", "credit": "60000.00", "narration": "", "created_by": "Riya", "approved_by": "Vikram", "source": "manual"},
+            # JE-3: Opening reversal on Day 1 of June
+            {"journal_id": "JE-3", "date": "2026-06-01", "account": "Expense", "debit": "60000.00", "credit": "0.00", "narration": "Routine opening accrual reversal", "created_by": "Riya", "approved_by": "Vikram", "source": "manual"},
+            {"journal_id": "JE-3", "date": "2026-06-01", "account": "Prepaid", "debit": "0.00", "credit": "60000.00", "narration": "Routine opening accrual reversal", "created_by": "Riya", "approved_by": "Vikram", "source": "manual"},
+            # Automated system depreciation entry on weekend must NOT trigger manual JE alerts
+            {"journal_id": "JE-AUTO", "date": "2026-05-30", "account": "Depreciation", "debit": "80000.00", "credit": "0.00", "narration": "", "created_by": "system", "approved_by": "system", "source": "depreciation_auto"},
+            {"journal_id": "JE-AUTO", "date": "2026-05-30", "account": "AccumDep", "debit": "0.00", "credit": "80000.00", "narration": "", "created_by": "system", "approved_by": "system", "source": "depreciation_auto"},
+        ]
+        res = check_forensic_red_flags(
+            payments=[],
+            journals=journals,
+            min_round_amount=Decimal("25000"),
+            default_currency="INR",
+        )
+        kinds = {f["kind"] for f in res["findings"]}
+        self.assertIn("suspicious_journal_narration", kinds)
+        self.assertIn("period_end_reversing_journal", kinds)
+        self.assertIn("journal_entry_sod_violation", kinds)
+        self.assertIn("weekend_manual_journal_entries", kinds)
+        narr_terms = {f["matched_term"] for f in res["findings"] if f["kind"] == "suspicious_journal_narration"}
+        self.assertIn("blank_narration", narr_terms)
+        self.assertTrue(any("override" in t for t in narr_terms))
+        self.assertNotIn("JE-AUTO", {f.get("journal_id") for f in res["findings"]})
+
+    def test_vendor_gstin_pan_mismatch_and_self_approved_bank_change_sod(self) -> None:
+        from checks.vendors import check_vendor_beneficiaries  # noqa: E402
+
+        vendors = [
+            {"vendor_id": "V1", "vendor_name": "Alpha Co", "bank_account": "ACCT-101", "gstin": "29AAJKL8899J1ZV", "pan": "AADCB2233F", "status": "active"},
+            {"vendor_id": "V2", "vendor_name": "Beta Co", "bank_account": "ACCT-201", "gstin": "27AADCB2233F1Z5", "pan": "AADCB2233F", "status": "active"},
+            {"vendor_id": "V3", "vendor_name": "Gamma Clean Co", "bank_account": "ACCT-301", "status": "active"},
+        ]
+        changes = [
+            {"vendor_id": "V2", "field": "bank_account", "old_value": "ACCT-201", "new_value": "ACCT-299", "change_date": "2026-05-01", "changed_by": "rajesh.sharma", "approved_by": "Rajesh Sharma"},
+            {"vendor_id": "V3", "field": "bank_account", "old_value": "ACCT-301", "new_value": "ACCT-399", "change_date": "2026-05-01", "changed_by": "ops.clerk", "approved_by": "CFO Anita"},
+        ]
+        payments = [
+            {"payment_id": "PAY-1", "vendor_id": "V1", "vendor_name": "Alpha Co", "date": "2026-05-05", "amount": "20000.00", "currency": "INR", "beneficiary_account": "ACCT-101"},
+            {"payment_id": "PAY-2", "vendor_id": "V2", "vendor_name": "Beta Co", "date": "2026-05-10", "amount": "50000.00", "currency": "INR", "beneficiary_account": "ACCT-299"},
+            {"payment_id": "PAY-3", "vendor_id": "V3", "vendor_name": "Gamma Clean Co", "date": "2026-05-10", "amount": "30000.00", "currency": "INR", "beneficiary_account": "ACCT-399", "created_by": "ap.desk", "approved_by": "treasury.lead"},
+        ]
+        res = check_vendor_beneficiaries(vendors, payments, vendor_changes=changes, default_currency="INR")
+        kinds = {f["kind"]: f for f in res["findings"]}
+        self.assertIn("vendor_gstin_pan_mismatch", kinds)
+        self.assertEqual(kinds["vendor_gstin_pan_mismatch"]["vendor_id"], "V1")
+        self.assertIn("self_approved_bank_change_payout", kinds)
+        self.assertEqual(kinds["self_approved_bank_change_payout"]["vendor_id"], "V2")
+        self.assertEqual(kinds["self_approved_bank_change_payout"]["excess_amount"], "50000.00")
+        self.assertEqual([lk["vendor_id"] for lk in res["lookalikes_filtered"] if lk["kind"] == "approved_bank_change"], ["V3"])
+
+    def test_credit_note_exceeds_invoice_in_matching(self) -> None:
+        from checks.matching import check_invoice_payment_matching  # noqa: E402
+
+        invoices = [
+            {"invoice_id": "INV-10", "invoice_no": "INV-10", "vendor_id": "V1", "vendor_name": "Alpha", "date": "2026-05-01", "amount": "40000.00", "currency": "INR", "record_type": "standard"},
+            {"invoice_id": "INV-11", "invoice_no": "INV-11", "vendor_id": "V1", "vendor_name": "Alpha", "date": "2026-05-02", "amount": "15000.00", "currency": "INR", "record_type": "standard"},
+            {"invoice_id": "CN-10", "invoice_no": "CN-10", "invoice_ref": "INV-10", "vendor_id": "V1", "vendor_name": "Alpha", "date": "2026-05-10", "amount": "-65000.00", "currency": "INR", "record_type": "credit_note"},
+        ]
+        payments = [
+            {"payment_id": "PAY-11", "vendor_id": "V1", "vendor_name": "Alpha", "invoice_ref": "INV-11", "date": "2026-05-12", "amount": "15000.00", "currency": "INR"},
+        ]
+        res = check_invoice_payment_matching(invoices, payments, default_currency="INR")
+        hits = [f for f in res["findings"] if f["kind"] == "credit_note_exceeds_invoice"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["excess_amount"], "25000.00")
+        self.assertEqual(hits[0]["credit_note_id"], "CN-10")
+
+    def test_cfo_cashflow_buffer_stress_scenarios_and_concentration_risk(self) -> None:
+        from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
+        from triage import _build_title  # noqa: E402
+
+        open_inv = [
+            {"record_id": "AP-W2", "vendor_name": "Key Supplier", "date": "2026-05-25", "due_date": "2026-06-09", "amount": "250000.00", "currency": "INR", "ledger_side": "AP"},
+            {"record_id": "AR-W3", "customer_name": "Enterprise Client", "date": "2026-05-25", "due_date": "2026-06-16", "amount": "300000.00", "currency": "INR", "ledger_side": "AR"},
+            {"record_id": "AP-W4", "vendor_name": "Payroll / Cloud", "date": "2026-06-01", "due_date": "2026-06-23", "amount": "350000.00", "currency": "INR", "ledger_side": "AP"},
+        ]
+        txns = [
+            {"record_id": "T-1", "vendor_name": "V-Big", "date": "2026-05-01", "amount": "600000.00", "currency": "INR"},
+            {"record_id": "T-2", "vendor_name": "V-Two", "date": "2026-05-02", "amount": "200000.00", "currency": "INR"},
+            {"record_id": "T-3", "vendor_name": "V-Three", "date": "2026-05-03", "amount": "100000.00", "currency": "INR"},
+            {"record_id": "T-4", "vendor_name": "V-Four", "date": "2026-05-04", "amount": "100000.00", "currency": "INR"},
+        ]
+        cfo = check_cfo_cashflow_forecast(
+            [],
+            open_invoices=open_inv,
+            cash_balance="400000",
+            min_cash_buffer="200000",
+            as_of_date="2026-06-01",
+            default_currency="INR",
+        )
+        cfo_kinds = {f["kind"]: f for f in cfo["findings"]}
+        self.assertIn("cash_buffer_breach", cfo_kinds)
+        self.assertEqual(cfo_kinds["cash_buffer_breach"]["trough_week"], 4)
+        self.assertEqual(cfo_kinds["cash_buffer_breach"]["excess_amount"], "100000.00")
+        self.assertIn("cashflow_stress_vulnerability", cfo_kinds)
+        self.assertEqual(cfo_kinds["cashflow_stress_vulnerability"]["first_negative_week"], 4)
+        self.assertTrue(cfo["input_summary"]["stress_scenarios"]["INR"]["ar_delayed_2_weeks"]["breaches_zero"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tf = Path(tmp) / "tx.json"
+            tf.write_text(json.dumps(txns), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "verify_checks.py"),
+                    "spend-summary",
+                    "--input", str(tf),
+                    "--concentration-alert-pct", "40",
+                    "--default-currency", "INR",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            ops = json.loads(proc.stdout)
+            conc_hits = [f for f in ops["findings"] if f["kind"] == "counterparty_concentration_risk"]
+            self.assertEqual(len(conc_hits), 1)
+            self.assertEqual(conc_hits[0]["counterparty"], "V-Big")
+            self.assertEqual(conc_hits[0]["share_pct"], "60.0")
+
+        new_kinds = (
+            "cross_vendor_duplicate_invoice",
+            "gst_probable_invoice_typo_match",
+            "gst_sec16_4_time_barred_itc",
+            "gst_rule37a_supplier_3b_unfiled_risk",
+            "suspicious_journal_narration",
+            "period_end_reversing_journal",
+            "journal_entry_sod_violation",
+            "weekend_manual_journal_entries",
+            "vendor_gstin_pan_mismatch",
+            "self_approved_bank_change_payout",
+            "credit_note_exceeds_invoice",
+            "cash_buffer_breach",
+            "cashflow_stress_vulnerability",
+            "counterparty_concentration_risk",
+        )
+        for kind in new_kinds:
+            sample = {
+                "id": "X-1",
+                "kind": kind,
+                "vendor_ids": ["V1"],
+                "vendor_names": ["Vendor A"],
+                "invoice_id": "INV-1",
+                "credit_note_id": "CN-1",
+                "journal_id": "JE-1",
+                "reversing_journal_id": "JE-2",
+                "counterparty": "Vendor A",
+            }
+            self.assertNotEqual(_build_title(sample, "F-001"), f"{kind} (X-1)")
+
+
 if __name__ == "__main__":
     unittest.main()

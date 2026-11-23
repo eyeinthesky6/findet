@@ -4,7 +4,7 @@
 
 FinDet is an **India-first**, local-first AI skill for startup founders, small finance teams, and CAs to run quick monthly finance checks, GST/TDS/payment-gateway reconciliations, pre-audit reviews, and deep forensic investigations on their own files—without uploading books to a new cloud app, creating accounts, or learning CLI commands. *(Built on a currency-agnostic core so additional countries can be added cleanly later.)*
 
-**Status:** V1.5.1 (`findet-v1.5.0` core) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`36 / 36` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN / CGST Sec 17(5) / Rule 37 180d with RCM exemption / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow/runway, SoD/backdating/IFSC/GL journals/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, JSON reference-to-code parity checks, **mandatory pre-presentation number/report validation gate (`scripts/review_report.py`)**, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`).
+**Status:** V1.5.2 (`findet-v1.5.0` core) validated across **6 kind-aligned blinded synthetic benchmarks** (`0` lookalike FPs, `0` `kind_mismatches`, `100%` verifiable recall), **`42 / 42` unit tests** (including XXE/zip-bomb XML safety, Windows NTFS junction install safety, Mod-36 GSTIN & GSTIN↔PAN consistency / CGST Sec 17(5) / Sec 16(4) Nov-30 cutoff / Rule 37 & Rule 37A unfiled 3B / RCM self-invoice exclusion & probable typo match / Sec 40A(3) ₹35k GTA / MSME Sec 43B(h) Micro-Small scope, 13-week CFO cash flow w/ safety buffer & AR stress tests, cross-vendor duplicates & excess credit notes, SoD/backdating/IFSC/bank-change SoD/GL journal keywords & reversing entries/`N>=300` 2-digit Benford, `.xlsb` `python-calamine`, opt-in `--ocr-trial`, optional `duckdb`/`rapidfuzz` scale pack & `>= 25k`-row `scale_advisory` mocks, JSON reference-to-code parity checks, **mandatory pre-presentation number/report validation gate (`scripts/review_report.py`)**, and a 5,000-row scaling smoke test), AND **20+ real/open Indian format datasets** outside the repository (HDFC/UPI/NEFT CSV & HTML-`.xls`, `DR/CR` `.csv`, digital/scanned/password-locked bank PDFs, Tally binary `.xls` & GST `.pdf`, Flipkart tax invoice `.pdf`, official multi-tab GSTR-2B & Rekvia `.xlsx`, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls`). Pure Python 3.9+ stdlib core, with optional `--with-doc-libs` (`xlrd`, `pdfplumber`, `python-calamine`), `--with-scale-libs` (`duckdb`, `rapidfuzz` for high-volume SMBs), and opt-in `--with-ocr-trial` (`requirements-ocr-trial.txt`). *(Optional V1.6 controller, statutory cross-filing, adaptive FP&A & AR modules are deferred in [`docs/V1.6-OPTIONAL-MODULES-ROADMAP.md`](docs/V1.6-OPTIONAL-MODULES-ROADMAP.md).)*
 
 ---
 
@@ -74,7 +74,7 @@ python scripts/case_manager.py check-gaps --case-dir C:\private\findet-cases\apr
 python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26 --xlsx
 python scripts/review_report.py --case-dir C:\private\findet-cases\apr26 --json
 
-# Run 36 unit tests and 6-case blinded synthetic evaluation
+# Run 42 unit tests and 6-case blinded synthetic evaluation
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```
@@ -85,6 +85,7 @@ python eval/run_blind_eval.py --seed 20261123
 - [Architecture](docs/ARCHITECTURE.md)
 - [User pain research & anti-gap memory](docs/USER-RESEARCH-AND-MEMORY.md)
 - [Build order & gates](docs/ROADMAP.md)
+- [V1.6 optional modules & research blueprint](docs/V1.6-OPTIONAL-MODULES-ROADMAP.md)
 - [Decisions & ADR-013](docs/DECISIONS.md)
 - [CLI routing guide](references/cli-routing.md)
 - [India-first statutory guardrails](references/india-statutory-guardrails.md) ([JSON schema](references/india-statutory-guardrails.json))

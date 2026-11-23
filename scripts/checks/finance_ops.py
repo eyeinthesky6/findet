@@ -56,6 +56,7 @@ def check_finance_ops_summary(
     cash_daily_limit: Decimal | None = None,
     overdue_alert_days: int = 60,
     ageing_basis: str = "due_date",
+    concentration_alert_pct: Decimal | None = None,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
@@ -352,6 +353,104 @@ def check_finance_ops_summary(
         for cur in sorted(monthly_totals.keys())
     }
 
+    # Counterparty concentration metrics (vendors from transactions, customers from open AR)
+    concentration_summary: dict[str, dict[str, Any]] = {}
+    ar_customer_totals: dict[str, dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
+    if open_invoices:
+        for item in parsed_open:
+            if item["is_credit"] or item["amount"] <= Decimal("0"):
+                continue
+            if item["side"] in {"AR", "RECEIVABLE", "INFLOW"}:
+                ar_customer_totals[item["currency"]][item["party"] or "UNKNOWN"].append(item)
+
+    all_conc_curs = sorted(set(monthly_totals.keys()) | set(ar_customer_totals.keys()))
+    for cur in all_conc_curs:
+        cur_entry: dict[str, Any] = {}
+        v_pos = [(v, tot) for (c, v), tot in vendor_totals.items() if c == cur and tot > Decimal("0")]
+        if v_pos:
+            v_pos.sort(key=lambda kv: (-kv[1], kv[0]))
+            v_sum = sum((t for _, t in v_pos), Decimal("0"))
+            top_v, top_v_amt = v_pos[0]
+            top_v_pct = (top_v_amt / v_sum * Decimal("100")).quantize(Decimal("0.1")) if v_sum > Decimal("0") else Decimal("0.0")
+            cur_entry["vendors"] = {
+                "distinct_count": len(v_pos),
+                "top_counterparty": top_v,
+                "top_amount": fmt_money(top_v_amt),
+                "total_amount": fmt_money(v_sum),
+                "top_share_pct": str(top_v_pct),
+            }
+            if concentration_alert_pct is not None and concentration_alert_pct > Decimal("0") and len(v_pos) >= 4 and top_v_pct >= concentration_alert_pct:
+                top_v_rows = [
+                    r for r in transactions
+                    if resolve_currency(r, default_currency) == cur
+                    and (str(r.get("vendor_name") or vendor_key(r)).strip() == top_v)
+                ]
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"OPS-{finding_seq:03d}",
+                        "kind": "counterparty_concentration_risk",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "high",
+                        "ledger_side": "VENDOR",
+                        "counterparty": top_v,
+                        "share_pct": str(top_v_pct),
+                        "distinct_counterparties": len(v_pos),
+                        "currency": cur,
+                        "excess_amount": fmt_money(top_v_amt),
+                        "calculation": (
+                            f"Top vendor '{top_v}' accounts for {top_v_pct}% ({cur} {fmt_money(top_v_amt)} of "
+                            f"{fmt_money(v_sum)} across {len(v_pos)} vendors), exceeding {concentration_alert_pct}% concentration threshold."
+                        ),
+                        "citations": [make_citation(r, f"{cur} {top_v}") for r in top_v_rows[:6]] or [{"file": "transactions", "row": 1}],
+                        "alternative_explanations": [
+                            "Single critical OEM supplier, cloud/ad platform, or contracted distributor with high planned spend share.",
+                        ],
+                    }
+                )
+        if cur in ar_customer_totals:
+            c_list = [
+                (cust, sum((x["amount"] for x in items), Decimal("0")), items)
+                for cust, items in ar_customer_totals[cur].items()
+            ]
+            c_list.sort(key=lambda x: (-x[1], x[0]))
+            c_sum = sum((amt for _, amt, _ in c_list), Decimal("0"))
+            top_c, top_c_amt, top_c_items = c_list[0]
+            top_c_pct = (top_c_amt / c_sum * Decimal("100")).quantize(Decimal("0.1")) if c_sum > Decimal("0") else Decimal("0.0")
+            cur_entry["ar_customers"] = {
+                "distinct_count": len(c_list),
+                "top_counterparty": top_c,
+                "top_amount": fmt_money(top_c_amt),
+                "total_amount": fmt_money(c_sum),
+                "top_share_pct": str(top_c_pct),
+            }
+            if concentration_alert_pct is not None and concentration_alert_pct > Decimal("0") and len(c_list) >= 4 and top_c_pct >= concentration_alert_pct:
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"OPS-{finding_seq:03d}",
+                        "kind": "counterparty_concentration_risk",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "high",
+                        "ledger_side": "AR",
+                        "counterparty": top_c,
+                        "share_pct": str(top_c_pct),
+                        "distinct_counterparties": len(c_list),
+                        "currency": cur,
+                        "excess_amount": fmt_money(top_c_amt),
+                        "calculation": (
+                            f"Top AR customer '{top_c}' represents {top_c_pct}% ({cur} {fmt_money(top_c_amt)} of "
+                            f"{fmt_money(c_sum)} open AR across {len(c_list)} customers), creating collections concentration risk."
+                        ),
+                        "citations": [make_citation(x["row"], f"AR={fmt_money(x['amount'])}") for x in top_c_items[:6]],
+                        "alternative_explanations": [
+                            "Large milestone invoice with a creditworthy enterprise anchor client prior to scheduled settlement.",
+                        ],
+                    }
+                )
+        if cur_entry:
+            concentration_summary[cur] = cur_entry
+
     return make_check_result(
         check_name="spend_summary",
         parameters={
@@ -360,6 +459,7 @@ def check_finance_ops_summary(
             "cash_daily_limit": fmt_money(cash_daily_limit) if cash_daily_limit is not None else None,
             "overdue_alert_days": overdue_alert_days,
             "ageing_basis": ageing_basis,
+            "concentration_alert_pct": str(concentration_alert_pct) if concentration_alert_pct is not None else None,
             "default_currency": default_currency,
             "date_format": date_format,
         },
@@ -369,6 +469,7 @@ def check_finance_ops_summary(
             "monthly_totals": monthly_out,
             "top_vendors": top_vendors_out,
             "ageing_buckets": ageing_summary,
+            "counterparty_concentration": concentration_summary,
         },
         findings=findings,
         lookalikes_filtered=lookalikes,
@@ -603,6 +704,78 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
     return amt
 
 
+def _simulate_cashflow_schedule(
+    *,
+    start_cash: Decimal,
+    ref_date: date,
+    horizon_weeks: int,
+    use_open_schedule: bool,
+    cur_open: list[dict[str, Any]],
+    weekly_in: Decimal,
+    weekly_out: Decimal,
+    cur_txns: list[dict[str, Any]],
+    ar_delay_days: int = 0,
+    ar_factor: Decimal = Decimal("1"),
+) -> tuple[Decimal, dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Run direct-method weekly closing cash simulation with optional AR delay/haircut stress parameters."""
+    running_cash = start_cash
+    schedule: list[dict[str, Any]] = []
+    min_bal = start_cash
+    min_week: dict[str, Any] | None = None
+    first_neg_week: dict[str, Any] | None = None
+    min_week_rows: list[dict[str, Any]] = []
+
+    for w in range(1, horizon_weeks + 1):
+        w_start = ref_date + timedelta(days=(w - 1) * 7)
+        w_end = ref_date + timedelta(days=w * 7 - 1)
+        w_rows: list[dict[str, Any]] = []
+        if use_open_schedule:
+            w_in = Decimal("0")
+            w_out = Decimal("0")
+            for o in cur_open:
+                is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
+                is_ap = o["side"] in {"AP", "PAYABLE", "OUTFLOW"}
+                if is_ar:
+                    if o["due_date"] >= ref_date:
+                        eff_due = o["due_date"] + timedelta(days=ar_delay_days)
+                        if w_start <= eff_due <= w_end:
+                            w_in += (o["amount"] * ar_factor).quantize(Decimal("0.01"))
+                            w_rows.append(o["row"])
+                elif is_ap:
+                    if (w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end):
+                        w_out += o["amount"]
+                        w_rows.append(o["row"])
+        else:
+            w_in = (weekly_in * ar_factor).quantize(Decimal("0.01"))
+            w_out = weekly_out
+            w_rows = [t["row"] for t in cur_txns[-3:]]
+
+        open_w = running_cash
+        close_w = (open_w + w_in - w_out).quantize(Decimal("0.01"))
+        running_cash = close_w
+        w_entry = {
+            "week": w,
+            "week_start": w_start.isoformat(),
+            "week_end": w_end.isoformat(),
+            "opening_cash": fmt_money(open_w),
+            "projected_inflows": fmt_money(w_in),
+            "projected_outflows": fmt_money(w_out),
+            "closing_cash": fmt_money(close_w),
+        }
+        schedule.append(w_entry)
+        if close_w < min_bal or min_week is None:
+            if close_w < min_bal:
+                min_bal = close_w
+                min_week = w_entry
+                min_week_rows = list(w_rows)
+            elif min_week is None:
+                min_week = w_entry
+        if close_w < Decimal("0") and first_neg_week is None:
+            first_neg_week = w_entry
+
+    return min_bal, min_week, first_neg_week, min_week_rows, schedule
+
+
 def check_cfo_cashflow_forecast(
     transactions: list[dict[str, Any]],
     *,
@@ -612,6 +785,7 @@ def check_cfo_cashflow_forecast(
     as_of_date: str | None = None,
     horizon_weeks: int = 13,
     min_runway_weeks: Decimal = Decimal("12"),
+    min_cash_buffer: Decimal | str = Decimal("0"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
@@ -715,11 +889,13 @@ def check_cfo_cashflow_forecast(
     ) or [str(default_currency or "INR").upper()]
     primary_cur = currencies[0]
     min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
+    cash_buffer = parse_decimal(min_cash_buffer, "min_cash_buffer") if min_cash_buffer not in (None, "") else Decimal("0")
 
     # Historical monthly rollups & burn rate per currency
     monthly_cashflow: dict[str, dict[str, dict[str, str]]] = {}
     historical_summary: dict[str, dict[str, Any]] = {}
     rolling_schedules: dict[str, list[dict[str, Any]]] = {}
+    stress_scenarios: dict[str, dict[str, Any]] = {}
 
     for cur in currencies:
         cur_txns = [t for t in parsed_txns if t["currency"] == cur]
@@ -831,58 +1007,57 @@ def check_cfo_cashflow_forecast(
             "working_capital_net_gap_13w": fmt_money(upcoming_ar - upcoming_ap - overdue_ap),
         }
 
-        # Build 13-week rolling forecast schedule
+        # Build 13-week rolling forecast schedule + AR stress tests via shared simulator
         use_open_schedule = bool(cur_open)
-        running_cash = start_cash
-        schedule: list[dict[str, Any]] = []
-        min_bal = start_cash
-        min_week: dict[str, Any] | None = None
-        first_neg_week: dict[str, Any] | None = None
-        min_week_rows: list[dict[str, Any]] = []
-
-        for w in range(1, horizon_weeks + 1):
-            w_start = ref_date + timedelta(days=(w - 1) * 7)
-            w_end = ref_date + timedelta(days=w * 7 - 1)
-            w_rows: list[dict[str, Any]] = []
-            if use_open_schedule:
-                w_in = Decimal("0")
-                w_out = Decimal("0")
-                for o in cur_open:
-                    is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
-                    is_ap = o["side"] in {"AP", "PAYABLE", "OUTFLOW"}
-                    if is_ar and w_start <= o["due_date"] <= w_end:
-                        w_in += o["amount"]
-                        w_rows.append(o["row"])
-                    elif is_ap:
-                        if (w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end):
-                            w_out += o["amount"]
-                            w_rows.append(o["row"])
-            else:
-                w_in = weekly_in
-                w_out = weekly_out
-                w_rows = [t["row"] for t in cur_txns[-3:]]
-
-            open_w = running_cash
-            close_w = (open_w + w_in - w_out).quantize(Decimal("0.01"))
-            running_cash = close_w
-            w_entry = {
-                "week": w,
-                "week_start": w_start.isoformat(),
-                "week_end": w_end.isoformat(),
-                "opening_cash": fmt_money(open_w),
-                "projected_inflows": fmt_money(w_in),
-                "projected_outflows": fmt_money(w_out),
-                "closing_cash": fmt_money(close_w),
-            }
-            schedule.append(w_entry)
-            if close_w < min_bal:
-                min_bal = close_w
-                min_week = w_entry
-                min_week_rows = list(w_rows)
-            if close_w < Decimal("0") and first_neg_week is None:
-                first_neg_week = w_entry
-
+        min_bal, min_week, first_neg_week, min_week_rows, schedule = _simulate_cashflow_schedule(
+            start_cash=start_cash,
+            ref_date=ref_date,
+            horizon_weeks=horizon_weeks,
+            use_open_schedule=use_open_schedule,
+            cur_open=cur_open,
+            weekly_in=weekly_in,
+            weekly_out=weekly_out,
+            cur_txns=cur_txns,
+        )
         rolling_schedules[cur] = schedule
+
+        d_min, d_min_wk, d_first_neg, d_rows, _ = _simulate_cashflow_schedule(
+            start_cash=start_cash,
+            ref_date=ref_date,
+            horizon_weeks=horizon_weeks,
+            use_open_schedule=use_open_schedule,
+            cur_open=cur_open,
+            weekly_in=weekly_in,
+            weekly_out=weekly_out,
+            cur_txns=cur_txns,
+            ar_delay_days=14,
+        )
+        h_min, h_min_wk, h_first_neg, _, _ = _simulate_cashflow_schedule(
+            start_cash=start_cash,
+            ref_date=ref_date,
+            horizon_weeks=horizon_weeks,
+            use_open_schedule=use_open_schedule,
+            cur_open=cur_open,
+            weekly_in=weekly_in,
+            weekly_out=weekly_out,
+            cur_txns=cur_txns,
+            ar_factor=Decimal("0.80"),
+        )
+        stress_scenarios[cur] = {
+            "ar_delayed_2_weeks": {
+                "trough_week": d_min_wk["week"] if d_min_wk else 1,
+                "trough_closing_cash": fmt_money(d_min),
+                "first_negative_week": d_first_neg["week"] if d_first_neg else None,
+                "breaches_zero": d_first_neg is not None,
+            },
+            "ar_haircut_20pct": {
+                "trough_week": h_min_wk["week"] if h_min_wk else 1,
+                "trough_closing_cash": fmt_money(h_min),
+                "first_negative_week": h_first_neg["week"] if h_first_neg else None,
+                "breaches_zero": h_first_neg is not None,
+            },
+        }
+
         if (opening_cash is not None or use_open_schedule) and first_neg_week is not None and min_week is not None:
             finding_seq += 1
             crunch_drivers = min_week_rows or [t["row"] for t in cur_txns[-5:]]
@@ -908,6 +1083,68 @@ def check_cfo_cashflow_forecast(
                     ],
                 }
             )
+        elif (
+            (opening_cash is not None or use_open_schedule)
+            and cash_buffer > Decimal("0")
+            and Decimal("0") <= min_bal < cash_buffer
+            and min_week is not None
+        ):
+            finding_seq += 1
+            shortfall = cash_buffer - min_bal
+            buf_drivers = min_week_rows or [t["row"] for t in cur_txns[-5:]]
+            findings.append(
+                {
+                    "id": f"OPS-{finding_seq:03d}",
+                    "kind": "cash_buffer_breach",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "currency": cur,
+                    "trough_week": min_week["week"],
+                    "trough_closing_cash": min_week["closing_cash"],
+                    "min_cash_buffer": fmt_money(cash_buffer),
+                    "excess_amount": fmt_money(shortfall),
+                    "calculation": (
+                        f"13-week rolling cash trough {cur} {min_week['closing_cash']} in Week {min_week['week']} "
+                        f"dips below configured operating safety buffer {cur} {fmt_money(cash_buffer)} by {fmt_money(shortfall)}."
+                    ),
+                    "citations": [make_citation(r) for r in buf_drivers[:6]],
+                    "alternative_explanations": [
+                        "Planned working-capital drawdown before seasonal inflows or undrawn overdraft facility available.",
+                    ],
+                }
+            )
+
+        if (
+            (opening_cash is not None or use_open_schedule)
+            and use_open_schedule
+            and upcoming_ar > Decimal("0")
+            and first_neg_week is None
+            and d_first_neg is not None
+            and d_min_wk is not None
+        ):
+            finding_seq += 1
+            stress_drivers = d_rows or [t["row"] for t in cur_txns[-5:]] or [o["row"] for o in cur_open[:5]]
+            findings.append(
+                {
+                    "id": f"OPS-{finding_seq:03d}",
+                    "kind": "cashflow_stress_vulnerability",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "currency": cur,
+                    "first_negative_week": d_first_neg["week"],
+                    "trough_week": d_min_wk["week"],
+                    "trough_closing_cash": fmt_money(d_min),
+                    "excess_amount": fmt_money(abs(d_min)),
+                    "calculation": (
+                        f"Base 13-week forecast stays positive, but a 14-day AR collection slip turns Week {d_first_neg['week']} "
+                        f"negative with trough {cur} {fmt_money(d_min)} in Week {d_min_wk['week']}."
+                    ),
+                    "citations": [make_citation(r) for r in stress_drivers[:6]],
+                    "alternative_explanations": [
+                        "Customers under irrevocable LC / autopay mandates with negligible collection slippage risk, or undrawn credit line available.",
+                    ],
+                }
+            )
 
     return make_check_result(
         check_name="cfo_cashflow",
@@ -915,6 +1152,7 @@ def check_cfo_cashflow_forecast(
             "as_of_date": ref_date.isoformat(),
             "horizon_weeks": horizon_weeks,
             "min_runway_weeks": str(min_runway),
+            "min_cash_buffer": fmt_money(cash_buffer),
             "opening_cash": fmt_money(opening_cash) if opening_cash is not None else None,
             "default_currency": default_currency,
             "date_format": date_format,
@@ -925,6 +1163,7 @@ def check_cfo_cashflow_forecast(
             "historical_monthly_cashflow": monthly_cashflow,
             "currency_summary": historical_summary,
             "rolling_13_week_forecast": rolling_schedules,
+            "stress_scenarios": stress_scenarios,
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

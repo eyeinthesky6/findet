@@ -846,8 +846,9 @@ def check_forensic_red_flags(
             }
         )
     else:
-        amounts = [p["amount"] for p in benford_eligible]
-        min_amt, max_amt = min(amounts), max(amounts)
+        amounts = sorted(p["amount"] for p in benford_eligible)
+        min_amt, max_amt = amounts[0], amounts[-1]
+        p15_amt = amounts[int(len(amounts) * 0.15)]
         orders = _orders_of_magnitude(min_amt, max_amt)
         counts = {d: 0 for d in range(1, 10)}
         for amt in amounts:
@@ -856,7 +857,13 @@ def check_forensic_red_flags(
                 counts[ld] += 1
         n_dec = Decimal(len(benford_eligible))
         min_digit = _leading_digit(min_amt) or 1
+        p15_digit = _leading_digit(p15_amt) or 1
         digit1_share = Decimal(counts[1]) / n_dec
+        floor_truncated = (
+            (min_amt >= Decimal("1000") and min_digit >= 2 and digit1_share < Decimal("0.05"))
+            or (min_amt >= Decimal("10000") and min_digit >= 2 and digit1_share < Decimal("0.25"))
+            or (p15_amt >= Decimal("10000") and p15_digit >= 2 and digit1_share < Decimal("0.27"))
+        )
 
         if orders < 2:
             coverage.append(
@@ -869,17 +876,16 @@ def check_forensic_red_flags(
                     ),
                 }
             )
-        elif (min_amt >= Decimal("1000") and min_digit >= 2 and digit1_share < Decimal("0.05")) or (
-            min_amt >= Decimal("10000") and min_digit >= 2 and digit1_share < Decimal("0.25")
-        ):
+        elif floor_truncated:
             coverage.append(
                 {
                     "kind": "benford_floor_truncated_dataset",
                     "min_amount": fmt_money(min_amt),
+                    "p15_amount": fmt_money(p15_amt),
                     "digit_1_share": format(digit1_share.quantize(Decimal("0.001")), "f"),
                     "detail": (
-                        f"Dataset appears floor-truncated at minimum {fmt_money(min_amt)} (leading digit {min_digit}, "
-                        f"digit-1 share {float(digit1_share) * 100:.1f}% < 30.1% Benford expectation); "
+                        f"Dataset appears threshold-truncated (min={fmt_money(min_amt)}, 15th pct={fmt_money(p15_amt)} "
+                        f"with leading digit {p15_digit}, digit-1 share {float(digit1_share) * 100:.1f}% < 30.1% Benford expectation); "
                         "Benford first-digit test skipped to prevent threshold false positives."
                     ),
                 }

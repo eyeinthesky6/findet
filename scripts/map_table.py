@@ -612,8 +612,10 @@ def _norm_hdr(header: str) -> str:
 _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
     ("supplier_gstin", {"gstin", "gstin of supplier", "supplier gstin", "ctin", "vendor gstin", "party gstin"}),
     ("invoice_no", {"invoice no", "invoice number", "inv no", "inum", "vch no", "voucher no", "voucher number", "bill no", "bill number", "ntnum", "note number"}),
-    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "utr", "utr no", "transaction id", "txn id", "ref no", "reference no"}),
-    ("date", {"date", "payment date", "document date", "invoice date", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
+    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "utr", "utr no", "transaction id", "transaction number", "txn id", "ref no", "reference no"}),
+    ("po_id", {"po id", "po no", "po number", "purchase order"}),
+    ("grn_id", {"grn id", "grn no", "gr number", "goods receipt"}),
+    ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
     ("due_date", {"due date", "payment due date"}),
     ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee"}),
     ("vendor_id", {"vendor id", "supplier id", "party id", "account code"}),
@@ -633,7 +635,7 @@ _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
 _DEBIT_SYNONYMS = {"withdrawal amt", "withdrawal", "debit", "debit amt", "debit amount", "dr amt"}
 _CREDIT_SYNONYMS = {"deposit amt", "deposit", "credit", "credit amt", "credit amount", "cr amt"}
 _DR_CR_SYNONYMS = {"dr cr", "dr or cr", "drcr", "cr dr", "polarity"}
-_AMOUNT_SYNONYMS = {"amount", "gross amt", "gross amount", "net amount", "invoice value", "total amount", "value"}
+_AMOUNT_SYNONYMS = {"amount", "gross amt", "gross amount", "net amount", "invoice value", "po value", "receipt value", "total amount", "value"}
 
 
 def _suggest_column_mapping(headers: list[str]) -> tuple[dict[str, str], dict[str, Any]]:
@@ -949,6 +951,14 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                         else:
                             raise
                 out[dst_col] = val
+
+            has_mapped_val = any(str(v or "").strip() for v in out.values())
+            has_amt_val = any(
+                clean_text_cell(row.get(c, "")) for c in (debit_col, credit_col, amount_col) if c
+            )
+            if not has_mapped_val and not has_amt_val:
+                skipped_row_numbers.append(f"{path.name}:{row['_source_row']}" if multi_file else row["_source_row"])
+                continue
 
             for k, v in static_vals.items():
                 if not str(out.get(k) or "").strip():

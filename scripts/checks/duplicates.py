@@ -95,6 +95,21 @@ def check_duplicates(
             )
             continue
 
+        if amt == Decimal("0"):
+            lookalikes.append(
+                {
+                    "kind": "zero_amount_entry_excluded",
+                    "record_id": item["id"],
+                    "vendor": vname or vkey,
+                    "amount": fmt_money(amt),
+                    "currency": cur,
+                    "date": dt.isoformat(),
+                    "reason": "Zero-value accounting line excluded from duplicate charge detection.",
+                    "citations": [make_citation(row, "zero amount excluded")],
+                }
+            )
+            continue
+
         if is_credit_or_reversal(row, amt):
             credits.append(item)
         else:

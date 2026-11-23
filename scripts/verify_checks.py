@@ -163,6 +163,20 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
     raise ValueError(f"Unsupported command: {args.command}")
 
 
+def _collect_input_paths(args: argparse.Namespace) -> list[str]:
+    path_attrs = (
+        "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
+        "purchase_orders", "goods_receipts", "invoice_lines", "po_lines", "rate_cards",
+        "books", "gstr2b", "open_invoices", "recipe",
+    )
+    resolved: list[str] = []
+    for attr in path_attrs:
+        val = getattr(args, attr, "")
+        if val:
+            resolved.append(str(Path(val).expanduser().resolve()))
+    return resolved
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -180,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "action": f"verify_{args.command}",
                     "tool": f"verify_checks.py {args.command}",
+                    "inputs": _collect_input_paths(args),
                     "parameters": result.get("parameters", {}),
                     "outputs": {
                         "findings_count": len(result.get("findings", [])),

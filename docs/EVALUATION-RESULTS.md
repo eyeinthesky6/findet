@@ -66,7 +66,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **20 / 20 passed** (zero mandatory external dependencies). See [Real-world public pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone multi-format public pilot runs across `.ods`, `.xls`, `.xlsx`, `.pdf`, `.csv`, and SAP 3-way P2P exports.
+Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **20 / 20 passed** (zero mandatory external dependencies). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 

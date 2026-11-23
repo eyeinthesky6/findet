@@ -114,6 +114,9 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "vendor_employee_contact_overlap":
         vlabel = ", ".join(raw.get("vendor_names") or []) or (raw.get("vendor_ids") or ["?"])[0]
         return f"Vendor '{vlabel}' shares {', '.join(raw.get('shared_fields', ['contact']))} with employee record(s)"
+    if kind == "vendor_employee_pan_overlap":
+        vlabel = ", ".join(raw.get("vendor_names") or []) or (raw.get("vendor_ids") or ["?"])[0]
+        return f"Vendor '{vlabel}' shares Indian PAN ({raw.get('shared_pan', '?')}) with employee record(s)"
     if kind == "vendor_impersonation_lookalike":
         return f"Lookalike / potential BEC vendor impersonation: {' vs '.join(raw.get('vendor_names', []))}"
     if kind == "ghost_employee_shared_identifier":

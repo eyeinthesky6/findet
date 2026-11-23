@@ -1,60 +1,55 @@
-# Real-World Pilot Results & Cross-Project Engineering Lessons
+# Real-World Indian Pilot Results & Cross-Project Engineering Lessons
 
 **Date:** 2026-11-23  
-**Purpose:** Record external public datasets run end-to-end through a standalone installed FinDet skill, every real-world defect caught and fixed during pilot runs, and architectural lessons adopted from similar finance/agent projects.
+**Purpose:** Record external open Indian financial exports, GST files, bank statements, Tally workbooks, and invoices run end-to-end through a standalone installed FinDet skill, every real-world defect caught and fixed during pilot runs, and architectural lessons adopted from Indian OSS accounting/reconciliation projects.
 
 ---
 
-## 1. End-to-End Public Datasets Validated Outside Repo
+## 1. End-to-End Open Indian Datasets Validated Outside Repo
 
-Both pilots ran **completely outside the Git repository** against a freshly copied skill directory installed via `scripts/install_skill.py --target codex --copy`:
+All pilots ran **completely outside the Git repository** against a freshly copied skill directory installed via `scripts/install_skill.py --target codex --copy --with-doc-libs` (and earlier V1.2 `--copy`):
 
-1. **Pilot A — UK HM Treasury Q1 2026 Spend Over £25,000 (Public Sector Vendor Spend, OGL v3.0):**
-   - **Files:** `HMT_Jan_2026.csv` (`60` rows), `HMT_Feb_2026.csv` (`70` rows), `HMT_Mar_2026.csv` (`136` rows) — **266 real CSV rows** in Windows-1252 (`cp1252`) with `0x96` en-dashes, `0xa3` (`£`), non-breaking spaces (`\xa0`), `%d-%b-%y` dates (`19-Jan-26`), and thousands commas.
-   - **End-to-end execution:** `map_table.py inspect` automatically identified `cp1252`, `%d-%b-%y`, `GBP`, and all 5 canonical column mappings (`Voucher Number`, `Payment Date`, `Supplier`, `Account Code Description`, `Amount`). `map_table.py map` merged all 3 files with exact per-file provenance, `duplicates` & `spend-summary` ran cleanly with `--max-stdout-findings 5` while saving full JSONs, `triage.py` consolidated `17` findings (identifying exact triplicate voucher `360871` for Swift SCRL and recurring identical-amount voucher series), `check-gaps` verified `0` open gaps / `0` uninspected files, and `case_manager.py report --xlsx` produced Markdown + 4-sheet OOXML `.xlsx`.
-2. **Pilot B — Rekvia MIT Indian GST GSTR-2B vs. Purchase Book (`Sample_GSTR2B.xlsx` & `Sample_Purchase_Book.xlsx`):**
-   - **End-to-end execution:** `map_table.py inspect` auto-suggested all 11 GSTR-2B columns and all 8 Purchase Book columns (`%d-%m-%Y`, `INR`). `verify_checks.py gst-itc` aggregated multi-line invoice `INV-101` (`50,000 + 30,000 = 80,000`) with zero false positives, matched `AB/2024/056` vs. `AB-2024-056`, flagged `INV-DEL-88` (missing in 2B, `₹12,600`), `INV-HSN-55` (`itcavl="No"` ineligible `₹9,000` + IGST vs. CGST/SGST tax-head mismatch note), `INV-777` (`itcavl="No"` `₹2,502`), deduplicated malformed GSTIN `09RCM1234X1Z8` across books & 2B into 1 finding, surfaced RCM tax `₹5,400`, cleared `check-gaps`, and generated Markdown + 5-sheet `.xlsx` (including `Vendor_Followup` + `RCM Review` rows readable in `openpyxl`).
+1. **Pilot A — Indian Bank Statements across CSV, HTML `.xls`, `DR/CR` `.csv`, `.xlsx`, Digital & Encrypted/Scanned `.pdf`:**
+   - **HDFC CSV (`emilgeo/india2actual/fixtures/hdfc-sample.csv`, MIT):** 4-line statement banner, `01/04/24` 2-digit dates, Indian lakh comma formatting (`"1,23,456.78"`), and `*** End of statement ***` footer. Auto-detected `ambiguous_dmy_or_mdy_2digit`, `INR` currency hint, mapped 6 clean transactions, and dropped the footer row cleanly.
+   - **UPI / NEFT / CPIN Bank Exports (`RudraMaharao/Kiwi-Litchi/samples/`):**
+     - `html_disguised_as.xls` (HTML table `.xls`): auto-detected `xls_html`, `%d %b %Y` (`01 Apr 2026`), `Ref No./Cheque No.`, `Debit`/`Credit`, `INR` hint, and `conversion_notice` -> `47` clean rows.
+     - `csv_amount_type.csv`: auto-detected `Type` (`CR`/`DR`) as `dr_cr_col` paired with `Amount`, `Description` -> `vendor_name`, `%d-%m-%Y`, and `INR` -> `47` clean rows.
+     - `excel_layout_a.xlsx`: detected `excel_serial` dates and `INR` -> `47` clean rows (skipping trailing row 55 `Opening Balance` / `Closing Balance`).
+     - `layout_a.pdf` (`127` lines) & `layout_b_locked.pdf`: failed fast with `[PASSWORD_PROTECTED_PDF]` without password, unlocked cleanly via `--pdf-password` (`93` lines), and rejected `layout_a_scanned.pdf` cleanly via `[SCANNED_PDF_UNSUPPORTED]`.
+2. **Pilot B — TallyPrime Legacy Binary `.xls`, GST Tax Invoice PDFs & Indian `.ods`/XML `.xls`:**
+   - **Tally BIFF `.xls` (`ShwetaSoftwares/excel-to-tally-templates`):** Converted `Vouchers-V11-Bank-statement-Single-Column-Dr-Cr.xls` (`DR / CR` single-column bank template, `18` rows) and `Vouchers-V12-Horizontal-Purchase-Without-Stockitems.xls` read-only via `xlrd` with explicit `conversion_notice`.
+   - **Indian Tax Invoices & Day Book `.pdf` (`invoice-x/invoice2data` `FlipkartInvoice.pdf` [MIT], `yash9657/tally-updated` Interstate IGST, Intrastate CGST/SGST & DayBook landscape PDFs):** Extracted selectable text lines (`30`, `24`, `43`, `11` rows) with explicit `conversion_notice` and auto-detected `INR` currency hints from GSTIN/CGST/SGST/IGST/HSN signals.
+   - **Indian LibreOffice `.ods` & Excel 2003 XML `.xls` Purchase/Payment Registers:** Parsed `₹45,000/-` and `Rs. 45,000.00`, skipped trailing footer rows, and detected `vendor_impersonation_lookalike` (`Narmada Logistics Pvt Ltd` vs `Narmada Logistcs Pvt Ltd`).
+3. **Pilot C — GSTN Official Multi-Tab `.xlsx` GSTR-2B + Rekvia MIT GST + ReconX Razorpay + SAP INR P2P:**
+   - **Official Multi-Tab GSTR-2B `.xlsx` vs XML `.xls` Purchase Register:** Loaded `B2B` and `CDNR` sheets directly from a multi-tab portal workbook (skipping `Read me`, 6 banner/stacked `(₹)` header rows, and `Total` row) into `verify_checks.py gst-itc`—matched `INV/26/001`, flagged `BILL-102` (`gstr2b_itc_ineligible`) and unbooked credit note `CN-204` (`gstr2b_credit_note_missing_in_books`, citing `GSTR2B_Portal_Official_Sample.xlsx#CDNR`).
+   - **Rekvia MIT Indian GST (`Sample_GSTR2B.xlsx` & `Sample_Purchase_Book.xlsx`):** Aggregated multi-rate `INV-101` (`50,000 + 30,000 = 80,000`) with zero false positives, matched `AB/2024/056` vs `AB-2024-056`, surfaced `INV-DEL-88`, `INV-HSN-55`, `INV-777`, malformed GSTIN `09RCM1234X1Z8`, RCM totals, and generated a 5-sheet Excel 2007+ compatible `.xlsx` (`Summary`, `Findings`, `Coverage_Gaps`, `Task_Ledger`, `Vendor_Followup`) loading cleanly in `openpyxl`.
+   - **Indian PAN-inside-GSTIN Forensics, ReconX Razorpay (MIT) & SAP INR 3-Way P2P CSVs:** Caught employee PAN embedded inside vendor 15-char GSTIN (`vendor_employee_pan_overlap`), suppressed false BEC alerts for interstate branches sharing the same 10-char PAN (`same_pan_interstate_branch_vendor`), checked Razorpay evidence CSVs, derived missing `unit_price` on SAP INR `invoice_receipts.csv` (`unit_price_derived_from_line_total`), verified `check-gaps` = `0`, and verified explicit `locations` reporting.
 
 ---
 
-## 2. V1.2 Real-World Defects Caught & Fixed
+## 2. Real-World Defects Caught & Fixed Across Pilots
 
-| Defect Observed in Pilot | Root Cause | Fix Implemented |
+| Defect Observed in Indian Pilot | Root Cause | Fix Implemented |
 | --- | --- | --- |
-| **Crash on HM Treasury CSVs (`0x96`, `0xa3`)** | Hardcoded `encoding="utf-8-sig"` in `finmath.py` & `map_table.py`. | Added `read_text_auto()` trying `utf-8-sig` -> `cp1252` -> `latin-1`, plus `clean_text_cell()` stripping `\xa0`. |
-| **3 monthly CSVs needed manual pre-concatenation** | `map_table.py map --input` accepted only one file path. | Changed `--input` to `action="append"` preserving per-row original `source_file`/`source_row` and logging all `input_files` for `check-gaps`. |
-| **Multi-rate invoice split flagged false mismatch + missing row** | Each GST-rate row (`50k` + `30k`) matched greedily 1-to-1 against `80k` in GSTR-2B. | Added `_aggregate_multiline_rows()` grouping `(gstin, norm_inv, doc_type)` cleanly with full row citations. |
-| **GSTR-2B `"No"`/`"Yes"` strings & item `txval` bugs** | Checked only `== "N"`; item `txval` skipped if top-level tax > 0. | Normalized `Yes/No/1/0/Ineligible`; filled missing `txval` and tax heads independently; added `b2ba`/`cdnra`, `gst_tax_head_mismatch`, deduplicated invalid GSTINs, and `rcm` tracking. |
-| **`openpyxl` rejected exported `.xlsx` (`no valid workbook part`)** | Missing root OOXML `_rels/.rels` and `[Content_Types].xml` overrides in `export_excel.py`. | Added root `_rels/.rels` + workbook/worksheet overrides and verified output directly with `openpyxl` & `_read_xlsx_rows`. |
+| **Crash on Windows-1252 CSVs (`0x96`, `\xa0`, `₹`/smart quotes)** | Hardcoded `encoding="utf-8-sig"` in `finmath.py` & `map_table.py`. | Added `read_text_auto()` (`utf-8-sig` -> `cp1252` -> `latin-1`) and `clean_text_cell()`. |
+| **Monthly bank CSVs needed manual pre-concatenation** | `map_table.py map --input` accepted only one file path. | Changed `--input` to `action="append"` preserving per-row `source_file`/`source_row` for `check-gaps`. |
+| **Trailing unmapped footer notes & `Opening Balance` rows crashed checks** | Unmapped columns kept footer rows alive with empty `amount`; `excel_layout_a.xlsx` put `Opening Balance` in `Date`. | `map_table.py cmd_map` drops rows where all mapped and amount columns are empty; `_suggest_date_format` ignores footer/balance labels. |
+| **HDFC `01/04/24`, `01 Apr 2026`, `Rs. 1,25,000/-`, and `Type=DR/CR` missed** | Missing 2-digit/%d %b %Y date parsers, trailing `/-` stripping, `Description` fallback, and `Type=DR/CR` detection. | Added Indian date/currency/PAN helpers in `finmath.py` and smart column/polarity/currency inference in `map_table.py`. |
+| **Locked Indian bank PDFs raised raw `pdfminer`/`pdfplumber` errors** | No `--pdf-password` flag or user-facing encrypted-PDF error code. | Added `--pdf-password` on `inspect`/`map` and explicit `[PASSWORD_PROTECTED_PDF]` prompt-for-password error. |
+| **Multi-sheet official GSTR-2B `.xlsx` & stacked headers required manual flattening** | `load_gstr2b_records()` only read `.json` and flat CSV/JSON tables. | Added `_load_gstr2b_xlsx()` parsing `B2B`/`B2BA`/`CDNR`/`CDNRA` sheets, skipping `Read me`/stacked headers/`Total` rows. |
+| **Multi-rate GST rows & `"Yes"`/`"No"` / item `txval` bugs** | 1-to-1 greedy matching split multi-slab invoices; only `"N"` checked. | Added `_aggregate_multiline_rows()`, `Yes/No/1/0/Ineligible` normalization, `b2ba`/`cdnra`, tax-head swap detection, and RCM totals. |
+| **Threshold-filtered (`> ₹25,000`) spend triggered Benford false positives; `0.00` lines triggered duplicate alerts** | Line splits lowered `min` below threshold cutoff even when `p15 >= 10,000`; `0.00` lines treated as duplicate charges. | Added `p15 >= 10000` floor-truncation check in `forensics.py` and `zero_amount_entry_excluded` filter in `duplicates.py`. |
+| **SAP `invoice_receipts.csv` failed `discrepancies` (`missing unit_price`); `employees`/`inflows` cited `row-N`** | SAP lines give `invoiced_quantity` + `invoice_value`; `record_id_of` skipped `employee_id`/`inflow_id`. | Derived `(line_total - tax) / qty` in `discrepancies.py` (`unit_price_derived_from_line_total`) and extended `record_id_of` in `finmath.py`. |
+| **`openpyxl` / older Excel rejected exported `.xlsx`** | Missing root `_rels/.rels`, `xl/styles.xml`, and `[Content_Types].xml` overrides. | Added minimal OOXML parts + formula-injection neutralization (`' ` prefix) in `export_excel.py`. |
 
 ---
 
-## 3. V1.3 Multi-Format & Forensic Public Pilots Outside Repo
+## 3. Lessons Adopted from Indian Accounting & Agent Projects
 
-Using `install_skill.py --target codex --copy --with-doc-libs`, we validated the standalone skill end-to-end across **12 public/legacy files** covering every supported container format (`.ods`, legacy binary `.xls` via `xlrd`, digital table & text `.pdf` via `pdfplumber`, HTML-`.xls`, Excel 2003 XML `.xls`, older `.xlsx`, CP1252 `.csv`) and all **9 `verify_checks.py` subcommands**:
+Reviewing production plain-text accounting pipelines (`Beancount` / `hledger`), Indian bank statement parsers (`india2actual`, `Kiwi-Litchi`, `Bank-Statement-Utility`), GST/Razorpay reconcilers (`Rekvia`, `gstr-json-2-excel`, `ReconX`), Tally utilities (`excel-to-tally-templates`, `tally-updated`), and Anthropic's modular finance skill patterns shaped five core upgrades without heavy dependencies:
 
-- **UK AGO / GLD / HMCPSI Supplier Transactions > £25k (`AGO_Sep2024_25k.ods`):** Auto-detected `ods`, preserved unambiguous ISO dates via `office:date-value`, emitted `conversion_notice`, dropped trailing row 51 footer note (`"Nil return for HM Crown Prosecution Service Inspectorate"`), detected 1 verified `£24,000` duplicate entry pair (`1108515`/`1108580`), and skipped Benford check cleanly (`benford_insufficient_sample`, `N=47`).
-- **UK HMRC Spending > £25k (`HMRC_July_2018_25k.csv`, 399 rows, `cp1252`):** `verify_checks.py forensics` surfaced 3 unbacked round-sum payouts (`>= £50k`: `CALL CREDIT` £2.4M, `ERNST & YOUNG LLP` £116k, `KANTAR UK LTD` £124k), `custom-rules` flagged 3 transfers exceeding £5M GBP, and Benford analysis suppressed threshold-truncation false positives (`benford_floor_truncated_dataset`, 15th percentile `p15=23098.96`, leading digit `2`, digit-1 share `25.4%`).
-- **UK BIS/UKSA Older Invoices (`Invoices_May_2015.xlsx`, 334 rows):** Converted Excel serial dates (`42130` -> `2015-05-06`) automatically and excluded 3 zero-value lines (`zero_amount_entry_excluded`) from `duplicates`.
-- **Digital PDFs (`EMFF_Panel_Decisions.pdf`, `FlipkartInvoice.pdf`, `AmazonWebServices.pdf`) & Legacy `.xls` (`profiles.xls` BIFF + HTML/XML `.xls`):** Extracted 17 bordered PDF table rows across 2 pages (`pdf_tables`), 30 & 50 line records (`pdf_lines`), 14 binary `.xls` rows (`xls_binary`), surfaced `conversion_notice` / `conversion_notices`, detected lookalike impersonation (`Narmada Logistics Pvt Ltd` vs `Narmada Logistic Pvt Ltd`), and verified 5-step P2P/GST-ITC workflows on SAP 3-way P2P CSVs (`purchase_orders.csv`, `goods_receipts.csv`, `invoice_receipts.csv`).
-- **Older-Office Excel Compatibility & Save Locations:** Generated `.xlsx` reports now embed minimal `xl/styles.xml` and `xl/_rels/workbook.xml.rels` (verified loading cleanly in `openpyxl`), and both `case_manager.py` (`locations`) and `install_skill.py` (`default_save_locations`) explicitly report where files are saved.
-
-| V1.3 Defect Observed in Pilot | Root Cause | Fix Implemented |
-| --- | --- | --- |
-| **`AGO_Sep2024_25k.ods` row 51 footer crashed `verify_checks.py forensics`** | Footer text in unmapped column `Department family` kept row alive in `cmd_map` with empty `amount`. | `map_table.py cmd_map` now drops rows where all mapped and amount columns are empty, plus ISO date extraction from `office:date-value`. |
-| **`HMRC_July_2018_25k.csv` triggered false-positive Benford alert (`chi2=23.66`)** | Line splits dipped min to `£29.90` even though `p15=£23,098.96` (`85%+` above floor). | Added `p15 >= 10000` (leading digit >= `2`, digit-1 share `< 27%`) floor-truncation detector in `checks/forensics.py`. |
-| **`Invoices_May_2015.xlsx` emitted GBP `0.00` duplicate noise** | `duplicates.py` included `0.00` accounting lines. | Filtered `amt == 0` into `lookalikes_filtered` (`zero_amount_entry_excluded`). |
-| **Raw SAP `invoice_receipts.csv` failed `discrepancies` (`missing unit_price`)** | SAP export carries `invoiced_quantity` + `invoice_value` without explicit `unit_price`. | Derived `(line_total - tax) / qty` when `qty != 0`, skipping algebraic line-math check while still running PO rate & GRN qty checks (`unit_price_derived_from_line_total`). |
-| **`employees` & `inflows` citations fell back to `row-N` in `record_id_of`** | `finmath.record_id_of` omitted `employee_id`, `emp_id`, `inflow_id`, `vendor_name`, `party_name`. | Added those keys to `record_id_of`, restoring `100%` CSV citation verification. |
-
----
-
-## 4. Lessons Adopted from Similar Production Finance & Agent Projects
-
-Cross-checking production plain-text accounting agents (`Beancount` / `hledger` AI pipelines), GST reconcilers (`Rekvia`, `gstr-json-2-excel`, `frappe_reconciler`), GOV.UK spend pipelines (`uk-gov-spend-data-quality`), and Anthropic's modular finance skill patterns shaped five core upgrades without adding heavyweight dependencies:
-
-1. **Decouple AI routing from deterministic arithmetic completely:** Keep agents read-only on sources and route calculations to stdlib `Decimal` scripts via concise lookup tables (`references/cli-routing.md`).
-2. **Prevent silent state/file omissions ("quiet failures"):** Combine verbatim `user-inputs.jsonl` + `tasks.json` + exact path-boundary `check-gaps` verification (`case_manager.py`).
-3. **Never let large findings blow up chat context:** Support `--out` full JSON artifacts paired with `--max-stdout-findings` bounded summaries (`verify_checks.py`).
-4. **Neutralize untrusted spreadsheet formula injection & output audit workbooks:** Prefix `' ` on text cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` in `export_excel.py` (following Anthropic/security best practices for external financial exports).
-5. **Zero mandatory external packages; optional user-approved adapters only:** Keep core CSV/TSV/JSON/JSONL/XLSX 100% Python stdlib, while shipping `requirements-optional.txt` + `extract_optional.py` ONLY when legacy `.xls` or digital `.pdf` files appear and the user approves installation.
+1. **Decouple AI routing from deterministic arithmetic completely:** Keep agents read-only on originals and route calculations to stdlib `Decimal` scripts via concise lookup tables ([cli-routing.md](../references/cli-routing.md)).
+2. **Prevent silent state/file omissions ("quiet failures"):** Pair verbatim `user-inputs.jsonl` + `tasks.json` + exact path-boundary `check-gaps` verification ([case_manager.py](../scripts/case_manager.py)), and always echo save `locations` and `conversion_notice`.
+3. **Never let large findings blow up chat context:** Support `--out` full JSON artifacts paired with `--max-stdout-findings` bounded summaries ([verify_checks.py](../scripts/verify_checks.py)).
+4. **Neutralize untrusted spreadsheet formula injection & output Excel 2007+ workbooks:** Prefix `'` on text cells starting with `=`, `+`, `-`, `@`, `\t`, or `\r` and include `xl/styles.xml` ([export_excel.py](../scripts/export_excel.py)).
+5. **Zero mandatory external packages; optional user-approved adapters only:** Keep CSV, TSV, JSON, JSONL, `.xlsx`/`.xlsm`, `.ods`, HTML `.xls`, and XML 2003 `.xls` 100% Python stdlib, and ask user approval before `install_skill.py --with-doc-libs` (`xlrd`, `pdfplumber`).

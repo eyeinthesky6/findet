@@ -9,6 +9,7 @@ from typing import Any
 
 from finmath import (
     detect_prompt_injection_markers,
+    extract_indian_pan,
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
@@ -61,6 +62,12 @@ def _build_vendor_directory(
             "raw_bank_account": str(row.get("bank_account") or "").strip(),
             "tax_id": normalize_account(row.get("tax_id") or ""),
             "raw_tax_id": str(row.get("tax_id") or "").strip(),
+            "pan": (
+                extract_indian_pan(row.get("pan"))
+                or extract_indian_pan(row.get("tax_id"))
+                or extract_indian_pan(row.get("gstin"))
+                or extract_indian_pan(row.get("supplier_gstin"))
+            ),
             "phone": _norm_phone(row.get("phone") or row.get("mobile") or row.get("contact_phone") or ""),
             "email": _norm_email(row.get("email") or row.get("contact_email") or ""),
             "address": _norm_address(row.get("address") or row.get("street_address") or ""),
@@ -286,11 +293,15 @@ def check_vendor_beneficiaries(
             tax_to_vendors[v["tax_id"]].append(v)
 
     emp_banks: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    emp_pans: dict[str, list[dict[str, Any]]] = defaultdict(list)
     emp_contacts: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for erow in employees or []:
         ebank = normalize_account(erow.get("bank_account") or "")
         if ebank:
             emp_banks[ebank].append(erow)
+        epan = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
+        if epan:
+            emp_pans[epan].append(erow)
         ephone = _norm_phone(erow.get("phone") or erow.get("mobile") or erow.get("contact_phone") or "")
         if ephone:
             emp_contacts[("phone", ephone)].append(erow)
@@ -431,6 +442,41 @@ def check_vendor_beneficiaries(
                 ],
             }
         )
+
+    for v in all_vendors:
+        v_pan = v.get("pan") or ""
+        if v_pan and v_pan in emp_pans:
+            pan_emps = emp_pans[v_pan]
+            spend_by_cur = defaultdict(lambda: Decimal("0"))
+            for (svid, cur), amt in vendor_spend.items():
+                if svid == v["effective_vendor_id"]:
+                    spend_by_cur[cur] += amt
+            primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
+            total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"VND-{finding_seq:03d}",
+                    "kind": "vendor_employee_pan_overlap",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "vendor_ids": [v["effective_vendor_id"]],
+                    "vendor_names": [v["vendor_name"]],
+                    "shared_pan": v_pan,
+                    "currency": primary_cur,
+                    "excess_amount": fmt_money(total_spend),
+                    "calculation": (
+                        f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
+                        f"(direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                    ),
+                    "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
+                    + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],
+                    "alternative_explanations": [
+                        "Approved sole-proprietor contractor who also appears in HR/payroll master or employee reimbursement vendor list.",
+                        "Proprietorship vendor belonging to an employee relative omitted from related-party disclosures.",
+                    ],
+                }
+            )
 
     if vendor_changes is None:
         coverage.append(

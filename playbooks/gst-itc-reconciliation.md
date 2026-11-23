@@ -8,10 +8,13 @@ FinDet automates deterministic matching, formatting normalization (`INV/001` vs 
 
 ## Workflow (`"<SKILL_DIR>/scripts/verify_checks.py" gst-itc`)
 1. **Inspect inputs:**
-   - GSTR-2B can be a **native GST Portal `.json`** (`data.docdata.b2b[]` invoices and `data.docdata.cdnr[]` credit/debit notes, including portal `itcavl="N"` / `rsn` ineligibility flags) passed directly to `gst-itc --gstr2b`, OR a GSTR-2B `.xlsx`/`.csv` mapped via `map_table.py`.
+   - GSTR-2B can be passed directly to `gst-itc --gstr2b` in **any of three native forms**:
+     1. **Native GST Portal `.json`** (`data.docdata.b2b[]`/`b2ba[]` invoices and `cdnr[]`/`cdnra[]` credit/debit notes, including `itcavl="N"` / `rsn` flags),
+     2. **Official GST Portal multi-sheet `.xlsx`** (`Read me`, `B2B`, `B2BA`, `CDNR`, `CDNRA`, automatically skipping banner/stacked header rows and `Total` rows), or
+     3. **Flat `.xlsx`/`.csv`** mapped via `map_table.py`.
    - Map your Purchase Register (`supplier_gstin`, `vendor_name`, `doc_type`, `invoice_no`, `date`, `taxable_value`, `igst`, `cgst`, `sgst`, `cess`, `currency`) via `"<SKILL_DIR>/scripts/map_table.py"` (or a saved `--preset`) into `<case-dir>/working/`. Use `Credit Note` / negative values for supplier credit notes so they reconcile cleanly against `cdnr[]`.
 2. **Run deterministic check:**
-   `python "<SKILL_DIR>/scripts/verify_checks.py" gst-itc --books "<working/books.csv>" --gstr2b "<gstr2b.json|csv>" --tolerance 1.00 --default-currency INR --case-dir "<case-dir>"`
+   `python "<SKILL_DIR>/scripts/verify_checks.py" gst-itc --books "<working/books.csv>" --gstr2b "<gstr2b.json|xlsx|csv>" --tolerance 1.00 --default-currency INR --case-dir "<case-dir>"`
 3. **Review Section 16(2)(aa) / Rule 36(4) buckets & CDNR/eligibility checks:**
    - **Matched (within ₹1 tolerance):** Safe ITC basis (invoices and booked credit notes) to confirm with CA.
    - **`gst_value_or_tax_mismatch`:** Taxable value or IGST/CGST/SGST differs beyond tolerance; flag excess ITC at risk.

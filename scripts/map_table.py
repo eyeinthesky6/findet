@@ -380,7 +380,7 @@ def _read_xls_binary_rows(path: Path, sheet_name: str = "") -> tuple[list[str], 
     return sheet_names, ws.name, rows
 
 
-def _read_pdf_rows(path: Path) -> tuple[str, list[tuple[Any, list[str]]]]:
+def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[Any, list[str]]]]:
     try:
         import pdfplumber  # type: ignore
     except ImportError as exc:
@@ -390,7 +390,18 @@ def _read_pdf_rows(path: Path) -> tuple[str, list[tuple[Any, list[str]]]]:
     line_rows: list[tuple[Any, list[str]]] = []
     total_text_chars = 0
 
-    with pdfplumber.open(str(path)) as pdf:
+    try:
+        pdf_ctx = pdfplumber.open(str(path), password=pdf_password or None)
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__} {exc}".lower()
+        if "password" in err_msg or "encrypted" in err_msg or "decrypt" in err_msg:
+            raise FinDataError(
+                f"[PASSWORD_PROTECTED_PDF] PDF '{path.name}' is password-protected "
+                "(common on HDFC/ICICI/SBI bank statements). Ask the user for the password and rerun with --pdf-password."
+            ) from exc
+        raise
+
+    with pdf_ctx as pdf:
         for p_idx, page in enumerate(pdf.pages, start=1):
             page_text = page.extract_text() or ""
             total_text_chars += len(page_text.strip())
@@ -485,6 +496,7 @@ def _read_raw_table(
     sheet: str = "",
     skip_rows: int = 0,
     preview_rows: int = 15,
+    pdf_password: str = "",
 ) -> dict[str, Any]:
     """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
     if not path.exists() or not path.is_file():
@@ -541,7 +553,7 @@ def _read_raw_table(
             raw_non_empty = _read_html_table_rows(text, path.name)
             conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
         else:
-            pdf_mode, raw_non_empty = _read_pdf_rows(path)
+            pdf_mode, raw_non_empty = _read_pdf_rows(path, pdf_password=pdf_password)
             detected_fmt = pdf_mode
             conversion_notice = (
                 "Extracted structured table(s) from digital PDF read-only via pdfplumber (original file untouched)."
@@ -611,11 +623,12 @@ def _norm_hdr(header: str) -> str:
 
 _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
     ("supplier_gstin", {"gstin", "gstin of supplier", "supplier gstin", "ctin", "vendor gstin", "party gstin"}),
+    ("tax_id", {"pan", "pan no", "pan number", "tax id", "gstin uin"}),
     ("invoice_no", {"invoice no", "invoice number", "inv no", "inum", "vch no", "voucher no", "voucher number", "bill no", "bill number", "ntnum", "note number"}),
-    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "utr", "utr no", "transaction id", "transaction number", "txn id", "ref no", "reference no"}),
+    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "ref no cheque no", "ref no chq no", "chq no", "ch no", "utr", "utr no", "utr number", "instrument no", "transaction id", "transaction number", "txn id", "ref no", "reference no"}),
     ("po_id", {"po id", "po no", "po number", "purchase order"}),
     ("grn_id", {"grn id", "grn no", "gr number", "goods receipt"}),
-    ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
+    ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "value dt", "value date", "txn dt", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
     ("due_date", {"due date", "payment due date"}),
     ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee"}),
     ("vendor_id", {"vendor id", "supplier id", "party id", "account code"}),
@@ -638,7 +651,10 @@ _DR_CR_SYNONYMS = {"dr cr", "dr or cr", "drcr", "cr dr", "polarity"}
 _AMOUNT_SYNONYMS = {"amount", "gross amt", "gross amount", "net amount", "invoice value", "po value", "receipt value", "total amount", "value"}
 
 
-def _suggest_column_mapping(headers: list[str]) -> tuple[dict[str, str], dict[str, Any]]:
+def _suggest_column_mapping(
+    headers: list[str],
+    records: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, str], dict[str, Any]]:
     col_map: dict[str, str] = {}
     amt_opts: dict[str, Any] = {}
     used_sources: set[str] = set()
@@ -653,9 +669,27 @@ def _suggest_column_mapping(headers: list[str]) -> tuple[dict[str, str], dict[st
                 used_sources.add(orig)
                 break
 
+    if "vendor_name" not in col_map:
+        for orig, nh in norm_pairs:
+            if orig not in used_sources and nh == "description":
+                col_map["vendor_name"] = orig
+                used_sources.add(orig)
+                break
+
     debit_src = next((orig for orig, nh in norm_pairs if nh in _DEBIT_SYNONYMS), "")
     credit_src = next((orig for orig, nh in norm_pairs if nh in _CREDIT_SYNONYMS), "")
     drcr_src = next((orig for orig, nh in norm_pairs if nh in _DR_CR_SYNONYMS), "")
+    if not drcr_src and records:
+        for orig, nh in norm_pairs:
+            if orig not in used_sources and nh in {"type", "txn type", "transaction type"}:
+                vals = [
+                    str(r.get(orig) or "").strip().lower().rstrip(".")
+                    for r in records[:20]
+                    if str(r.get(orig) or "").strip()
+                ]
+                if vals and set(vals) <= {"dr", "cr", "debit", "credit"}:
+                    drcr_src = orig
+                    break
     amt_src = next((orig for orig, nh in norm_pairs if nh in _AMOUNT_SYNONYMS), "")
 
     if debit_src or credit_src:
@@ -675,7 +709,17 @@ def _suggest_column_mapping(headers: list[str]) -> tuple[dict[str, str], dict[st
 def _suggest_date_format(records: list[dict[str, Any]], date_src_col: str) -> str | None:
     if not date_src_col:
         return None
-    samples = [str(r.get(date_src_col) or "").strip() for r in records[:25] if str(r.get(date_src_col) or "").strip()]
+    samples = []
+    for r in records[:25]:
+        s = str(r.get(date_src_col) or "").strip()
+        if not s:
+            continue
+        low_s = s.lower()
+        if re.match(r"^\*{3,}|^-{3,}", s) or any(
+            tok in low_s for tok in ("end of statement", "closing balance", "grand total")
+        ):
+            continue
+        samples.append(s)
     if not samples:
         return None
 
@@ -689,6 +733,9 @@ def _suggest_date_format(records: list[dict[str, Any]], date_src_col: str) -> st
         (re.compile(r"^\d{1,2}-[A-Za-z]{3}-\d{2}$"), "%d-%b-%y"),
         (re.compile(r"^\d{1,2}-[A-Za-z]{3}-\d{4}$"), "%d-%b-%Y"),
         (re.compile(r"^\d{1,2}/[A-Za-z]{3}/\d{4}$"), "%d/%b/%Y"),
+        (re.compile(r"^\d{1,2}\s+[A-Za-z]{3}\s+\d{4}$"), "%d %b %Y"),
+        (re.compile(r"^\d{1,2}\s+[A-Za-z]{3}\s+\d{2}$"), "%d %b %y"),
+        (re.compile(r"^\d{1,2}\.\d{1,2}\.\d{4}$"), "%d.%m.%Y"),
     ):
         if all(pat.match(s) for s in text_samples):
             return fmt
@@ -706,6 +753,20 @@ def _suggest_date_format(records: list[dict[str, Any]], date_src_col: str) -> st
             if any(y > 12 for y in seconds) and all(x <= 12 for x in firsts):
                 return f"%m{sep}%d{sep}%Y"
             return "ambiguous_dmy_or_mdy"
+
+    num_pat2 = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2(\d{2})$")
+    matches2 = [num_pat2.match(s) for s in text_samples]
+    if all(matches2):
+        seps = {m.group(2) for m in matches2 if m}
+        if len(seps) == 1:
+            sep = next(iter(seps))
+            firsts = [int(m.group(1)) for m in matches2 if m]
+            seconds = [int(m.group(3)) for m in matches2 if m]
+            if any(x > 12 for x in firsts) and all(y <= 12 for y in seconds):
+                return f"%d{sep}%m{sep}%y"
+            if any(y > 12 for y in seconds) and all(x <= 12 for x in firsts):
+                return f"%m{sep}%d{sep}%y"
+            return "ambiguous_dmy_or_mdy_2digit"
     return None
 
 
@@ -718,6 +779,10 @@ def _suggest_currency_hint(headers: list[str], records: list[dict[str, Any]]) ->
     joined = " ".join(blobs)
 
     if "₹" in joined or re.search(r"\b(?:Rs\.?|INR)\b", joined, re.IGNORECASE):
+        return "INR"
+    if re.search(r"\b(?:UPI|NEFT|RTGS|IMPS|CPIN|HDFC|ICICI|SBI|KOTAK|AXIS BANK|TALLY|GSTIN|CGST|SGST|IGST|HSN)\b", joined, re.IGNORECASE):
+        return "INR"
+    if re.search(r"\b\d{1,2},\d{2},\d{3}(?:\.\d+)?\b", joined):
         return "INR"
     if "£" in joined or re.search(r"\bGBP\b", joined, re.IGNORECASE):
         return "GBP"
@@ -742,11 +807,17 @@ def _excel_serial_to_iso(value: str) -> str:
 
 def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     path = Path(args.input).expanduser().resolve()
-    parsed = _read_raw_table(path, sheet=args.sheet, skip_rows=args.skip_rows, preview_rows=args.preview_rows)
+    parsed = _read_raw_table(
+        path,
+        sheet=args.sheet,
+        skip_rows=args.skip_rows,
+        preview_rows=args.preview_rows,
+        pdf_password=getattr(args, "pdf_password", ""),
+    )
     sample = parsed["records"][: args.rows]
     hint_headers = parsed["hint_headers"]
     hint_records = parsed["hint_records"]
-    sugg_map, sugg_amt_opts = _suggest_column_mapping(hint_headers)
+    sugg_map, sugg_amt_opts = _suggest_column_mapping(hint_headers, hint_records)
     sugg_date_fmt = _suggest_date_format(hint_records, sugg_map.get("date", ""))
     sugg_cur = _suggest_currency_hint(hint_headers, hint_records)
     return {
@@ -825,6 +896,7 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         "default_cur": default_cur,
         "require_cols": require_cols,
         "drop_row_regex": drop_row_regex,
+        "pdf_password": str(getattr(args, "pdf_password", "") or preset_cfg.get("pdf_password") or ""),
     }
 
 
@@ -923,7 +995,12 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     multi_file = len(paths) > 1
 
     for path in paths:
-        parsed = _read_raw_table(path, sheet=opts["sheet"], skip_rows=opts["skip_rows"])
+        parsed = _read_raw_table(
+            path,
+            sheet=opts["sheet"],
+            skip_rows=opts["skip_rows"],
+            pdf_password=opts["pdf_password"],
+        )
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         encodings_detected[path.name] = parsed["encoding_detected"]
         detected_formats[path.name] = parsed["detected_format"]
@@ -1055,6 +1132,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--skip-rows", type=int, default=0)
     p_insp.add_argument("--rows", type=int, default=5)
     p_insp.add_argument("--preview-rows", type=int, default=15)
+    p_insp.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
 
     p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
     p_map.add_argument("--input", action="append", required=True, help="Input file path (pass multiple times to merge monthly files).")
@@ -1076,6 +1154,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--drop-row-regex", default="", help="Case-insensitive regex against joined raw row cells to skip footers/totals.")
     p_map.add_argument("--default-currency", default="")
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
+    p_map.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
 
     return parser

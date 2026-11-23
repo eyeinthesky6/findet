@@ -10,6 +10,7 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    extract_indian_pan,
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
@@ -298,6 +299,12 @@ def check_forensic_red_flags(
             "norm_name": nname,
             "bank_account": normalize_account(row.get("bank_account") or ""),
             "tax_id": normalize_account(row.get("tax_id") or ""),
+            "pan": (
+                extract_indian_pan(row.get("pan"))
+                or extract_indian_pan(row.get("tax_id"))
+                or extract_indian_pan(row.get("gstin"))
+                or extract_indian_pan(row.get("supplier_gstin"))
+            ),
             "onboarded_date": onboarded_date,
         }
         vendor_entities.append(ent)
@@ -320,6 +327,7 @@ def check_forensic_red_flags(
                     "norm_name": p["norm_name"],
                     "bank_account": p["bank_account"],
                     "tax_id": "",
+                    "pan": "",
                     "onboarded_date": None,
                 }
             )
@@ -364,6 +372,19 @@ def check_forensic_red_flags(
                         "vendor_names": [a["vendor_name"], b["vendor_name"]],
                         "similarity": round(sim, 3),
                         "reason": "Names differ only by punctuation, spacing, or '&' vs 'and'.",
+                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
+                    }
+                )
+                continue
+
+            if a.get("pan") and b.get("pan") and a["pan"] == b["pan"]:
+                lookalikes.append(
+                    {
+                        "kind": "same_pan_interstate_branch_vendor",
+                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                        "shared_pan": a["pan"],
+                        "similarity": round(sim, 3),
+                        "reason": "Similar vendor names share identical 10-character Indian PAN (interstate GSTIN branches).",
                         "citations": [make_citation(a["row"]), make_citation(b["row"])],
                     }
                 )

@@ -10,6 +10,8 @@ Ordinary accounting reconciliations may balance while transactions are fictitiou
 ## Scope
 A guided but largely autonomous **investigative screening assistant**, not a certified audit, legal conclusion, employee surveillance product or definitive fraud adjudicator.
 
+FinDet is **India-first** by design—built for Indian SMB founders, startups, and Chartered Accountants (INR, lakh grouping, `/-` notation, GST/GSTR-2B `.json`/`.xlsx`, TDS `194C`/`194J`, Razorpay/PG fees, Section `40A(3)` cash limits, MSME 45-day ageing, Tally/Zoho/Indian bank exports, and PAN-inside-GSTIN forensics)—while keeping the underlying verification core currency-agnostic (`--default-currency`) so other countries can be added later.
+
 ## User journey
 1. **Intent:** Ask what the user wants investigated; capture their observations, objectives, business model, period and authorized scope.
 2. **Plan:** Save a Case Brief and hypotheses, including legitimate alternative explanations and the minimum independent evidence required.

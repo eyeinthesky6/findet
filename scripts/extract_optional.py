@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Optional converter for legacy binary `.xls` and digital `.pdf` exports.
+"""Optional converter for legacy binary `.xls`, `.xlsb`, digital `.pdf`, and trial OCR extraction.
 
 Never installs third-party packages automatically. Reports missing optional
-libraries with exact user-approval install instructions using `requirements-optional.txt`.
+libraries with exact user-approval install instructions using `requirements-optional.txt`
+or `requirements-ocr-trial.txt`.
 """
 
 from __future__ import annotations
@@ -23,11 +24,17 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
-from finmath import atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
+from finmath import FinDataError, atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
+from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 
 
 def _install_cmd() -> str:
     req_path = (_SKILL_DIR / "requirements-optional.txt").resolve()
+    return f'python -m pip install -r "{req_path}"'
+
+
+def _ocr_install_cmd() -> str:
+    req_path = (_SKILL_DIR / "requirements-ocr-trial.txt").resolve()
     return f'python -m pip install -r "{req_path}"'
 
 
@@ -42,14 +49,19 @@ def _resolve_allow_non_private(args: argparse.Namespace) -> bool:
 
 
 def cmd_check(_args: argparse.Namespace) -> dict[str, Any]:
-    pkgs = ("xlrd", "pdfplumber")
+    pkgs = ("xlrd", "pdfplumber", "python_calamine")
+    ocr_pkgs = ("pypdfium2", "rapidocr_onnxruntime")
     status = {name: (importlib.util.find_spec(name) is not None) for name in pkgs}
+    ocr_status = {name: (importlib.util.find_spec(name) is not None) for name in ocr_pkgs}
     return {
         "status": "checked",
         "optional_packages": status,
+        "trial_ocr_packages": ocr_status,
         "requirements_file": str((_SKILL_DIR / "requirements-optional.txt").resolve()),
         "user_approval_install_command": _install_cmd(),
-        "note": "FinDet core CSV/TSV/JSON/JSONL/XLSX/ODS/HTML-XLS/XML2003-XLS tools work with zero external dependencies. Ask the user before installing optional packages.",
+        "ocr_trial_requirements_file": str((_SKILL_DIR / "requirements-ocr-trial.txt").resolve()),
+        "ocr_trial_install_command": _ocr_install_cmd(),
+        "note": "FinDet core CSV/TSV/JSON/JSONL/XLSX/ODS/HTML-XLS/XML2003-XLS tools work with zero external dependencies. Ask the user before installing optional or trial OCR packages.",
     }
 
 
@@ -243,11 +255,124 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return 0, res
 
 
+def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    src = Path(args.input).expanduser().resolve()
+    if not src.exists():
+        return 2, {"error": f"Input .xlsb/.xlsx file not found: {src}"}
+
+    try:
+        _, sel_sheet, raw_rows = _read_calamine_rows(src, sheet_name=args.sheet)
+    except FinDataError as exc:
+        msg = str(exc)
+        if "python-calamine" in msg:
+            return 2, _missing_pkg_error("python-calamine", "Excel binary (.xlsb) / high-speed Excel workbooks")
+        return 2, {"error": msg}
+
+    out_path = Path(args.out).expanduser().resolve()
+    check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    rows_written = 0
+    for idx, (r_num, vals) in enumerate(raw_rows):
+        row_out = list(vals) + (["source_file", "source_row"] if idx == 0 else [f"{src.name}#{sel_sheet}", str(r_num)])
+        writer.writerow(row_out)
+        rows_written += 1
+    atomic_write_text(out_path, buf.getvalue())
+
+    res = {
+        "status": "extracted_xlsb",
+        "input_file": str(src),
+        "input_sha256": sha256_file(src),
+        "selected_sheet": sel_sheet,
+        "rows_written": rows_written,
+        "out_file": str(out_path),
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "extract_xlsb",
+                "tool": "extract_optional.py xlsb-to-csv",
+                "inputs": {"input_file": str(src), "sheet": sel_sheet},
+                "outputs": {"out_file": str(out_path), "rows_written": rows_written},
+                "summary": f"Extracted {rows_written} rows from {src.name}#{sel_sheet} via python-calamine into {out_path.name}.",
+            },
+        )
+    return 0, res
+
+
+def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    src = Path(args.input).expanduser().resolve()
+    if not src.exists():
+        return 2, {"error": f"Input .pdf file not found: {src}"}
+
+    out_path = Path(args.out).expanduser().resolve()
+    check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
+    try:
+        _, rows_with_hdr, notice = _read_scanned_pdf_ocr_trial(src, pdf_password=pdf_password)
+    except FinDataError as exc:
+        msg = str(exc)
+        code = (
+            "OCR_TRIAL_MISSING"
+            if "[OCR_TRIAL_MISSING]" in msg
+            else ("PASSWORD_PROTECTED_PDF" if "[PASSWORD_PROTECTED_PDF]" in msg else "SCANNED_PDF_UNSUPPORTED")
+        )
+        return 2, {"code": code, "error": msg, "ocr_trial_install_command": _ocr_install_cmd()}
+
+    records = [
+        {
+            "source_file": src.name,
+            "source_page": int(vals[0]),
+            "line_no": int(vals[1]),
+            "text": vals[2],
+            "confidence": vals[3],
+        }
+        for _, vals in rows_with_hdr[1:]
+    ]
+    confs = [float(r["confidence"]) for r in records]
+    avg_conf = round(sum(confs) / len(confs), 3) if confs else 0.0
+    low_conf = sum(1 for c in confs if c < 0.80)
+
+    if out_path.suffix.lower() == ".csv":
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=["source_file", "source_page", "line_no", "text", "confidence"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(records)
+        atomic_write_text(out_path, buf.getvalue())
+    else:
+        atomic_write_text(out_path, json.dumps(records, indent=2, ensure_ascii=False) + "\n")
+
+    res = {
+        "status": "ocr_extracted_pdf",
+        "experimental_trial_ocr": True,
+        "input_file": str(src),
+        "input_sha256": sha256_file(src),
+        "records_extracted": len(records),
+        "avg_confidence": avg_conf,
+        "low_confidence_lines": low_conf,
+        "conversion_notice": notice,
+        "out_file": str(out_path),
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "ocr_pdf_trial",
+                "tool": "extract_optional.py ocr-pdf",
+                "inputs": {"input_file": str(src)},
+                "outputs": {"out_file": str(out_path), "records_extracted": len(records), "avg_confidence": avg_conf},
+                "summary": f"Ran experimental local OCR on {src.name}: {len(records)} line(s) extracted into {out_path.name}.",
+            },
+        )
+    return 0, res
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Optional FinDet helpers for legacy .xls and digital .pdf extraction.")
+    parser = argparse.ArgumentParser(description="Optional FinDet helpers for legacy .xls, .xlsb, digital .pdf, and trial OCR.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("check", help="Check availability of optional packages (xlrd, pdfplumber).")
+    sub.add_parser("check", help="Check availability of optional packages (xlrd, pdfplumber, python_calamine) and trial OCR packages.")
 
     p_xls = sub.add_parser("xls-to-csv", help="Convert legacy .xls workbook sheet to provenance-tagged CSV (requires xlrd).")
     p_xls.add_argument("--input", required=True)
@@ -256,6 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_xls.add_argument("--case-dir", default="")
     p_xls.add_argument("--allow-non-private-dir", action="store_true")
 
+    p_xlsb = sub.add_parser("xlsb-to-csv", help="Convert Excel binary .xlsb or large workbook to provenance-tagged CSV (requires python-calamine).")
+    p_xlsb.add_argument("--input", required=True)
+    p_xlsb.add_argument("--out", required=True)
+    p_xlsb.add_argument("--sheet", default="")
+    p_xlsb.add_argument("--case-dir", default="")
+    p_xlsb.add_argument("--allow-non-private-dir", action="store_true")
+
     p_pdf = sub.add_parser("pdf-extract", help="Extract tables or text lines from digital PDF with page citations (requires pdfplumber).")
     p_pdf.add_argument("--input", required=True)
     p_pdf.add_argument("--out", required=True)
@@ -263,6 +395,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
     p_pdf.add_argument("--case-dir", default="")
     p_pdf.add_argument("--allow-non-private-dir", action="store_true")
+
+    p_ocr = sub.add_parser("ocr-pdf", help="Run opt-in local CPU OCR on a scanned image-only PDF (requires pypdfium2 + rapidocr-onnxruntime).")
+    p_ocr.add_argument("--input", required=True)
+    p_ocr.add_argument("--out", required=True)
+    p_ocr.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
+    p_ocr.add_argument("--case-dir", default="")
+    p_ocr.add_argument("--allow-non-private-dir", action="store_true")
 
     return parser
 
@@ -275,9 +414,13 @@ def main(argv: list[str] | None = None) -> int:
             rc, payload = 0, cmd_check(args)
         elif args.command == "xls-to-csv":
             rc, payload = cmd_xls_to_csv(args)
+        elif args.command == "xlsb-to-csv":
+            rc, payload = cmd_xlsb_to_csv(args)
+        elif args.command == "ocr-pdf":
+            rc, payload = cmd_ocr_pdf(args)
         else:
             rc, payload = cmd_pdf_extract(args)
-    except (CaseError, FileNotFoundError, OSError, ValueError) as exc:
+    except (CaseError, FinDataError, FileNotFoundError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

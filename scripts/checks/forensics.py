@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from bisect import bisect_left
+import calendar
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+import math
 from typing import Any
 
 from finmath import (
@@ -39,6 +41,19 @@ _BENFORD_EXPECTED: dict[int, Decimal] = {
     7: Decimal("0.05799"),
     8: Decimal("0.05115"),
     9: Decimal("0.04576"),
+}
+_BENFORD_F2D_EXPECTED: dict[int, Decimal] = {
+    d: Decimal(str(round(math.log10(1.0 + 1.0 / d), 6)))
+    for d in range(10, 100)
+}
+_AUTO_JOURNAL_SOURCES = {
+    "auto",
+    "automated",
+    "subledger",
+    "system",
+    "payroll_batch",
+    "depreciation_auto",
+    "bank_feed",
 }
 
 _BRANCH_OR_REGION_TOKENS = {
@@ -205,6 +220,14 @@ def _leading_digit(amount: Decimal) -> int | None:
     return None
 
 
+def _first_two_digits(amount: Decimal) -> int | None:
+    digits = "".join(ch for ch in format(abs(amount), "f") if ch.isdigit()).lstrip("0")
+    if len(digits) < 2:
+        return None
+    val = int(digits[:2])
+    return val if 10 <= val <= 99 else None
+
+
 def _orders_of_magnitude(min_val: Decimal, max_val: Decimal) -> int:
     if min_val <= Decimal("0") or max_val < min_val:
         return 0
@@ -235,6 +258,7 @@ def check_forensic_red_flags(
     vendors: list[dict[str, Any]] | None = None,
     employees: list[dict[str, Any]] | None = None,
     inflows: list[dict[str, Any]] | None = None,
+    journals: list[dict[str, Any]] | None = None,
     min_round_amount: Decimal = Decimal("50000"),
     large_amount: Decimal = Decimal("100000"),
     weekend_min_total: Decimal = Decimal("25000"),
@@ -246,12 +270,14 @@ def check_forensic_red_flags(
     vendor_rows = vendors or []
     emp_rows = employees or []
     inflow_rows = inflows or []
+    journal_rows = journals or []
 
     warnings = (
         detect_prompt_injection_markers(pay_rows)
         + detect_prompt_injection_markers(vendor_rows)
         + detect_prompt_injection_markers(emp_rows)
         + detect_prompt_injection_markers(inflow_rows)
+        + detect_prompt_injection_markers(journal_rows)
     )
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
@@ -1054,6 +1080,190 @@ def check_forensic_red_flags(
                     }
                 )
 
+            # 7b. Benford First-Two-Digits refinement for large populations (N >= 300, df=89 p<0.01 chi2>=122.94, MAD>0.0022)
+            f2_items = [(p, _first_two_digits(p["amount"])) for p in benford_eligible]
+            f2_valid = [(p, d2) for p, d2 in f2_items if d2 is not None]
+            if len(f2_valid) >= 300:
+                counts_2 = {d: 0 for d in range(10, 100)}
+                for _, d2 in f2_valid:
+                    counts_2[d2] += 1
+                n2_dec = Decimal(len(f2_valid))
+                chi2_2 = Decimal("0")
+                mad2_sum = Decimal("0")
+                max_d2 = 10
+                max_d2_dev = Decimal("-1")
+                for d2 in range(10, 100):
+                    exp_p2 = _BENFORD_F2D_EXPECTED[d2]
+                    exp_c2 = exp_p2 * n2_dec
+                    obs_c2 = Decimal(counts_2[d2])
+                    obs_p2 = obs_c2 / n2_dec
+                    diff2 = obs_c2 - exp_c2
+                    chi2_2 += (diff2 * diff2) / exp_c2
+                    abs_d2 = abs(obs_p2 - exp_p2)
+                    mad2_sum += abs_d2
+                    if abs_d2 > max_d2_dev:
+                        max_d2_dev = abs_d2
+                        max_d2 = d2
+                mad_2 = mad2_sum / Decimal("90")
+                if chi2_2 >= Decimal("122.94") and mad_2 > Decimal("0.0022"):
+                    cur2_totals: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+                    flagged_2: list[dict[str, Any]] = []
+                    for p, d2 in f2_valid:
+                        if d2 == max_d2:
+                            cur2_totals[p["currency"]] += p["amount"]
+                            flagged_2.append(p["row"])
+                    pcur2 = next(iter(sorted(cur2_totals.keys())), fb_cur)
+                    exp_c2_max = _BENFORD_F2D_EXPECTED[max_d2] * n2_dec
+                    is_spike_2 = Decimal(counts_2[max_d2]) > exp_c2_max
+                    finding_seq += 1
+                    findings.append(
+                        {
+                            "id": f"FRD-{finding_seq:03d}",
+                            "kind": "benford_first_two_digits_anomaly",
+                            "status": "corroborated_suspicion" if len(f2_valid) >= 500 else "unexplained_anomaly",
+                            "evidence_confidence": "high" if len(f2_valid) >= 500 else "medium",
+                            "sample_size": len(f2_valid),
+                            "chi_square": format(chi2_2.quantize(Decimal("0.01")), "f"),
+                            "mad": format(mad_2.quantize(Decimal("0.0001")), "f"),
+                            "peak_two_digit": max_d2,
+                            "peak_count": counts_2[max_d2],
+                            "currency": pcur2,
+                            "excess_amount": fmt_money(cur2_totals.get(pcur2, Decimal("0"))) if is_spike_2 else None,
+                            "calculation": (
+                                f"Benford First-Two-Digits deviation across N={len(f2_valid)} payments: "
+                                f"chi2={chi2_2:.2f} (>=122.94), MAD={mad_2:.4f} (>0.0022 Nigrini threshold); "
+                                f"peak anomaly at leading pair '{max_d2}' ({counts_2[max_d2]}/{len(f2_valid)} = "
+                                f"{counts_2[max_d2] / len(f2_valid) * 100:.2f}% vs expected {float(_BENFORD_F2D_EXPECTED[max_d2]) * 100:.2f}%)."
+                            ),
+                            "citations": [make_citation(r, f"leading two digits={max_d2}") for r in flagged_2[:10]],
+                            "alternative_explanations": [
+                                "Structured contract pricing or threshold-capping right below approval limits (e.g., INR 49k/99k clusters).",
+                                "Uniform SaaS, freight, or statutory slab charges repeated at fixed two-digit prefixes.",
+                            ],
+                        }
+                    )
+
+    # 8. GL / Manual Journal Entry forensics: unbalanced entries & period-end manual spikes
+    if journal_rows:
+        je_groups: dict[tuple[str, str], dict[str, Any]] = {}
+        manual_month_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
+        manual_month_entries: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+        for idx_j, row in enumerate(journal_rows):
+            jid = str(row.get("journal_id") or row.get("entry_id") or row.get("voucher_no") or row.get("je_id") or "").strip()
+            cur = resolve_currency(row, default_currency)
+            dr = parse_optional_decimal(
+                row.get("debit") if row.get("debit") not in (None, "") else (row.get("debit_amount") or row.get("dr")),
+                "journal.debit",
+            )
+            cr = parse_optional_decimal(
+                row.get("credit") if row.get("credit") not in (None, "") else (row.get("credit_amount") or row.get("cr")),
+                "journal.credit",
+            )
+            if dr == Decimal("0") and cr == Decimal("0") and row.get("amount") not in (None, ""):
+                raw_amt = parse_decimal(row.get("amount"), field_name="journal.amount")
+                side_tok = str(row.get("dc") or row.get("dr_cr") or row.get("entry_side") or "").strip().lower()
+                if side_tok in {"dr", "debit", "d"}:
+                    dr = abs(raw_amt)
+                elif side_tok in {"cr", "credit", "c"}:
+                    cr = abs(raw_amt)
+            jdate_raw = str(row.get("date") or row.get("posting_date") or row.get("entry_date") or "").strip()
+            jdate = parse_date(jdate_raw, field_name="journal.date", fmt=date_format) if jdate_raw else None
+            src_tok = str(row.get("source") or row.get("entry_type") or row.get("batch_type") or "").strip().lower()
+            is_manual_raw = str(row.get("is_manual") or "").strip().lower()
+            is_auto = (src_tok in _AUTO_JOURNAL_SOURCES) or (is_manual_raw in {"false", "0", "no", "n"})
+
+            gkey = (jid, cur) if jid else (f"__UNKEYED_ROW_{idx_j}", cur)
+            grp = je_groups.get(gkey)
+            if grp is None:
+                grp = {
+                    "journal_id": jid or record_id_of(row),
+                    "has_explicit_id": bool(jid),
+                    "currency": cur,
+                    "dr": Decimal("0"),
+                    "cr": Decimal("0"),
+                    "date": jdate,
+                    "is_auto": is_auto,
+                    "rows": [],
+                }
+                je_groups[gkey] = grp
+            grp["dr"] += dr
+            grp["cr"] += cr
+            grp["is_auto"] = grp["is_auto"] or is_auto
+            if grp["date"] is None and jdate is not None:
+                grp["date"] = jdate
+            grp["rows"].append(row)
+
+        for _, grp in sorted(je_groups.items()):
+            diff = abs(grp["dr"] - grp["cr"])
+            should_check_balance = grp["has_explicit_id"] or (grp["dr"] > Decimal("0") and grp["cr"] > Decimal("0"))
+            if should_check_balance and diff > Decimal("0.01"):
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "unbalanced_journal_entry",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "journal_id": grp["journal_id"],
+                        "currency": grp["currency"],
+                        "total_debit": fmt_money(grp["dr"]),
+                        "total_credit": fmt_money(grp["cr"]),
+                        "excess_amount": fmt_money(diff),
+                        "calculation": (
+                            f"Journal entry {grp['journal_id']} is out of balance: debits {grp['currency']} {fmt_money(grp['dr'])} "
+                            f"vs credits {grp['currency']} {fmt_money(grp['cr'])} (imbalance = {fmt_money(diff)} > 0.01)."
+                        ),
+                        "citations": [make_citation(r, f"dr={fmt_money(grp['dr'])}, cr={fmt_money(grp['cr'])}") for r in grp["rows"][:6]],
+                        "alternative_explanations": [
+                            "Partial export truncated multi-line journal split across CSV pages or inter-currency rounding difference.",
+                        ],
+                    }
+                )
+            if not grp["is_auto"] and grp["date"] is not None:
+                entry_val = max(grp["dr"], grp["cr"]) if grp["has_explicit_id"] else grp["dr"]
+                if entry_val > Decimal("0"):
+                    ym = grp["date"].strftime("%Y-%m")
+                    manual_month_totals[(grp["currency"], ym)] += entry_val
+                    manual_month_entries[(grp["currency"], ym)].append(
+                        {"journal_id": grp["journal_id"], "date": grp["date"], "amount": entry_val, "rows": grp["rows"]}
+                    )
+
+        for (cur, ym), m_total in sorted(manual_month_totals.items()):
+            entries = manual_month_entries[(cur, ym)]
+            year_num, month_num = int(ym[:4]), int(ym[5:7])
+            last_dom = calendar.monthrange(year_num, month_num)[1]
+            pe_entries = [e for e in entries if e["date"].day >= last_dom - 1]
+            pe_total = sum((e["amount"] for e in pe_entries), Decimal("0"))
+            if len(pe_entries) >= 5 and m_total > Decimal("0") and pe_total >= min_round_amount and (pe_total / m_total) >= Decimal("0.40"):
+                pct_pe = (pe_total / m_total * Decimal("100")).quantize(Decimal("0.1"))
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "period_end_journal_spike",
+                        "status": "corroborated_suspicion",
+                        "evidence_confidence": "medium",
+                        "month": ym,
+                        "period_end_entry_count": len(pe_entries),
+                        "monthly_entry_count": len(entries),
+                        "period_end_share_pct": str(pct_pe),
+                        "currency": cur,
+                        "excess_amount": fmt_money(pe_total),
+                        "calculation": (
+                            f"{len(pe_entries)} manual journal entries in the last 2 calendar days of {ym} total "
+                            f"{cur} {fmt_money(pe_total)} ({pct_pe}% of {ym} manual journal debits {cur} {fmt_money(m_total)})."
+                        ),
+                        "citations": [
+                            make_citation(e["rows"][0], f"{e['journal_id']} on {e['date'].isoformat()} = {fmt_money(e['amount'])}")
+                            for e in pe_entries[:10]
+                        ],
+                        "alternative_explanations": [
+                            "Standard month-end accrual, depreciation, or payroll closing entries posted manually.",
+                        ],
+                    }
+                )
+
     return make_check_result(
         check_name="forensics",
         parameters={
@@ -1069,6 +1279,7 @@ def check_forensic_red_flags(
             "vendors_total": len(vendor_rows),
             "employees_total": len(emp_rows),
             "inflows_total": len(inflow_rows),
+            "journals_total": len(journal_rows),
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

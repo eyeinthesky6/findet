@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import importlib.util
 import io
 import json
 import os
@@ -19,7 +20,7 @@ import re
 import sys
 import xml.etree.ElementTree as ET
 import zipfile
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, DecimalException
 from html.parser import HTMLParser
 from pathlib import Path
@@ -495,6 +496,151 @@ def _read_xml2003_rows(text: str, filename: str, sheet_name: str = "") -> tuple[
     return sheet_names, sel_name, rows
 
 
+def _format_calamine_cell(val: Any) -> str:
+    if val is None or val == "":
+        return ""
+    if isinstance(val, bool):
+        return "TRUE" if val else "FALSE"
+    if isinstance(val, datetime):
+        if val.hour == 0 and val.minute == 0 and val.second == 0 and val.microsecond == 0:
+            return val.date().isoformat()
+        return val.isoformat()
+    if isinstance(val, date):
+        return val.isoformat()
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if val.is_integer():
+            return str(int(val))
+        return format(Decimal(str(val)), "f").rstrip("0").rstrip(".")
+    return clean_text_cell(val)
+
+
+def _read_calamine_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
+    """Read .xlsb or large .xlsx/.xlsm workbooks via optional MIT-licensed python-calamine."""
+    try:
+        from python_calamine import CalamineWorkbook  # type: ignore
+    except ImportError as exc:
+        raise _doc_lib_error("python-calamine", f"Excel binary/fast workbook '{path.name}'") from exc
+
+    wb = CalamineWorkbook.from_path(str(path))
+    sheet_names = list(wb.sheet_names)
+    if not sheet_names:
+        raise FinDataError(f"Workbook '{path.name}' contains no sheets.")
+    if sheet_name:
+        if sheet_name not in sheet_names:
+            raise FinDataError(f"Sheet '{sheet_name}' not found in '{path.name}'. Available: {sheet_names}")
+        sel_name = sheet_name
+    else:
+        sel_name = sheet_names[0]
+
+    raw_rows = wb.get_sheet_by_name(sel_name).to_python(skip_empty_area=False)
+    rows: list[tuple[int, list[str]]] = []
+    for r_idx, raw_row in enumerate(raw_rows, start=1):
+        vals = [_format_calamine_cell(c) for c in (raw_row or [])]
+        while vals and not vals[-1]:
+            vals.pop()
+        if any(vals):
+            rows.append((r_idx, vals))
+    return sheet_names, sel_name, rows
+
+
+def _read_scanned_pdf_ocr_trial(
+    path: Path,
+    pdf_password: str = "",
+) -> tuple[str, list[tuple[Any, list[str]]], str]:
+    """Run opt-in local offline CPU OCR (pypdfium2 + rapidocr-onnxruntime) on scanned PDFs."""
+    try:
+        import numpy as np  # type: ignore
+        import pypdfium2 as pdfium  # type: ignore
+        from rapidocr_onnxruntime import RapidOCR  # type: ignore
+    except ImportError as exc:
+        installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
+        req_ocr = (_SCRIPTS_DIR.parent / "requirements-ocr-trial.txt").resolve()
+        raise FinDataError(
+            f"[OCR_TRIAL_MISSING] Trial local OCR for scanned PDF '{path.name}' requires pypdfium2, "
+            f"rapidocr-onnxruntime, pillow, and numpy ({exc}). Ask the user for approval, then run: "
+            f'python "{installer}" --with-ocr-trial (or python -m pip install -r "{req_ocr}").'
+        ) from exc
+
+    try:
+        pdf_doc = pdfium.PdfDocument(str(path), password=pdf_password or None)
+    except Exception as exc:
+        err_msg = f"{type(exc).__name__} {exc}".lower()
+        if "password" in err_msg or "encrypted" in err_msg or "decrypt" in err_msg:
+            raise FinDataError(
+                f"[PASSWORD_PROTECTED_PDF] PDF '{path.name}' is password-protected. "
+                "Ask the user for the password and rerun with --pdf-password or FINDET_PDF_PASSWORD."
+            ) from exc
+        raise
+
+    ocr_engine = RapidOCR()
+    line_rows: list[tuple[Any, list[str]]] = []
+    confs: list[float] = []
+    page_count = len(pdf_doc)
+    try:
+        for p_idx in range(page_count):
+            page = pdf_doc[p_idx]
+            try:
+                if hasattr(page, "render"):
+                    bitmap = page.render(scale=2.0)
+                    pil_img = bitmap.to_pil()
+                else:
+                    pil_img = page.render_topil(scale=2.0)
+                img_arr = np.array(pil_img.convert("RGB"))
+            finally:
+                page.close()
+
+            ocr_out, _ = ocr_engine(img_arr)
+            if not ocr_out:
+                continue
+
+            # Group OCR spans on the same horizontal visual baseline before emitting rows
+            boxes_sorted = sorted(
+                ocr_out,
+                key=lambda item: (
+                    round(min(pt[1] for pt in item[0]) / 14.0),
+                    min(pt[0] for pt in item[0]),
+                ),
+            )
+            grouped_lines: list[tuple[float, list[tuple[float, str, float]]]] = []
+            for box, text, conf in boxes_sorted:
+                clean = clean_text_cell(text)
+                if not clean:
+                    continue
+                y_top = float(min(pt[1] for pt in box))
+                x_left = float(min(pt[0] for pt in box))
+                c_val = float(conf)
+                if grouped_lines and abs(y_top - grouped_lines[-1][0]) <= 12.0:
+                    grouped_lines[-1][1].append((x_left, clean, c_val))
+                else:
+                    grouped_lines.append((y_top, [(x_left, clean, c_val)]))
+
+            for l_idx, (_, spans) in enumerate(grouped_lines, start=1):
+                spans.sort(key=lambda s: s[0])
+                joined_text = " | ".join(s[1] for s in spans)
+                min_conf = min(s[2] for s in spans)
+                confs.append(min_conf)
+                line_rows.append((f"p{p_idx + 1}-l{l_idx}", [str(p_idx + 1), str(l_idx), joined_text, f"{min_conf:.3f}"]))
+    finally:
+        pdf_doc.close()
+
+    if not line_rows:
+        raise FinDataError(
+            f"[SCANNED_PDF_UNSUPPORTED] Trial OCR extracted 0 readable lines from '{path.name}'. "
+            "Check image clarity or use a Vision LLM / CSV / XLSX source."
+        )
+
+    avg_conf = sum(confs) / len(confs)
+    low_conf = sum(1 for c in confs if c < 0.80)
+    notice = (
+        f"[TRIAL_OCR] Extracted {len(line_rows)} line(s) across {page_count} page(s) via experimental local CPU OCR "
+        f"(pypdfium2 + rapidocr-onnxruntime; avg_confidence={avg_conf:.3f}, low_conf_lines(<0.80)={low_conf}). "
+        "Review numeric OCR amounts carefully against the source scan before accounting sign-off."
+    )
+    return "pdf_ocr_trial", [(1, ["Page", "Line", "Text", "Confidence"])] + line_rows, notice
+
+
 def _read_xls_binary_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     try:
         import xlrd  # type: ignore
@@ -613,6 +759,8 @@ def _detect_input_format(path: Path) -> str:
                 names = set(zf.namelist())
             if "content.xml" in names:
                 return "ods"
+            if "xl/workbook.bin" in names or suffix == ".xlsb":
+                return "xlsb"
             if "xl/workbook.xml" in names or any(n.startswith("xl/") for n in names):
                 return "xlsm" if suffix == ".xlsm" else "xlsx"
         except zipfile.BadZipFile:
@@ -675,8 +823,9 @@ def _read_raw_table(
     skip_rows: int = 0,
     preview_rows: int = 15,
     pdf_password: str = "",
+    ocr_trial: bool = False,
 ) -> dict[str, Any]:
-    """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
+    """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, XLSB, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
     if not path.exists() or not path.is_file():
         raise FileNotFoundError(f"Input file not found: {path}")
 
@@ -707,13 +856,29 @@ def _read_raw_table(
             else (headers, records)
         )
 
-    elif detected_fmt in {"xlsx", "xlsm", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
+    elif detected_fmt in {"xlsx", "xlsm", "xlsb", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
         src_label = path.name
         if detected_fmt in {"xlsx", "xlsm"}:
-            sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet)
+            use_calamine = (
+                importlib.util.find_spec("python_calamine") is not None
+                and path.stat().st_size >= 2 * 1024 * 1024
+            )
+            if use_calamine:
+                try:
+                    sheets, selected_sheet, raw_non_empty = _read_calamine_rows(path, sheet_name=sheet)
+                    src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+                    conversion_notice = "Read large Excel workbook fast read-only via optional python-calamine (original file untouched)."
+                except Exception:
+                    use_calamine = False
+            if not use_calamine:
+                sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet)
+                src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
+                if detected_fmt == "xlsm":
+                    conversion_notice = "Read macro-enabled .xlsm workbook data read-only ignoring macros (original file untouched)."
+        elif detected_fmt == "xlsb":
+            sheets, selected_sheet, raw_non_empty = _read_calamine_rows(path, sheet_name=sheet)
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
-            if detected_fmt == "xlsm":
-                conversion_notice = "Read macro-enabled .xlsm workbook data read-only ignoring macros (original file untouched)."
+            conversion_notice = "Converted Excel binary (.xlsb) workbook read-only via optional python-calamine (original file untouched)."
         elif detected_fmt == "ods":
             sheets, selected_sheet, raw_non_empty = _read_ods_rows(path, sheet_name=sheet)
             src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
@@ -732,13 +897,29 @@ def _read_raw_table(
             raw_non_empty = _read_html_table_rows(text, path.name)
             conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
         else:
-            pdf_mode, raw_non_empty = _read_pdf_rows(path, pdf_password=pdf_password)
-            detected_fmt = pdf_mode
-            conversion_notice = (
-                "Extracted structured table(s) from digital PDF read-only via pdfplumber (original file untouched)."
-                if pdf_mode == "pdf_tables"
-                else "Extracted selectable text lines from digital PDF read-only via pdfplumber (no bordered tables detected; original file untouched)."
-            )
+            try:
+                pdf_mode, raw_non_empty = _read_pdf_rows(path, pdf_password=pdf_password)
+                detected_fmt = pdf_mode
+                conversion_notice = (
+                    "Extracted structured table(s) from digital PDF read-only via pdfplumber (original file untouched)."
+                    if pdf_mode == "pdf_tables"
+                    else "Extracted selectable text lines from digital PDF read-only via pdfplumber (no bordered tables detected; original file untouched)."
+                )
+            except FinDataError as exc:
+                if "[SCANNED_PDF_UNSUPPORTED]" in str(exc):
+                    if ocr_trial:
+                        pdf_mode, raw_non_empty, conversion_notice = _read_scanned_pdf_ocr_trial(
+                            path, pdf_password=pdf_password
+                        )
+                        detected_fmt = pdf_mode
+                    else:
+                        raise FinDataError(
+                            str(exc)
+                            + " Options: export CSV/XLSX, use host multimodal vision, or explicitly opt into "
+                            "`--ocr-trial` (see references/ocr-and-document-extraction.md)."
+                        ) from exc
+                else:
+                    raise
 
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in raw_non_empty]
         suggested_skip = _suggest_header_skip_rows(non_empty)
@@ -1003,6 +1184,7 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         skip_rows=args.skip_rows,
         preview_rows=args.preview_rows,
         pdf_password=pdf_password,
+        ocr_trial=bool(getattr(args, "ocr_trial", False)),
     )
     sample = parsed["records"][: args.rows]
     hint_headers = parsed["hint_headers"]
@@ -1089,6 +1271,7 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         "require_cols": require_cols,
         "drop_row_regex": drop_row_regex,
         "pdf_password": str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or ""),
+        "ocr_trial": bool(getattr(args, "ocr_trial", False)),
     }
 
 
@@ -1215,6 +1398,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             sheet=opts["sheet"],
             skip_rows=opts["skip_rows"],
             pdf_password=opts["pdf_password"],
+            ocr_trial=opts["ocr_trial"],
         )
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         date1904 = bool(parsed.get("date1904", False))
@@ -1358,6 +1542,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--rows", type=int, default=5)
     p_insp.add_argument("--preview-rows", type=int, default=15)
     p_insp.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
+    p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
 
     p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
     p_map.add_argument("--input", action="append", required=True, help="Input file path (pass multiple times to merge monthly files).")
@@ -1380,6 +1565,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--default-currency", default="")
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
     p_map.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
+    p_map.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
     p_map.add_argument("--allow-non-private-dir", action="store_true", help="Allow writing --out inside Git or cloud-synced directories.")
 

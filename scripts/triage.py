@@ -143,6 +143,26 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Weekend disbursement cluster ({raw.get('count', 0)} non-automated transfers)"
     if kind == "benford_first_digit_anomaly":
         return f"Benford first-digit deviation (peak gap on digit {raw.get('peak_deviation_digit')})"
+    if kind == "benford_first_two_digits_anomaly":
+        return f"Benford first-two-digits deviation (peak gap on '{raw.get('peak_two_digit')}')"
+    if kind == "gst_sec17_5_blocked_credit_risk":
+        return f"Potential CGST Sec 17(5) blocked credit on {raw.get('invoice_no')} ({raw.get('matched_term')})"
+    if kind == "gst_rule37_unpaid_180d_itc_risk":
+        return f"CGST Rule 37 >180d unpaid ITC risk on {raw.get('invoice_no')} ({raw.get('days_elapsed')}d)"
+    if kind == "projected_cash_crunch":
+        return f"13-week projected cash crunch in Week {raw.get('first_negative_week')} (trough {raw.get('currency')} {raw.get('trough_closing_cash')})"
+    if kind == "short_cash_runway":
+        return f"Short cash runway ({raw.get('runway_weeks')} weeks at current net burn)"
+    if kind == "self_approved_transaction_sod":
+        return f"Self-approved {raw.get('table')} record {raw.get('record_id')} (maker=checker '{raw.get('actor')}')"
+    if kind == "backdated_entry_anomaly":
+        return f"Backdated {raw.get('table')} entry {raw.get('record_id')} (posted {raw.get('lag_days')}d after doc date)"
+    if kind == "invalid_vendor_ifsc":
+        return f"Invalid Indian IFSC '{raw.get('ifsc')}' for vendor {raw.get('vendor_name') or raw.get('vendor_id')}"
+    if kind == "unbalanced_journal_entry":
+        return f"Unbalanced journal entry {raw.get('journal_id')} (Dr {raw.get('total_debit')} vs Cr {raw.get('total_credit')})"
+    if kind == "period_end_journal_spike":
+        return f"Period-end manual journal spike in {raw.get('month')} ({raw.get('period_end_share_pct')}% in final 2 days)"
     return f"{kind} ({raw.get('id', fid)})"
 
 
@@ -223,7 +243,7 @@ def _collect_finding_match_tokens(item: dict[str, Any], ex_kind: str) -> tuple[s
                 id_tokens.add(nid)
 
     vendor_id_fields = ("vendor_id", "gstin")
-    doc_id_fields = ("invoice_id", "invoice_no", "po_id", "payment_id", "record_id", "item_code")
+    doc_id_fields = ("invoice_id", "invoice_no", "po_id", "payment_id", "record_id", "item_code", "journal_id")
     list_id_fields = ("vendor_ids", "invoice_ids", "invoice_numbers", "record_ids")
 
     fields_to_scan = vendor_id_fields if ex_kind == "recurring_vendor" else (vendor_id_fields + doc_id_fields)

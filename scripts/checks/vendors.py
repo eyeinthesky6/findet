@@ -13,6 +13,7 @@ from finmath import (
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
+    is_valid_indian_ifsc,
     make_check_result,
     make_citation,
     normalize_account,
@@ -62,6 +63,7 @@ def _build_vendor_directory(
             "bank_account": bank_acct,
             "bank_accounts": {bank_acct} if bank_acct else set(),
             "raw_bank_account": str(row.get("bank_account") or "").strip(),
+            "ifsc": str(row.get("ifsc") or row.get("ifsc_code") or "").strip().upper(),
             "tax_id": normalize_account(row.get("tax_id") or ""),
             "raw_tax_id": str(row.get("tax_id") or "").strip(),
             "pan": (
@@ -494,6 +496,44 @@ def check_vendor_beneficiaries(
             if len(spend_by_cur) > 1:
                 emp_pan_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
             findings.append(emp_pan_finding)
+
+    # Check Indian IFSC syntax when populated in vendor master (RBI 11-char format: AAAA0XXXXXX)
+    seen_bad_ifsc: set[tuple[str, str]] = set()
+    for v_entry in all_vendors:
+        raw_ifsc = v_entry.get("ifsc") or ""
+        if raw_ifsc and not is_valid_indian_ifsc(raw_ifsc):
+            ikey = (v_entry["effective_vendor_id"], raw_ifsc)
+            if ikey in seen_bad_ifsc:
+                continue
+            seen_bad_ifsc.add(ikey)
+            spend_by_cur = dict(spend_by_vendor.get(v_entry["effective_vendor_id"], {}))
+            primary_cur = (
+                next(iter(sorted(spend_by_cur.keys())), fallback_cur)
+                if spend_by_cur
+                else resolve_currency(v_entry["row"], default_currency)
+            )
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"VND-{finding_seq:03d}",
+                    "kind": "invalid_vendor_ifsc",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "vendor_id": v_entry["vendor_id"] or v_entry["effective_vendor_id"],
+                    "vendor_name": v_entry["vendor_name"],
+                    "ifsc": raw_ifsc,
+                    "currency": primary_cur,
+                    "excess_amount": fmt_money(spend_by_cur[primary_cur]) if primary_cur in spend_by_cur else None,
+                    "calculation": (
+                        f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists IFSC '{raw_ifsc}' "
+                        "which violates the 11-character RBI Indian IFSC format (4 letters + '0' + 6 alphanumeric chars)."
+                    ),
+                    "citations": [make_citation(v_entry["row"], f"ifsc={raw_ifsc}")],
+                    "alternative_explanations": [
+                        "Typo swapping digit '0' and letter 'O' in master onboarding form, or non-Indian SWIFT/BIC entered into IFSC field.",
+                    ],
+                }
+            )
 
     if vendor_changes is None:
         coverage.append(

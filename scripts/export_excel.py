@@ -101,31 +101,47 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
 
     sheet_tags: list[str] = []
     rel_tags: list[str] = []
+    override_tags = [
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+    ]
     for idx, (sname, _) in enumerate(normalized_sheets, start=1):
         sheet_tags.append(f'<sheet name="{xml_escape(sname)}" sheetId="{idx}" r:id="rId{idx}"/>')
         rel_tags.append(
             f'<Relationship Id="rId{idx}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
             f'Target="worksheets/sheet{idx}.xml"/>'
         )
+        override_tags.append(
+            f'<Override PartName="/xl/worksheets/sheet{idx}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
 
+    root_rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
     workbook_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
         f'<sheets>{"".join(sheet_tags)}</sheets>'
         '</workbook>'
     )
     rels_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
         f'{"".join(rel_tags)}'
         '</Relationships>'
     )
     content_types_xml = (
-        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
+        f'{"".join(override_tags)}'
         '</Types>'
     )
 
@@ -134,6 +150,7 @@ def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any
     try:
         with zipfile.ZipFile(tmp_name, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("[Content_Types].xml", content_types_xml)
+            zf.writestr("_rels/.rels", root_rels_xml)
             zf.writestr("xl/workbook.xml", workbook_xml)
             zf.writestr("xl/_rels/workbook.xml.rels", rels_xml)
             for idx, (_, rows) in enumerate(normalized_sheets, start=1):

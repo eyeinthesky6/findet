@@ -63,7 +63,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — |
 
-Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **15 / 15 passed** in 4.873s.
+Smoke & financial-correctness unit tests (`python -m unittest discover -s tests -v`): **18 / 18 passed** (zero external dependencies). See [Real-world public pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for the standalone HM Treasury Q1 2026 and Rekvia GSTR-2B/Purchase Book pilot runs.
 
 ---
 

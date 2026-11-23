@@ -4,7 +4,7 @@
 
 FinDet is a local-first AI skill for startup founders, small finance teams, and CAs to run quick monthly finance checks, GST/TDS/payment-gateway reconciliations, pre-audit reviews, and deep forensic investigations on their own files—without uploading books to a new cloud app, creating accounts, or learning CLI commands.
 
-**Status:** V1 validated across 4 blinded synthetic benchmarks (complete P2P, incomplete evidence, revenue leakage, Indian SMB monthly GST/TDS/PG/burn). Pure Python 3.9+ standard library; zero external dependencies.
+**Status:** V1.2 validated across 5 blinded synthetic benchmarks AND two real-world public datasets outside the repository (UK HM Treasury Q1 2026 vendor spend + Rekvia MIT GSTR-2B/Purchase Book Excel exports). Pure Python 3.9+ standard library core; optional user-approved extractors (`requirements-optional.txt`) for legacy `.xls` and digital `.pdf`.
 
 ---
 
@@ -38,7 +38,7 @@ FinDet remembers your company setup across months (`profile_manager.py`), tracks
 
 | Use Case | Supported Today? | How FinDet Handles It |
 | --- | --- | --- |
-| **GSTR-2B vs. Purchase Register (ITC reconciliation)** | **Yes** | Reads native GST Portal `.json` or Excel/CSV, normalizes `INV/001` vs `1`, applies ₹1 rounding tolerance, checks GSTIN format, and lists missing-in-2B suppliers to chase. |
+| **GSTR-2B vs. Purchase Register (ITC reconciliation)** | **Yes** | Reads native GST Portal `.json` (`b2b`, `b2ba`, `cdnr`, `cdnra`) or Excel/CSV, aggregates multi-rate invoices, detects IGST vs. CGST/SGST tax-head swaps, flags `itcavl=N` / RCM / unbooked credit notes, applies ₹1 rounding tolerance, and builds a vendor follow-up workbook sheet. |
 | **Bank / Tally / Razorpay matching (with TDS & PG fees)** | **Yes** | Matches exact, split settlements, net-of-TDS (`1%`, `2%`, `10%` on taxable base or gross), and net-of-PG-fee (`2.36%`) payouts. |
 | **Founder monthly burn, AR/AP ageing & Section 40A(3) cash screen** | **Yes** | Monthly spend totals, >30% vendor spikes, `current / 1–30 / 31–60 / 61–90 / 90+` ageing buckets, and >₹10,000/day cash flags for CA review. |
 | **Custom business rules & cross-month memory** | **Yes** | Company profiles remember messy CSV/XLSX presets; approved declarative JSON rules check daily caps, weekday policies, and fee ratios deterministically. |
@@ -51,21 +51,21 @@ FinDet remembers your company setup across months (`profile_manager.py`), tracks
 ## Direct CLI Reference (Optional)
 
 ```powershell
-# Save a reusable company profile & messy CSV/XLSX mapping preset once
-python scripts/profile_manager.py init --profile-dir C:\private\findet-profiles\acme --company "Acme Pvt Ltd" --currency INR
-python scripts/map_table.py map --input bank.xlsx --profile-dir C:\private\findet-profiles\acme --preset hdfc-bank --out working\bank.csv
+# Inspect headers/encoding/date hints and merge monthly exports or reuse saved presets
+python scripts/map_table.py inspect --input bank_mar.csv
+python scripts/map_table.py map --input jan.csv --input feb.csv --input mar.csv --profile-dir C:\private\findet-profiles\acme --preset hdfc-bank --out working\bank.csv
 
-# Run Indian SMB checks (GSTR-2B, TDS/PG-aware match, monthly spend/ageing/cash, custom rule)
-python scripts/verify_checks.py gst-itc --books working\purchases.csv --gstr2b gstr2b.json --case-dir C:\private\findet-cases\apr26
+# Run Indian SMB / audit checks (bounded stdout + full --out JSON)
+python scripts/verify_checks.py gst-itc --books working\purchases.csv --gstr2b gstr2b.json --out working\gst.json --case-dir C:\private\findet-cases\apr26
 python scripts/verify_checks.py match --invoices working\bills.csv --payments working\bank.csv --deduction-rates 0.01,0.02,0.10,0.0236 --default-currency INR --case-dir C:\private\findet-cases\apr26
-python scripts/verify_checks.py spend-summary --input working\bank.csv --open-invoices working\ar.csv --cash-daily-limit 10000 --default-currency INR --case-dir C:\private\findet-cases\apr26
+python scripts/verify_checks.py spend-summary --input working\bank.csv --open-invoices working\ar.csv --cash-daily-limit 10000 --default-currency INR --max-stdout-findings 10 --out working\ops.json --case-dir C:\private\findet-cases\apr26
 python scripts/verify_checks.py custom-rules --input working\claims.csv --recipe C:\private\findet-profiles\acme\recipes\travel_cap.json --case-dir C:\private\findet-cases\apr26
 
-# Verify zero dropped tasks or uninspected files before reporting
+# Verify zero dropped tasks or uninspected files before Markdown + Excel (.xlsx) reporting
 python scripts/case_manager.py check-gaps --case-dir C:\private\findet-cases\apr26 --json
-python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26
+python scripts/case_manager.py report --case-dir C:\private\findet-cases\apr26 --xlsx
 
-# Run unit tests and 4-case blinded synthetic evaluation
+# Run unit tests and 5-case blinded synthetic evaluation
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```
@@ -77,7 +77,9 @@ python eval/run_blind_eval.py --seed 20261123
 - [User pain research & anti-gap memory](docs/USER-RESEARCH-AND-MEMORY.md)
 - [Build order & gates](docs/ROADMAP.md)
 - [Decisions & ADR-011](docs/DECISIONS.md)
+- [CLI routing guide](references/cli-routing.md)
 - [Blind evaluation results](docs/EVALUATION-RESULTS.md)
+- [Real-world pilot results & lessons](docs/REAL-WORLD-PILOT-AND-LESSONS.md)
 - [OSS evaluation results](docs/OSS-EVALUATION-RESULTS.md)
 - Playbooks: [vendor payments](playbooks/vendor-payments.md), [revenue & receivables](playbooks/revenue-receivables.md), [GSTR-2B ITC](playbooks/gst-itc-reconciliation.md), [monthly founder review](playbooks/monthly-founder-review.md), [general triage](playbooks/general-leakage-triage.md)
 

@@ -15,8 +15,8 @@ Implemented pure-stdlib `Decimal` verification utilities in `scripts/finmath.py`
 ## Phase 4 — Evaluation (complete for V1.1 5-case deterministic suite; live LLM pilot next)
 Built blinded synthetic ground-truth benchmark (`eval/generate_synthetic_cases.py`, `eval/run_blind_eval.py`) covering complete P2P (with 6 lookalikes and prompt injection), deliberately incomplete P2P, revenue leakage, Indian SMB monthly operations (GSTR-2B JSON ITC, net-of-TDS/PG fees, AR ageing, Section 40A(3) cash limit, declarative custom rules, anti-gap gate), and messy multi-month Indian pilot exports (10-line HDFC CSV, 4-line Tally `.xlsx` with mixed serial/text dates & `Dr/Cr`, GSTR-2B `cdnr` credit notes & `itcavl="N"`, Month 1 -> Month 2 profile preset reuse) (`docs/EVALUATION-RESULTS.md`). **Gate:** published recall, top-5 precision, false-positive analysis, and failure review.
 
-## Phase 5 — Private pilots (next)
-2–3 finance/CA/founder users in live Claude Code / Codex sessions on real messy spreadsheets/PDFs; explicit authorization and data-processing disclosure; collect local outcome feedback. **Gate:** independent confirmation of meaningful discoveries, usability and privacy acceptability.
+## Phase 5 — Public & Private Pilots (in progress; real-world public pilots verified)
+Validated installed skill outside repo against two public datasets (UK HM Treasury Q1 2026 vendor spend + Rekvia MIT GSTR-2B/Purchase Book `.xlsx`) fixing CP1252 encoding, multi-file merges, multi-line GST aggregation, tax-head swaps, RCM tracking, and OOXML `.xlsx` report generation (`docs/REAL-WORLD-PILOT-AND-LESSONS.md`). Next: 2–3 live private Claude Code / Codex user pilots with explicit authorization and local feedback. **Gate:** independent confirmation of meaningful discoveries, usability and privacy acceptability.
 
 ## Phase 6 — Expansion
 Broader playbooks, optional local UI, additional formats, integrations, commercial packaging. Only evidence-backed priorities.

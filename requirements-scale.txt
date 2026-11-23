@@ -1,0 +1,7 @@
+# Optional local scale & fast fuzzy-matching packages for FinDet (`--with-scale-libs`).
+# Core FinDet checks remain 100% Python 3.9+ stdlib with zero mandatory third-party packages.
+# Install ONLY with explicit user approval for high-volume SMB ledgers (>= 25,000 rows or >= 500 vendors):
+#   python scripts/install_skill.py --with-scale-libs
+
+duckdb>=1.1.0
+rapidfuzz>=3.9.0

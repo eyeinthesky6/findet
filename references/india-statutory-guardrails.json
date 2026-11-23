@@ -1,0 +1,298 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.5.0",
+  "last_verified": "2026-11-23",
+  "jurisdiction": "India",
+  "disclaimer": "Deterministic screening reference only — verify current Finance Act amendments, GST notifications, and client-specific eligibility with a Chartered Accountant.",
+  "identifiers": {
+    "gstin": {
+      "length": 15,
+      "regex": "^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$",
+      "embedded_pan_slice": "chars[2:12]",
+      "checksum_algorithm": "GSTN Mod-36 weighted base-36 checksum on char index 14 over chars[0:14] with alternating factors 1, 2",
+      "checksum_alphabet": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      "findet_helper": "finmath.is_valid_indian_gstin",
+      "bypass_flag_for_redacted_mocks": "--skip-gstin-checksum",
+      "findet_check_kinds": [
+        "invalid_gstin_format"
+      ]
+    },
+    "pan": {
+      "length": 10,
+      "regex": "^[A-Z]{5}[0-9]{4}[A-Z]$",
+      "entity_type_char_index": 3,
+      "entity_types": {
+        "P": "Individual",
+        "C": "Company",
+        "F": "Firm",
+        "H": "HUF",
+        "A": "AOP",
+        "T": "Trust",
+        "B": "BOI",
+        "L": "Local Authority",
+        "J": "AJP",
+        "G": "Government"
+      },
+      "findet_helpers": [
+        "finmath.extract_indian_pan",
+        "finmath.indian_pan_entity_type"
+      ],
+      "findet_check_kinds": [
+        "vendor_employee_pan_overlap",
+        "tds_pan_rate_class_mismatch"
+      ]
+    },
+    "ifsc": {
+      "length": 11,
+      "regex": "^[A-Z]{4}0[A-Z0-9]{6}$",
+      "char5_literal": "0",
+      "findet_helper": "finmath.is_valid_indian_ifsc",
+      "findet_check_kinds": [
+        "invalid_vendor_ifsc"
+      ]
+    },
+    "udyam": {
+      "regex": "^UDYAM-[A-Z]{2}-\\d{2}-\\d{7}$",
+      "example": "UDYAM-MH-01-0012345",
+      "findet_helper": "finmath.is_valid_indian_udyam",
+      "findet_check_kinds": [
+        "overdue_receivable_or_payable"
+      ]
+    }
+  },
+  "gstn_gstr2b_schema": {
+    "supported_json_doc_sections": {
+      "b2b": "Regular B2B inward supplies",
+      "b2ba": "Amended B2B inward supplies (supersedes original invoice via original_invoice_no in FinDet)",
+      "cdnr": "Credit and Debit Notes (ntty C/D)",
+      "cdnra": "Amended Credit and Debit Notes",
+      "isd": "Input Service Distributor credits (supported when flattened or mapped via XLSX/CSV)",
+      "isda": "Amended ISD credits",
+      "impg": "Import of Goods / Bill of Entry credits (map via CSV/XLSX before reconciliation)",
+      "impgsez": "Imports from SEZ Units/Developers"
+    },
+    "key_json_fields": {
+      "ctin": "Supplier GSTIN",
+      "trdnm": "Supplier trade name",
+      "inum": "Invoice number",
+      "idt": "Invoice date (DD-MM-YYYY)",
+      "val": "Total invoice value",
+      "txval": "Taxable value (top-level or nested inside items[].txval)",
+      "igst": "Integrated GST",
+      "cgst": "Central GST",
+      "sgst": "State/UT GST",
+      "cess": "GST Compensation Cess",
+      "itcavl": "ITC Availability flag ('Y' or 'N')",
+      "rsn": "Ineligible ITC reason",
+      "rchrg": "Reverse Charge applicability ('Y' or 'N')",
+      "ntnum": "Credit/Debit note number",
+      "ntty": "Note type ('C' Credit Note, 'D' Debit Note)",
+      "items": "Nested rate-slab tax lines (aggregated by FinDet)"
+    },
+    "supported_input_formats": [
+      "GST Portal native JSON",
+      "Official multi-sheet GSTR-2B Excel (.xlsx/.xlsm/.xlsb)",
+      "Flat Tally / Zoho / ClearTax CSV or Excel"
+    ]
+  },
+  "cgst_provisions": {
+    "sec_16_2_aa": {
+      "summary": "ITC cannot be availed unless the supplier has furnished invoice/debit note details in GSTR-1/IFF and the credit communicates in the recipient's GSTR-2B.",
+      "findet_check_kinds": [
+        "in_books_missing_in_gstr2b",
+        "gst_value_or_tax_mismatch",
+        "gstr2b_itc_ineligible",
+        "gstr2b_credit_note_missing_in_books"
+      ]
+    },
+    "sec_16_4": {
+      "summary": "Time limit to claim ITC for invoices/debit notes pertaining to a financial year: 30th November following the end of that FY or the date of furnishing the annual return, whichever is earlier.",
+      "agent_note": "When purchase register invoices span prior FY cutoffs, highlight late-availment statute risk in case notes before finalizing GSTR-3B claims."
+    },
+    "sec_17_5": {
+      "summary": "Blocked input tax credits ineligible even when appearing as itcavl='Y' in GSTR-2B (unless covered by statutory provisos).",
+      "blocked_keywords": [
+        "motor vehicle",
+        "car repair",
+        "car service",
+        "car maintenance",
+        "car lease",
+        "car hire",
+        "food & beverage",
+        "food and beverage",
+        "outdoor catering",
+        "catering",
+        "restaurant",
+        "club membership",
+        "gym membership",
+        "health club",
+        "beauty treatment",
+        "free sample",
+        "personal gift",
+        "personal travel"
+      ],
+      "blocked_hsn_sac_prefixes": [
+        "8703",
+        "99633",
+        "99965",
+        "99972",
+        "997132",
+        "997133"
+      ],
+      "statutory_exceptions_to_verify": [
+        "Further taxable supply of the same category (e.g., motor vehicle dealer, sub-contracted event/catering).",
+        "Statutory employer obligation under applicable labour/welfare law (Sec 17(5)(b) proviso).",
+        "Plant and machinery capitalization rules (excluding telecommunication towers and external pipelines)."
+      ],
+      "disable_flag": "--no-blocked-credit-screen",
+      "findet_check_kinds": [
+        "gst_sec17_5_blocked_credit_risk"
+      ]
+    },
+    "rule_37": {
+      "summary": "Recipient must reverse ITC with interest if invoice value + tax is not paid to supplier within 180 days from invoice issue date (eligible for re-availment once paid).",
+      "day_threshold": 180,
+      "tds_gross_coverage_floor_ratio": "0.88",
+      "exemptions_and_guards": {
+        "rcm_first_proviso_lookalike": "rule37_rcm_exempt",
+        "on_account_payment_lookalike": "rule37_on_account_payment_offset"
+      },
+      "cli_flags": [
+        "--payments <payments.csv>",
+        "--as-of-date YYYY-MM-DD"
+      ],
+      "findet_check_kinds": [
+        "gst_rule37_unpaid_180d_itc_risk"
+      ]
+    }
+  },
+  "income_tax_provisions": {
+    "sec_40a_3": {
+      "general_daily_cash_limit_inr": "10000.00",
+      "gta_goods_carriage_sec_40a_3a_limit_inr": "35000.00",
+      "gta_lookalike_kind": "sec_40a3_gta_35k_exception",
+      "explicit_gta_keywords": [
+        "gta",
+        "goods transport agency",
+        "goods carriage",
+        "plying carriage",
+        "lorry",
+        "trucking",
+        "transporter"
+      ],
+      "rule_6dd_note": "Verify statutory Rule 6DD exceptions (e.g., bank holiday, village without banking, govt payment) with CA before final disallowance computation.",
+      "findet_check_kinds": [
+        "cash_daily_limit_exceeded"
+      ]
+    },
+    "sec_43b_h_msme": {
+      "applicable_enterprises": [
+        "micro",
+        "small"
+      ],
+      "udyam_required": true,
+      "credit_period_days_without_written_agreement": 15,
+      "max_credit_period_days_with_written_agreement": 45,
+      "excluded_categories": [
+        "medium",
+        "medium_enterprise",
+        "large",
+        "large_enterprise",
+        "trader",
+        "wholesale",
+        "retail",
+        "non_msme",
+        "not_applicable",
+        "none",
+        "n/a",
+        "excluded"
+      ],
+      "lookalike_kinds": [
+        "msme_43bh_non_applicable_excluded",
+        "msme_43bh_missing_udyam_excluded"
+      ],
+      "cli_flags": [
+        "--ageing-basis invoice_date",
+        "--overdue-alert-days 45"
+      ],
+      "findet_check_kinds": [
+        "overdue_receivable_or_payable"
+      ]
+    }
+  },
+  "tds_rates": {
+    "fy_reference": "FY 2025-26 / FY 2026-27 baseline (confirm latest Finance Act amendments with CA)",
+    "sections": [
+      {
+        "section": "194C",
+        "nature_of_payment": "Payments to contractors / sub-contractors (works & supply of labour)",
+        "rates": {
+          "individual_huf_pan_P_H": "0.01",
+          "company_firm_other_pan": "0.02"
+        },
+        "thresholds_inr": {
+          "single_payment": "30000.00",
+          "annual_aggregate": "100000.00"
+        },
+        "findet_check_kinds": [
+          "tds_pan_rate_class_mismatch"
+        ]
+      },
+      {
+        "section": "194H",
+        "nature_of_payment": "Commission or brokerage (other than insurance commission)",
+        "rates": {
+          "standard_rate": "0.02"
+        },
+        "thresholds_inr": {
+          "annual_aggregate": "20000.00"
+        },
+        "notes": "Rate reduced from 5% to 2% (effective Oct 2024) and threshold rationalized to Rs 20,000/FY."
+      },
+      {
+        "section": "194I",
+        "nature_of_payment": "Rent of plant/machinery or land/building/furniture",
+        "rates": {
+          "plant_machinery_equipment": "0.02",
+          "land_building_furniture_fittings": "0.10"
+        },
+        "thresholds_inr": {
+          "monthly_threshold": "50000.00",
+          "prior_annual_threshold": "240000.00"
+        },
+        "notes": "Verify Finance Act 2025 monthly Rs 50,000 threshold vs prior Rs 2,40,000 annual limit by FY."
+      },
+      {
+        "section": "194J",
+        "nature_of_payment": "Fees for professional/technical services, royalty, non-compete, director fees",
+        "rates": {
+          "technical_services_call_center_film_royalty": "0.02",
+          "professional_services_other_royalty_director_fees": "0.10"
+        },
+        "thresholds_inr": {
+          "annual_aggregate": "50000.00",
+          "director_fees_threshold": "0.00"
+        },
+        "notes": "Director fees (other than salary) have zero threshold; combined FTS/professional limit increased to Rs 50,000."
+      },
+      {
+        "section": "194Q",
+        "nature_of_payment": "Purchase of goods (buyer prior-FY turnover > Rs 10 crore)",
+        "rates": {
+          "on_amount_exceeding_threshold": "0.001"
+        },
+        "thresholds_inr": {
+          "annual_aggregate": "5000000.00"
+        },
+        "notes": "Takes precedence over TCS u/s 206C(1H) when both apply."
+      }
+    ],
+    "general_rules": {
+      "sec_206aa_no_pan_rate": "0.20",
+      "gst_excluded_when_shown_separately": true,
+      "monthly_deposit_due_day": 7,
+      "march_deposit_due_date": "April 30",
+      "matching_deduction_rates_example": "0.01,0.02,0.10,0.0236"
+    }
+  }
+}

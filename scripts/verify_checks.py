@@ -7,10 +7,11 @@ Subcommands:
   vendors        - beneficiary mismatches, approved changes, shared bank/tax/PAN IDs
   completeness   - sequence gaps, calendar gaps, missing GRNs, split approvals
   discrepancies  - line math, footing, unit-rate and quantity-vs-delivery checks
-  gst-itc        - GSTR-2B (JSON/XLSX/CSV) vs purchase register ITC reconciliation
+  gst-itc        - GSTR-2B (JSON/XLSX/CSV) vs purchase register ITC reconciliation (+ Sec 17(5) & Rule 37)
   spend-summary  - monthly burn/spend spikes, AR/AP ageing (43B(h)), cash limits
+  cfo-cashflow   - historical burn/runway metrics and 13-week rolling CFO cash forecast
   custom-rules   - deterministic execution of saved declarative JSON recipes
-  forensics      - 2024-2026 forensic fraud patterns with false-positive guardrails
+  forensics      - 2024-2026 forensic fraud patterns, SoD/GL journal & 2-digit Benford checks
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
 structured run entry to <case-dir>/investigation-log.jsonl.
@@ -34,7 +35,7 @@ from case_manager import CaseError, append_journal_entry, check_safe_private_dir
 from checks.completeness import check_completeness_and_controls
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
-from checks.finance_ops import check_declarative_rules, check_finance_ops_summary
+from checks.finance_ops import check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary
 from checks.forensics import check_forensic_red_flags
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
 from checks.matching import check_invoice_payment_matching
@@ -120,6 +121,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_gst.add_argument("--books", required=True)
     p_gst.add_argument("--gstr2b", required=True)
     p_gst.add_argument("--tolerance", default="1.00")
+    p_gst.add_argument("--payments", default="", help="Optional vendor payments CSV/JSON for CGST Rule 37 180-day unpaid ITC check.")
+    p_gst.add_argument("--as-of-date", default="", help="Reference date (YYYY-MM-DD) for CGST Rule 37 180-day ITC checks.")
+    p_gst.add_argument("--skip-gstin-checksum", action="store_true", help="Disable GSTN Mod-36 check-digit verification (regex syntax only).")
+    p_gst.add_argument("--no-blocked-credit-screen", action="store_true", help="Disable CGST Sec 17(5) blocked-credit keyword screening.")
     _add_common_flags(p_gst)
 
     p_ops = sub.add_parser("spend-summary", help="Monthly spend/burn spikes, AR/AP ageing, and daily cash limits.")
@@ -138,6 +143,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common_flags(p_ops)
 
+    p_cfo = sub.add_parser("cfo-cashflow", help="Build historical burn/runway metrics and a 13-week rolling cash flow forecast.")
+    p_cfo.add_argument("--input", default="", help="Historical cash/bank transactions CSV/JSON.")
+    p_cfo.add_argument("--open-invoices", default="", help="Open AR/AP items CSV/JSON for 13-week cash timing.")
+    p_cfo.add_argument("--cash-balance", default="", help="Opening cash balance in primary currency.")
+    p_cfo.add_argument("--cash-balance-date", default="")
+    p_cfo.add_argument("--as-of-date", default="")
+    p_cfo.add_argument("--horizon-weeks", type=int, default=13)
+    p_cfo.add_argument("--min-runway-weeks", default="12")
+    _add_common_flags(p_cfo)
+
     p_rul = sub.add_parser("custom-rules", help="Run a saved declarative JSON rule recipe.")
     p_rul.add_argument("--input", required=True)
     p_rul.add_argument("--recipe", required=True)
@@ -151,6 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--vendors", default="")
     p_frd.add_argument("--employees", default="")
     p_frd.add_argument("--inflows", default="")
+    p_frd.add_argument("--journals", default="", help="Optional GL/manual journal entries CSV/JSON for imbalance and period-end checks.")
     p_frd.add_argument("--min-round-amount", default="50000")
     p_frd.add_argument("--large-amount", default="100000")
     p_frd.add_argument("--weekend-min-total", default="25000")
@@ -259,6 +275,11 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             load_gstr2b_records(args.gstr2b),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur or "INR",
+            payments=load_records(args.payments) if args.payments else None,
+            as_of_date=args.as_of_date or None,
+            date_format=date_fmt,
+            verify_gstin_checksum=not args.skip_gstin_checksum,
+            screen_blocked_credits=not args.no_blocked_credit_screen,
         )
     if args.command == "spend-summary":
         raw_cash_lim = args.cash_daily_limit
@@ -277,6 +298,25 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur,
             date_format=date_fmt,
         )
+    if args.command == "cfo-cashflow":
+        if not any((args.input, args.open_invoices)):
+            raise FinDataError(
+                "Supply at least one input (--input or --open-invoices) for cfo-cashflow forecast."
+            )
+        raw_cash_bal = args.cash_balance
+        if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
+            raw_cash_bal = str(profile["cash_balance"])
+        return check_cfo_cashflow_forecast(
+            load_records(args.input) if args.input else [],
+            open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
+            cash_balance=raw_cash_bal or None,
+            cash_balance_date=args.cash_balance_date or None,
+            as_of_date=args.as_of_date or None,
+            horizon_weeks=args.horizon_weeks,
+            min_runway_weeks=parse_decimal(args.min_runway_weeks, "min_runway_weeks"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
     if args.command == "custom-rules":
         recipe_path = _resolve_recipe_path(args.recipe, getattr(args, "profile_dir", ""))
         return check_declarative_rules(
@@ -286,15 +326,16 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "forensics":
-        if not any((args.payments, args.vendors, args.employees, args.inflows)):
+        if not any((args.payments, args.vendors, args.employees, args.inflows, args.journals)):
             raise FinDataError(
-                "Supply at least one input (--payments, --vendors, --employees, or --inflows) for forensics check."
+                "Supply at least one input (--payments, --vendors, --employees, --inflows, or --journals) for forensics check."
             )
         return check_forensic_red_flags(
             payments=load_records(args.payments) if args.payments else None,
             vendors=load_records(args.vendors) if args.vendors else None,
             employees=load_records(args.employees) if args.employees else None,
             inflows=load_records(args.inflows) if args.inflows else None,
+            journals=load_records(args.journals) if args.journals else None,
             min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount"),
             large_amount=parse_decimal(args.large_amount, "large_amount"),
             weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
@@ -307,7 +348,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
 def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     path_attrs = (
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
-        "inflows", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
+        "inflows", "journals", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
         "rate_cards", "books", "gstr2b", "open_invoices",
     )
     resolved: list[str] = []

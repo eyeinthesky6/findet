@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Optional converter for legacy binary `.xls` and digital `.pdf` exports.
+"""Optional converter for legacy binary `.xls`, `.xlsb`, digital `.pdf`, and trial OCR extraction.
 
 Never installs third-party packages automatically. Reports missing optional
-libraries with exact user-approval install instructions using `requirements-optional.txt`.
+libraries with exact user-approval install instructions using `requirements-optional.txt`
+or `requirements-ocr-trial.txt`.
 """
 
 from __future__ import annotations
@@ -13,7 +14,10 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
+from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -23,11 +27,22 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
-from finmath import atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
+from finmath import FinDataError, atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
+from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 
 
 def _install_cmd() -> str:
     req_path = (_SKILL_DIR / "requirements-optional.txt").resolve()
+    return f'python -m pip install -r "{req_path}"'
+
+
+def _ocr_install_cmd() -> str:
+    req_path = (_SKILL_DIR / "requirements-ocr-trial.txt").resolve()
+    return f'python -m pip install -r "{req_path}"'
+
+
+def _scale_install_cmd() -> str:
+    req_path = (_SKILL_DIR / "requirements-scale.txt").resolve()
     return f'python -m pip install -r "{req_path}"'
 
 
@@ -42,14 +57,24 @@ def _resolve_allow_non_private(args: argparse.Namespace) -> bool:
 
 
 def cmd_check(_args: argparse.Namespace) -> dict[str, Any]:
-    pkgs = ("xlrd", "pdfplumber")
+    pkgs = ("xlrd", "pdfplumber", "python_calamine")
+    ocr_pkgs = ("pypdfium2", "rapidocr_onnxruntime")
+    scale_pkgs = ("duckdb", "rapidfuzz")
     status = {name: (importlib.util.find_spec(name) is not None) for name in pkgs}
+    ocr_status = {name: (importlib.util.find_spec(name) is not None) for name in ocr_pkgs}
+    scale_status = {name: (importlib.util.find_spec(name) is not None) for name in scale_pkgs}
     return {
         "status": "checked",
         "optional_packages": status,
+        "trial_ocr_packages": ocr_status,
+        "scale_packages": scale_status,
         "requirements_file": str((_SKILL_DIR / "requirements-optional.txt").resolve()),
         "user_approval_install_command": _install_cmd(),
-        "note": "FinDet core CSV/TSV/JSON/JSONL/XLSX/ODS/HTML-XLS/XML2003-XLS tools work with zero external dependencies. Ask the user before installing optional packages.",
+        "ocr_trial_requirements_file": str((_SKILL_DIR / "requirements-ocr-trial.txt").resolve()),
+        "ocr_trial_install_command": _ocr_install_cmd(),
+        "scale_requirements_file": str((_SKILL_DIR / "requirements-scale.txt").resolve()),
+        "scale_install_command": _scale_install_cmd(),
+        "note": "FinDet core CSV/TSV/JSON/JSONL/XLSX/ODS/HTML-XLS/XML2003-XLS tools work with zero external dependencies. Ask the user before installing optional doc, scale, or trial OCR packages.",
     }
 
 
@@ -58,6 +83,14 @@ def _missing_pkg_error(pkg: str, purpose: str) -> dict[str, Any]:
         "error": f"Optional package '{pkg}' is not installed (needed only for {purpose}).",
         "missing_package": pkg,
         "install_command_requires_user_approval": _install_cmd(),
+    }
+
+
+def _missing_scale_pkg_error(pkg: str, purpose: str) -> dict[str, Any]:
+    return {
+        "error": f"Optional scale package '{pkg}' is not installed (needed for {purpose}).",
+        "missing_package": pkg,
+        "install_command_requires_user_approval": _scale_install_cmd(),
     }
 
 
@@ -243,11 +276,397 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return 0, res
 
 
+def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    src = Path(args.input).expanduser().resolve()
+    if not src.exists():
+        return 2, {"error": f"Input .xlsb/.xlsx file not found: {src}"}
+
+    try:
+        _, sel_sheet, raw_rows = _read_calamine_rows(src, sheet_name=args.sheet)
+    except FinDataError as exc:
+        msg = str(exc)
+        if "python-calamine" in msg:
+            return 2, _missing_pkg_error("python-calamine", "Excel binary (.xlsb) / high-speed Excel workbooks")
+        return 2, {"error": msg}
+
+    out_path = Path(args.out).expanduser().resolve()
+    check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    rows_written = 0
+    for idx, (r_num, vals) in enumerate(raw_rows):
+        row_out = list(vals) + (["source_file", "source_row"] if idx == 0 else [f"{src.name}#{sel_sheet}", str(r_num)])
+        writer.writerow(row_out)
+        rows_written += 1
+    atomic_write_text(out_path, buf.getvalue())
+
+    res = {
+        "status": "extracted_xlsb",
+        "input_file": str(src),
+        "input_sha256": sha256_file(src),
+        "selected_sheet": sel_sheet,
+        "rows_written": rows_written,
+        "out_file": str(out_path),
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "extract_xlsb",
+                "tool": "extract_optional.py xlsb-to-csv",
+                "inputs": {"input_file": str(src), "sheet": sel_sheet},
+                "outputs": {"out_file": str(out_path), "rows_written": rows_written},
+                "summary": f"Extracted {rows_written} rows from {src.name}#{sel_sheet} via python-calamine into {out_path.name}.",
+            },
+        )
+    return 0, res
+
+
+def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    src = Path(args.input).expanduser().resolve()
+    if not src.exists():
+        return 2, {"error": f"Input .pdf file not found: {src}"}
+
+    out_path = Path(args.out).expanduser().resolve()
+    check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
+    try:
+        _, rows_with_hdr, notice = _read_scanned_pdf_ocr_trial(src, pdf_password=pdf_password)
+    except FinDataError as exc:
+        msg = str(exc)
+        code = (
+            "OCR_TRIAL_MISSING"
+            if "[OCR_TRIAL_MISSING]" in msg
+            else ("PASSWORD_PROTECTED_PDF" if "[PASSWORD_PROTECTED_PDF]" in msg else "SCANNED_PDF_UNSUPPORTED")
+        )
+        return 2, {"code": code, "error": msg, "ocr_trial_install_command": _ocr_install_cmd()}
+
+    records = [
+        {
+            "source_file": src.name,
+            "source_page": int(vals[0]),
+            "line_no": int(vals[1]),
+            "text": vals[2],
+            "confidence": vals[3],
+        }
+        for _, vals in rows_with_hdr[1:]
+    ]
+    confs = [float(r["confidence"]) for r in records]
+    avg_conf = round(sum(confs) / len(confs), 3) if confs else 0.0
+    low_conf = sum(1 for c in confs if c < 0.80)
+
+    if out_path.suffix.lower() == ".csv":
+        buf = io.StringIO()
+        w = csv.DictWriter(buf, fieldnames=["source_file", "source_page", "line_no", "text", "confidence"], lineterminator="\n")
+        w.writeheader()
+        w.writerows(records)
+        atomic_write_text(out_path, buf.getvalue())
+    else:
+        atomic_write_text(out_path, json.dumps(records, indent=2, ensure_ascii=False) + "\n")
+
+    res = {
+        "status": "ocr_extracted_pdf",
+        "experimental_trial_ocr": True,
+        "input_file": str(src),
+        "input_sha256": sha256_file(src),
+        "records_extracted": len(records),
+        "avg_confidence": avg_conf,
+        "low_confidence_lines": low_conf,
+        "conversion_notice": notice,
+        "out_file": str(out_path),
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "ocr_pdf_trial",
+                "tool": "extract_optional.py ocr-pdf",
+                "inputs": {"input_file": str(src)},
+                "outputs": {"out_file": str(out_path), "records_extracted": len(records), "avg_confidence": avg_conf},
+                "summary": f"Ran experimental local OCR on {src.name}: {len(records)} line(s) extracted into {out_path.name}.",
+            },
+        )
+    return 0, res
+
+
+_SQL_TOKEN_MASK_RE = re.compile(r"'(?:''|[^'])*'|--[^\r\n]*|/\*[\s\S]*?\*/")
+_FORBIDDEN_SQL_KW_RE = re.compile(
+    r"\b(?:INSERT|UPDATE|DELETE|DROP|CREATE|ALTER|ATTACH|DETACH|COPY|EXPORT|IMPORT|"
+    r"INSTALL|LOAD|PRAGMA|SET|CALL|TRUNCATE|MERGE|VACUUM|CHECKPOINT|EXECUTE|PREPARE|FORCE)\b",
+    re.IGNORECASE,
+)
+_ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _json_safe(val: Any) -> Any:
+    if isinstance(val, Decimal):
+        return format(val, "f")
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace")
+    return val
+
+
+def _validate_readonly_duckdb_sql(sql: str) -> str:
+    raw = str(sql or "").strip()
+    if not raw:
+        raise FinDataError("[UNSAFE_SQL] SQL query cannot be empty.")
+
+    def _mask(match: re.Match[str]) -> str:
+        tok = match.group(0)
+        if tok.startswith("'"):
+            return "''"
+        return " "
+
+    masked = _SQL_TOKEN_MASK_RE.sub(_mask, raw).strip()
+    if masked.endswith(";"):
+        masked = masked[:-1].strip()
+    if ";" in masked:
+        raise FinDataError("[UNSAFE_SQL] Multiple/stacked SQL statements are forbidden in read-only duckdb-query.")
+    if not re.match(r"^(?:SELECT|WITH|DESCRIBE|SUMMARIZE)\b", masked, re.IGNORECASE):
+        raise FinDataError(
+            "[UNSAFE_SQL] Read-only duckdb-query allows only SELECT, WITH, DESCRIBE, or SUMMARIZE queries."
+        )
+    hit = _FORBIDDEN_SQL_KW_RE.search(masked)
+    if hit:
+        raise FinDataError(
+            f"[UNSAFE_SQL] Forbidden SQL keyword '{hit.group(0).upper()}' in read-only duckdb-query."
+        )
+
+    cleaned = raw
+    if cleaned.endswith(";"):
+        cleaned = cleaned[:-1].strip()
+    return cleaned
+
+
+def _duckdb_read_expr(path: Path) -> str:
+    esc = str(path).replace("'", "''")
+    suf = path.suffix.lower()
+    if suf == ".parquet":
+        return f"read_parquet('{esc}')"
+    if suf in {".json", ".jsonl", ".ndjson"}:
+        return f"read_json_auto('{esc}')"
+    return f"read_csv_auto('{esc}', header=true, normalize_names=false)"
+
+
+def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    try:
+        import duckdb  # type: ignore
+    except ImportError:
+        return 2, _missing_scale_pkg_error("duckdb", "high-volume local SQL profiling")
+
+    paths = [Path(p).expanduser().resolve() for p in args.input]
+    for src in paths:
+        if not src.exists():
+            return 2, {"error": f"Input file not found: {src}"}
+
+    out_path: Path | None = None
+    if args.out:
+        out_path = Path(args.out).expanduser().resolve()
+        check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+
+    con = duckdb.connect(":memory:")
+    try:
+        union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p)}" for p in paths)
+        con.execute(f"CREATE TEMP VIEW _src AS {union_sql}")
+
+        desc_rows = con.execute("DESCRIBE _src").fetchall()
+        columns = [{"name": str(r[0]), "type": str(r[1])} for r in desc_rows]
+        col_names = {c["name"] for c in columns}
+
+        for flag, col_val in (
+            ("--amount-col", args.amount_col),
+            ("--date-col", args.date_col),
+            ("--vendor-col", args.vendor_col),
+            ("--invoice-col", args.invoice_col),
+        ):
+            if col_val and col_val not in col_names:
+                raise FinDataError(f"Column '{col_val}' passed to {flag} not found. Available: {sorted(col_names)}")
+
+        row_count = int(con.execute("SELECT COUNT(*) FROM _src").fetchone()[0])
+        date_range: dict[str, Any] | None = None
+        monthly_summary: list[dict[str, Any]] = []
+        if args.date_col:
+            dcol = _quote_ident(args.date_col)
+            mm_row = con.execute(f"SELECT MIN({dcol}), MAX({dcol}) FROM _src").fetchone()
+            date_range = {"min": _json_safe(mm_row[0]), "max": _json_safe(mm_row[1])}
+            month_expr = f"SUBSTR(CAST({dcol} AS VARCHAR), 1, 7)"
+            if args.amount_col:
+                acol = _quote_ident(args.amount_col)
+                amt_expr = f"COALESCE(TRY_CAST(REPLACE(CAST({acol} AS VARCHAR), ',', '') AS DECIMAL(18, 2)), CAST(0 AS DECIMAL(18, 2)))"
+                mrows = con.execute(
+                    f"SELECT {month_expr} AS ym, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
+                    "FROM _src GROUP BY 1 ORDER BY 1"
+                ).fetchall()
+                monthly_summary = [
+                    {"month": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
+                    for r in mrows
+                ]
+            else:
+                mrows = con.execute(
+                    f"SELECT {month_expr} AS ym, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY 1"
+                ).fetchall()
+                monthly_summary = [{"month": _json_safe(r[0]), "count": int(r[1])} for r in mrows]
+
+        distinct_vendors: int | None = None
+        top_vendors: list[dict[str, Any]] = []
+        if args.vendor_col:
+            vcol = _quote_ident(args.vendor_col)
+            distinct_vendors = int(con.execute(f"SELECT COUNT(DISTINCT {vcol}) FROM _src").fetchone()[0])
+            if args.amount_col:
+                acol = _quote_ident(args.amount_col)
+                amt_expr = f"COALESCE(TRY_CAST(REPLACE(CAST({acol} AS VARCHAR), ',', '') AS DECIMAL(18, 2)), CAST(0 AS DECIMAL(18, 2)))"
+                vrows = con.execute(
+                    f"SELECT {vcol} AS vendor, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
+                    f"FROM _src GROUP BY 1 ORDER BY ABS(SUM({amt_expr})) DESC, COUNT(*) DESC LIMIT 10"
+                ).fetchall()
+                top_vendors = [
+                    {"vendor": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
+                    for r in vrows
+                ]
+            else:
+                vrows = con.execute(
+                    f"SELECT {vcol} AS vendor, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 10"
+                ).fetchall()
+                top_vendors = [{"vendor": _json_safe(r[0]), "count": int(r[1])} for r in vrows]
+
+        exact_dup_groups: int | None = None
+        if args.vendor_col and args.invoice_col and args.amount_col:
+            vcol = _quote_ident(args.vendor_col)
+            icol = _quote_ident(args.invoice_col)
+            acol = _quote_ident(args.amount_col)
+            exact_dup_groups = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM ("
+                    f"SELECT {vcol}, {icol}, {acol} FROM _src "
+                    f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
+                    f"GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
+                    ") t"
+                ).fetchone()[0]
+            )
+    finally:
+        con.close()
+
+    res: dict[str, Any] = {
+        "status": "duckdb_profiled",
+        "inputs": [{"file": str(p), "sha256": sha256_file(p)} for p in paths],
+        "row_count": row_count,
+        "columns": columns,
+        "date_range": date_range,
+        "monthly_summary": monthly_summary,
+        "distinct_vendors": distinct_vendors,
+        "top_vendors": top_vendors,
+        "exact_duplicate_candidate_groups": exact_dup_groups,
+        "out_file": str(out_path) if out_path else None,
+    }
+    if out_path is not None:
+        atomic_write_text(out_path, json.dumps(res, indent=2, ensure_ascii=False) + "\n")
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "duckdb_profile",
+                "tool": "extract_optional.py duckdb-profile",
+                "inputs": {"files": [str(p) for p in paths]},
+                "outputs": {"row_count": row_count, "out_file": str(out_path) if out_path else None},
+                "summary": f"Profiled {row_count} row(s) across {len(paths)} file(s) via optional DuckDB.",
+            },
+        )
+    return 0, res
+
+
+def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
+    try:
+        import duckdb  # type: ignore
+    except ImportError:
+        return 2, _missing_scale_pkg_error("duckdb", "high-volume read-only SQL slicing/joining")
+
+    if args.limit < 1:
+        raise FinDataError("--limit must be >= 1.")
+
+    clean_sql = _validate_readonly_duckdb_sql(args.sql)
+    tables: list[tuple[str, Path]] = []
+    seen_aliases: set[str] = set()
+    for spec in args.table:
+        if "=" not in spec:
+            raise FinDataError(f"Invalid --table '{spec}'. Expected ALIAS=PATH.")
+        alias, raw_path = spec.split("=", 1)
+        alias = alias.strip()
+        if not _ALIAS_RE.match(alias):
+            raise FinDataError(f"Invalid SQL table alias '{alias}'. Use letters, digits, and underscore only.")
+        if alias in seen_aliases:
+            raise FinDataError(f"Duplicate --table alias '{alias}'.")
+        seen_aliases.add(alias)
+        src = Path(raw_path.strip()).expanduser().resolve()
+        if not src.exists():
+            return 2, {"error": f"Input file for alias '{alias}' not found: {src}"}
+        tables.append((alias, src))
+
+    out_path = Path(args.out).expanduser().resolve()
+    check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
+
+    con = duckdb.connect(":memory:")
+    try:
+        for alias, src in tables:
+            con.execute(f"CREATE TEMP VIEW {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}")
+        cur = con.execute(clean_sql)
+        headers = [str(d[0]) for d in (cur.description or [])]
+        fetched = cur.fetchmany(args.limit + 1)
+        truncated = len(fetched) > args.limit
+        rows = fetched[: args.limit]
+    finally:
+        con.close()
+
+    if out_path.suffix.lower() == ".json":
+        records = [
+            {h: _json_safe(v) for h, v in zip(headers, row)}
+            for row in rows
+        ]
+        atomic_write_text(out_path, json.dumps(records, indent=2, ensure_ascii=False) + "\n")
+    else:
+        buf = io.StringIO()
+        writer = csv.writer(buf, lineterminator="\n")
+        if headers:
+            writer.writerow(headers)
+        for row in rows:
+            writer.writerow(["" if v is None else str(_json_safe(v)) for v in row])
+        atomic_write_text(out_path, buf.getvalue())
+
+    res = {
+        "status": "duckdb_queried",
+        "tables": {alias: str(src) for alias, src in tables},
+        "headers": headers,
+        "rows_returned": len(rows),
+        "limit": args.limit,
+        "truncated": truncated,
+        "out_file": str(out_path),
+    }
+    if args.case_dir:
+        append_journal_entry(
+            Path(args.case_dir).expanduser(),
+            {
+                "action": "duckdb_query",
+                "tool": "extract_optional.py duckdb-query",
+                "inputs": {"tables": {alias: str(src) for alias, src in tables}, "sql": clean_sql},
+                "outputs": {"rows_returned": len(rows), "truncated": truncated, "out_file": str(out_path)},
+                "summary": f"Ran read-only DuckDB query returning {len(rows)} row(s) into {out_path.name}.",
+            },
+        )
+    return 0, res
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Optional FinDet helpers for legacy .xls and digital .pdf extraction.")
+    parser = argparse.ArgumentParser(
+        description="Optional FinDet helpers for legacy .xls, .xlsb, digital .pdf, trial OCR, and DuckDB scale queries."
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("check", help="Check availability of optional packages (xlrd, pdfplumber).")
+    sub.add_parser("check", help="Check availability of optional doc, scale (duckdb, rapidfuzz), and trial OCR packages.")
 
     p_xls = sub.add_parser("xls-to-csv", help="Convert legacy .xls workbook sheet to provenance-tagged CSV (requires xlrd).")
     p_xls.add_argument("--input", required=True)
@@ -256,6 +675,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_xls.add_argument("--case-dir", default="")
     p_xls.add_argument("--allow-non-private-dir", action="store_true")
 
+    p_xlsb = sub.add_parser("xlsb-to-csv", help="Convert Excel binary .xlsb or large workbook to provenance-tagged CSV (requires python-calamine).")
+    p_xlsb.add_argument("--input", required=True)
+    p_xlsb.add_argument("--out", required=True)
+    p_xlsb.add_argument("--sheet", default="")
+    p_xlsb.add_argument("--case-dir", default="")
+    p_xlsb.add_argument("--allow-non-private-dir", action="store_true")
+
     p_pdf = sub.add_parser("pdf-extract", help="Extract tables or text lines from digital PDF with page citations (requires pdfplumber).")
     p_pdf.add_argument("--input", required=True)
     p_pdf.add_argument("--out", required=True)
@@ -263,6 +689,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
     p_pdf.add_argument("--case-dir", default="")
     p_pdf.add_argument("--allow-non-private-dir", action="store_true")
+
+    p_ocr = sub.add_parser("ocr-pdf", help="Run opt-in local CPU OCR on a scanned image-only PDF (requires pypdfium2 + rapidocr-onnxruntime).")
+    p_ocr.add_argument("--input", required=True)
+    p_ocr.add_argument("--out", required=True)
+    p_ocr.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
+    p_ocr.add_argument("--case-dir", default="")
+    p_ocr.add_argument("--allow-non-private-dir", action="store_true")
+
+    p_dp = sub.add_parser("duckdb-profile", help="Profile high-volume CSV/JSON/Parquet ledgers via optional local DuckDB.")
+    p_dp.add_argument("--input", action="append", required=True, help="Input file path (repeatable; combined via UNION ALL BY NAME).")
+    p_dp.add_argument("--amount-col", default="")
+    p_dp.add_argument("--date-col", default="")
+    p_dp.add_argument("--vendor-col", default="")
+    p_dp.add_argument("--invoice-col", default="")
+    p_dp.add_argument("--out", default="")
+    p_dp.add_argument("--case-dir", default="")
+    p_dp.add_argument("--allow-non-private-dir", action="store_true")
+
+    p_dq = sub.add_parser("duckdb-query", help="Run read-only SQL slice/join over high-volume local files via optional DuckDB.")
+    p_dq.add_argument("--table", action="append", required=True, help="Table mapping ALIAS=PATH (repeatable).")
+    p_dq.add_argument("--sql", required=True, help="Read-only SELECT/WITH/DESCRIBE/SUMMARIZE query.")
+    p_dq.add_argument("--out", required=True, help="Output CSV or JSON file inside a safe private directory.")
+    p_dq.add_argument("--limit", type=int, default=50000)
+    p_dq.add_argument("--case-dir", default="")
+    p_dq.add_argument("--allow-non-private-dir", action="store_true")
 
     return parser
 
@@ -275,9 +726,17 @@ def main(argv: list[str] | None = None) -> int:
             rc, payload = 0, cmd_check(args)
         elif args.command == "xls-to-csv":
             rc, payload = cmd_xls_to_csv(args)
+        elif args.command == "xlsb-to-csv":
+            rc, payload = cmd_xlsb_to_csv(args)
+        elif args.command == "ocr-pdf":
+            rc, payload = cmd_ocr_pdf(args)
+        elif args.command == "duckdb-profile":
+            rc, payload = cmd_duckdb_profile(args)
+        elif args.command == "duckdb-query":
+            rc, payload = cmd_duckdb_query(args)
         else:
             rc, payload = cmd_pdf_extract(args)
-    except (CaseError, FileNotFoundError, OSError, ValueError) as exc:
+    except (CaseError, FinDataError, FileNotFoundError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

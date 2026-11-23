@@ -21,7 +21,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable
 
-FINDET_VERSION = "1.4.0"
+FINDET_VERSION = "1.5.0"
 ENGINE_TAG = f"findet-v{FINDET_VERSION}"
 VALID_FINDING_STATUS = (
     "verified_discrepancy",
@@ -35,6 +35,21 @@ _WS_RE = re.compile(r"\s+")
 _NONALNUM_RE = re.compile(r"[^0-9A-Z]+")
 _INDIAN_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
 _INDIAN_GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+_GSTN_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_INDIAN_IFSC_RE = re.compile(r"^[A-Z]{4}0[A-Z0-9]{6}$")
+_INDIAN_UDYAM_RE = re.compile(r"^UDYAM-[A-Z]{2}-\d{2}-\d{7}$")
+_PAN_ENTITY_TYPES: dict[str, str] = {
+    "P": "Individual",
+    "C": "Company",
+    "F": "Firm",
+    "H": "HUF",
+    "A": "AOP",
+    "T": "Trust",
+    "B": "BOI",
+    "L": "Local Authority",
+    "J": "AJP",
+    "G": "Government",
+}
 _CASH_WORD_RE = re.compile(
     r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
     re.IGNORECASE,
@@ -171,19 +186,62 @@ def normalize_account(value: Any) -> str:
     return normalize_id(value)
 
 
-def is_valid_indian_gstin(value: Any) -> bool:
-    """Return True if value matches canonical 15-character Indian GSTIN format (including 97/99)."""
-    return bool(_INDIAN_GSTIN_RE.match(str(value or "").strip().upper()))
+def compute_indian_gstin_checksum(gstin_14: str) -> str:
+    """Compute the 15th GSTN Mod-36 checksum character from the first 14 GSTIN characters."""
+    prefix = str(gstin_14 or "").strip().upper()
+    if len(prefix) != 14:
+        raise FinDataError(f"Expected 14-character GSTIN prefix for checksum, got {len(prefix)} character(s).")
+    factor = 1
+    total = 0
+    mod = 36
+    for ch in prefix:
+        idx = _GSTN_ALPHABET.find(ch)
+        if idx < 0:
+            raise FinDataError(f"Invalid base-36 character {ch!r} in GSTIN prefix {prefix!r}.")
+        prod = idx * factor
+        total += (prod // mod) + (prod % mod)
+        factor = 2 if factor == 1 else 1
+    return _GSTN_ALPHABET[(mod - (total % mod)) % mod]
+
+
+def is_valid_indian_gstin(value: Any, *, verify_checksum: bool = True) -> bool:
+    """Return True if value matches canonical 15-character Indian GSTIN format and Mod-36 check digit."""
+    clean = str(value or "").strip().upper()
+    if not _INDIAN_GSTIN_RE.match(clean):
+        return False
+    if verify_checksum:
+        return clean[14] == compute_indian_gstin_checksum(clean[:14])
+    return True
+
+
+def is_valid_indian_ifsc(value: Any) -> bool:
+    """Return True if value matches RBI 11-character IFSC format (e.g. HDFC0001234)."""
+    clean = str(value or "").strip().upper()
+    return bool(_INDIAN_IFSC_RE.match(clean))
+
+
+def is_valid_indian_udyam(value: Any) -> bool:
+    """Return True if value matches official MSME Udyam format (UDYAM-XX-00-0000000)."""
+    clean = str(value or "").strip().upper()
+    return bool(_INDIAN_UDYAM_RE.match(clean))
 
 
 def extract_indian_pan(value: Any) -> str:
-    """Return 10-character Indian PAN directly or sliced from a valid 15-character GSTIN."""
+    """Return 10-character Indian PAN directly or sliced from a structurally valid 15-character GSTIN."""
     raw = str(value or "").strip().upper()
     if _INDIAN_PAN_RE.match(raw):
         return raw
-    if is_valid_indian_gstin(raw):
+    if _INDIAN_GSTIN_RE.match(raw):
         return raw[2:12]
     return ""
+
+
+def indian_pan_entity_type(value: Any) -> str:
+    """Return the legal entity description for a PAN or GSTIN's 4th PAN character (P/C/F/H/A/T/B/L/J/G)."""
+    pan = extract_indian_pan(value)
+    if not pan:
+        return ""
+    return _PAN_ENTITY_TYPES.get(pan[3], "")
 
 
 def normalize_name(value: Any) -> str:
@@ -198,12 +256,29 @@ def normalize_name(value: Any) -> str:
     return text.rstrip(".,;")
 
 
+def _get_rapidfuzz_fuzz() -> Any | None:
+    try:
+        from rapidfuzz import fuzz  # type: ignore
+
+        return fuzz
+    except ImportError:
+        return None
+
+
+def fuzzy_backend() -> str:
+    """Return active fuzzy similarity backend ('rapidfuzz' when installed, else 'stdlib_difflib')."""
+    return "rapidfuzz" if _get_rapidfuzz_fuzz() is not None else "stdlib_difflib"
+
+
 def id_similarity(a: str, b: str) -> float:
     na, nb = normalize_id(a), normalize_id(b)
     if not na or not nb:
         return 0.0
     if na == nb:
         return 1.0
+    rf = _get_rapidfuzz_fuzz()
+    if rf is not None:
+        return float(rf.ratio(na, nb)) / 100.0
     return SequenceMatcher(None, na, nb).ratio()
 
 
@@ -213,7 +288,16 @@ def name_similarity(a: str, b: str) -> float:
         return 0.0
     if na == nb:
         return 1.0
-    return SequenceMatcher(None, na, nb).ratio()
+    rf = _get_rapidfuzz_fuzz()
+    if rf is not None:
+        return float(max(rf.ratio(na, nb), rf.token_sort_ratio(na, nb))) / 100.0
+    base = SequenceMatcher(None, na, nb).ratio()
+    toks_a, toks_b = na.split(), nb.split()
+    if len(toks_a) >= 2 and len(toks_b) >= 2:
+        tok_sorted = SequenceMatcher(None, " ".join(sorted(toks_a)), " ".join(sorted(toks_b))).ratio()
+        if tok_sorted > base:
+            return tok_sorted
+    return base
 
 
 def is_petty_cash(*texts: Any) -> bool:

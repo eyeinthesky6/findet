@@ -1,0 +1,217 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.5.0",
+  "last_verified": "2026-11-23",
+  "title": "ACFE Occupational Fraud Taxonomy Mapped to FinDet Checks & Lookalike Guards",
+  "disclaimer": "Taxonomy mapping derived from the ACFE Occupational Fraud and Abuse Classification System (Fraud Tree) for investigative triage only. A mathematical anomaly never proves fraud on its own.",
+  "schemes": [
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Billing Schemes — Shell Companies & Rapid/Dormant Vendor Spikes",
+      "findet_commands": [
+        "verify_checks.py vendors --vendors <v.csv> --payments <p.csv> --employees <e.csv>",
+        "verify_checks.py forensics --payments <p.csv> --vendors <v.csv>",
+        "verify_checks.py completeness --invoices <inv.csv> --payments <p.csv> --goods-receipts <grn.csv>"
+      ],
+      "findet_check_kinds": [
+        "unregistered_or_inactive_vendor_payment",
+        "shared_beneficiary_or_tax_id",
+        "vendor_employee_bank_overlap",
+        "vendor_employee_contact_overlap",
+        "vendor_employee_pan_overlap",
+        "rapid_onboarding_or_dormant_spike",
+        "missing_independent_delivery_proof",
+        "round_sum_high_value_anomalies"
+      ],
+      "built_in_lookalike_guards": [
+        "Petty cash entries excluded automatically via is_petty_cash().",
+        "Service, lease, utility, rent, and SaaS categories separated from physical GRN delivery requirements.",
+        "Recurring monthly (24-37d) and quarterly (80-100d) series (>= 3 occurrences) excluded from unbacked round-sum alerts.",
+        "Vendor-employee PAN overlap surfaces decoded PAN entity type (e.g., 'Individual' for sole-proprietor 'P' PANs)."
+      ],
+      "required_corroboration": [
+        "MCA/GSTIN/MSME Udyam external existence verification and independent physical or digital delivery proof (GRN, weighbridge slip, usage logs)."
+      ],
+      "innocent_alternatives": [
+        "Treasury pooling across wholly owned subsidiaries using shared bank accounts or coworking registered addresses.",
+        "Authorized sole-proprietor contractor who also appears in HR/reimbursement master.",
+        "Urgent emergency vendor onboarding or annual milestone/retainer payment."
+      ]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Billing Schemes — Non-Accomplice Vendor Duplicate Payments & Overbilling",
+      "findet_commands": [
+        "verify_checks.py duplicates --input <inv_or_pay.csv>",
+        "verify_checks.py discrepancies --invoice-lines <lines.csv> --invoices <inv.csv> --po-lines <po.csv> --goods-receipts <grn.csv> --rate-cards <rates.csv>",
+        "verify_checks.py match --invoices <inv.csv> --payments <p.csv> --deduction-rates 0.01,0.02,0.10,0.0236"
+      ],
+      "findet_check_kinds": [
+        "exact_duplicate_invoice_or_payment",
+        "near_duplicate_invoice_variant",
+        "overpayment",
+        "rate_overbilling",
+        "quantity_overbilling_vs_delivery",
+        "quantity_overbilling_vs_po",
+        "line_arithmetic_discrepancy",
+        "invoice_footing_discrepancy"
+      ],
+      "built_in_lookalike_guards": [
+        "Excludes monthly (24-37d), weekly (6-8d), and quarterly (85-95d) recurring subscriptions (>= 3 occurrences).",
+        "Filters exact credit-note reversals, sequential distinct-date IDs (INV-001 vs INV-002), and netted TDS/PG fee deductions."
+      ],
+      "required_corroboration": [
+        "Vendor ledger balance confirmation, unadjusted credit-note check, and approved PO rate amendment verification."
+      ],
+      "innocent_alternatives": [
+        "Supplier issued credit note in a subsequent period or applied duplicate advance against future open invoices.",
+        "Recurring fixed-fee SaaS/retainer lacking a period tag in the export."
+      ]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Billing Schemes — Personal Purchases / Blocked Input Tax Credits",
+      "findet_commands": [
+        "verify_checks.py gst-itc --books <books.csv> --gstr2b <2b.json>",
+        "verify_checks.py custom-rules --input <claims.csv> --recipe <policy.json>"
+      ],
+      "findet_check_kinds": [
+        "gst_sec17_5_blocked_credit_risk",
+        "custom_rule_violation"
+      ],
+      "built_in_lookalike_guards": [
+        "Excludes credit notes, zero-tax exempt lines, and rows already flagged itcavl='N' in GSTR-2B."
+      ],
+      "required_corroboration": [
+        "Inspect underlying tax invoice and verify whether Sec 17(5) provisos (onward taxable supply, mandatory employee welfare law, or plant/machinery exception) apply."
+      ],
+      "innocent_alternatives": [
+        "Event-management company claiming ITC on sub-contracted outdoor catering for onward taxable billing.",
+        "Client-approved travel/dining reimbursement where ITC was not actually availed in GSTR-3B."
+      ]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Payroll Schemes — Ghost Employees & Duplicate Identifiers",
+      "findet_commands": [
+        "verify_checks.py forensics --employees <emp.csv> --payments <pay.csv>"
+      ],
+      "findet_check_kinds": [
+        "ghost_employee_shared_identifier"
+      ],
+      "built_in_lookalike_guards": [
+        "Flags shared bank_account, tax_id, phone, or email across distinct employee_ids.",
+        "Filters address-only overlaps (shared_employee_address_only) so roommates/family households do not trigger ghost-payroll alerts."
+      ],
+      "required_corroboration": [
+        "Biometric/attendance logs, PF/ESIC/Form 16 filings, and signed bank nomination forms."
+      ],
+      "innocent_alternatives": [
+        "Former employee re-hired under a new employee ID sharing the same bank account and phone/PAN.",
+        "Joint family bank account or spouse nominated with HR documentation."
+      ]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Expense Reimbursements & Control Splitting",
+      "findet_commands": [
+        "verify_checks.py completeness --invoices <inv.csv> --approval-threshold <amt>",
+        "verify_checks.py custom-rules --input <claims.csv> --recipe <policy.json>",
+        "verify_checks.py spend-summary --input <txns.csv> --cash-daily-limit 10000"
+      ],
+      "findet_check_kinds": [
+        "possible_approval_threshold_splitting",
+        "custom_rule_violation",
+        "cash_daily_limit_exceeded"
+      ],
+      "built_in_lookalike_guards": [
+        "Split-approval window excludes alphabetic credit/revision pairs of the same bill and filters lines under 45% of approval threshold.",
+        "Sec 40A(3) cash screen filters INR payouts <= Rs 35,000 for explicit GTA/goods-carriage vendors."
+      ],
+      "required_corroboration": [
+        "Email/ticket approval trail showing single scope split across requisitions or original petty-cash vouchers."
+      ],
+      "innocent_alternatives": [
+        "Genuine separate operational deliveries/requests occurring independently in the same week.",
+        "Rule 6DD or GTA transport exemption applicable to field logistics cash vouchers."
+      ]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Skimming, Unmatched Transfers, Weekend Clusters & Circular Flows",
+      "findet_commands": [
+        "verify_checks.py match --invoices <inv.csv> --payments <p.csv>",
+        "verify_checks.py discrepancies --invoice-lines <lines.csv> --rate-cards <rates.csv> --flag-underpricing --flag-underbilled-delivery",
+        "verify_checks.py forensics --payments <p.csv> --inflows <in.csv>"
+      ],
+      "findet_check_kinds": [
+        "unmatched_payment",
+        "rate_underpricing_vs_price_list",
+        "unbilled_delivered_quantity",
+        "potential_round_trip_flow",
+        "weekend_disbursement_cluster"
+      ],
+      "built_in_lookalike_guards": [
+        "Round-trip flow excludes explicit bank bounces, chargebacks, refunds, and deposit returns; uncorroborated same-amount inflows remain low-confidence anomalies.",
+        "Weekend cluster requires >= 3 non-automated weekend transfers totaling >= --weekend-min-total within 30 days, filtering card autopay and NACH/ECS."
+      ],
+      "required_corroboration": [
+        "Bank UTR narration, gateway settlement advice, and counterparty confirmation."
+      ],
+      "innocent_alternatives": [
+        "NEFT/RTGS return bounce reversed after beneficiary IFSC error, or Friday evening batch stamped Saturday by clearing house.",
+        "Pre-approved promotional discount or unbilled consignment delivery sample."
+      ]
+    },
+    {
+      "acfe_category": "Corruption",
+      "sub_scheme": "BEC / Vendor Impersonation & Beneficiary Hijack",
+      "findet_commands": [
+        "verify_checks.py vendors --vendors <v.csv> --payments <p.csv> --vendor-changes <chg.csv>",
+        "verify_checks.py forensics --vendors <v.csv> --payments <p.csv>"
+      ],
+      "findet_check_kinds": [
+        "beneficiary_account_mismatch",
+        "vendor_impersonation_lookalike",
+        "invalid_vendor_ifsc"
+      ],
+      "built_in_lookalike_guards": [
+        "Lookalike detector filters branch/regional/unit pairs, punctuation/'&'-vs-'and' variants, and interstate branch GSTINs sharing the same 10-char PAN."
+      ],
+      "required_corroboration": [
+        "Out-of-band callback verification using previously verified phone number, cancelled cheque, and email SPF/DKIM headers."
+      ],
+      "innocent_alternatives": [
+        "Approved treasury bank migration omitted from ERP change-log export, or vendor clerical typo in IFSC/name during onboarding."
+      ]
+    },
+    {
+      "acfe_category": "Financial Statement Fraud",
+      "sub_scheme": "Management Override — GL Cut-Off, Unbalanced JEs, SoD Bypass & Benford Anomalies",
+      "findet_commands": [
+        "verify_checks.py completeness --invoices <inv.csv> --payments <p.csv> --purchase-orders <po.csv>",
+        "verify_checks.py forensics --payments <p.csv> --journals <gl.csv>"
+      ],
+      "findet_check_kinds": [
+        "unbalanced_journal_entry",
+        "period_end_journal_spike",
+        "self_approved_transaction_sod",
+        "backdated_entry_anomaly",
+        "benford_first_digit_anomaly",
+        "benford_first_two_digits_anomaly"
+      ],
+      "built_in_lookalike_guards": [
+        "Period-end manual journal spike excludes automated subledger/payroll/depreciation/bank-feed batches ('auto'/'subledger'/'system').",
+        "Backdated anomaly triggers only on posting lag > 30 calendar days.",
+        "Benford tests enforce N >= 50 (1st digit) / N >= 300 (1st-2 digits), >= 2 orders of magnitude on p05..p95, floor-truncation skips, and joint Chi-square + Nigrini MAD cutoffs."
+      ],
+      "required_corroboration": [
+        "Approval workflow audit trail, supporting accrual schedule, and statutory close checklist."
+      ],
+      "innocent_alternatives": [
+        "Routine month-end accrual, depreciation, or closing adjustment posted manually by controller in small teams.",
+        "Delayed vendor invoice receipt or uniform fixed-rate SaaS/per-diem billing causing Benford deviation."
+      ]
+    }
+  ]
+}

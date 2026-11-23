@@ -1,0 +1,118 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.5.0",
+  "last_verified": "2026-11-23",
+  "title": "ICAI Forensic Accounting & Investigation Standards (FAIS) and SA 240 Alignment",
+  "disclaimer": "Operational alignment reference for investigative agents. Does not replace formal statutory audit sign-off under SA 240 or FAIS engagement governance.",
+  "standards": [
+    {
+      "code": "FAIS 410",
+      "issuing_body": "ICAI (Institute of Chartered Accountants of India)",
+      "full_title": "Applying Data Analysis",
+      "core_requirements": [
+        "Preserve source evidence read-only with cryptographic integrity hashing and explicit lineage back to original row/page.",
+        "Use repeatable, deterministic calculations (no ad-hoc LLM mental arithmetic on money) so independent re-runs match identically.",
+        "Document population boundaries, missing periods, truncated extracts, and unverified conversion artifacts as explicit coverage limitations rather than asserting completeness."
+      ],
+      "findet_mapping": {
+        "evidence_preservation": "scripts/case_manager.py (evidence-manifest.json SHA-256 read-only registry + tamper detection)",
+        "data_preparation": "scripts/map_table.py (source_file + source_row provenance on every mapped row; conversion_notice disclosure)",
+        "deterministic_arithmetic": "scripts/finmath.py + scripts/verify_checks.py (Python Decimal arithmetic, sort_keys=True JSON)",
+        "tool_audit_trail": "investigation-log.jsonl (locked append-only log of inputs, parameters, and output counts)"
+      }
+    },
+    {
+      "code": "FAIS 510",
+      "issuing_body": "ICAI (Institute of Chartered Accountants of India)",
+      "full_title": "Reporting Results",
+      "core_requirements": [
+        "Report verified facts, exact amounts, timestamps, and source citations objectively without legal verdicts or personal accusations of intent.",
+        "Explicitly distinguish corroborated discrepancies from unverified anomalies and gaps caused by missing evidence.",
+        "Include plausible benign or operational alternative explanations alongside every discrepancy or red-flag lead.",
+        "State scope, missing records, and unverified conversions (such as trial OCR numbers) prominently before conclusions."
+      ],
+      "findet_mapping": {
+        "valid_finding_statuses": [
+          "verified_discrepancy",
+          "corroborated_suspicion",
+          "unexplained_anomaly",
+          "insufficient_evidence"
+        ],
+        "mandatory_finding_fields": [
+          "id",
+          "check_kind",
+          "status",
+          "evidence_confidence",
+          "citations",
+          "calculations",
+          "alternative_explanations",
+          "missing_evidence"
+        ],
+        "non_accusatory_guardrails": {
+          "never_assert": [
+            "proved fraud",
+            "guilty individual",
+            "criminal intent",
+            "statutory certification / audit sign-off"
+          ],
+          "preferred_framing": "Cite observable arithmetic variance, missing counter-evidence, corroborating control signals, innocent alternatives, and confirmatory CA/operational steps."
+        },
+        "gap_and_reporting_tools": [
+          "scripts/case_manager.py check-gaps --json",
+          "scripts/case_manager.py report --xlsx",
+          "scripts/triage.py"
+        ]
+      }
+    },
+    {
+      "code": "SA 240",
+      "issuing_body": "ICAI (Standard on Auditing)",
+      "full_title": "The Auditor's Responsibilities Relating to Fraud in an Audit of Financial Statements",
+      "core_requirements": [
+        "Maintain professional skepticism: balanced ledgers, valid tax invoices, or cleared bank transfers do not by themselves prove underlying business legitimacy.",
+        "Address management override of controls via targeted testing of manual journal entries, period-end adjustments, segregation-of-duties bypasses, and unusual backdated entries.",
+        "Evaluate revenue recognition anomalies, cut-off shifts, credit-note reversals, and unbilled or missing operational delivery proof.",
+        "Identify unusual related-party / conflict-of-interest links across vendors, employees, bank accounts, contacts, and tax/PAN identifiers."
+      ],
+      "findet_mapping": {
+        "management_override_and_gl_tests": {
+          "commands": [
+            "verify_checks.py forensics --journals <gl.csv>",
+            "verify_checks.py completeness --invoices <inv.csv> --payments <pay.csv> --purchase-orders <po.csv> --goods-receipts <grn.csv> --approval-threshold <amt>"
+          ],
+          "findet_check_kinds": [
+            "unbalanced_journal_entry",
+            "period_end_journal_spike",
+            "self_approved_transaction_sod",
+            "backdated_entry_anomaly",
+            "possible_approval_threshold_splitting"
+          ]
+        },
+        "revenue_and_delivery_tests": {
+          "commands": [
+            "verify_checks.py discrepancies --invoice-lines <lines.csv> --po-lines <po.csv> --goods-receipts <grn.csv> --rate-cards <rates.csv>",
+            "verify_checks.py match --invoices <inv.csv> --payments <pay.csv>"
+          ],
+          "findet_check_kinds": [
+            "missing_independent_delivery_proof",
+            "quantity_overbilling_vs_delivery",
+            "rate_overbilling",
+            "rate_underpricing_vs_price_list",
+            "unbilled_delivered_quantity"
+          ]
+        },
+        "related_party_overlap_tests": {
+          "commands": [
+            "verify_checks.py vendors --vendors <v.csv> --payments <p.csv> --employees <e.csv> --vendor-changes <chg.csv>"
+          ],
+          "findet_check_kinds": [
+            "vendor_employee_bank_overlap",
+            "vendor_employee_contact_overlap",
+            "vendor_employee_pan_overlap",
+            "shared_beneficiary_or_tax_id"
+          ]
+        }
+      }
+    }
+  ]
+}

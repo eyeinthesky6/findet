@@ -15,12 +15,53 @@ from finmath import (
     make_check_result,
     make_citation,
     normalize_id,
+    normalize_name,
     parse_date,
     parse_decimal,
     record_id_of,
     resolve_currency,
     vendor_key,
 )
+
+
+def _norm_actor(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        clean_local = normalize_name(re.sub(r"[._-]+", " ", local))
+        return f"{clean_local}@{domain.strip()}"
+    return normalize_name(re.sub(r"[._-]+", " ", text))
+
+
+def _same_actor(maker: Any, checker: Any) -> bool:
+    m = _norm_actor(maker)
+    c = _norm_actor(checker)
+    if not m or not c:
+        return False
+    if m == c:
+        return True
+    m_local = m.split("@", 1)[0]
+    c_local = c.split("@", 1)[0]
+    # Only equate email local-part vs display name when multi-token (e.g. "rajesh.sharma@..." vs "Rajesh Sharma")
+    return (" " in m_local) and m_local == c_local
+
+
+def _try_parse_opt_date(raw: Any, fmt: str) -> date | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    candidates = [text]
+    if len(text) > 10 and text[10] in {"T", " "}:
+        candidates.append(text[:10])
+    for cand in candidates:
+        for dfmt in (fmt, "%Y-%m-%d", "%d-%m-%Y"):
+            try:
+                return parse_date(cand, field_name="entry_date", fmt=dfmt)
+            except Exception:
+                continue
+    return None
 
 _SEQ_RE = re.compile(r"^(.*?)(\d+)$")
 _NON_GOODS_GRN_CATEGORIES = {
@@ -357,6 +398,107 @@ def check_completeness_and_controls(
                         i = j
                         continue
                 i += 1
+
+    # 5. Segregation of Duties (SoD): creator/requester == approver on operational records
+    sod_seen: set[tuple[str, str]] = set()
+    for tbl_name, tbl in (("invoices", invoices), ("payments", payments), ("purchase_orders", purchase_orders)):
+        if not tbl:
+            continue
+        for row in tbl:
+            maker = (
+                row.get("created_by")
+                or row.get("entered_by")
+                or row.get("maker")
+                or row.get("requested_by")
+                or row.get("prepared_by")
+            )
+            checker = (
+                row.get("approved_by")
+                or row.get("checker")
+                or row.get("authorized_by")
+                or row.get("authorizer")
+            )
+            if not _same_actor(maker, checker):
+                continue
+            rid = record_id_of(row)
+            skey = (tbl_name, rid)
+            if skey in sod_seen:
+                continue
+            sod_seen.add(skey)
+            amt = parse_decimal(row.get("amount"), field_name=f"{tbl_name}.amount") if row.get("amount") not in (None, "") else Decimal("0")
+            cur = resolve_currency(row, default_currency)
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"CMP-{finding_seq:03d}",
+                    "kind": "self_approved_transaction_sod",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "table": tbl_name,
+                    "record_id": rid,
+                    "actor": str(maker).strip(),
+                    "approver": str(checker).strip(),
+                    "currency": cur,
+                    "excess_amount": fmt_money(abs(amt)) if amt != Decimal("0") else None,
+                    "calculation": (
+                        f"Segregation of Duties violation in {tbl_name} record {rid}: "
+                        f"maker '{str(maker).strip()}' matches approver '{str(checker).strip()}'"
+                        + (f" ({cur} {fmt_money(abs(amt))})." if amt != Decimal("0") else ".")
+                    ),
+                    "citations": [make_citation(row, f"maker={maker}, approver={checker}")],
+                    "alternative_explanations": [
+                        "Pre-approved low-value auto-approval policy or small founder-led team operating without dual control.",
+                    ],
+                }
+            )
+
+    # 6. Backdated entry anomaly (posting/entry date > 30 days after document date)
+    for tbl_name, tbl in (("invoices", invoices), ("payments", payments), ("purchase_orders", purchase_orders)):
+        if not tbl:
+            continue
+        for row in tbl:
+            doc_dt = _try_parse_opt_date(row.get("date"), date_format)
+            post_raw = (
+                row.get("entry_date")
+                or row.get("posted_date")
+                or row.get("posting_date")
+                or row.get("created_date")
+                or row.get("created_at")
+            )
+            post_dt = _try_parse_opt_date(post_raw, date_format)
+            if doc_dt is None or post_dt is None:
+                continue
+            lag_days = (post_dt - doc_dt).days
+            if lag_days <= 30:
+                continue
+            rid = record_id_of(row)
+            amt = parse_decimal(row.get("amount"), field_name=f"{tbl_name}.amount") if row.get("amount") not in (None, "") else Decimal("0")
+            cur = resolve_currency(row, default_currency)
+            cross_month = (post_dt.year, post_dt.month) != (doc_dt.year, doc_dt.month)
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"CMP-{finding_seq:03d}",
+                    "kind": "backdated_entry_anomaly",
+                    "status": "corroborated_suspicion" if (lag_days > 45 or cross_month) else "unexplained_anomaly",
+                    "evidence_confidence": "high" if lag_days > 45 else "medium",
+                    "table": tbl_name,
+                    "record_id": rid,
+                    "document_date": doc_dt.isoformat(),
+                    "entry_date": post_dt.isoformat(),
+                    "lag_days": lag_days,
+                    "currency": cur,
+                    "excess_amount": fmt_money(abs(amt)) if amt != Decimal("0") else None,
+                    "calculation": (
+                        f"Document {rid} in {tbl_name} dated {doc_dt.isoformat()} was posted {lag_days} days later "
+                        f"on {post_dt.isoformat()} (>30-day backdating threshold)."
+                    ),
+                    "citations": [make_citation(row, f"doc={doc_dt.isoformat()}, posted={post_dt.isoformat()}, lag={lag_days}d")],
+                    "alternative_explanations": [
+                        "Delayed vendor invoice receipt posted after period review or approved catch-up accrual adjustment.",
+                    ],
+                }
+            )
 
     return make_check_result(
         check_name="completeness",

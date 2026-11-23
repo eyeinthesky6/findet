@@ -1,0 +1,39 @@
+# Virtual CFO 13-Week Cash Flow & Runway Playbook
+
+## Trigger
+Use when a founder, controller, or Virtual CFO asks for:
+- Cash runway in weeks based on historical bank burn
+- A 13-week rolling working-capital cash forecast (opening cash + scheduled AR inflows - scheduled AP outflows)
+- Detection of an interim liquidity trough (`projected_cash_crunch`) even when net quarter-end cash looks positive
+
+## Required & Optional Inputs
+- **Historical cash / bank transactions (`--input`):** CSV/XLSX/JSON mapped to `date`, `amount` (signed, `credit_amount`/`debit_amount`, or paired with `direction`/`txn_type`/`dr_cr` = `inflow`/`outflow`). If only positive unsigned amounts with no direction column are supplied, FinDet assumes outflows for conservative burn estimation and discloses `unsigned_transactions_assumed_outflows`.
+- **Open AR/AP schedule (`--open-invoices`, optional):** Receivables (`ledger_side="AR"`) and payables (`ledger_side="AP"`) with `date`, `due_date`, and `amount`.
+- **Opening cash & anchor date (`--cash-balance`, `--cash-balance-date` / `--as-of-date`, optional):** Starting cash/bank balance; falls back to `--profile-dir` `cash_balance` if saved or `0` with a coverage disclosure (`opening_cash_balance_missing`).
+
+## Workflow
+1. **Map inputs cleanly:** Run `map_table.py inspect` -> `map_table.py map` for bank CSVs and AR/AP ageing sheets. Never guess ambiguous `DD/MM` vs `MM/DD` dates; report any `conversion_notice`.
+2. **Run deterministic 13-week cash forecast:**
+   ```powershell
+   python "<SKILL_DIR>/scripts/verify_checks.py" cfo-cashflow `
+     --input "<working/bank_txns.csv>" `
+     --open-invoices "<working/open_ar_ap.csv>" `
+     --cash-balance "1250000" `
+     --as-of-date "2026-06-01" `
+     --horizon-weeks 13 `
+     --min-runway-weeks 12 `
+     --default-currency INR `
+     --out "<working/cfo_cashflow.json>" `
+     --case-dir "<case-dir>"
+   ```
+3. **Challenge conservative assumptions before reporting:**
+   - **Past-due AP vs. past-due AR:** Past-due AP payables (`due_date < as_of_date`) are placed in **Week 1** as immediate obligations, while past-due AR (`due_date < as_of_date`) is held **out** of assumed Week 1–13 receipts (`overdue_ar_excluded_from_assumed_collections`) so slow collections never hide an upcoming cash crunch.
+   - **Check innocent working-capital buffers:** An interim `projected_cash_crunch` or `short_cash_runway` alert may be covered by an undrawn overdraft/CC facility, committed investor tranche, or negotiable vendor terms. Always inspect both historical monthly net burn and exact Week 1–13 trough invoices cited.
+4. **Consolidate via `triage.py`:** Include `--input "<working/cfo_cashflow.json>"` alongside `spend-summary` and `gst-itc` outputs when preparing the monthly founder checkpoint.
+
+## Checkpoint Deliverable
+Present:
+- Opening cash, historical monthly inflows/outflows/net burn, and runway weeks (`runway_weeks`)
+- Week-by-week peak trough (`first_negative_week`, `trough_week`, `trough_closing_cash`, funding gap)
+- Overdue AR excluded from immediate cash assumptions (followup priority list)
+- Exact `file:row` citations for the largest Week 1–13 AP drivers and coverage limitations

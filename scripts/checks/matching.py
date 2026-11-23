@@ -11,7 +11,9 @@ from typing import Any
 
 from finmath import (
     detect_prompt_injection_markers,
+    extract_indian_pan,
     fmt_money,
+    indian_pan_entity_type,
     is_credit_or_reversal,
     make_check_result,
     make_citation,
@@ -24,6 +26,76 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+
+
+def _check_194c_pan_rate_class(
+    inv_list: list[dict[str, Any]],
+    pay_list: list[dict[str, Any]],
+    net_match: dict[str, Any],
+    cur: str,
+    finding_seq: int,
+) -> tuple[int, dict[str, Any] | None]:
+    """Screen INR net-of-TDS matches against Sec 194C 1% (Individual/HUF) vs 2% (Company/Firm/Other) PAN rules."""
+    if cur != "INR":
+        return finding_seq, None
+    rate_str = net_match.get("matched_rate")
+    if rate_str not in {"0.01", "0.02"}:
+        return finding_seq, None
+    pan = next((x["pan"] for x in (inv_list + pay_list) if x.get("pan")), "")
+    if not pan:
+        return finding_seq, None
+
+    sec_blob = " ".join(x.get("tds_section", "") for x in (inv_list + pay_list)).upper()
+    if any(tok in sec_blob for tok in ("194O", "194IA", "194-IA", "194Q", "LDC", "197")):
+        return finding_seq, None
+
+    entity_code = pan[3]
+    entity_type = indian_pan_entity_type(pan) or f"Code '{entity_code}'"
+    base_val = net_match.get("base_value") or net_match["gross"]
+    inv_ids = [i["id"] for i in inv_list]
+    pay_ids = [p["id"] for p in pay_list]
+
+    if rate_str == "0.01" and entity_code not in {"P", "H"}:
+        expected_rate = "0.02"
+        diff_amt = quantize_money(base_val * Decimal("0.01"))
+        desc = (
+            f"Matched deduction at 1% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
+            f"with PAN {pan} ({entity_type}); Sec 194C requires 2% for non-Individual/HUF entities "
+            f"(potential TDS shortfall = INR {fmt_money(diff_amt)})."
+        )
+    elif rate_str == "0.02" and entity_code in {"P", "H"} and "194C" in sec_blob:
+        expected_rate = "0.01"
+        diff_amt = quantize_money(base_val * Decimal("0.01"))
+        desc = (
+            f"Matched Sec 194C deduction at 2% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
+            f"with PAN {pan} ({entity_type}); Sec 194C rate for Individual/HUF is 1% "
+            f"(potential over-deduction = INR {fmt_money(diff_amt)})."
+        )
+    else:
+        return finding_seq, None
+
+    finding_seq += 1
+    return finding_seq, {
+        "id": f"MCH-{finding_seq:03d}",
+        "kind": "tds_pan_rate_class_mismatch",
+        "status": "corroborated_suspicion",
+        "evidence_confidence": "medium",
+        "invoice_ids": inv_ids,
+        "payment_ids": pay_ids,
+        "pan": pan,
+        "pan_entity_type": entity_type,
+        "matched_rate": rate_str,
+        "expected_194c_rate": expected_rate,
+        "currency": cur,
+        "excess_amount": fmt_money(diff_amt),
+        "calculation": desc,
+        "citations": [make_citation(i["row"], f"PAN={pan} ({entity_type})") for i in inv_list]
+        + [make_citation(p["row"], f"paid={fmt_money(p['amount'])}, rate={rate_str}") for p in pay_list],
+        "alternative_explanations": [
+            "Supplier holds a Lower Deduction Certificate u/s 197 or transaction is covered by Sec 194-I(a)/194O/194Q instead of Sec 194C.",
+            "Fee discount, credit adjustment, or non-TDS deduction coinciding with a 1% or 2% variance.",
+        ],
+    }
 
 
 def _find_subsets(
@@ -112,6 +184,7 @@ def _match_net_deduction(
                     "implied_deduction": gross - paid,
                     "matched_rate": format(rate, "f"),
                     "base_used": base_label,
+                    "base_value": base_val,
                 }
     return None
 
@@ -174,6 +247,10 @@ def check_invoice_payment_matching(
             "taxable_amount": parse_optional_decimal(row.get("taxable_amount"), "invoice.taxable_amount"),
             "tds_amount": parse_optional_decimal(row.get("tds_amount"), "invoice.tds_amount"),
             "fee_amount": parse_optional_decimal(row.get("fee_amount"), "invoice.fee_amount"),
+            "pan": extract_indian_pan(
+                row.get("pan") or row.get("vendor_pan") or row.get("tax_id") or row.get("gstin") or row.get("supplier_gstin")
+            ),
+            "tds_section": str(row.get("tds_section") or row.get("section") or "").strip().upper(),
             "currency": cur,
         }
         if is_credit_or_reversal(row, amt):
@@ -253,6 +330,10 @@ def check_invoice_payment_matching(
             "amount": amt,
             "tds_amount": parse_optional_decimal(row.get("tds_amount"), "payment.tds_amount"),
             "fee_amount": parse_optional_decimal(row.get("fee_amount"), "payment.fee_amount"),
+            "pan": extract_indian_pan(
+                row.get("pan") or row.get("vendor_pan") or row.get("tax_id") or row.get("gstin") or row.get("supplier_gstin")
+            ),
+            "tds_section": str(row.get("tds_section") or row.get("section") or "").strip().upper(),
             "currency": cur,
         }
         if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
@@ -431,6 +512,15 @@ def check_invoice_payment_matching(
                         + [make_citation(parsed_pays[p]["row"]) for p in p_idxs],
                     }
                 )
+                finding_seq, tds_finding = _check_194c_pan_rate_class(
+                    [active_invs[i] for i in i_idxs],
+                    [parsed_pays[p] for p in p_idxs],
+                    net_match,
+                    first_inv["currency"],
+                    finding_seq,
+                )
+                if tds_finding is not None:
+                    findings.append(tds_finding)
             else:
                 # Partial payment (< invoice amount): apply payment toward invoice balance without hiding later settlements
                 matched_pay_idxs.update(p_idxs)
@@ -556,6 +646,11 @@ def check_invoice_payment_matching(
                         "citations": [make_citation(inv["row"]), make_citation(pay["row"])],
                     }
                 )
+                finding_seq, tds_finding = _check_194c_pan_rate_class(
+                    [inv], [pay], nm, inv["currency"], finding_seq
+                )
+                if tds_finding is not None:
+                    findings.append(tds_finding)
 
     # Pass 3: Bounded subset-sum (1 payment -> N invoices, then 1 invoice -> N payments).
     skipped_subset_limit = 0
@@ -650,6 +745,15 @@ def check_invoice_payment_matching(
                                 + [make_citation(pay["row"])],
                             }
                         )
+                        finding_seq, tds_finding = _check_194c_pan_rate_class(
+                            [active_invs[i] for i in chosen_invs],
+                            [pay],
+                            nm,
+                            pay["currency"],
+                            finding_seq,
+                        )
+                        if tds_finding is not None:
+                            findings.append(tds_finding)
                     elif len(net_matches_3a) > 1:
                         ambiguous_subsets += 1
 

@@ -1,0 +1,130 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.5.0",
+  "last_verified": "2026-11-23",
+  "title": "Mark Nigrini Benford's Law Conformity Bands & Mandatory Exclusion Rules",
+  "authority": "Mark J. Nigrini & Michael D. Drake (2000); Mark J. Nigrini, Benford's Law: Applications for Forensic Accounting, Auditing, and Fraud Detection (2012)",
+  "disclaimer": "MAD tests measure distributional conformity across large naturally occurring populations; nonconformity indicates follow-up inspection targets, never automatic fraud.",
+  "first_digit_test": {
+    "bins": 9,
+    "degrees_of_freedom": 8,
+    "formula": "P(d) = log10(1 + 1/d) for d in 1..9",
+    "expected_proportions": {
+      "1": "0.30103",
+      "2": "0.17609",
+      "3": "0.12494",
+      "4": "0.09691",
+      "5": "0.07918",
+      "6": "0.06695",
+      "7": "0.05799",
+      "8": "0.05115",
+      "9": "0.04576"
+    },
+    "mad_conformity_bands": [
+      {
+        "band": "close_conformity",
+        "min_inclusive": "0.000",
+        "max_inclusive": "0.006"
+      },
+      {
+        "band": "acceptable_conformity",
+        "min_exclusive": "0.006",
+        "max_inclusive": "0.012"
+      },
+      {
+        "band": "marginally_acceptable_conformity",
+        "min_exclusive": "0.012",
+        "max_inclusive": "0.015"
+      },
+      {
+        "band": "nonconformity",
+        "min_exclusive": "0.015",
+        "max_inclusive": null
+      }
+    ],
+    "findet_thresholds": {
+      "finding_kind": "benford_first_digit_anomaly",
+      "min_sample_size": 50,
+      "min_orders_of_magnitude_p05_p95": 2,
+      "chi_square_df8_p01": "20.09",
+      "mad_nonconformity": "0.015",
+      "excess_amount_rule": "Reported only when peak deviation digit exceeds expected count; None when peak deviation is a deficit."
+    }
+  },
+  "first_two_digits_test": {
+    "bins": 90,
+    "degrees_of_freedom": 89,
+    "formula": "P(d1d2) = log10(1 + 1/d1d2) for d1d2 in 10..99",
+    "mad_conformity_bands": [
+      {
+        "band": "close_conformity",
+        "min_inclusive": "0.0000",
+        "max_inclusive": "0.0012"
+      },
+      {
+        "band": "acceptable_conformity",
+        "min_exclusive": "0.0012",
+        "max_inclusive": "0.0018"
+      },
+      {
+        "band": "marginally_acceptable_conformity",
+        "min_exclusive": "0.0018",
+        "max_inclusive": "0.0022"
+      },
+      {
+        "band": "nonconformity",
+        "min_exclusive": "0.0022",
+        "max_inclusive": null
+      }
+    ],
+    "findet_thresholds": {
+      "finding_kind": "benford_first_two_digits_anomaly",
+      "min_sample_size": 300,
+      "high_confidence_sample_size": 500,
+      "min_orders_of_magnitude_p05_p95": 2,
+      "chi_square_df89_p01": "122.94",
+      "mad_nonconformity": "0.0022",
+      "common_threshold_gaming_pairs": [
+        "24",
+        "49",
+        "98",
+        "99"
+      ]
+    }
+  },
+  "mandatory_exclusions": [
+    {
+      "scenario": "fixed_price_catalogs",
+      "description": "Uniform SKU pricing, standardized SaaS subscriptions, fixed per-diem caps, or repetitive retainer amounts.",
+      "findet_handling": "Alternative explanations surfaced; verify vendor/rate concentration rather than treating fixed pricing as fabrication."
+    },
+    {
+      "scenario": "assigned_or_sequential_ids",
+      "description": "Invoice numbers, telephone numbers, GSTINs, bank account numbers, or system-assigned sequential identifiers.",
+      "findet_handling": "Benford runs strictly on transaction currency amounts >= 10, never on ID strings."
+    },
+    {
+      "scenario": "floor_or_ceiling_cutoffs",
+      "description": "Datasets pre-filtered by a reporting floor (e.g., payouts >= Rs 10,000 or >= Rs 25,000) or capped reimbursement maxima.",
+      "coverage_kind": "benford_floor_truncated_dataset",
+      "findet_handling": "Skipped cleanly when min/p15 shows threshold truncation so truncated disclosures do not trigger false anomalies."
+    },
+    {
+      "scenario": "narrow_range_under_2_orders",
+      "description": "Data spanning fewer than 2 orders of magnitude between p05 and p95 (guards against single-outlier inflation).",
+      "coverage_kind": "benford_narrow_range",
+      "findet_handling": "Skipped cleanly and recorded in coverage_limitations."
+    },
+    {
+      "scenario": "small_sample_size",
+      "description": "Fewer than 50 eligible amounts (1st digit) or fewer than 300 eligible amounts (1st-2 digits).",
+      "coverage_kind": "benford_insufficient_sample",
+      "findet_handling": "Skipped cleanly and recorded in coverage_limitations for 1st digit."
+    },
+    {
+      "scenario": "statutory_fixed_fees",
+      "description": "Government challans, stamp duties, or fixed statutory slab charges clustered by regulation.",
+      "findet_handling": "Document in alternative explanations during triage."
+    }
+  ]
+}

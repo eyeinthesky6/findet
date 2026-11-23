@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -12,8 +13,10 @@ from finmath import (
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
+    is_valid_indian_udyam,
     make_check_result,
     make_citation,
+    normalize_name,
     parse_date,
     parse_decimal,
     parse_optional_decimal,
@@ -21,6 +24,25 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+
+_GTA_TRANSPORT_RE = re.compile(
+    r"\b(?:gta|goods\s+transport\s+agency|goods\s+carriage|plying\s+carriage|lorry|trucking|transporter)\b",
+    re.IGNORECASE,
+)
+_EXCLUDED_MSME_43BH_CATEGORIES = {
+    "medium",
+    "medium_enterprise",
+    "large",
+    "large_enterprise",
+    "trader",
+    "wholesale",
+    "retail",
+    "non_msme",
+    "not_applicable",
+    "none",
+    "n/a",
+    "excluded",
+}
 from profile_manager import validate_recipe_doc
 
 
@@ -72,7 +94,19 @@ def check_finance_ops_summary(
             not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
         )
         if cash_daily_limit is not None and not is_rev and amt > Decimal("0") and is_cash_mode:
-            cash_by_day[(vkey, dt, cur)].append({"row": row, "amount": amt, "vendor_name": vname})
+            gta_text = " ".join(
+                str(row.get(k) or "")
+                for k in ("category", "memo", "description", "narration", "vendor_name")
+            )
+            cash_by_day[(vkey, dt, cur)].append(
+                {
+                    "row": row,
+                    "amount": amt,
+                    "vendor_name": vname,
+                    "is_gta": bool(_GTA_TRANSPORT_RE.search(gta_text)),
+                    "has_freight_hint": bool(re.search(r"\b(?:freight|logistics|transport)\b", gta_text, re.IGNORECASE)),
+                }
+            )
 
     # 1. Vendor spend spike check across every month with a positive prior average baseline
     if len(seen_months) >= 2:
@@ -119,14 +153,43 @@ def check_finance_ops_summary(
                         }
                     )
 
-    # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day per vendor)
+    # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day, Rs 35,000 for GTA)
     if cash_daily_limit is not None:
         limit = parse_decimal(cash_daily_limit, "cash_daily_limit")
         for (vkey, dt, cur), items in sorted(cash_by_day.items()):
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             if day_sum > limit:
-                finding_seq += 1
                 vname = items[0]["vendor_name"]
+                is_gta_group = any(i["is_gta"] for i in items)
+                if cur == "INR" and is_gta_group and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                    lookalikes.append(
+                        {
+                            "kind": "sec_40a3_gta_35k_exception",
+                            "vendor_key": vkey,
+                            "vendor_name": vname,
+                            "date": dt.isoformat(),
+                            "currency": cur,
+                            "amount": fmt_money(day_sum),
+                            "reason": (
+                                f"Cash payment {cur} {fmt_money(day_sum)} to GTA/goods-transport vendor {vname} "
+                                f"falls within India Sec 40A(3A) / Rule 6DD Rs 35,000 daily transport threshold."
+                            ),
+                            "citations": [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for i in items],
+                        }
+                    )
+                    continue
+                eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+                limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if eff_limit == Decimal("35000") else ""
+                has_freight_hint = any(i["has_freight_hint"] for i in items)
+                alt_notes = [
+                    "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
+                ]
+                if cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                    alt_notes.insert(
+                        0,
+                        "Income Tax Sec 40A(3A) / 2nd proviso raises the daily cash limit to Rs 35,000 specifically for plying, hiring, or leasing goods carriages (GTA); verify whether this freight/logistics vendor qualifies as a GTA carriage payment.",
+                    )
+                finding_seq += 1
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
@@ -140,12 +203,10 @@ def check_finance_ops_summary(
                         "excess_amount": fmt_money(day_sum),
                         "calculation": (
                             f"{len(items)} cash disbursement(s) to {vname} on {dt.isoformat()} total "
-                            f"{cur} {fmt_money(day_sum)}, exceeding daily limit {fmt_money(limit)}."
+                            f"{cur} {fmt_money(day_sum)}, exceeding daily limit {fmt_money(eff_limit)}{limit_note}."
                         ),
                         "citations": [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for i in items],
-                        "alternative_explanations": [
-                            "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
-                        ],
+                        "alternative_explanations": alt_notes,
                     }
                 )
 
@@ -154,6 +215,10 @@ def check_finance_ops_summary(
     if open_invoices:
         parsed_open: list[dict[str, Any]] = []
         max_seen_dt: date | None = None
+        has_udyam_column = any(
+            any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
+            for r in open_invoices
+        )
         for row in open_invoices:
             amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
             inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
@@ -171,6 +236,17 @@ def check_finance_ops_summary(
                     "due_date": due_dt,
                     "anchor_date": inv_dt if ageing_basis == "invoice_date" else due_dt,
                     "is_credit": amt <= Decimal("0") or is_credit_or_reversal(row, amt),
+                    "msme_cat": str(
+                        row.get("msme_category") or row.get("supplier_type") or row.get("enterprise_type") or ""
+                    )
+                    .strip()
+                    .lower()
+                    .replace(" ", "_"),
+                    "udyam_no": str(
+                        row.get("udyam_no") or row.get("udyam_reg_no") or row.get("udyam_registration") or row.get("udyam") or ""
+                    )
+                    .strip()
+                    .upper(),
                     "amount": amt,
                     "currency": cur,
                 }
@@ -192,30 +268,76 @@ def check_finance_ops_summary(
             if item["is_credit"] or item["amount"] <= Decimal("0"):
                 continue
             if overdue >= overdue_alert_days:
+                if (
+                    ageing_basis == "invoice_date"
+                    and item["side"] == "AP"
+                    and item["msme_cat"] in _EXCLUDED_MSME_43BH_CATEGORIES
+                ):
+                    lookalikes.append(
+                        {
+                            "kind": "msme_43bh_non_applicable_excluded",
+                            "record_id": item["id"],
+                            "party": item["party"],
+                            "msme_category": item["msme_cat"],
+                            "currency": item["currency"],
+                            "amount": fmt_money(item["amount"]),
+                            "reason": (
+                                f"Supplier category '{item['msme_cat']}' is excluded from Income Tax Sec 43B(h) "
+                                "(which covers registered Micro and Small enterprises only, not Medium enterprises or Traders)."
+                            ),
+                            "citations": [make_citation(item["row"], f"msme_category={item['msme_cat']}")],
+                        }
+                    )
+                    continue
+                if (
+                    ageing_basis == "invoice_date"
+                    and item["side"] == "AP"
+                    and has_udyam_column
+                    and item["udyam_no"] in {"", "N/A", "NA", "NONE", "NIL", "-"}
+                    and item["msme_cat"] not in {"micro", "small", "micro_enterprise", "small_enterprise"}
+                ):
+                    lookalikes.append(
+                        {
+                            "kind": "msme_43bh_missing_udyam_excluded",
+                            "record_id": item["id"],
+                            "party": item["party"],
+                            "msme_category": item["msme_cat"],
+                            "currency": item["currency"],
+                            "amount": fmt_money(item["amount"]),
+                            "reason": (
+                                "Open AP extract includes an Udyam registration column, and this supplier has no Udyam number "
+                                "or Micro/Small tag; excluded from Sec 43B(h) overdue alert to prevent non-MSME false positives."
+                            ),
+                            "citations": [make_citation(item["row"], "udyam_no=missing")],
+                        }
+                    )
+                    continue
                 finding_seq += 1
                 basis_lbl = "invoice date" if ageing_basis == "invoice_date" else "due date"
-                findings.append(
-                    {
-                        "id": f"OPS-{finding_seq:03d}",
-                        "kind": "overdue_receivable_or_payable",
-                        "status": "corroborated_suspicion",
-                        "evidence_confidence": "high",
-                        "record_id": item["id"],
-                        "party": item["party"],
-                        "ledger_side": item["side"],
-                        "days_overdue": overdue,
-                        "currency": item["currency"],
-                        "excess_amount": fmt_money(item["amount"]),
-                        "calculation": (
-                            f"Open {item['side']} item {item['id']} ({item['party']}) for "
-                            f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
-                        ),
-                        "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
-                        "alternative_explanations": [
-                            "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
-                        ],
-                    }
-                )
+                ops_finding: dict[str, Any] = {
+                    "id": f"OPS-{finding_seq:03d}",
+                    "kind": "overdue_receivable_or_payable",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "record_id": item["id"],
+                    "party": item["party"],
+                    "ledger_side": item["side"],
+                    "days_overdue": overdue,
+                    "currency": item["currency"],
+                    "excess_amount": fmt_money(item["amount"]),
+                    "calculation": (
+                        f"Open {item['side']} item {item['id']} ({item['party']}) for "
+                        f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
+                    ),
+                    "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
+                    "alternative_explanations": [
+                        "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
+                    ],
+                }
+                if item["udyam_no"] not in {"", "N/A", "NA", "NONE", "NIL", "-"}:
+                    ops_finding["udyam_no"] = item["udyam_no"]
+                    ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
+                findings.append(ops_finding)
         ageing_summary = {cur: {b: fmt_money(v) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
 
     monthly_out = {cur: {m: fmt_money(v) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}
@@ -443,5 +565,369 @@ def check_declarative_rules(
         findings=findings,
         lookalikes_filtered=[],
         coverage_limitations=[],
+        untrusted_text_warnings=warnings,
+    )
+
+
+def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: bool) -> Decimal:
+    credit_raw = row.get("credit_amount")
+    debit_raw = row.get("debit_amount")
+    if credit_raw not in (None, "") or debit_raw not in (None, ""):
+        cr = parse_optional_decimal(credit_raw, "credit_amount")
+        dr = parse_optional_decimal(debit_raw, "debit_amount")
+        return cr - dr
+    amt = parse_decimal(row.get("amount"), field_name="amount")
+    direction = (
+        str(
+            row.get("direction")
+            or row.get("cashflow_type")
+            or row.get("txn_type")
+            or row.get("dc")
+            or row.get("dr_cr")
+            or ""
+        )
+        .strip()
+        .lower()
+    )
+    if direction in {"inflow", "in", "receipt", "collection", "cr", "credit", "deposit", "ar_receipt"}:
+        return abs(amt)
+    if direction in {"outflow", "out", "disbursement", "payment", "dr", "debit", "withdrawal", "ap_payment", "expense", "payroll", "tax"}:
+        return -abs(amt)
+    side = str(row.get("ledger_side") or "").strip().upper()
+    if side == "AR":
+        return abs(amt)
+    if side == "AP":
+        return -abs(amt)
+    if default_all_outflows and amt > Decimal("0") and not is_credit_or_reversal(row, amt):
+        return -amt
+    return amt
+
+
+def check_cfo_cashflow_forecast(
+    transactions: list[dict[str, Any]],
+    *,
+    open_invoices: list[dict[str, Any]] | None = None,
+    cash_balance: Decimal | str | None = None,
+    cash_balance_date: str | None = None,
+    as_of_date: str | None = None,
+    horizon_weeks: int = 13,
+    min_runway_weeks: Decimal = Decimal("12"),
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
+) -> dict[str, Any]:
+    """Build historical burn/runway metrics and a deterministic 13-week rolling CFO cash flow schedule."""
+    if horizon_weeks < 1:
+        raise ValueError("horizon_weeks must be >= 1")
+    all_rows = list(transactions) + list(open_invoices or [])
+    warnings = detect_prompt_injection_markers(all_rows)
+    findings: list[dict[str, Any]] = []
+    lookalikes: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+    finding_seq = 0
+
+    explicit_direction_or_negative = any(
+        (
+            str(
+                r.get("direction")
+                or r.get("cashflow_type")
+                or r.get("txn_type")
+                or r.get("dc")
+                or r.get("dr_cr")
+                or r.get("ledger_side")
+                or ""
+            ).strip()
+            or r.get("credit_amount") not in (None, "")
+            or r.get("debit_amount") not in (None, "")
+            or parse_optional_decimal(r.get("amount"), "amount") < Decimal("0")
+        )
+        for r in transactions
+    )
+    default_all_outflows = bool(transactions) and not explicit_direction_or_negative
+    if default_all_outflows:
+        coverage.append(
+            {
+                "kind": "unsigned_transactions_assumed_outflows",
+                "detail": (
+                    "Historical transactions contained only positive unsigned amounts with no direction/credit/debit "
+                    "columns; treated as cash outflows for burn/runway calculation."
+                ),
+            }
+        )
+
+    parsed_txns: list[dict[str, Any]] = []
+    max_seen_dt: date | None = None
+    min_seen_dt: date | None = None
+    for row in transactions:
+        dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
+        signed_amt = _infer_cashflow_signed_amount(row, default_all_outflows)
+        cur = resolve_currency(row, default_currency)
+        max_seen_dt = dt if max_seen_dt is None else max(max_seen_dt, dt)
+        min_seen_dt = dt if min_seen_dt is None else min(min_seen_dt, dt)
+        parsed_txns.append({"row": row, "date": dt, "ym": dt.strftime("%Y-%m"), "signed_amt": signed_amt, "currency": cur})
+
+    parsed_open: list[dict[str, Any]] = []
+    for row in open_invoices or []:
+        amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
+        inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
+        due_raw = str(row.get("due_date") or "").strip()
+        due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format) if due_raw else (inv_dt + timedelta(days=30))
+        cur = resolve_currency(row, default_currency)
+        side = str(row.get("ledger_side") or row.get("direction") or "AR").strip().upper()
+        max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
+        parsed_open.append(
+            {
+                "row": row,
+                "id": record_id_of(row),
+                "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
+                "side": side,
+                "inv_date": inv_dt,
+                "due_date": due_dt,
+                "amount": amt,
+                "currency": cur,
+                "is_credit": amt <= Decimal("0") or is_credit_or_reversal(row, amt),
+            }
+        )
+
+    anchor_raw = as_of_date or cash_balance_date
+    if anchor_raw:
+        try:
+            ref_date = parse_date(anchor_raw, "as_of_date", fmt=date_format)
+        except Exception:
+            ref_date = parse_date(anchor_raw, "as_of_date", fmt="%Y-%m-%d")
+    else:
+        ref_date = max_seen_dt or date.today()
+
+    opening_cash = (
+        parse_decimal(cash_balance, "cash_balance")
+        if cash_balance not in (None, "")
+        else None
+    )
+    if opening_cash is None:
+        coverage.append(
+            {
+                "kind": "opening_cash_balance_missing",
+                "detail": "No --cash-balance supplied; 13-week rolling cash floor and runway alerts assume INR 0 starting cash unless provided.",
+            }
+        )
+
+    currencies = sorted(
+        {t["currency"] for t in parsed_txns} | {o["currency"] for o in parsed_open}
+    ) or [str(default_currency or "INR").upper()]
+    primary_cur = currencies[0]
+    min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
+
+    # Historical monthly rollups & burn rate per currency
+    monthly_cashflow: dict[str, dict[str, dict[str, str]]] = {}
+    historical_summary: dict[str, dict[str, Any]] = {}
+    rolling_schedules: dict[str, list[dict[str, Any]]] = {}
+
+    for cur in currencies:
+        cur_txns = [t for t in parsed_txns if t["currency"] == cur]
+        m_in: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        m_out: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        for t in cur_txns:
+            if t["signed_amt"] >= Decimal("0"):
+                m_in[t["ym"]] += t["signed_amt"]
+            else:
+                m_out[t["ym"]] += abs(t["signed_amt"])
+        months_cur = sorted(set(m_in.keys()) | set(m_out.keys()))
+        monthly_cashflow[cur] = {
+            ym: {
+                "inflows": fmt_money(m_in[ym]),
+                "outflows": fmt_money(m_out[ym]),
+                "net_cashflow": fmt_money(m_in[ym] - m_out[ym]),
+            }
+            for ym in months_cur
+        }
+
+        tot_in = sum(m_in.values(), Decimal("0"))
+        tot_out = sum(m_out.values(), Decimal("0"))
+        if cur_txns:
+            c_min = min(t["date"] for t in cur_txns)
+            c_max = max(t["date"] for t in cur_txns)
+            obs_days = max(7, (c_max - c_min).days + 1)
+            obs_weeks = Decimal(obs_days) / Decimal("7")
+        else:
+            obs_weeks = Decimal("1")
+        weekly_in = (tot_in / obs_weeks).quantize(Decimal("0.01")) if cur_txns else Decimal("0.00")
+        weekly_out = (tot_out / obs_weeks).quantize(Decimal("0.01")) if cur_txns else Decimal("0.00")
+        weekly_net_burn = (weekly_out - weekly_in).quantize(Decimal("0.01"))
+
+        cur_open = [o for o in parsed_open if o["currency"] == cur and not o["is_credit"] and o["amount"] > Decimal("0")]
+        overdue_ar = Decimal("0")
+        overdue_ap = Decimal("0")
+        upcoming_ar = Decimal("0")
+        upcoming_ap = Decimal("0")
+        for o in cur_open:
+            is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
+            is_ap = o["side"] in {"AP", "PAYABLE", "OUTFLOW"}
+            if not (is_ar or is_ap):
+                continue
+            if o["due_date"] < ref_date:
+                if is_ar:
+                    overdue_ar += o["amount"]
+                else:
+                    overdue_ap += o["amount"]
+            elif o["due_date"] < ref_date + timedelta(days=horizon_weeks * 7):
+                if is_ar:
+                    upcoming_ar += o["amount"]
+                else:
+                    upcoming_ap += o["amount"]
+
+        start_cash = opening_cash if (opening_cash is not None and cur == primary_cur) else Decimal("0")
+        runway_weeks: Decimal | None = None
+        if opening_cash is not None and cur == primary_cur and weekly_net_burn > Decimal("0"):
+            runway_weeks = (start_cash / weekly_net_burn).quantize(Decimal("0.1"))
+            if runway_weeks < min_runway:
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"OPS-{finding_seq:03d}",
+                        "kind": "short_cash_runway",
+                        "status": "corroborated_suspicion" if runway_weeks < Decimal("8") else "unexplained_anomaly",
+                        "evidence_confidence": "high",
+                        "currency": cur,
+                        "runway_weeks": str(runway_weeks),
+                        "weekly_net_burn": fmt_money(weekly_net_burn),
+                        "opening_cash": fmt_money(start_cash),
+                        "excess_amount": fmt_money(weekly_net_burn * min_runway - start_cash),
+                        "calculation": (
+                            f"Opening cash {cur} {fmt_money(start_cash)} divided by historical weekly net burn "
+                            f"{cur} {fmt_money(weekly_net_burn)} yields {runway_weeks} weeks of runway "
+                            f"(below minimum target of {min_runway} weeks)."
+                        ),
+                        "citations": [make_citation(t["row"], f"{cur} {fmt_money(t['signed_amt'])}") for t in cur_txns[-5:]],
+                        "alternative_explanations": [
+                            "Historical outflows include one-time capex, annual advance tax, or pending equity/debt drawdown not reflected in cash balance.",
+                        ],
+                    }
+                )
+
+        if overdue_ar > Decimal("0"):
+            coverage.append(
+                {
+                    "kind": "overdue_ar_excluded_from_assumed_collections",
+                    "currency": cur,
+                    "amount": fmt_money(overdue_ar),
+                    "detail": (
+                        f"{cur} {fmt_money(overdue_ar)} in past-due AR receivables is excluded from guaranteed Week-1..13 "
+                        "collections so delayed collections do not mask a working-capital cash crunch."
+                    ),
+                }
+            )
+
+        historical_summary[cur] = {
+            "total_inflows": fmt_money(tot_in),
+            "total_outflows": fmt_money(tot_out),
+            "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"))),
+            "weekly_avg_inflow": fmt_money(weekly_in),
+            "weekly_avg_outflow": fmt_money(weekly_out),
+            "weekly_net_burn": fmt_money(weekly_net_burn),
+            "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
+            "open_ar_upcoming": fmt_money(upcoming_ar),
+            "open_ap_upcoming": fmt_money(upcoming_ap),
+            "open_ar_overdue_excluded": fmt_money(overdue_ar),
+            "open_ap_overdue_due_week1": fmt_money(overdue_ap),
+            "working_capital_net_gap_13w": fmt_money(upcoming_ar - upcoming_ap - overdue_ap),
+        }
+
+        # Build 13-week rolling forecast schedule
+        use_open_schedule = bool(cur_open)
+        running_cash = start_cash
+        schedule: list[dict[str, Any]] = []
+        min_bal = start_cash
+        min_week: dict[str, Any] | None = None
+        first_neg_week: dict[str, Any] | None = None
+        min_week_rows: list[dict[str, Any]] = []
+
+        for w in range(1, horizon_weeks + 1):
+            w_start = ref_date + timedelta(days=(w - 1) * 7)
+            w_end = ref_date + timedelta(days=w * 7 - 1)
+            w_rows: list[dict[str, Any]] = []
+            if use_open_schedule:
+                w_in = Decimal("0")
+                w_out = Decimal("0")
+                for o in cur_open:
+                    is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
+                    is_ap = o["side"] in {"AP", "PAYABLE", "OUTFLOW"}
+                    if is_ar and w_start <= o["due_date"] <= w_end:
+                        w_in += o["amount"]
+                        w_rows.append(o["row"])
+                    elif is_ap:
+                        if (w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end):
+                            w_out += o["amount"]
+                            w_rows.append(o["row"])
+            else:
+                w_in = weekly_in
+                w_out = weekly_out
+                w_rows = [t["row"] for t in cur_txns[-3:]]
+
+            open_w = running_cash
+            close_w = (open_w + w_in - w_out).quantize(Decimal("0.01"))
+            running_cash = close_w
+            w_entry = {
+                "week": w,
+                "week_start": w_start.isoformat(),
+                "week_end": w_end.isoformat(),
+                "opening_cash": fmt_money(open_w),
+                "projected_inflows": fmt_money(w_in),
+                "projected_outflows": fmt_money(w_out),
+                "closing_cash": fmt_money(close_w),
+            }
+            schedule.append(w_entry)
+            if close_w < min_bal:
+                min_bal = close_w
+                min_week = w_entry
+                min_week_rows = list(w_rows)
+            if close_w < Decimal("0") and first_neg_week is None:
+                first_neg_week = w_entry
+
+        rolling_schedules[cur] = schedule
+        if (opening_cash is not None or use_open_schedule) and first_neg_week is not None and min_week is not None:
+            finding_seq += 1
+            crunch_drivers = min_week_rows or [t["row"] for t in cur_txns[-5:]]
+            findings.append(
+                {
+                    "id": f"OPS-{finding_seq:03d}",
+                    "kind": "projected_cash_crunch",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "currency": cur,
+                    "first_negative_week": first_neg_week["week"],
+                    "trough_week": min_week["week"],
+                    "trough_closing_cash": min_week["closing_cash"],
+                    "excess_amount": fmt_money(abs(min_bal)),
+                    "calculation": (
+                        f"13-week rolling CFO cash flow projects deficit starting Week {first_neg_week['week']} "
+                        f"({first_neg_week['week_start']}..{first_neg_week['week_end']}) with trough {cur} {min_week['closing_cash']} "
+                        f"in Week {min_week['week']} (peak funding shortfall = {cur} {fmt_money(abs(min_bal))})."
+                    ),
+                    "citations": [make_citation(r) for r in crunch_drivers[:6]],
+                    "alternative_explanations": [
+                        "Approved credit line drawdown, overdue AR recovery before the trough week, or re-phased vendor AP terms.",
+                    ],
+                }
+            )
+
+    return make_check_result(
+        check_name="cfo_cashflow",
+        parameters={
+            "as_of_date": ref_date.isoformat(),
+            "horizon_weeks": horizon_weeks,
+            "min_runway_weeks": str(min_runway),
+            "opening_cash": fmt_money(opening_cash) if opening_cash is not None else None,
+            "default_currency": default_currency,
+            "date_format": date_format,
+        },
+        input_summary={
+            "transactions_total": len(parsed_txns),
+            "open_invoices_total": len(parsed_open),
+            "historical_monthly_cashflow": monthly_cashflow,
+            "currency_summary": historical_summary,
+            "rolling_13_week_forecast": rolling_schedules,
+        },
+        findings=findings,
+        lookalikes_filtered=lookalikes,
+        coverage_limitations=coverage,
         untrusted_text_warnings=warnings,
     )

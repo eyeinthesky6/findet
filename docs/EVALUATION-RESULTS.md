@@ -3,7 +3,7 @@
 **Date:** 2026-11-23  
 **Evaluator script:** `eval/run_blind_eval.py --seed 20261123`  
 **Generator script:** `eval/generate_synthetic_cases.py --seed 20261123`  
-**Engine under test:** Self-contained FinDet skill + Python stdlib deterministic verification toolkit (`scripts/case_manager.py`, `scripts/verify_checks.py`) with **no external OSS engines**.
+**Engine under test:** Self-contained FinDet V1.5 (`findet-v1.5.0`) skill + Python stdlib deterministic verification toolkit (`scripts/case_manager.py`, `scripts/verify_checks.py`) with **no mandatory external OSS engines** (optional `.xlsb` via `python-calamine`, optional SMB scale pack via `duckdb` + `rapidfuzz` in `requirements-scale.txt`, and opt-in trial CPU OCR via `requirements-ocr-trial.txt`).
 
 ---
 
@@ -67,7 +67,7 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke, V1.4 hardening, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **25 / 25 passed** (zero mandatory external dependencies). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
+Smoke, V1.5 statutory (including Udyam, HSN/SAC Sec 17(5), 194C PAN rate-class), CFO/GL, calamine/OCR-trial, DuckDB-RapidFuzz scale mocks, JSON reference parity, profile/triage integration, and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **33 / 33 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 
@@ -76,16 +76,16 @@ Smoke, V1.4 hardening, profile/triage integration, and 5,000-row scaling unit te
 1. **Extra finding `F-006` in `case_incomplete_evidence` (`Sequence gap in payments`):**
    - Because May–June payments were stripped from `payments.csv` while `PAY-0038..PAY-0061` spanned those dates, the sequence-gap check surfaced missing payment IDs alongside the `missing_period_records` (`2026-05`, `2026-06`) coverage limitation. This is accurate diagnostic behavior on truncated exports, not a spurious error, though a human reviewer already alerted to missing May–June files should treat it as a secondary symptom of the period cutoff.
 2. **Extra finding `F-008` in `case_india_smb_monthly` (`in_books_missing_in_gstr2b` on `INV-909`):**
-   - Once V1.4 enforced strict `check_kind` alignment (`_kind_aligned`) in `eval/run_blind_eval.py`, `F-008` surfaced separately from `IND-04` (`invalid_gstin_format` on `INV-909`): because `INV-909` carries a malformed GSTIN (`29ABCDE1234`), it also has no corresponding uploaded entry in `gstr2b.json`. Both facts are true (`invalid_gstin_format` + `in_books_missing_in_gstr2b`), rather than a false positive.
+   - Because strict `check_kind` alignment (`_kind_aligned`) in `eval/run_blind_eval.py` separates each check kind, `F-008` surfaces separately from `IND-04` (`invalid_gstin_format` on `INV-909`): because `INV-909` carries a malformed GSTIN (`29BADGSTIN`), it also has no corresponding uploaded entry in `gstr2b.json`. Meanwhile, keeping Section 40A(3) ₹35,000 GTA filtering strictly scoped to explicit goods-carriage/GTA/lorry/trucking/transporter keywords preserves 100% detection of `IND-08` (`Local Logistics`, `freight`, ₹12,500 cash).
 3. **`sequence_gap_span_too_sparse` honest limitation (`Case 1`, `Case 2`):**
    - When non-contiguous ID numbering makes the numeric span `> 3x` unique IDs (instead of silently dropping the sequence check), `completeness.py` now records a transparent `insufficient_evidence` note (`1` on `case_complete_p2p`, raising `insufficient_evidence` from `5` to `6` on `case_incomplete_evidence`).
 4. **Double-counting discovered and fixed during evaluation:**
    - Initial runs showed two noise patterns: (a) running `duplicates` separately on `invoices.csv` and `payments.csv` emitted duplicate findings for `INV-8820`/`INV-8820A`, and (b) `completeness` flagged the identical-amount `INV-8820`/`INV-8820A` pair a second time as threshold splitting, while `vendors` flagged `Petty Cash` (`V015`) as lacking a bank account.
    - All three were resolved cleanly in `scripts/checks/vendors.py`, `scripts/checks/completeness.py`, and production finding consolidation (`scripts/triage.py` V1.4 vendor/currency-scoped dedup).
-3. **What remains outside V0 automated detection (limitations):**
+5. **What remains outside FinDet V1.5 automated detection (limitations):**
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
-   - **Unstructured document extraction:** V0 expects the host Claude/Codex agent to map messy spreadsheets/PDFs into canonical CSV/JSON tables in `<case-dir>/working/`. Extraction errors or OCR mistakes in source PDFs remain a risk and must be spot-checked against originals.
-   - **Scale & high-dimensional statistical anomalies:** The stdlib checks handle thousands of rows cleanly, whereas multi-hundred-thousand-row reconciliations or latent multivariate outliers are outside V0 scope.
+   - **Scanned document OCR limitations:** Opt-in `--with-ocr-trial` (`pypdfium2` + `rapidocr-onnxruntime`) targets simple printed scans only and still emits `[TRIAL_OCR]` warnings requiring manual verification against bank CSV/JSON exports; complex grids/handwriting require an approved external layout/OCR-VLM tool (`references/ocr-and-document-extraction.md`).
+   - **High-volume SMB scaling (`25,000–500,000+` rows):** Pure stdlib checks handle thousands of rows directly; for multi-month D2C/Razorpay/Tally ledgers `>= 25,000` rows, `map_table.py inspect` emits `scale_advisory` recommending opt-in `--with-scale-libs` (`duckdb` read-only `duckdb-profile`/`duckdb-query` + automatic `rapidfuzz` fuzzy matching inside `finmath`). Latent multivariate statistical outliers remain outside core scope.
    - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
 
 ---

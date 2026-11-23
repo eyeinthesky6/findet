@@ -26,7 +26,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, _append_jsonl, _ensure_case_exists
+from case_manager import CaseError, append_journal_entry
 from checks.completeness import check_completeness_and_controls
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
@@ -38,6 +38,8 @@ from finmath import FinDataError, load_records, parse_decimal
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", default="", help="Optional path to write deterministic JSON output.")
     p.add_argument("--case-dir", default="", help="Optional FinDet case dir to log tool run.")
+    p.add_argument("--default-currency", default="", help="Fallback ISO currency when rows omit currency.")
+    p.add_argument("--date-format", default="%Y-%m-%d", help="Expected strptime date format (default: %%Y-%%m-%%d).")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,6 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_command(args: argparse.Namespace) -> dict[str, Any]:
+    default_cur = args.default_currency.strip() or None
+    date_fmt = args.date_format
     if args.command == "duplicates":
         records = load_records(args.input)
         return check_duplicates(
@@ -104,6 +108,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             id_similarity_threshold=args.id_similarity,
             exclude_cash=not args.include_cash,
+            default_currency=default_cur,
+            date_format=date_fmt,
         )
     if args.command == "match":
         return check_invoice_payment_matching(
@@ -114,6 +120,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             max_days_after_invoice=args.max_days_after,
             max_subset_candidates=args.max_subset_candidates,
             max_subset_size=args.max_subset_size,
+            default_currency=default_cur,
+            date_format=date_fmt,
         )
     if args.command == "vendors":
         return check_vendor_beneficiaries(
@@ -121,6 +129,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             load_records(args.payments),
             vendor_changes=load_records(args.vendor_changes) if args.vendor_changes else None,
             employees=load_records(args.employees) if args.employees else None,
+            default_currency=default_cur,
+            date_format=date_fmt,
         )
     if args.command == "completeness":
         thresh = parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None
@@ -134,6 +144,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             split_lower_ratio=parse_decimal(args.split_lower_ratio, "split_lower_ratio"),
             expected_start=args.expected_start or None,
             expected_end=args.expected_end or None,
+            default_currency=default_cur,
+            date_format=date_fmt,
         )
     if args.command == "discrepancies":
         return check_amount_qty_rate(
@@ -145,6 +157,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             flag_underpricing=args.flag_underpricing,
             flag_underbilled_delivery=args.flag_underbilled_delivery,
+            default_currency=default_cur,
+            date_format=date_fmt,
         )
     raise ValueError(f"Unsupported command: {args.command}")
 
@@ -161,9 +175,8 @@ def main(argv: list[str] | None = None) -> int:
             out_path.write_text(serialized, encoding="utf-8", newline="\n")
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
-            _ensure_case_exists(case_dir)
-            _append_jsonl(
-                case_dir / "investigation-log.jsonl",
+            append_journal_entry(
+                case_dir,
                 {
                     "action": f"verify_{args.command}",
                     "tool": f"verify_checks.py {args.command}",

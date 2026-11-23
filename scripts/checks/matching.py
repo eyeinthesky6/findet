@@ -10,12 +10,14 @@ from typing import Any
 from finmath import (
     detect_prompt_injection_markers,
     fmt_money,
+    is_credit_or_reversal,
     make_check_result,
     make_citation,
     normalize_id,
     parse_date,
     parse_decimal,
     record_id_of,
+    resolve_currency,
     vendor_key,
 )
 
@@ -30,23 +32,6 @@ def _find_subsets(
     """Bounded deterministic subset-sum returning up to max_solutions index tuples."""
     solutions: list[tuple[int, ...]] = []
     n = len(candidates)
-
-    def backtrack(start: int, chosen: list[int], running: Decimal) -> None:
-        if len(solutions) >= max_solutions:
-            return
-        if len(chosen) >= 2 and abs(running - target) <= tolerance:
-            solutions.append(tuple(chosen))
-            if len(solutions) >= max_solutions:
-                return
-        if len(chosen) >= max_size:
-            return
-        for idx in range(start, n):
-            nxt = running + candidates[idx]["amount"]
-            if nxt > target + tolerance and candidates[idx]["amount"] >= Decimal("0"):
-                continue
-            chosen.append(idx)
-            backtrack(idx + 1, chosen, nxt)
-            chosen.pop()
 
     # Sort ascending by amount for stable pruning & determinism
     ordered = sorted(range(n), key=lambda i: (candidates[i]["amount"], candidates[i]["date"], candidates[i]["id"]))
@@ -84,6 +69,8 @@ def check_invoice_payment_matching(
     max_days_after_invoice: int = 120,
     max_subset_candidates: int = 20,
     max_subset_size: int = 4,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Reconcile invoices against payments across exact, credit-netted, and split-settlement passes."""
     warnings = detect_prompt_injection_markers(invoices) + detect_prompt_injection_markers(payments)
@@ -111,10 +98,9 @@ def check_invoice_payment_matching(
     credit_invs: list[dict[str, Any]] = []
     for row in invoices:
         amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
-        dt = parse_date(row.get("date"), field_name="invoice.date")
-        cur = str(row.get("currency") or "USD").strip().upper()
+        dt = parse_date(row.get("date"), field_name="invoice.date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
         inv_no = str(row.get("invoice_no") or row.get("invoice_id") or "").strip()
-        rtype = str(row.get("record_type") or "").strip().lower()
         item = {
             "row": row,
             "id": record_id_of(row),
@@ -127,7 +113,7 @@ def check_invoice_payment_matching(
             "amount": amt,
             "currency": cur,
         }
-        if amt < Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}:
+        if is_credit_or_reversal(row, amt):
             credit_invs.append(item)
         else:
             pos_invs.append(item)
@@ -163,8 +149,8 @@ def check_invoice_payment_matching(
     parsed_pays: list[dict[str, Any]] = []
     for row in payments:
         amt = parse_decimal(row.get("amount"), field_name="payment.amount")
-        dt = parse_date(row.get("date"), field_name="payment.date")
-        cur = str(row.get("currency") or "USD").strip().upper()
+        dt = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
         ref = str(row.get("invoice_ref") or "").strip()
         parsed_pays.append(
             {
@@ -436,6 +422,8 @@ def check_invoice_payment_matching(
             "max_days_after_invoice": max_days_after_invoice,
             "max_subset_candidates": max_subset_candidates,
             "max_subset_size": max_subset_size,
+            "default_currency": default_currency,
+            "date_format": date_format,
         },
         input_summary={
             "invoices_total": len(invoices),

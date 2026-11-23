@@ -11,6 +11,7 @@ from finmath import (
     detect_prompt_injection_markers,
     fmt_money,
     id_similarity,
+    is_credit_or_reversal,
     is_petty_cash,
     make_check_result,
     make_citation,
@@ -18,13 +19,9 @@ from finmath import (
     parse_date,
     parse_decimal,
     record_id_of,
+    resolve_currency,
     vendor_key,
 )
-
-
-def _is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
-    rtype = str(row.get("record_type") or "").strip().lower()
-    return amount < Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}
 
 
 def check_duplicates(
@@ -34,6 +31,8 @@ def check_duplicates(
     amount_tolerance: Decimal = Decimal("0.00"),
     id_similarity_threshold: float = 0.80,
     exclude_cash: bool = True,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Detect exact duplicates and invoice-number variants while filtering known lookalikes."""
     warnings = detect_prompt_injection_markers(records)
@@ -58,8 +57,8 @@ def check_duplicates(
 
     for row in records:
         amt = parse_decimal(row.get("amount"), field_name="amount")
-        dt = parse_date(row.get("date"), field_name="date")
-        cur = str(row.get("currency") or "USD").strip().upper()
+        dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
         vkey = vendor_key(row)
         inv_no = str(row.get("invoice_no") or row.get("invoice_ref") or "").strip()
         memo = str(row.get("memo") or "").strip()
@@ -96,7 +95,7 @@ def check_duplicates(
             )
             continue
 
-        if _is_credit_or_reversal(row, amt):
+        if is_credit_or_reversal(row, amt):
             credits.append(item)
         else:
             parsed.append(item)
@@ -325,6 +324,8 @@ def check_duplicates(
             "amount_tolerance": fmt_money(amount_tolerance),
             "id_similarity_threshold": id_similarity_threshold,
             "exclude_cash": exclude_cash,
+            "default_currency": default_currency,
+            "date_format": date_format,
         },
         input_summary={
             "total_records": len(records),

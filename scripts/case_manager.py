@@ -13,16 +13,27 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import os
 import re
 import sys
 import tempfile
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
+
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from finmath import (
+    ENGINE_TAG,
+    VALID_CONFIDENCE,
+    VALID_FINDING_STATUS,
+    parse_decimal,
+    sha256_file,
+)
 
 SCHEMA_VERSION = "1.0"
 VALID_INDEPENDENCE = (
@@ -38,13 +49,6 @@ VALID_HYPOTHESIS_STATUS = (
     "refuted",
     "insufficient_evidence",
 )
-VALID_FINDING_STATUS = (
-    "verified_discrepancy",
-    "corroborated_suspicion",
-    "unexplained_anomaly",
-    "insufficient_evidence",
-)
-VALID_CONFIDENCE = ("high", "medium", "low")
 VALID_FEEDBACK_OUTCOMES = ("confirmed", "dismissed", "unresolved", "unknown")
 
 _SYNCED_DIR_NAMES = {
@@ -179,14 +183,6 @@ def _check_non_accusatory(text: str, field_name: str) -> None:
         )
 
 
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while chunk := handle.read(65536):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _normalize_path_for_prefix(path: Path) -> Path:
     resolved = path.resolve()
     if os.name == "nt":
@@ -226,15 +222,10 @@ def _count_rows(path: Path) -> int | None:
 def _parse_impact(value: Any) -> Decimal | None:
     if value is None or value == "":
         return None
-    if isinstance(value, bool):
-        raise CaseError("financial_impact cannot be a boolean.")
     try:
-        dec = value if isinstance(value, Decimal) else Decimal(str(value).strip())
-    except InvalidOperation as exc:
-        raise CaseError(f"Invalid decimal value for financial_impact: {value!r}") from exc
-    if not dec.is_finite():
-        raise CaseError(f"Non-finite financial_impact: {value!r}")
-    return dec
+        return parse_decimal(value, field_name="financial_impact")
+    except (TypeError, ValueError) as exc:
+        raise CaseError(str(exc)) from exc
 
 
 def _render_case_md(meta: dict[str, Any]) -> str:
@@ -300,6 +291,12 @@ def _ensure_case_exists(case_dir: Path) -> None:
     for fname in required:
         if not (case_dir / fname).exists():
             raise CaseError(f"Case directory '{case_dir}' is not initialized (missing {fname}).")
+
+
+def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
+    """Validate case directory and append a structured entry to investigation-log.jsonl."""
+    _ensure_case_exists(case_dir)
+    _append_jsonl(case_dir / "investigation-log.jsonl", record)
 
 
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
@@ -403,7 +400,7 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             },
         )
 
-    sha256 = _sha256_file(resolved)
+    sha256 = sha256_file(resolved)
     stat = resolved.stat()
     row_count = _count_rows(resolved)
     now = _utc_now()
@@ -572,33 +569,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
-    case_dir = Path(args.case_dir).expanduser()
+def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[str, Any]:
+    """Validate and atomically persist a single finding into findings.json and the journal."""
     _ensure_case_exists(case_dir)
-
-    if args.json_file:
-        raw = json.loads(Path(args.json_file).read_text(encoding="utf-8"), parse_float=Decimal)
-        if not isinstance(raw, dict):
-            raise CaseError("--json-file must contain a single finding JSON object.")
-    else:
-        raw = {
-            "id": args.id,
-            "rank": args.rank,
-            "title": args.title,
-            "status": args.status,
-            "evidence_confidence": args.confidence,
-            "financial_impact": args.impact,
-            "currency": args.currency,
-            "summary": args.summary,
-            "citations": json.loads(args.citations_json or "[]", parse_float=Decimal),
-            "calculations": json.loads(args.calculations_json or "[]", parse_float=Decimal),
-            "alternative_explanations": json.loads(args.alternatives_json or "[]", parse_float=Decimal),
-            "missing_evidence": json.loads(args.missing_evidence_json or "[]", parse_float=Decimal),
-            "hypothesis_ids": json.loads(args.hypothesis_ids_json or "[]", parse_float=Decimal),
-            "playbook": args.playbook or "",
-        }
-
-    validated = _validate_finding_payload(raw)
+    validated = _validate_finding_payload(raw_payload)
     findings_doc = _read_json(case_dir / "findings.json")
     findings: list[dict[str, Any]] = findings_doc.get("findings", [])
 
@@ -628,6 +602,35 @@ def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
     return validated
 
 
+def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
+    case_dir = Path(args.case_dir).expanduser()
+    _ensure_case_exists(case_dir)
+
+    if args.json_file:
+        raw = json.loads(Path(args.json_file).read_text(encoding="utf-8"), parse_float=Decimal)
+        if not isinstance(raw, dict):
+            raise CaseError("--json-file must contain a single finding JSON object.")
+    else:
+        raw = {
+            "id": args.id,
+            "rank": args.rank,
+            "title": args.title,
+            "status": args.status,
+            "evidence_confidence": args.confidence,
+            "financial_impact": args.impact,
+            "currency": args.currency,
+            "summary": args.summary,
+            "citations": json.loads(args.citations_json or "[]", parse_float=Decimal),
+            "calculations": json.loads(args.calculations_json or "[]", parse_float=Decimal),
+            "alternative_explanations": json.loads(args.alternatives_json or "[]", parse_float=Decimal),
+            "missing_evidence": json.loads(args.missing_evidence_json or "[]", parse_float=Decimal),
+            "hypothesis_ids": json.loads(args.hypothesis_ids_json or "[]", parse_float=Decimal),
+            "playbook": args.playbook or "",
+        }
+
+    return upsert_finding_record(case_dir, raw)
+
+
 def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for ev in manifest.get("evidence", []):
@@ -636,7 +639,7 @@ def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]
             integrity = "missing"
             live_hash = None
         else:
-            live_hash = _sha256_file(path)
+            live_hash = sha256_file(path)
             integrity = "ok" if live_hash == ev["sha256"] else "modified_since_intake"
         results.append(
             {
@@ -986,7 +989,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fb.add_argument("--outcome", required=True, choices=VALID_FEEDBACK_OUTCOMES)
     p_fb.add_argument("--explanation", required=True)
     p_fb.add_argument("--verification-basis", required=True)
-    p_fb.add_argument("--engine-version", default="findet-v0.1.0")
+    p_fb.add_argument("--engine-version", default=ENGINE_TAG)
 
     return parser
 

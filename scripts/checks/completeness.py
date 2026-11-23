@@ -11,12 +11,14 @@ from typing import Any
 from finmath import (
     detect_prompt_injection_markers,
     fmt_money,
+    is_credit_or_reversal,
     make_check_result,
     make_citation,
     normalize_id,
     parse_date,
     parse_decimal,
     record_id_of,
+    resolve_currency,
     vendor_key,
 )
 
@@ -96,6 +98,8 @@ def check_completeness_and_controls(
     split_lower_ratio: Decimal = Decimal("0.65"),
     expected_start: str | None = None,
     expected_end: str | None = None,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Check sequence gaps, missing calendar periods, missing GRN delivery proof, and split approvals."""
     all_tables = [t for t in (invoices, payments, purchase_orders, goods_receipts) if t]
@@ -152,7 +156,7 @@ def check_completeness_and_controls(
             if rows is None:
                 continue
             seen_months = {
-                parse_date(r.get("date"), field_name=f"{tname}.date").strftime("%Y-%m")
+                parse_date(r.get("date"), field_name=f"{tname}.date", fmt=date_format).strftime("%Y-%m")
                 for r in rows
                 if str(r.get("date") or "").strip()
             }
@@ -182,7 +186,7 @@ def check_completeness_and_controls(
             amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
             rtype = str(row.get("record_type") or "").strip().lower()
             cat = str(row.get("category") or "").strip().lower()
-            if amt <= Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}:
+            if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
                 continue
             if rtype in _NON_GOODS_CATEGORIES or cat in _NON_GOODS_CATEGORIES:
                 continue
@@ -194,7 +198,7 @@ def check_completeness_and_controls(
             if (po_norm and po_norm in grn_po_ids) or (inv_norm and inv_norm in grn_inv_ids):
                 continue
             finding_seq += 1
-            cur = str(row.get("currency") or "USD").strip().upper()
+            cur = resolve_currency(row, default_currency)
             findings.append(
                 {
                     "id": f"CMP-{finding_seq:03d}",
@@ -228,13 +232,12 @@ def check_completeness_and_controls(
 
         for row in source_rows:
             amt = parse_decimal(row.get("amount"), field_name="amount")
-            rtype = str(row.get("record_type") or "").strip().lower()
             cat = str(row.get("category") or "").strip().lower()
-            if amt <= Decimal("0") or rtype in {"credit_note", "credit", "reversal"} or cat in _NON_GOODS_CATEGORIES:
+            if amt <= Decimal("0") or is_credit_or_reversal(row, amt) or cat in _NON_GOODS_CATEGORIES:
                 continue
             if lower_bound <= amt < thresh:
-                dt = parse_date(row.get("date"), field_name="date")
-                cur = str(row.get("currency") or "USD").strip().upper()
+                dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
+                cur = resolve_currency(row, default_currency)
                 by_vc[(vendor_key(row), cur)].append(
                     {
                         "row": row,
@@ -305,6 +308,8 @@ def check_completeness_and_controls(
             "split_lower_ratio": str(split_lower_ratio),
             "expected_start": expected_start,
             "expected_end": expected_end,
+            "default_currency": default_currency,
+            "date_format": date_format,
         },
         input_summary={
             "invoices": len(invoices) if invoices is not None else None,

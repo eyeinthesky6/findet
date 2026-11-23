@@ -1,5 +1,7 @@
 # Phase 1 — OSS evaluation: initial evidence and decision (2026-11-15)
 
+> **Superseded notice:** This is the historical 2026-11-15 surface review kept for audit history. See [OSS-EVALUATION-RESULTS.md](OSS-EVALUATION-RESULTS.md) (2026-11-23) and **ADR-010** in [DECISIONS.md](DECISIONS.md) for verified source-level findings and final V0 verdicts.
+
 ## Scope and limitation
 This is a **documentation and repository-surface review**, not a successful local code execution or accuracy benchmark. Attempts to clone GitHub repositories from the available runtime failed due to DNS/network resolution. Do not represent tools as tested or approved. Next work must run actual source inspection and benchmarks in an environment with repository access.
 

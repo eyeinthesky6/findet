@@ -18,6 +18,7 @@ from finmath import (
     parse_date,
     parse_decimal,
     record_id_of,
+    resolve_currency,
 )
 
 
@@ -52,6 +53,8 @@ def check_vendor_beneficiaries(
     *,
     vendor_changes: list[dict[str, Any]] | None = None,
     employees: list[dict[str, Any]] | None = None,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Check payment beneficiaries against vendor master, change log, and shared identifiers."""
     warnings = (
@@ -76,7 +79,7 @@ def check_vendor_beneficiaries(
                 continue
             if field not in {"bank_account", "beneficiary_account", "iban", "account"}:
                 continue
-            cdate = parse_date(row.get("change_date"), field_name="vendor_changes.change_date")
+            cdate = parse_date(row.get("change_date"), field_name="vendor_changes.change_date", fmt=date_format)
             approved_changes[vid].append(
                 {
                     "row": row,
@@ -98,8 +101,8 @@ def check_vendor_beneficiaries(
 
     for row in payments:
         amt = parse_decimal(row.get("amount"), field_name="payment.amount")
-        pdate = parse_date(row.get("date"), field_name="payment.date")
-        cur = str(row.get("currency") or "USD").strip().upper()
+        pdate = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
+        cur = resolve_currency(row, default_currency)
         vid = str(row.get("vendor_id") or "").strip().upper()
         vname = str(row.get("vendor_name") or "").strip()
         ben = normalize_account(row.get("beneficiary_account") or "")
@@ -258,7 +261,8 @@ def check_vendor_beneficiaries(
                 for (svid, cur), amt in vendor_spend.items():
                     if svid == vid:
                         spend_by_cur[cur] += amt
-            primary_cur = next(iter(sorted(spend_by_cur.keys())), "USD")
+            fallback_cur = default_currency.strip().upper() if (default_currency and default_currency.strip()) else "UNSPECIFIED"
+            primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
             total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
 
             shared_fields = [kind_label]
@@ -332,7 +336,12 @@ def check_vendor_beneficiaries(
 
     return make_check_result(
         check_name="vendors",
-        parameters={"has_change_log": vendor_changes is not None, "has_employees": employees is not None},
+        parameters={
+            "has_change_log": vendor_changes is not None,
+            "has_employees": employees is not None,
+            "default_currency": default_currency,
+            "date_format": date_format,
+        },
         input_summary={
             "vendors_total": len(vendors),
             "payments_total": len(payments),

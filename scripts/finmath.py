@@ -8,6 +8,7 @@ IEEE-754 rounding drift in financial calculations.
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
 from datetime import date, datetime
@@ -15,6 +16,16 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable
+
+FINDET_VERSION = "0.1.0"
+ENGINE_TAG = f"findet-v{FINDET_VERSION}"
+VALID_FINDING_STATUS = (
+    "verified_discrepancy",
+    "corroborated_suspicion",
+    "unexplained_anomaly",
+    "insufficient_evidence",
+)
+VALID_CONFIDENCE = ("high", "medium", "low")
 
 _WS_RE = re.compile(r"\s+")
 _NONALNUM_RE = re.compile(r"[^0-9A-Z]+")
@@ -292,6 +303,40 @@ def detect_prompt_injection_markers(
     return warnings
 
 
+def sha256_file(path: Path) -> str:
+    """Compute streaming read-only SHA-256 hex digest for an evidence file."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        while chunk := handle.read(65536):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
+    """Return True for negative adjustments or credit/reversal/refund record types."""
+    rtype = str(row.get("record_type") or "").strip().lower()
+    return amount < Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}
+
+
+def resolve_currency(
+    row: dict[str, Any],
+    default_currency: str | None = None,
+    *,
+    allow_unspecified: bool = False,
+) -> str:
+    """Resolve row currency strictly without silently inventing USD."""
+    raw = str(row.get("currency") or "").strip().upper()
+    if raw:
+        return raw
+    if default_currency and str(default_currency).strip():
+        return str(default_currency).strip().upper()
+    if allow_unspecified:
+        return "UNSPECIFIED"
+    raise FinDataError(
+        "Missing 'currency' value and no --default-currency supplied. Verify currency before running checks."
+    )
+
+
 def make_check_result(
     *,
     check_name: str,
@@ -305,7 +350,7 @@ def make_check_result(
 ) -> dict[str, Any]:
     out: dict[str, Any] = {
         "check": check_name,
-        "version": "0.1.0",
+        "version": FINDET_VERSION,
         "parameters": parameters,
         "input_summary": input_summary,
         "findings": findings,

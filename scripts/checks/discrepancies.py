@@ -17,6 +17,7 @@ from finmath import (
     parse_decimal,
     parse_optional_decimal,
     record_id_of,
+    resolve_currency,
     vendor_key,
 )
 
@@ -31,6 +32,8 @@ def check_amount_qty_rate(
     amount_tolerance: Decimal = Decimal("0.01"),
     flag_underpricing: bool = False,
     flag_underbilled_delivery: bool = False,
+    default_currency: str | None = None,
+    date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Verify line math, footing, unit rates, and cumulative billed qty vs PO/delivery logs."""
     all_tables = [t for t in (invoice_lines, invoices, po_lines, goods_receipts, rate_cards) if t]
@@ -62,7 +65,7 @@ def check_amount_qty_rate(
                     "row": row,
                     "qty": parse_decimal(row.get("qty"), field_name="po_line.qty"),
                     "unit_price": parse_decimal(row.get("unit_price"), field_name="po_line.unit_price"),
-                    "currency": str(row.get("currency") or "USD").strip().upper(),
+                    "currency": resolve_currency(row, default_currency),
                 }
             )
 
@@ -75,11 +78,11 @@ def check_amount_qty_rate(
                 {
                     "row": row,
                     "unit_price": parse_decimal(row.get("unit_price"), field_name="rate_card.unit_price"),
-                    "currency": str(row.get("currency") or "USD").strip().upper(),
-                    "effective_from": parse_date(row["effective_from"], field_name="rate_card.effective_from")
+                    "currency": resolve_currency(row, default_currency),
+                    "effective_from": parse_date(row["effective_from"], field_name="rate_card.effective_from", fmt=date_format)
                     if str(row.get("effective_from") or "").strip()
                     else None,
-                    "effective_to": parse_date(row["effective_to"], field_name="rate_card.effective_to")
+                    "effective_to": parse_date(row["effective_to"], field_name="rate_card.effective_to", fmt=date_format)
                     if str(row.get("effective_to") or "").strip()
                     else None,
                 }
@@ -98,7 +101,7 @@ def check_amount_qty_rate(
                     "po_raw": str(row.get("po_id") or "").strip(),
                     "item_raw": str(row.get("item_code") or "").strip(),
                     "vendor_key": vendor_key(row),
-                    "currency": str(row.get("currency") or "USD").strip().upper(),
+                    "currency": resolve_currency(row, default_currency, allow_unspecified=True),
                 }
             )
 
@@ -112,12 +115,12 @@ def check_amount_qty_rate(
         po_norm = normalize_id(row.get("po_id") or "")
         item_norm = normalize_id(row.get("item_code") or "")
         vkey = vendor_key(row)
-        cur = str(row.get("currency") or "USD").strip().upper()
+        cur = resolve_currency(row, default_currency)
         qty = parse_decimal(row.get("qty"), field_name="line.qty")
         unit_price = parse_decimal(row.get("unit_price"), field_name="line.unit_price")
         tax = parse_optional_decimal(row.get("tax_amount"), field_name="line.tax_amount")
         line_total = parse_decimal(row.get("line_total"), field_name="line.line_total")
-        line_date = parse_date(row["date"], field_name="line.date") if str(row.get("date") or "").strip() else None
+        line_date = parse_date(row["date"], field_name="line.date", fmt=date_format) if str(row.get("date") or "").strip() else None
 
         parsed_line = {
             "row": row,
@@ -253,7 +256,7 @@ def check_amount_qty_rate(
             if not inv_id or inv_id not in lines_by_invoice:
                 continue
             header_total = parse_decimal(inv_row.get("amount"), field_name="invoice.amount")
-            cur = str(inv_row.get("currency") or "USD").strip().upper()
+            cur = resolve_currency(inv_row, default_currency)
             lines_sum = sum((ln["line_total"] for ln in lines_by_invoice[inv_id]), Decimal("0"))
             diff = header_total - lines_sum
             if abs(diff) > amount_tolerance:
@@ -371,8 +374,10 @@ def check_amount_qty_rate(
             po_raw = grn_rows[0]["po_raw"]
             item_raw = grn_rows[0]["item_raw"]
             vkey = grn_rows[0]["vendor_key"]
-            cur = grn_rows[0]["currency"]
             rc_list = rate_index.get((vkey, item_key), [])
+            cur = grn_rows[0]["currency"]
+            if cur == "UNSPECIFIED":
+                cur = po_rows[0]["currency"] if po_rows else (rc_list[0]["currency"] if rc_list else "UNSPECIFIED")
             ref_price = po_rows[0]["unit_price"] if po_rows else (rc_list[0]["unit_price"] if rc_list else None)
             impact_val = recv_qty * ref_price if ref_price is not None else None
             finding_seq += 1
@@ -450,6 +455,8 @@ def check_amount_qty_rate(
             "amount_tolerance": fmt_money(amount_tolerance),
             "flag_underpricing": flag_underpricing,
             "flag_underbilled_delivery": flag_underbilled_delivery,
+            "default_currency": default_currency,
+            "date_format": date_format,
         },
         input_summary={
             "invoice_lines": len(invoice_lines),

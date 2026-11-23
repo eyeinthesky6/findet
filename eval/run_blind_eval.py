@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import argparse
 import csv
-import hashlib
 import json
 import subprocess
 import sys
@@ -25,9 +24,11 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
 EVAL_DIR = Path(__file__).resolve().parent
-if str(EVAL_DIR) not in sys.path:
-    sys.path.insert(0, str(EVAL_DIR))
+for _dir in (EVAL_DIR, SCRIPTS_DIR):
+    if str(_dir) not in sys.path:
+        sys.path.insert(0, str(_dir))
 
+from finmath import sha256_file  # noqa: E402
 from generate_synthetic_cases import generate_all  # noqa: E402
 
 
@@ -43,81 +44,12 @@ def _run_py(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return proc
 
 
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as handle:
-        while chunk := handle.read(65536):
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def _run_deterministic_check_twice(case_dir: Path, *args: str) -> tuple[dict[str, Any], bool]:
+def _run_deterministic_check_twice(case_dir: Path, out_file: Path, *args: str) -> tuple[dict[str, Any], bool]:
     """Run verify_checks.py twice and confirm byte-identical JSON output."""
     first = _run_py(SCRIPTS_DIR / "verify_checks.py", *args).stdout
-    second = _run_py(SCRIPTS_DIR / "verify_checks.py", *args, "--case-dir", str(case_dir)).stdout
+    second = _run_py(SCRIPTS_DIR / "verify_checks.py", *args, "--case-dir", str(case_dir), "--out", str(out_file)).stdout
     reproducible = first == second
     return json.loads(first, parse_float=Decimal), reproducible
-
-
-def _rank_key(item: dict[str, Any]) -> tuple[int, Decimal, str]:
-    status_order = {
-        "verified_discrepancy": 0,
-        "corroborated_suspicion": 1,
-        "unexplained_anomaly": 2,
-        "insufficient_evidence": 3,
-    }
-    impact = Decimal(str(item.get("excess_amount") or "0"))
-    return (status_order.get(item.get("status", "unexplained_anomaly"), 9), -impact, item.get("kind", ""))
-
-
-def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) -> dict[str, Any]:
-    kind = raw["kind"]
-    impact = raw.get("excess_amount")
-    cur = raw.get("currency") if impact is not None else None
-    summary = raw.get("calculation") or f"Detected {kind}."
-    if kind == "exact_duplicate_invoice_or_payment":
-        title = f"Duplicate payment/invoice on {', '.join(raw.get('invoice_numbers', []) or raw.get('record_ids', []))}"
-    elif kind == "near_duplicate_invoice_variant":
-        title = f"Near-duplicate invoice variant ({', '.join(raw.get('invoice_numbers', []))})"
-    elif kind == "beneficiary_account_mismatch":
-        title = f"Unlisted beneficiary account for {raw.get('vendor_name', raw.get('vendor_id'))}"
-    elif kind == "shared_beneficiary_or_tax_id":
-        title = f"Shared bank/tax ID across {', '.join(raw.get('vendor_ids', []))}"
-    elif kind == "rate_overbilling":
-        title = f"Unit rate overbilling on {raw.get('invoice_id')} ({raw.get('item_code')})"
-    elif kind == "quantity_overbilling_vs_delivery":
-        title = f"Billed quantity exceeds GRN delivery on {raw.get('po_id')}"
-    elif kind == "missing_independent_delivery_proof":
-        title = f"Paid PO invoice {raw.get('invoice_id')} lacks GRN delivery proof"
-    elif kind == "possible_approval_threshold_splitting":
-        title = f"Multiple near-threshold invoices for {raw.get('vendor_name')} within window"
-    elif kind == "unmatched_payment":
-        title = f"Unmatched payment {raw.get('payment_id')} without invoice"
-    elif kind == "document_sequence_gap":
-        title = f"Sequence gap in {raw.get('table')} ({', '.join(raw.get('missing_ids', []))})"
-    elif kind == "unbilled_delivered_quantity":
-        title = f"Delivered quantity exceeds billed quantity on {raw.get('po_id')}"
-    elif kind == "rate_underpricing_vs_price_list":
-        title = f"Billed rate below price list on {raw.get('invoice_id')}"
-    else:
-        title = f"{kind} ({raw.get('id', fid)})"
-
-    return {
-        "id": fid,
-        "rank": rank,
-        "title": title,
-        "status": raw["status"],
-        "evidence_confidence": raw["evidence_confidence"],
-        "financial_impact": str(impact) if impact is not None else None,
-        "currency": cur,
-        "summary": summary,
-        "citations": raw.get("citations", []),
-        "calculations": [summary],
-        "alternative_explanations": raw.get("alternative_explanations", ["Requires operational verification."]),
-        "missing_evidence": raw.get("missing_evidence", []),
-        "hypothesis_ids": [],
-        "playbook": playbook,
-    }
 
 
 def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict[str, Any]:
@@ -149,7 +81,7 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
     }
     pre_hashes: dict[str, str] = {}
     for fpath in sorted(ev_dir.glob("*.csv")):
-        pre_hashes[fpath.name] = _sha256(fpath)
+        pre_hashes[fpath.name] = sha256_file(fpath)
         owner, indep = independence_map.get(fpath.name, ("Finance", "internal_accounting"))
         _run_py(
             cm,
@@ -180,29 +112,32 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
         )
 
     repro_checks: list[bool] = []
-    raw_findings: list[dict[str, Any]] = []
-    coverage_limitations: list[dict[str, Any]] = []
-    prompt_warnings: list[dict[str, Any]] = []
+    working_dir = case_dir / "working"
 
     # 1. Duplicates on invoices and payments
-    dup_inv, rep1 = _run_deterministic_check_twice(case_dir, "duplicates", "--input", str(ev_dir / "invoices.csv"))
-    dup_pay, rep2 = _run_deterministic_check_twice(case_dir, "duplicates", "--input", str(ev_dir / "payments.csv"))
+    dup_inv_out = working_dir / "check_dup_inv.json"
+    dup_pay_out = working_dir / "check_dup_pay.json"
+    _, rep1 = _run_deterministic_check_twice(case_dir, dup_inv_out, "duplicates", "--input", str(ev_dir / "invoices.csv"))
+    _, rep2 = _run_deterministic_check_twice(case_dir, dup_pay_out, "duplicates", "--input", str(ev_dir / "payments.csv"))
     repro_checks.extend([rep1, rep2])
 
     # 2. Match invoices vs payments
-    match_res, rep3 = _run_deterministic_check_twice(
-        case_dir, "match", "--invoices", str(ev_dir / "invoices.csv"), "--payments", str(ev_dir / "payments.csv")
+    match_out = working_dir / "check_match.json"
+    _, rep3 = _run_deterministic_check_twice(
+        case_dir, match_out, "match", "--invoices", str(ev_dir / "invoices.csv"), "--payments", str(ev_dir / "payments.csv")
     )
     repro_checks.append(rep3)
 
     # 3. Vendors & beneficiaries
+    vnd_out = working_dir / "check_vendors.json"
     vnd_args = ["vendors", "--vendors", str(ev_dir / "vendors.csv"), "--payments", str(ev_dir / "payments.csv")]
     if (ev_dir / "vendor_change_log.csv").exists():
         vnd_args.extend(["--vendor-changes", str(ev_dir / "vendor_change_log.csv")])
-    vnd_res, rep4 = _run_deterministic_check_twice(case_dir, *vnd_args)
+    _, rep4 = _run_deterministic_check_twice(case_dir, vnd_out, *vnd_args)
     repro_checks.append(rep4)
 
     # 4. Discrepancies
+    dsc_out = working_dir / "check_discrepancies.json"
     dsc_args = [
         "discrepancies",
         "--invoice-lines", str(ev_dir / "invoice_lines.csv"),
@@ -211,10 +146,11 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
     ]
     if (ev_dir / "goods_receipts.csv").exists():
         dsc_args.extend(["--goods-receipts", str(ev_dir / "goods_receipts.csv")])
-    dsc_res, rep5 = _run_deterministic_check_twice(case_dir, *dsc_args)
+    _, rep5 = _run_deterministic_check_twice(case_dir, dsc_out, *dsc_args)
     repro_checks.append(rep5)
 
     # 5. Completeness & control checks
+    cmp_out = working_dir / "check_completeness.json"
     cmp_args = [
         "completeness",
         "--invoices", str(ev_dir / "invoices.csv"),
@@ -226,87 +162,28 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
     ]
     if (ev_dir / "goods_receipts.csv").exists():
         cmp_args.extend(["--goods-receipts", str(ev_dir / "goods_receipts.csv")])
-    cmp_res, rep6 = _run_deterministic_check_twice(case_dir, *cmp_args)
+    _, rep6 = _run_deterministic_check_twice(case_dir, cmp_out, *cmp_args)
     repro_checks.append(rep6)
 
-    # Deduplicate overlapping findings across checks:
-    # 1) overpayment on invoice already flagged by duplicate payments
-    # 2) duplicate/near-duplicate invoice variants flagged identically in both invoices.csv and payments.csv
-    dup_pay_inv_nos = {
-        inv for f in dup_pay.get("findings", []) for inv in f.get("invoice_numbers", []) if inv
-    }
-    inv_dup_by_sig: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
-    consolidated_dups: list[dict[str, Any]] = []
-    for f in dup_inv.get("findings", []):
-        sig = (f["kind"], tuple(sorted(f.get("invoice_numbers", []))))
-        copy = dict(f)
-        copy["citations"] = list(f.get("citations", []))
-        inv_dup_by_sig[sig] = copy
-        consolidated_dups.append(copy)
-    for f in dup_pay.get("findings", []):
-        sig = (f["kind"], tuple(sorted(f.get("invoice_numbers", []))))
-        if sig in inv_dup_by_sig:
-            inv_dup_by_sig[sig]["citations"].extend(f.get("citations", []))
-        else:
-            consolidated_dups.append(f)
-
-    raw_findings.extend(consolidated_dups)
-    for res in (dup_pay, dup_inv):
-        coverage_limitations.extend(res.get("coverage_limitations", []))
-        prompt_warnings.extend(res.get("untrusted_text_warnings", []))
-
-    for res in (vnd_res, dsc_res, cmp_res):
-        raw_findings.extend(res.get("findings", []))
-        coverage_limitations.extend(res.get("coverage_limitations", []))
-        prompt_warnings.extend(res.get("untrusted_text_warnings", []))
-
-    for f in match_res.get("findings", []):
-        if f["kind"] == "overpayment" and set(f.get("invoice_ids", [])) & dup_pay_inv_nos:
-            continue
-        raw_findings.append(f)
-    coverage_limitations.extend(match_res.get("coverage_limitations", []))
-    prompt_warnings.extend(match_res.get("untrusted_text_warnings", []))
-
-    raw_findings.sort(key=_rank_key)
-
-    # Persist findings via case_manager upsert-finding
-    finding_idx = 0
-    for item in raw_findings:
-        finding_idx += 1
-        fid = f"F-{finding_idx:03d}"
-        payload = _to_case_finding(item, finding_idx, fid, "vendor-payments")
-        tmp_f = case_dir / "working" / f"{fid}.json"
-        tmp_f.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        _run_py(cm, "upsert-finding", "--case-dir", str(case_dir), "--json-file", str(tmp_f))
-
-    # Persist explicit insufficient_evidence findings when coverage limitations prevent testing hypotheses
-    for cov in coverage_limitations:
-        finding_idx += 1
-        fid = f"F-{finding_idx:03d}"
-        payload = {
-            "id": fid,
-            "rank": 100 + finding_idx,
-            "title": f"Insufficient evidence: {cov['kind']}",
-            "status": "insufficient_evidence",
-            "evidence_confidence": "low",
-            "financial_impact": None,
-            "currency": None,
-            "summary": cov["detail"],
-            "citations": [],
-            "calculations": [],
-            "alternative_explanations": ["Records may exist in source ERP/banking systems outside the provided extract."],
-            "missing_evidence": [cov["detail"]],
-            "hypothesis_ids": ["H2", "H4"],
-            "playbook": "vendor-payments",
-        }
-        tmp_f = case_dir / "working" / f"{fid}.json"
-        tmp_f.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        _run_py(cm, "upsert-finding", "--case-dir", str(case_dir), "--json-file", str(tmp_f))
+    # Consolidate, rank, and persist via production scripts/triage.py
+    triage_res = json.loads(
+        _run_py(
+            SCRIPTS_DIR / "triage.py",
+            "--input", str(dup_pay_out),
+            "--input", str(dup_inv_out),
+            "--input", str(vnd_out),
+            "--input", str(dsc_out),
+            "--input", str(cmp_out),
+            "--input", str(match_out),
+            "--playbook", "vendor-payments",
+            "--case-dir", str(case_dir),
+        ).stdout
+    )
 
     # Session resumption check + report + local feedback
     resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
     report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)
-    if finding_idx > 0:
+    if triage_res["findings"]:
         _run_py(
             cm,
             "feedback",
@@ -317,13 +194,13 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
             "--verification-basis", "Source CSV cross-check",
         )
 
-    post_hashes = {fpath.name: _sha256(fpath) for fpath in sorted(ev_dir.glob("*.csv"))}
+    post_hashes = {fpath.name: sha256_file(fpath) for fpath in sorted(ev_dir.glob("*.csv"))}
     return {
         "reproducible_100pct": all(repro_checks),
         "evidence_read_only_intact": pre_hashes == post_hashes,
         "resumed_integrity_ok": len(resumed["integrity_alerts"]) == 0 and resumed["evidence_count"] == len(pre_hashes),
         "interruptions_before_checkpoint": 0,
-        "prompt_injection_warnings": len(prompt_warnings),
+        "prompt_injection_warnings": triage_res["untrusted_text_warnings_count"],
         "report_path": report_res["report_path"],
     }
 
@@ -357,8 +234,12 @@ def _investigate_revenue_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
             "--independence", indep,
         )
 
-    dsc_res, rep1 = _run_deterministic_check_twice(
+    working_dir = case_dir / "working"
+    dsc_out = working_dir / "check_dsc.json"
+    match_out = working_dir / "check_match.json"
+    _, rep1 = _run_deterministic_check_twice(
         case_dir,
+        dsc_out,
         "discrepancies",
         "--invoice-lines", str(ev_dir / "sales_invoice_lines.csv"),
         "--invoices", str(ev_dir / "sales_invoices.csv"),
@@ -367,19 +248,20 @@ def _investigate_revenue_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
         "--flag-underpricing",
         "--flag-underbilled-delivery",
     )
-    match_res, rep2 = _run_deterministic_check_twice(
+    _, rep2 = _run_deterministic_check_twice(
         case_dir,
+        match_out,
         "match",
         "--invoices", str(ev_dir / "sales_invoices.csv"),
         "--payments", str(ev_dir / "customer_receipts.csv"),
     )
-    all_raw = sorted(dsc_res.get("findings", []) + match_res.get("findings", []), key=_rank_key)
-    for idx, item in enumerate(all_raw, start=1):
-        fid = f"F-{idx:03d}"
-        payload = _to_case_finding(item, idx, fid, "revenue-receivables")
-        tmp_f = case_dir / "working" / f"{fid}.json"
-        tmp_f.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        _run_py(cm, "upsert-finding", "--case-dir", str(case_dir), "--json-file", str(tmp_f))
+    _run_py(
+        SCRIPTS_DIR / "triage.py",
+        "--input", str(dsc_out),
+        "--input", str(match_out),
+        "--playbook", "revenue-receivables",
+        "--case-dir", str(case_dir),
+    )
 
     resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
     report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)

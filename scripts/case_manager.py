@@ -693,7 +693,7 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise CaseError(f"Invalid rank: {rank_raw!r}") from exc
 
-    return {
+    out = {
         "id": fid,
         "rank": rank,
         "title": title,
@@ -709,6 +709,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         "hypothesis_ids": [str(h) for h in (raw.get("hypothesis_ids") or [])],
         "playbook": str(raw.get("playbook") or ""),
     }
+    check_kind = str(raw.get("check_kind") or "").strip()
+    if check_kind:
+        out["check_kind"] = check_kind
+    return out
 
 
 def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[str, Any]:

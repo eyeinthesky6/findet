@@ -218,10 +218,15 @@ def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, li
             ctag = _local_tag(c_el.tag)
             if ctag not in {"table-cell", "covered-table-cell"}:
                 continue
-            p_texts = [clean_text_cell("".join(p.itertext())) for p in c_el if _local_tag(p.tag) == "p"]
-            val = " ".join(p for p in p_texts if p).strip()
-            if not val:
-                val = clean_text_cell(_attr_local(c_el, "date-value") or _attr_local(c_el, "value") or "")
+            vtype = _attr_local(c_el, "value-type").lower()
+            raw_date_attr = clean_text_cell(_attr_local(c_el, "date-value"))
+            if vtype == "date" and raw_date_attr:
+                val = raw_date_attr[:10]
+            else:
+                p_texts = [clean_text_cell("".join(p.itertext())) for p in c_el if _local_tag(p.tag) == "p"]
+                val = " ".join(p for p in p_texts if p).strip()
+                if not val:
+                    val = clean_text_cell(raw_date_attr or _attr_local(c_el, "value") or "")
             rep_c_str = _attr_local(c_el, "number-columns-repeated")
             rep_c = max(1, int(rep_c_str)) if rep_c_str.isdigit() else 1
             if val:
@@ -398,7 +403,7 @@ def _read_pdf_rows(path: Path) -> tuple[str, list[tuple[Any, list[str]]]]:
             for tbl in tables:
                 for row in tbl or []:
                     r_seq += 1
-                    cleaned = [clean_text_cell(c) for c in (row or [])]
+                    cleaned = [" ".join(clean_text_cell(c).splitlines()) for c in (row or [])]
                     while cleaned and not cleaned[-1]:
                         cleaned.pop()
                     if any(cleaned):
@@ -411,8 +416,8 @@ def _read_pdf_rows(path: Path) -> tuple[str, list[tuple[Any, list[str]]]]:
         return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows
     if total_text_chars == 0:
         raise FinDataError(
-            f"Scanned image-only PDF detected in '{path.name}' (0 selectable text characters). "
-            "Run OCR or provide a digital text-layer PDF/CSV/Excel export."
+            f"[SCANNED_PDF_UNSUPPORTED] Scanned image-only PDF detected in '{path.name}' "
+            "(0 selectable text characters). Run OCR or provide a digital text-layer PDF/CSV/Excel export."
         )
     raise FinDataError(f"Could not extract any structured rows from PDF '{path.name}'.")
 

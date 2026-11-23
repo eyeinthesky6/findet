@@ -355,6 +355,20 @@ def check_forensic_red_flags(
                 )
                 continue
 
+            col_a = "".join(ch for ch in f" {a['norm_name']} ".replace("&", " and ") if ch.isalnum())
+            col_b = "".join(ch for ch in f" {b['norm_name']} ".replace("&", " and ") if ch.isalnum())
+            if col_a and col_a == col_b:
+                lookalikes.append(
+                    {
+                        "kind": "punctuation_or_ampersand_variant",
+                        "vendor_names": [a["vendor_name"], b["vendor_name"]],
+                        "similarity": round(sim, 3),
+                        "reason": "Names differ only by punctuation, spacing, or '&' vs 'and'.",
+                        "citations": [make_citation(a["row"]), make_citation(b["row"])],
+                    }
+                )
+                continue
+
             if (a["tax_id"] and b["tax_id"] and a["tax_id"] == b["tax_id"]) or (
                 a["bank_account"] and b["bank_account"] and a["bank_account"] == b["bank_account"]
             ):
@@ -688,15 +702,20 @@ def check_forensic_red_flags(
                 continue
             if amt < inflow_min:
                 continue
+            party = str(
+                row.get("party_name") or row.get("payer_name") or row.get("vendor_name") or row.get("customer_name") or ""
+            ).strip()
             parsed_inflows.append(
                 {
                     "row": row,
                     "date": idate,
                     "amount": amt,
                     "currency": cur,
-                    "party": str(
-                        row.get("party_name") or row.get("payer_name") or row.get("vendor_name") or row.get("customer_name") or ""
-                    ).strip(),
+                    "party": party,
+                    "norm_party": normalize_name(party),
+                    "bank_account": normalize_account(
+                        row.get("bank_account") or row.get("payer_account") or row.get("source_account") or ""
+                    ),
                 }
             )
 
@@ -714,14 +733,35 @@ def check_forensic_red_flags(
                     continue
                 diff_ratio = abs(in_tx["amount"] - out_tx["amount"]) / out_tx["amount"]
                 if diff_ratio <= Decimal("0.05"):
+                    in_norm = in_tx["norm_party"]
+                    in_bank = in_tx["bank_account"]
+                    same_party = bool(
+                        (
+                            out_tx["norm_name"]
+                            and in_norm
+                            and (
+                                out_tx["norm_name"] == in_norm
+                                or name_similarity(out_tx["vendor_name"], in_tx["party"]) >= 0.75
+                            )
+                        )
+                        or (out_tx["bank_account"] and in_bank and out_tx["bank_account"] == in_bank)
+                    )
+                    if out_tx["norm_name"] and in_norm and not same_party:
+                        if day_diff > 7 or diff_ratio > Decimal("0.01"):
+                            continue
+                        rt_status = "unexplained_anomaly"
+                        rt_conf = "low"
+                    else:
+                        rt_status = "corroborated_suspicion"
+                        rt_conf = "high" if diff_ratio == Decimal("0") else "medium"
                     matched_inflow_ids.add(idx_in)
                     finding_seq += 1
                     findings.append(
                         {
                             "id": f"FRD-{finding_seq:03d}",
                             "kind": "potential_round_trip_flow",
-                            "status": "corroborated_suspicion",
-                            "evidence_confidence": "high" if diff_ratio == Decimal("0") else "medium",
+                            "status": rt_status,
+                            "evidence_confidence": rt_conf,
                             "vendor_name": out_tx["vendor_name"],
                             "inflow_party": in_tx["party"],
                             "currency": out_tx["currency"],

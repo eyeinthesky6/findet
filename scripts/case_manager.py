@@ -1183,21 +1183,32 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
 
     out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
     _atomic_write_text(out_path, "\n".join(lines))
+    xlsx_path_str: str | None = None
+    if getattr(args, "xlsx", False):
+        from export_excel import export_case_workbook
+
+        xlsx_res = export_case_workbook(case_dir, out_path.with_suffix(".xlsx"))
+        xlsx_path_str = xlsx_res["xlsx_path"]
+
     _append_jsonl(
         case_dir / "investigation-log.jsonl",
         {
             "action": "generate_report",
             "report_path": str(out_path.resolve()),
+            "xlsx_path": xlsx_path_str,
             "findings_count": len(findings),
             "summary": f"Generated defensible report at {out_path.name}.",
         },
     )
-    return {
+    out_res = {
         "status": "reported",
         "report_path": str(out_path.resolve()),
         "findings_count": len(findings),
         "integrity_alerts": len(alerts),
     }
+    if xlsx_path_str:
+        out_res["xlsx_path"] = xlsx_path_str
+    return out_res
 
 
 def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
@@ -1303,6 +1314,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep = sub.add_parser("report", help="Render a defensible Markdown report from case state.")
     p_rep.add_argument("--case-dir", required=True)
     p_rep.add_argument("--out", default="")
+    p_rep.add_argument("--xlsx", action="store_true", help="Also generate a formula-safe multi-sheet .xlsx workbook beside the Markdown report.")
 
     p_fb = sub.add_parser("feedback", help="Record local outcome feedback on a finding.")
     p_fb.add_argument("--case-dir", required=True)

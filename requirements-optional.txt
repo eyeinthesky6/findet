@@ -1,0 +1,6 @@
+# Optional Python libraries for FinDet helper script `scripts/extract_optional.py`.
+# FinDet core workflows, checks, CSV/JSON/XLSX mapping, and Excel report export require ZERO external packages.
+# Install these ONLY when you have legacy binary `.xls` or digital text `.pdf` exports and explicitly approve installation:
+#   python -m pip install -r "<SKILL_DIR>/requirements-optional.txt"
+xlrd>=2.0.1
+pdfplumber>=0.11.0

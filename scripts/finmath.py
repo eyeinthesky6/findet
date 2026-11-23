@@ -11,14 +11,17 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
+import tempfile
+import time
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Iterable
 
-FINDET_VERSION = "0.1.0"
+FINDET_VERSION = "1.4.0"
 ENGINE_TAG = f"findet-v{FINDET_VERSION}"
 VALID_FINDING_STATUS = (
     "verified_discrepancy",
@@ -31,33 +34,34 @@ VALID_CONFIDENCE = ("high", "medium", "low")
 _WS_RE = re.compile(r"\s+")
 _NONALNUM_RE = re.compile(r"[^0-9A-Z]+")
 _INDIAN_PAN_RE = re.compile(r"^[A-Z]{5}[0-9]{4}[A-Z]$")
-_INDIAN_GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8])[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+_INDIAN_GSTIN_RE = re.compile(r"^(0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
 _CASH_WORD_RE = re.compile(
     r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
     re.IGNORECASE,
 )
 _CURRENCY_PREFIX_RE = re.compile(
-    r"^([+-]?)(?:[$€£₹]\s*|Rs\.?\s*|(?:INR|USD|EUR|GBP)\s+)(.+)$",
+    r"^([+-]?)(?:[$€£₹]\s*|Rs\.?\s*|(?:INR|USD|EUR|GBP)(?:\s+|(?=[+-]?\d|\()))(.+)$",
     re.IGNORECASE,
 )
-_CORP_SUFFIXES = (
-    "private limited",
-    "pvt. ltd.",
-    "pvt ltd",
-    "limited",
-    "ltd.",
-    "ltd",
-    "llp",
-    "llc",
-    "inc.",
-    "inc",
-    "corp.",
-    "corp",
-    "company",
-    "co.",
-    "co",
-    "gmbh",
-    "enterprises",
+_CORP_SUFFIX_RE = re.compile(
+    r"(?:\s+|,\s*)(?:"
+    r"opc\s+private\s+limited|"
+    r"opc\s+pvt\.?\s*,?\s*ltd\.?|"
+    r"private\s+limited|"
+    r"pvt\.?\s*,?\s*ltd\.?|"
+    r"p\.?\s*ltd\.?|"
+    r"limited|"
+    r"ltd\.?|"
+    r"llp|"
+    r"llc|"
+    r"inc\.?|"
+    r"corp\.?|"
+    r"company|"
+    r"co\.?|"
+    r"gmbh|"
+    r"enterprises"
+    r")[.,;]*$",
+    re.IGNORECASE,
 )
 _PROMPT_INJECTION_PATTERNS = (
     re.compile(r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions", re.IGNORECASE),
@@ -92,9 +96,13 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
         raise FinDataError(f"Empty numeric field '{field_name}'.")
 
     negative = False
+    if raw.endswith("/-"):
+        raw = raw[:-2].strip()
     if raw.startswith("(") and raw.endswith(")"):
         negative = True
         raw = raw[1:-1].strip()
+    if raw.endswith("/-"):
+        raw = raw[:-2].strip()
 
     cur_match = _CURRENCY_PREFIX_RE.match(raw)
     if cur_match:
@@ -103,6 +111,12 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
 
     if raw.endswith("/-"):
         raw = raw[:-2].strip()
+
+    if len(raw) >= 2 and raw.endswith("-"):
+        if raw.startswith("-") or raw.startswith("+"):
+            raise FinDataError(f"Invalid decimal for '{field_name}': {value!r}")
+        negative = True
+        raw = raw[:-1].strip()
 
     raw = raw.replace(",", "")
     try:
@@ -157,12 +171,17 @@ def normalize_account(value: Any) -> str:
     return normalize_id(value)
 
 
+def is_valid_indian_gstin(value: Any) -> bool:
+    """Return True if value matches canonical 15-character Indian GSTIN format (including 97/99)."""
+    return bool(_INDIAN_GSTIN_RE.match(str(value or "").strip().upper()))
+
+
 def extract_indian_pan(value: Any) -> str:
     """Return 10-character Indian PAN directly or sliced from a valid 15-character GSTIN."""
     raw = str(value or "").strip().upper()
     if _INDIAN_PAN_RE.match(raw):
         return raw
-    if _INDIAN_GSTIN_RE.match(raw):
+    if is_valid_indian_gstin(raw):
         return raw[2:12]
     return ""
 
@@ -170,16 +189,13 @@ def extract_indian_pan(value: Any) -> str:
 def normalize_name(value: Any) -> str:
     if value is None:
         return ""
-    text = _WS_RE.sub(" ", str(value).strip().lower()).rstrip(".,;")
-    changed = True
-    while changed:
-        changed = False
-        for suffix in _CORP_SUFFIXES:
-            if text.endswith(" " + suffix):
-                text = text[: -len(suffix) - 1].strip().rstrip(".,;")
-                changed = True
-                break
-    return text
+    text = _WS_RE.sub(" ", str(value).strip().lower()).rstrip(",;")
+    while True:
+        updated = _CORP_SUFFIX_RE.sub("", text).strip().rstrip(",;")
+        if updated == text:
+            break
+        text = updated
+    return text.rstrip(".,;")
 
 
 def id_similarity(a: str, b: str) -> float:
@@ -247,14 +263,62 @@ def clean_text_cell(value: Any) -> str:
 
 
 def read_text_auto(path: str | Path) -> tuple[str, str]:
-    """Read file text trying UTF-8-SIG, Windows-1252 (CP1252), then Latin-1."""
+    """Read file text trying UTF-16 BOM, UTF-8-SIG, Windows-1252 (CP1252), then Latin-1."""
     raw = Path(path).read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16"), "utf-16"
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
         try:
             return raw.decode(enc), enc
         except UnicodeDecodeError:
             continue
     return raw.decode("latin-1"), "latin-1"
+
+
+def _os_replace_with_retry(src: Path, dst: Path) -> None:
+    """Replace destination atomically with short backoff for transient Windows file locks."""
+    for attempt in range(5):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt >= 4:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def atomic_write_bytes(path: Path, data: bytes) -> None:
+    """Atomically write bytes to path using a same-directory temp file and fsync."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _os_replace_with_retry(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline: str = "\n") -> None:
+    """Atomically write UTF-8 text to path using a same-directory temp file and fsync."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _os_replace_with_retry(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def load_records(path: str | Path) -> list[dict[str, Any]]:
@@ -289,12 +353,17 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
 
     enriched: list[dict[str, Any]] = []
     for default_row_num, row in raw_rows:
-        cleaned = {
-            (k.replace("\xa0", " ").strip() if isinstance(k, str) else k): (
-                v.replace("\xa0", " ") if isinstance(v, str) else v
-            )
-            for k, v in row.items()
-        }
+        cleaned: dict[str, Any] = {}
+        for k, v in row.items():
+            if k is None:
+                extra_vals = v if isinstance(v, list) else [v]
+                cleaned["_extra_columns"] = [
+                    item.replace("\xa0", " ") if isinstance(item, str) else item for item in extra_vals
+                ]
+                continue
+            ck = k.replace("\xa0", " ").strip() if isinstance(k, str) else str(k)
+            cv = v.replace("\xa0", " ") if isinstance(v, str) else v
+            cleaned[ck] = cv
         sf = str(cleaned.get("source_file") or "").strip() or src_path.name
         sr_raw = cleaned.get("source_row")
         if sr_raw is not None and str(sr_raw).strip() != "":
@@ -329,9 +398,16 @@ def detect_prompt_injection_markers(
     warnings: list[dict[str, Any]] = []
     fields = list(text_fields) if text_fields is not None else None
     for row in records:
-        keys = fields if fields is not None else [k for k in row.keys() if not k.startswith("_")]
-        for key in keys:
-            val = row.get(key)
+        keys = (
+            fields
+            if fields is not None
+            else [k for k in row.keys() if isinstance(k, str) and not k.startswith("_")]
+        )
+        scan_pairs: list[tuple[str, Any]] = [(key, row.get(key)) for key in keys]
+        if text_fields is None and isinstance(row.get("_extra_columns"), list):
+            for idx_ex, ex_val in enumerate(row["_extra_columns"], start=1):
+                scan_pairs.append((f"_extra_col_{idx_ex}", ex_val))
+        for key, val in scan_pairs:
             if not isinstance(val, str) or not val.strip():
                 continue
             for pat in _PROMPT_INJECTION_PATTERNS:

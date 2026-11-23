@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
 import re
 import sys
@@ -26,7 +27,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, read_json
-from finmath import FinDataError, load_json_object, parse_date, parse_decimal, sha256_file
+from finmath import FinDataError, clean_text_cell, load_json_object, parse_date, parse_decimal, read_text_auto, sha256_file
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EMPTY_NUM_TOKENS = {"", "-", "--", "—", "nil", "n/a", "na"}
@@ -164,6 +165,29 @@ def _read_xlsx_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, l
         return sheet_names, selected_name, rows
 
 
+def _build_tabular_records(
+    non_empty: list[tuple[int, list[str]]],
+    *,
+    skip_rows: int,
+    src_label: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    if skip_rows >= len(non_empty):
+        raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
+    _, header_row = non_empty[skip_rows]
+    headers = [clean_text_cell(h) for h in header_row]
+    records: list[dict[str, Any]] = []
+    for rn, r in non_empty[skip_rows + 1 :]:
+        row_dict = {
+            headers[i]: (clean_text_cell(r[i]) if i < len(r) else "")
+            for i in range(len(headers))
+            if headers[i]
+        }
+        row_dict["_source_file"] = src_label
+        row_dict["_source_row"] = rn
+        records.append(row_dict)
+    return headers, records
+
+
 def _read_raw_table(
     path: Path,
     *,
@@ -181,62 +205,59 @@ def _read_raw_table(
     raw_preview: list[dict[str, Any]] = []
     headers: list[str] = []
     records: list[dict[str, Any]] = []
+    hint_headers: list[str] = []
+    hint_records: list[dict[str, Any]] = []
     suggested_skip = 0
+    encoding_detected = "xlsx"
 
     if suffix in {".csv", ".tsv"}:
         delim = "\t" if suffix == ".tsv" else ","
-        with open(path, "r", encoding="utf-8-sig", newline="") as handle:
-            all_rows = list(enumerate(csv.reader(handle, delimiter=delim), start=1))
-        non_empty = [(rn, r) for rn, r in all_rows if any(c.strip() for c in r)]
+        text, encoding_detected = read_text_auto(path)
+        all_rows = list(enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=delim), start=1))
+        non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)
         for rn, r in non_empty[:preview_rows]:
             raw_preview.append({"source_row": rn, "values": r})
-        if skip_rows >= len(non_empty):
-            raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
-        _, header_row = non_empty[skip_rows]
-        headers = [h.strip() for h in header_row]
-        for rn, r in non_empty[skip_rows + 1 :]:
-            row_dict = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
-            row_dict["_source_file"] = path.name
-            row_dict["_source_row"] = rn
-            records.append(row_dict)
+        headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=path.name)
+        if skip_rows == 0 and suggested_skip > 0:
+            hint_headers, hint_records = _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=path.name)
+        else:
+            hint_headers, hint_records = headers, records
 
     elif suffix == ".xlsx":
-        sheets, selected_sheet, non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+        sheets, selected_sheet, raw_non_empty = _read_xlsx_rows(path, sheet_name=sheet)
+        non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in raw_non_empty]
         suggested_skip = _suggest_header_skip_rows(non_empty)
         for rn, r in non_empty[:preview_rows]:
             raw_preview.append({"source_row": rn, "values": r})
-        if skip_rows >= len(non_empty):
-            raise FinDataError(f"--skip-rows {skip_rows} exceeds non-empty row count ({len(non_empty)}).")
-        _, header_row = non_empty[skip_rows]
-        headers = [h.strip() for h in header_row]
         src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
-        for rn, r in non_empty[skip_rows + 1 :]:
-            row_dict = {headers[i]: (r[i] if i < len(r) else "") for i in range(len(headers)) if headers[i]}
-            row_dict["_source_file"] = src_label
-            row_dict["_source_row"] = rn
-            records.append(row_dict)
+        headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=src_label)
+        if skip_rows == 0 and suggested_skip > 0:
+            hint_headers, hint_records = _build_tabular_records(non_empty, skip_rows=suggested_skip, src_label=src_label)
+        else:
+            hint_headers, hint_records = headers, records
 
     elif suffix in {".json", ".jsonl", ".ndjson"}:
+        text, encoding_detected = read_text_auto(path)
         if suffix == ".json":
-            loaded = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+            loaded = json.loads(text, parse_float=Decimal)
             if not isinstance(loaded, list):
                 raise FinDataError(f"JSON file '{path}' must contain a list of row objects.")
             enumerated = list(enumerate(loaded, start=1))
         else:
             enumerated = []
-            with open(path, "r", encoding="utf-8-sig") as handle:
-                for idx, line in enumerate(handle, start=1):
-                    if line.strip():
-                        enumerated.append((idx, json.loads(line, parse_float=Decimal)))
+            for idx, line in enumerate(text.splitlines(), start=1):
+                if line.strip():
+                    enumerated.append((idx, json.loads(line, parse_float=Decimal)))
         if enumerated:
-            headers = list(enumerated[0][1].keys())
+            headers = [clean_text_cell(k) for k in enumerated[0][1].keys()]
         for rn, obj in enumerated:
-            row_dict = {k: ("" if v is None else str(v)) for k, v in obj.items()}
+            row_dict = {clean_text_cell(k): ("" if v is None else clean_text_cell(v)) for k, v in obj.items()}
             row_dict["_source_file"] = path.name
             row_dict["_source_row"] = rn
             records.append(row_dict)
         raw_preview = [{"source_row": r["_source_row"], "values": r} for r in records[:preview_rows]]
+        hint_headers, hint_records = headers, records
 
     else:
         raise FinDataError(f"Unsupported format '{suffix}'. Supported: CSV, TSV, JSON, JSONL, XLSX.")
@@ -244,15 +265,143 @@ def _read_raw_table(
     return {
         "file": path.name,
         "format": suffix.lstrip("."),
+        "encoding_detected": encoding_detected,
         "sheets": sheets,
         "selected_sheet": selected_sheet,
         "skip_rows": skip_rows,
         "suggested_skip_rows": suggested_skip,
         "headers": headers,
+        "hint_headers": hint_headers,
+        "hint_records": hint_records,
         "total_rows": len(records),
         "raw_top_rows": raw_preview,
         "records": records,
     }
+
+
+def _norm_hdr(header: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", clean_text_cell(header).lower()).strip()
+
+
+_COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
+    ("supplier_gstin", {"gstin", "gstin of supplier", "supplier gstin", "ctin", "vendor gstin", "party gstin"}),
+    ("invoice_no", {"invoice no", "invoice number", "inv no", "inum", "vch no", "voucher no", "voucher number", "bill no", "bill number", "ntnum", "note number"}),
+    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "utr", "utr no", "transaction id", "txn id", "ref no", "reference no"}),
+    ("date", {"date", "payment date", "document date", "invoice date", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
+    ("due_date", {"due date", "payment due date"}),
+    ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee"}),
+    ("vendor_id", {"vendor id", "supplier id", "party id", "account code"}),
+    ("taxable_value", {"taxable value", "taxable amount", "txval", "assessable value"}),
+    ("igst", {"igst", "igst amount", "iamt"}),
+    ("cgst", {"cgst", "cgst amount", "camt"}),
+    ("sgst", {"sgst", "sgst amount", "utgst", "samt"}),
+    ("cess", {"cess", "cess amount", "csamt"}),
+    ("total_tax", {"total tax", "tax amount", "gst amount"}),
+    ("itcavl", {"itc availability", "itcavl", "itc eligible", "itc eligibility"}),
+    ("rcm", {"rcm", "rchrg", "reverse charge", "reverse charge applicable"}),
+    ("doc_type", {"document type", "doc type", "voucher type", "vch type", "record type", "ntty"}),
+    ("category", {"category", "expense head", "account code description", "publication description", "ledger"}),
+    ("currency", {"currency", "curr", "ccy"}),
+)
+
+_DEBIT_SYNONYMS = {"withdrawal amt", "withdrawal", "debit", "debit amt", "debit amount", "dr amt"}
+_CREDIT_SYNONYMS = {"deposit amt", "deposit", "credit", "credit amt", "credit amount", "cr amt"}
+_DR_CR_SYNONYMS = {"dr cr", "dr or cr", "drcr", "cr dr", "polarity"}
+_AMOUNT_SYNONYMS = {"amount", "gross amt", "gross amount", "net amount", "invoice value", "total amount", "value"}
+
+
+def _suggest_column_mapping(headers: list[str]) -> tuple[dict[str, str], dict[str, Any]]:
+    col_map: dict[str, str] = {}
+    amt_opts: dict[str, Any] = {}
+    used_sources: set[str] = set()
+    norm_pairs = [(h, _norm_hdr(h)) for h in headers if h]
+
+    for canonical, syns in _COLUMN_SYNONYMS:
+        for orig, nh in norm_pairs:
+            if orig in used_sources:
+                continue
+            if nh in syns:
+                col_map[canonical] = orig
+                used_sources.add(orig)
+                break
+
+    debit_src = next((orig for orig, nh in norm_pairs if nh in _DEBIT_SYNONYMS), "")
+    credit_src = next((orig for orig, nh in norm_pairs if nh in _CREDIT_SYNONYMS), "")
+    drcr_src = next((orig for orig, nh in norm_pairs if nh in _DR_CR_SYNONYMS), "")
+    amt_src = next((orig for orig, nh in norm_pairs if nh in _AMOUNT_SYNONYMS), "")
+
+    if debit_src or credit_src:
+        if debit_src:
+            amt_opts["debit_col"] = debit_src
+        if credit_src:
+            amt_opts["credit_col"] = credit_src
+    elif drcr_src and amt_src:
+        amt_opts["amount_col"] = amt_src
+        amt_opts["dr_cr_col"] = drcr_src
+    elif amt_src:
+        col_map["amount"] = amt_src
+
+    return col_map, amt_opts
+
+
+def _suggest_date_format(records: list[dict[str, Any]], date_src_col: str) -> str | None:
+    if not date_src_col:
+        return None
+    samples = [str(r.get(date_src_col) or "").strip() for r in records[:25] if str(r.get(date_src_col) or "").strip()]
+    if not samples:
+        return None
+
+    has_serial = any(_EXCEL_SERIAL_RE.match(s) for s in samples)
+    text_samples = [s for s in samples if not _EXCEL_SERIAL_RE.match(s)]
+    if not text_samples:
+        return "excel_serial" if has_serial else None
+
+    for pat, fmt in (
+        (re.compile(r"^\d{4}-\d{2}-\d{2}$"), "%Y-%m-%d"),
+        (re.compile(r"^\d{1,2}-[A-Za-z]{3}-\d{2}$"), "%d-%b-%y"),
+        (re.compile(r"^\d{1,2}-[A-Za-z]{3}-\d{4}$"), "%d-%b-%Y"),
+        (re.compile(r"^\d{1,2}/[A-Za-z]{3}/\d{4}$"), "%d/%b/%Y"),
+    ):
+        if all(pat.match(s) for s in text_samples):
+            return fmt
+
+    num_pat = re.compile(r"^(\d{1,2})([/-])(\d{1,2})\2(\d{4})$")
+    matches = [num_pat.match(s) for s in text_samples]
+    if all(matches):
+        seps = {m.group(2) for m in matches if m}
+        if len(seps) == 1:
+            sep = next(iter(seps))
+            firsts = [int(m.group(1)) for m in matches if m]
+            seconds = [int(m.group(3)) for m in matches if m]
+            if any(x > 12 for x in firsts) and all(y <= 12 for y in seconds):
+                return f"%d{sep}%m{sep}%Y"
+            if any(y > 12 for y in seconds) and all(x <= 12 for x in firsts):
+                return f"%m{sep}%d{sep}%Y"
+            return "ambiguous_dmy_or_mdy"
+    return None
+
+
+def _suggest_currency_hint(headers: list[str], records: list[dict[str, Any]]) -> str | None:
+    blobs: list[str] = list(headers)
+    for row in records[:15]:
+        for k, v in row.items():
+            if not str(k).startswith("_"):
+                blobs.append(str(v))
+    joined = " ".join(blobs)
+
+    if "₹" in joined or re.search(r"\b(?:Rs\.?|INR)\b", joined, re.IGNORECASE):
+        return "INR"
+    if "£" in joined or re.search(r"\bGBP\b", joined, re.IGNORECASE):
+        return "GBP"
+    if "€" in joined or re.search(r"\bEUR\b", joined, re.IGNORECASE):
+        return "EUR"
+    if "$" in joined or re.search(r"\bUSD\b", joined, re.IGNORECASE):
+        return "USD"
+
+    norm_hdrs = {_norm_hdr(h) for h in headers}
+    if norm_hdrs & {"gstin", "supplier gstin", "gstin of supplier", "igst", "cgst", "sgst"}:
+        return "INR"
+    return None
 
 
 def _excel_serial_to_iso(value: str) -> str:
@@ -267,15 +416,25 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     path = Path(args.input).expanduser().resolve()
     parsed = _read_raw_table(path, sheet=args.sheet, skip_rows=args.skip_rows, preview_rows=args.preview_rows)
     sample = parsed["records"][: args.rows]
+    hint_headers = parsed["hint_headers"]
+    hint_records = parsed["hint_records"]
+    sugg_map, sugg_amt_opts = _suggest_column_mapping(hint_headers)
+    sugg_date_fmt = _suggest_date_format(hint_records, sugg_map.get("date", ""))
+    sugg_cur = _suggest_currency_hint(hint_headers, hint_records)
     return {
         "file": parsed["file"],
         "resolved_path": str(path),
         "sha256": sha256_file(path),
         "format": parsed["format"],
+        "encoding_detected": parsed["encoding_detected"],
         "sheets": parsed["sheets"],
         "selected_sheet": parsed["selected_sheet"],
         "skip_rows": parsed["skip_rows"],
         "suggested_skip_rows": parsed["suggested_skip_rows"],
+        "suggested_column_map": sugg_map,
+        "suggested_amount_options": sugg_amt_opts,
+        "suggested_date_format": sugg_date_fmt,
+        "suggested_currency_hint": sugg_cur,
         "headers": parsed["headers"],
         "total_rows": parsed["total_rows"],
         "raw_top_rows": parsed["raw_top_rows"],
@@ -400,8 +559,8 @@ def _parse_amount_with_dr_cr(
 
 def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     opts = _resolve_map_options(args)
-    path = Path(args.input).expanduser().resolve()
-    parsed = _read_raw_table(path, sheet=opts["sheet"], skip_rows=opts["skip_rows"])
+    raw_inputs = args.input if isinstance(args.input, list) else [args.input]
+    paths = [Path(p).expanduser().resolve() for p in raw_inputs]
     col_map = opts["col_map"]
     static_vals = opts["static_vals"]
     date_cols = opts["date_cols"]
@@ -411,7 +570,6 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     credit_col = opts["credit_col"]
     amount_col = opts["amount_col"]
     dr_cr_col = opts["dr_cr_col"]
-    is_xlsx = parsed["format"] == "xlsx"
     drop_pattern = re.compile(opts["drop_row_regex"], re.IGNORECASE) if opts["drop_row_regex"] else None
 
     target_cols = list(col_map.keys())
@@ -428,49 +586,60 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
 
     mapped_rows: list[dict[str, Any]] = []
     skipped_row_numbers: list[Any] = []
-    for row in parsed["records"]:
-        if _should_skip_raw_row(row, drop_pattern=drop_pattern, opts=opts):
-            skipped_row_numbers.append(row["_source_row"])
-            continue
+    selected_sheets: list[str] = []
+    encodings_detected: dict[str, str] = {}
+    multi_file = len(paths) > 1
 
-        out: dict[str, Any] = {}
-        for dst_col, src_col in col_map.items():
-            val = str(row.get(str(src_col), "")).strip()
-            if dst_col in excel_date_cols and val:
-                val = _excel_serial_to_iso(val)
-            elif dst_col in date_cols and val:
-                try:
-                    val = parse_date(val, field_name=dst_col, fmt=opts["date_format"]).isoformat()
-                except FinDataError:
-                    if is_xlsx and _EXCEL_SERIAL_RE.match(val):
-                        val = _excel_serial_to_iso(val)
-                    else:
-                        raise
-            out[dst_col] = val
+    for path in paths:
+        parsed = _read_raw_table(path, sheet=opts["sheet"], skip_rows=opts["skip_rows"])
+        is_xlsx = parsed["format"] == "xlsx"
+        encodings_detected[path.name] = parsed["encoding_detected"]
+        if parsed["selected_sheet"]:
+            selected_sheets.append(parsed["selected_sheet"])
 
-        for k, v in static_vals.items():
-            if not str(out.get(k) or "").strip():
-                out[k] = str(v)
+        for row in parsed["records"]:
+            if _should_skip_raw_row(row, drop_pattern=drop_pattern, opts=opts):
+                skipped_row_numbers.append(f"{path.name}:{row['_source_row']}" if multi_file else row["_source_row"])
+                continue
 
-        if debit_col or credit_col:
-            debit_raw = str(row.get(debit_col, "")).strip() if debit_col else ""
-            credit_raw = str(row.get(credit_col, "")).strip() if credit_col else ""
-            debit = Decimal("0") if debit_raw.lower() in _EMPTY_NUM_TOKENS else parse_decimal(debit_raw, debit_col)
-            credit = Decimal("0") if credit_raw.lower() in _EMPTY_NUM_TOKENS else parse_decimal(credit_raw, credit_col)
-            net = (debit - credit) if opts["sign"] == "debit_positive" else (credit - debit)
-            out["amount"] = format(net, "f")
-        elif amount_col:
-            raw_amt = str(row.get(amount_col, "")).strip()
-            raw_drcr = str(row.get(dr_cr_col, "")).strip() if dr_cr_col else ""
-            net = _parse_amount_with_dr_cr(raw_amt, raw_drcr, col_label=amount_col, sign_mode=opts["sign"])
-            out["amount"] = format(net, "f")
+            out: dict[str, Any] = {}
+            for dst_col, src_col in col_map.items():
+                val = clean_text_cell(row.get(str(src_col), ""))
+                if dst_col in excel_date_cols and val:
+                    val = _excel_serial_to_iso(val)
+                elif dst_col in date_cols and val:
+                    try:
+                        val = parse_date(val, field_name=dst_col, fmt=opts["date_format"]).isoformat()
+                    except FinDataError:
+                        if is_xlsx and _EXCEL_SERIAL_RE.match(val):
+                            val = _excel_serial_to_iso(val)
+                        else:
+                            raise
+                out[dst_col] = val
 
-        if default_cur and not str(out.get("currency") or "").strip():
-            out["currency"] = default_cur
+            for k, v in static_vals.items():
+                if not str(out.get(k) or "").strip():
+                    out[k] = str(v)
 
-        out["source_file"] = row["_source_file"]
-        out["source_row"] = row["_source_row"]
-        mapped_rows.append(out)
+            if debit_col or credit_col:
+                debit_raw = clean_text_cell(row.get(debit_col, "")) if debit_col else ""
+                credit_raw = clean_text_cell(row.get(credit_col, "")) if credit_col else ""
+                debit = Decimal("0") if debit_raw.lower() in _EMPTY_NUM_TOKENS else parse_decimal(debit_raw, debit_col)
+                credit = Decimal("0") if credit_raw.lower() in _EMPTY_NUM_TOKENS else parse_decimal(credit_raw, credit_col)
+                net = (debit - credit) if opts["sign"] == "debit_positive" else (credit - debit)
+                out["amount"] = format(net, "f")
+            elif amount_col:
+                raw_amt = clean_text_cell(row.get(amount_col, ""))
+                raw_drcr = clean_text_cell(row.get(dr_cr_col, "")) if dr_cr_col else ""
+                net = _parse_amount_with_dr_cr(raw_amt, raw_drcr, col_label=amount_col, sign_mode=opts["sign"])
+                out["amount"] = format(net, "f")
+
+            if default_cur and not str(out.get("currency") or "").strip():
+                out["currency"] = default_cur
+
+            out["source_file"] = row["_source_file"]
+            out["source_row"] = row["_source_row"]
+            mapped_rows.append(out)
 
     out_path = Path(args.out).expanduser().resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -479,11 +648,15 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         writer.writeheader()
         writer.writerows(mapped_rows)
 
+    sha_map = {p.name: sha256_file(p) for p in paths}
     summary = {
         "status": "mapped",
-        "input_file": str(path),
-        "input_sha256": sha256_file(path),
-        "selected_sheet": parsed["selected_sheet"] or None,
+        "input_file": str(paths[0]),
+        "input_files": [str(p) for p in paths],
+        "input_sha256": sha_map[paths[0].name],
+        "input_sha256_map": sha_map,
+        "encodings_detected": encodings_detected,
+        "selected_sheet": selected_sheets[0] if len(selected_sheets) == 1 else (selected_sheets or None),
         "preset": args.preset or None,
         "rows_written": len(mapped_rows),
         "skipped_rows_count": len(skipped_row_numbers),
@@ -492,14 +665,16 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "columns": target_cols,
     }
     if args.case_dir:
+        src_desc = ", ".join(p.name for p in paths)
         append_journal_entry(
             Path(args.case_dir).expanduser(),
             {
                 "action": "map_table",
                 "tool": "map_table.py",
                 "inputs": {
-                    "input_file": str(path),
-                    "sheet": parsed["selected_sheet"] or None,
+                    "input_file": str(paths[0]),
+                    "input_files": [str(p) for p in paths],
+                    "sheet": summary["selected_sheet"],
                     "skip_rows": opts["skip_rows"],
                     "preset": args.preset or None,
                     "column_map": col_map,
@@ -512,7 +687,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                     "skipped_rows_count": len(skipped_row_numbers),
                     "skipped_row_numbers": skipped_row_numbers[:50],
                 },
-                "summary": f"Mapped {len(mapped_rows)} rows from {path.name} into {out_path.name} (skipped {len(skipped_row_numbers)} footer/blank rows).",
+                "summary": f"Mapped {len(mapped_rows)} rows from {src_desc} into {out_path.name} (skipped {len(skipped_row_numbers)} footer/blank rows).",
             },
         )
     return summary
@@ -529,8 +704,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--rows", type=int, default=5)
     p_insp.add_argument("--preview-rows", type=int, default=15)
 
-    p_map = sub.add_parser("map", help="Transform authorized table into canonical CSV with source provenance.")
-    p_map.add_argument("--input", required=True)
+    p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
+    p_map.add_argument("--input", action="append", required=True, help="Input file path (pass multiple times to merge monthly files).")
     p_map.add_argument("--out", required=True)
     p_map.add_argument("--columns-json", default="", help="JSON object or @path/to/map.json mapping canonical->source.")
     p_map.add_argument("--profile-dir", default="", help="Optional company profile dir containing saved mapping presets.")

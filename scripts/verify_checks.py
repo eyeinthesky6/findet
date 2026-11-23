@@ -42,6 +42,12 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--case-dir", default="", help="Optional FinDet case dir to log tool run.")
     p.add_argument("--default-currency", default="", help="Fallback ISO currency when rows omit currency.")
     p.add_argument("--date-format", default="%Y-%m-%d", help="Expected strptime date format (default: %%Y-%%m-%%d).")
+    p.add_argument(
+        "--max-stdout-findings",
+        type=int,
+        default=0,
+        help="Optional cap on findings printed to stdout while full JSON is still written to --out (0 = unlimited).",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -273,7 +279,15 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
-    print(serialized, end="")
+    if args.max_stdout_findings > 0 and len(result.get("findings", [])) > args.max_stdout_findings:
+        compact = dict(result)
+        compact["findings"] = result["findings"][: args.max_stdout_findings]
+        compact["stdout_truncated"] = True
+        compact["total_findings"] = len(result["findings"])
+        compact["full_output_file"] = str(Path(args.out).expanduser().resolve()) if args.out else None
+        print(json.dumps(compact, indent=2, sort_keys=True, ensure_ascii=False) + "\n", end="")
+    else:
+        print(serialized, end="")
     return 0
 
 

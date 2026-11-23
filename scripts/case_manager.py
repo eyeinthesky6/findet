@@ -832,7 +832,17 @@ def _compute_case_gaps(
             )
 
     # Check if every registered evidence file appeared in at least one analysis/mapping journal step
-    non_analysis_actions = {"init", "add_evidence", "authorize_root", "record_input", "upsert_task", "report", "feedback"}
+    non_analysis_actions = {
+        "init",
+        "add_evidence",
+        "authorize_root",
+        "record_input",
+        "upsert_task",
+        "report",
+        "generate_report",
+        "feedback",
+        "record_feedback",
+    }
     touched_strings = [
         s.strip().replace("\\", "/").lower()
         for entry in journal

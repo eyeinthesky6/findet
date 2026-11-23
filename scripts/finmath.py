@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import csv
 import hashlib
+import io
 import json
 import re
 from datetime import date, datetime
@@ -218,6 +219,24 @@ def record_id_of(row: dict[str, Any]) -> str:
     return f"row-{row.get('_source_row', '?')}"
 
 
+def clean_text_cell(value: Any) -> str:
+    """Normalize non-breaking spaces and surrounding whitespace in tabular strings."""
+    if value is None:
+        return ""
+    return str(value).replace("\xa0", " ").strip()
+
+
+def read_text_auto(path: str | Path) -> tuple[str, str]:
+    """Read file text trying UTF-8-SIG, Windows-1252 (CP1252), then Latin-1."""
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(enc), enc
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1"), "latin-1"
+
+
 def load_records(path: str | Path) -> list[dict[str, Any]]:
     """Load CSV, JSONL, or JSON array while attaching original source provenance."""
     src_path = Path(path)
@@ -228,18 +247,19 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
     raw_rows: list[tuple[int, dict[str, Any]]] = []
 
     if suffix == ".csv":
-        with open(src_path, "r", encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
-            for idx, row in enumerate(reader, start=2):
-                raw_rows.append((idx, dict(row)))
+        text, _ = read_text_auto(src_path)
+        reader = csv.DictReader(io.StringIO(text, newline=""))
+        for idx, row in enumerate(reader, start=2):
+            raw_rows.append((idx, dict(row)))
     elif suffix in {".jsonl", ".ndjson"}:
-        with open(src_path, "r", encoding="utf-8-sig") as handle:
-            for idx, line in enumerate(handle, start=1):
-                stripped = line.strip()
-                if stripped:
-                    raw_rows.append((idx, json.loads(stripped, parse_float=Decimal)))
+        text, _ = read_text_auto(src_path)
+        for idx, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if stripped:
+                raw_rows.append((idx, json.loads(stripped, parse_float=Decimal)))
     elif suffix == ".json":
-        parsed = json.loads(src_path.read_text(encoding="utf-8-sig"), parse_float=Decimal)
+        text, _ = read_text_auto(src_path)
+        parsed = json.loads(text, parse_float=Decimal)
         if not isinstance(parsed, list):
             raise FinDataError(f"JSON input '{src_path}' must be an array of objects.")
         for idx, row in enumerate(parsed, start=1):
@@ -249,8 +269,14 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
 
     enriched: list[dict[str, Any]] = []
     for default_row_num, row in raw_rows:
-        sf = str(row.get("source_file") or "").strip() or src_path.name
-        sr_raw = row.get("source_row")
+        cleaned = {
+            (k.replace("\xa0", " ").strip() if isinstance(k, str) else k): (
+                v.replace("\xa0", " ") if isinstance(v, str) else v
+            )
+            for k, v in row.items()
+        }
+        sf = str(cleaned.get("source_file") or "").strip() or src_path.name
+        sr_raw = cleaned.get("source_row")
         if sr_raw is not None and str(sr_raw).strip() != "":
             try:
                 sr: int | str = int(str(sr_raw).strip())
@@ -258,10 +284,9 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
                 sr = str(sr_raw).strip()
         else:
             sr = default_row_num
-        copy = dict(row)
-        copy["_source_file"] = sf
-        copy["_source_row"] = sr
-        enriched.append(copy)
+        cleaned["_source_file"] = sf
+        cleaned["_source_row"] = sr
+        enriched.append(cleaned)
     return enriched
 
 

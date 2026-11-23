@@ -1,16 +1,16 @@
-# Architecture — proposed, not yet implemented
+# Architecture — V0 implemented
 
 ## Principle
 Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
 
 ## Layers
-1. **Agent skill:** short entrypoint; interview, autonomous batch policy, checkpoint policy, playbook selection.
-2. **Case workspace:** durable local Case Brief, evidence inventory, hypothesis register, tool-run journal, findings and feedback.
-3. **Playbooks:** demand-loaded investigative procedures, expected evidence, legitimate alternatives, stopping criteria.
-4. **Verification tools:** decimal-safe arithmetic, source-row matching, duplicates, contract checks, graph/statistical anomaly methods when justified.
-5. **Reporting:** ranked evidence-backed leads, explicit uncertainty, coverage and missing-evidence map.
+1. **Agent skill:** concise entrypoint (`SKILL.md` + `agents/openai.yaml`); interview, autonomous batch policy, checkpoint policy, playbook selection.
+2. **Case workspace (`scripts/case_manager.py`):** durable local Case Brief, evidence inventory with read-only SHA-256 hashes, hypothesis register, tool-run journal, findings with non-accusation enforcement, and local feedback.
+3. **Playbooks (`playbooks/`):** demand-loaded investigative procedures (`vendor-payments.md`, `revenue-receivables.md`, `general-leakage-triage.md`).
+4. **Verification tools (`scripts/finmath.py`, `scripts/verify_checks.py`, `scripts/checks/`):** Python 3.9+ stdlib decimal-safe arithmetic, duplicate/near-duplicate detection, invoice-to-payment matching with bounded subset-sum, vendor/beneficiary checks, completeness/control checks, and rate/quantity discrepancy checks.
+5. **Reporting (`case_manager.py report`):** ranked evidence-backed leads, explicit uncertainty, coverage and missing-evidence map.
 
-## Local case layout (design)
+## Local case layout (implemented)
 ```text
 ~/<user-chosen-private-location>/findet-cases/<case-id>/
   CASE.md

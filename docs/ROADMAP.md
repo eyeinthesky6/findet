@@ -1,22 +1,22 @@
 # Execution plan and gates
 
-## Phase 0 — Foundation (now)
-Create charter, architecture, ADRs, evaluation plan and repository hygiene. No feature implementation. **Gate:** decisions and scope are documented.
+## Phase 0 — Foundation (complete)
+Create charter, architecture, ADRs, evaluation plan and repository hygiene. **Gate:** decisions and scope are documented.
 
-## Phase 1 — OSS technical due diligence
-Inspect candidate repositories' actual code, releases, dependencies, licenses, installation, maintenance, security, data handling and tests. Run comparable synthetic cases. **Gate:** explicit adopt/wrap/reject decision per tool with evidence; no premature fork.
+## Phase 1 — OSS technical due diligence (complete for V0)
+Inspected Reconify, ForensiQ, LedgerLens, PyOD, Financial Statement Review Skills, and Synthetic CFO at source/package level (`docs/OSS-EVALUATION-RESULTS.md`). **Gate:** explicit adopt/defer/reject verdicts recorded in `ADR-010`; zero premature forks.
 
-## Phase 2 — Investigation skill and state
-Implement minimal SKILL.md, intent interview, Case Brief, hypothesis plan, authorized evidence inventory, persistent journal, autonomous checkpoint and resume. **Gate:** one complete synthetic case can resume across agent sessions.
+## Phase 2 — Investigation skill and state (complete)
+Implemented concise `SKILL.md`, Codex `agents/openai.yaml`, demand-loaded playbooks (`vendor-payments.md`, `revenue-receivables.md`, `general-leakage-triage.md`), and authoritative local persistence in `scripts/case_manager.py`. **Gate:** synthetic cases initialize, persist, detect source tampering, and resume cleanly across processes.
 
-## Phase 3 — Narrow verification
-Implement or wrap only necessary deterministic checks for vendor/payment and revenue cases. Preserve source provenance and legitimate alternatives. **Gate:** reproducible financial outputs and no invented source references.
+## Phase 3 — Narrow verification (complete)
+Implemented pure-stdlib `Decimal` verification utilities in `scripts/finmath.py`, `scripts/checks/`, and `scripts/verify_checks.py` with smoke/correctness tests (`tests/test_findet_smoke.py`). **Gate:** byte-identical reproducible outputs and verified `file:row` source citations.
 
-## Phase 4 — Evaluation
-Blind ground-truth testing on synthetic fraud, innocent lookalikes, incomplete/contradictory records, prompt injection and malformed files. Compare baseline LLM-only versus skill versus each engine. **Gate:** published results, false-positive analysis and failure review.
+## Phase 4 — Evaluation (complete for deterministic suite; live LLM pilot next)
+Built blinded synthetic ground-truth benchmark (`eval/generate_synthetic_cases.py`, `eval/run_blind_eval.py`) covering complete P2P (with 6 lookalikes and prompt injection), deliberately incomplete P2P, and revenue leakage (`docs/EVALUATION-RESULTS.md`). **Gate:** published recall, top-5 precision, false-positive analysis, and failure review.
 
-## Phase 5 — Private pilots
-2–3 finance/CA/founder users; explicit authorization and data-processing disclosure; collect local outcome feedback. **Gate:** independent confirmation of meaningful discoveries, usability and privacy acceptability.
+## Phase 5 — Private pilots (next)
+2–3 finance/CA/founder users in live Claude Code / Codex sessions on real messy spreadsheets/PDFs; explicit authorization and data-processing disclosure; collect local outcome feedback. **Gate:** independent confirmation of meaningful discoveries, usability and privacy acceptability.
 
 ## Phase 6 — Expansion
 Broader playbooks, optional local UI, additional formats, integrations, commercial packaging. Only evidence-backed priorities.

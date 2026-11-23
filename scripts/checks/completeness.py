@@ -1,0 +1,312 @@
+"""Completeness, sequence gap, missing operational proof, and threshold-splitting checks."""
+
+from __future__ import annotations
+
+import re
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from typing import Any
+
+from finmath import (
+    detect_prompt_injection_markers,
+    fmt_money,
+    make_check_result,
+    make_citation,
+    normalize_id,
+    parse_date,
+    parse_decimal,
+    record_id_of,
+    vendor_key,
+)
+
+_SEQ_RE = re.compile(r"^(.+?)(\d+)$")
+_NON_GOODS_CATEGORIES = {"lease", "rent", "utility", "utilities", "petty_cash", "credit_note", "tax", "subscription"}
+
+
+def _month_range(start: date, end: date) -> list[str]:
+    months: list[str] = []
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        months.append(f"{y:04d}-{m:02d}")
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+    return months
+
+
+def _sequence_gaps(rows: list[dict[str, Any]], table_name: str, id_fields: tuple[str, ...]) -> list[dict[str, Any]]:
+    by_prefix: dict[str, list[tuple[int, str, dict[str, Any]]]] = defaultdict(list)
+    for row in rows:
+        doc_id = ""
+        for f in id_fields:
+            val = str(row.get(f) or "").strip()
+            if val:
+                doc_id = val
+                break
+        if not doc_id:
+            continue
+        m = _SEQ_RE.match(doc_id)
+        if not m:
+            continue
+        prefix, num_str = m.groups()
+        by_prefix[prefix].append((int(num_str), doc_id, row))
+
+    gaps: list[dict[str, Any]] = []
+    for prefix, entries in sorted(by_prefix.items()):
+        unique_nums = sorted({e[0] for e in entries})
+        if len(unique_nums) < 5:
+            continue
+        span = unique_nums[-1] - unique_nums[0] + 1
+        if span > len(unique_nums) * 3:
+            continue
+        num_set = set(unique_nums)
+        missing = [n for n in range(unique_nums[0], unique_nums[-1] + 1) if n not in num_set]
+        if missing:
+            by_num = {e[0]: e for e in entries}
+            first_miss = missing[0]
+            prev_n = max(n for n in unique_nums if n < first_miss)
+            next_n = min(n for n in unique_nums if n > first_miss)
+            width = len(_SEQ_RE.match(by_num[prev_n][1]).group(2))  # type: ignore[union-attr]
+            missing_ids = [f"{prefix}{n:0{width}d}" for n in missing]
+            gaps.append(
+                {
+                    "table": table_name,
+                    "prefix": prefix,
+                    "missing_ids": missing_ids[:20],
+                    "missing_count": len(missing_ids),
+                    "citations": [
+                        make_citation(by_num[prev_n][2], f"preceding {by_num[prev_n][1]}"),
+                        make_citation(by_num[next_n][2], f"following {by_num[next_n][1]}"),
+                    ],
+                }
+            )
+    return gaps
+
+
+def check_completeness_and_controls(
+    *,
+    invoices: list[dict[str, Any]] | None = None,
+    payments: list[dict[str, Any]] | None = None,
+    purchase_orders: list[dict[str, Any]] | None = None,
+    goods_receipts: list[dict[str, Any]] | None = None,
+    approval_threshold: Decimal | None = None,
+    split_window_days: int = 7,
+    split_lower_ratio: Decimal = Decimal("0.65"),
+    expected_start: str | None = None,
+    expected_end: str | None = None,
+) -> dict[str, Any]:
+    """Check sequence gaps, missing calendar periods, missing GRN delivery proof, and split approvals."""
+    all_tables = [t for t in (invoices, payments, purchase_orders, goods_receipts) if t]
+    warnings = [w for tbl in all_tables for w in detect_prompt_injection_markers(tbl)]
+    findings: list[dict[str, Any]] = []
+    lookalikes: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+    finding_seq = 0
+
+    # 1. Sequence gaps across supplied document tables
+    seq_checks = (
+        ("invoices", invoices, ("invoice_no", "invoice_id")),
+        ("payments", payments, ("payment_id",)),
+        ("purchase_orders", purchase_orders, ("po_id",)),
+        ("goods_receipts", goods_receipts, ("grn_id",)),
+    )
+    for tname, rows, id_fields in seq_checks:
+        if not rows:
+            continue
+        for gap in _sequence_gaps(rows, tname, id_fields):
+            finding_seq += 1
+            findings.append(
+                {
+                    "id": f"CMP-{finding_seq:03d}",
+                    "kind": "document_sequence_gap",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "table": gap["table"],
+                    "missing_ids": gap["missing_ids"],
+                    "missing_count": gap["missing_count"],
+                    "calculation": (
+                        f"{gap['missing_count']} missing ID(s) in `{gap['table']}` sequence "
+                        f"({', '.join(gap['missing_ids'][:5])})."
+                    ),
+                    "citations": gap["citations"],
+                    "alternative_explanations": [
+                        "Voided, cancelled, or draft documents excluded from the standard export.",
+                        "Transactions dated outside the exported period window.",
+                    ],
+                }
+            )
+
+    # 2. Expected calendar-month coverage
+    if expected_start and expected_end:
+        start_d = parse_date(expected_start, field_name="expected_start")
+        end_d = parse_date(expected_end, field_name="expected_end")
+        expected_months = _month_range(start_d, end_d)
+        for tname, rows in (
+            ("invoices", invoices),
+            ("payments", payments),
+            ("purchase_orders", purchase_orders),
+            ("goods_receipts", goods_receipts),
+        ):
+            if rows is None:
+                continue
+            seen_months = {
+                parse_date(r.get("date"), field_name=f"{tname}.date").strftime("%Y-%m")
+                for r in rows
+                if str(r.get("date") or "").strip()
+            }
+            missing_months = [m for m in expected_months if m not in seen_months]
+            if missing_months:
+                coverage.append(
+                    {
+                        "kind": "missing_period_records",
+                        "table": tname,
+                        "missing_months": missing_months,
+                        "detail": f"Table `{tname}` has zero records in expected month(s): {', '.join(missing_months)}.",
+                    }
+                )
+
+    # 3. Independent delivery proof check (invoices vs goods_receipts)
+    if goods_receipts is None:
+        coverage.append(
+            {
+                "kind": "no_independent_operational_records",
+                "detail": "No goods_receipts / delivery logs supplied; physical receipt cannot be independently verified.",
+            }
+        )
+    elif invoices is not None:
+        grn_po_ids = {normalize_id(r.get("po_id") or "") for r in goods_receipts if str(r.get("po_id") or "").strip()}
+        grn_inv_ids = {normalize_id(r.get("invoice_id") or "") for r in goods_receipts if str(r.get("invoice_id") or "").strip()}
+        for row in invoices:
+            amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
+            rtype = str(row.get("record_type") or "").strip().lower()
+            cat = str(row.get("category") or "").strip().lower()
+            if amt <= Decimal("0") or rtype in {"credit_note", "credit", "reversal", "refund"}:
+                continue
+            if rtype in _NON_GOODS_CATEGORIES or cat in _NON_GOODS_CATEGORIES:
+                continue
+            po_norm = normalize_id(row.get("po_id") or "")
+            inv_norm = normalize_id(row.get("invoice_id") or row.get("invoice_no") or "")
+            requires_delivery = bool(po_norm) or cat == "goods"
+            if not requires_delivery:
+                continue
+            if (po_norm and po_norm in grn_po_ids) or (inv_norm and inv_norm in grn_inv_ids):
+                continue
+            finding_seq += 1
+            cur = str(row.get("currency") or "USD").strip().upper()
+            findings.append(
+                {
+                    "id": f"CMP-{finding_seq:03d}",
+                    "kind": "missing_independent_delivery_proof",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "invoice_id": record_id_of(row),
+                    "po_id": str(row.get("po_id") or ""),
+                    "vendor_key": vendor_key(row),
+                    "vendor_name": str(row.get("vendor_name") or "").strip(),
+                    "currency": cur,
+                    "excess_amount": fmt_money(amt),
+                    "calculation": (
+                        f"PO-backed invoice {record_id_of(row)} ({cur} {fmt_money(amt)}, PO {row.get('po_id')}) "
+                        "has zero matching Goods Receipt records."
+                    ),
+                    "citations": [make_citation(row, f"no GRN for PO {row.get('po_id')}")],
+                    "alternative_explanations": [
+                        "Service/intangible milestone or direct drop-shipment bypassed warehouse GRN entry.",
+                        "Receiving log was entered in a separate system or delayed past period cutoff.",
+                    ],
+                }
+            )
+
+    # 4. Approval threshold splitting
+    if approval_threshold is not None:
+        thresh = parse_decimal(approval_threshold, field_name="approval_threshold")
+        lower_bound = thresh * split_lower_ratio
+        source_rows = invoices if invoices is not None else (purchase_orders or [])
+        by_vc: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+
+        for row in source_rows:
+            amt = parse_decimal(row.get("amount"), field_name="amount")
+            rtype = str(row.get("record_type") or "").strip().lower()
+            cat = str(row.get("category") or "").strip().lower()
+            if amt <= Decimal("0") or rtype in {"credit_note", "credit", "reversal"} or cat in _NON_GOODS_CATEGORIES:
+                continue
+            if lower_bound <= amt < thresh:
+                dt = parse_date(row.get("date"), field_name="date")
+                cur = str(row.get("currency") or "USD").strip().upper()
+                by_vc[(vendor_key(row), cur)].append(
+                    {
+                        "row": row,
+                        "id": record_id_of(row),
+                        "date": dt,
+                        "amount": amt,
+                        "currency": cur,
+                        "vendor_name": str(row.get("vendor_name") or "").strip(),
+                    }
+                )
+
+        for (vkey, cur), items in sorted(by_vc.items()):
+            items.sort(key=lambda x: (x["date"], x["id"]))
+            i = 0
+            while i < len(items):
+                window = [items[i]]
+                j = i + 1
+                while j < len(items) and (items[j]["date"] - items[i]["date"]).days <= split_window_days:
+                    window.append(items[j])
+                    j += 1
+                if len(window) >= 2:
+                    total_amt = sum((w["amount"] for w in window), Decimal("0"))
+                    if total_amt >= thresh:
+                        finding_seq += 1
+                        findings.append(
+                            {
+                                "id": f"CMP-{finding_seq:03d}",
+                                "kind": "possible_approval_threshold_splitting",
+                                "status": "corroborated_suspicion",
+                                "evidence_confidence": "medium",
+                                "vendor_key": vkey,
+                                "vendor_name": window[0]["vendor_name"],
+                                "currency": cur,
+                                "record_ids": [w["id"] for w in window],
+                                "threshold": fmt_money(thresh),
+                                "combined_amount": fmt_money(total_amt),
+                                "calculation": (
+                                    f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_money(thresh)} "
+                                    f"sum to {cur} {fmt_money(total_amt)} (exceeding threshold by {fmt_money(total_amt - thresh)})."
+                                ),
+                                "citations": [
+                                    make_citation(w["row"], f"{cur} {fmt_money(w['amount'])} on {w['date'].isoformat()}")
+                                    for w in window
+                                ],
+                                "alternative_explanations": [
+                                    "Genuine separate urgent operational requests arriving within the same week.",
+                                    "Phased project work naturally billed below threshold per milestone.",
+                                ],
+                            }
+                        )
+                        i = j
+                        continue
+                i += 1
+
+    return make_check_result(
+        check_name="completeness",
+        parameters={
+            "approval_threshold": fmt_money(approval_threshold) if approval_threshold is not None else None,
+            "split_window_days": split_window_days,
+            "split_lower_ratio": str(split_lower_ratio),
+            "expected_start": expected_start,
+            "expected_end": expected_end,
+        },
+        input_summary={
+            "invoices": len(invoices) if invoices is not None else None,
+            "payments": len(payments) if payments is not None else None,
+            "purchase_orders": len(purchase_orders) if purchase_orders is not None else None,
+            "goods_receipts": len(goods_receipts) if goods_receipts is not None else None,
+            "coverage_limitations_count": len(coverage),
+        },
+        findings=findings,
+        lookalikes_filtered=lookalikes,
+        coverage_limitations=coverage,
+        untrusted_text_warnings=warnings,
+    )

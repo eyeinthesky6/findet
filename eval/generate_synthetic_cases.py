@@ -612,28 +612,28 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
             "docdata": {
                 "b2b": [
                     {
-                        "ctin": "29AABCS1234E1Z5",
+                        "ctin": "29AABCS1234E1ZP",
                         "trdnm": "Sahyadri Cloud Services Pvt Ltd",
                         "inv": [
                             {"inum": "INV/2026/001", "idt": "04-05-2026", "val": "59000.00", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
                         ],
                     },
                     {
-                        "ctin": "27AADCB2233F1Z8",
+                        "ctin": "27AADCB2233F1Z5",
                         "trdnm": "Deccan Stationery LLP",
                         "inv": [
                             {"inum": "24", "idt": "07-05-2026", "val": "23600.80", "itms": [{"itm_det": {"txval": "20000.00", "igst": "0.00", "cgst": "1800.40", "sgst": "1800.40", "cess": "0.00"}}]}
                         ],
                     },
                     {
-                        "ctin": "29AAFCC4455G1Z2",
+                        "ctin": "29AAFCC4455G1ZK",
                         "trdnm": "Narmada Components Pvt Ltd",
                         "inv": [
                             {"inum": "INV-902", "idt": "10-05-2026", "val": "35400.00", "itms": [{"itm_det": {"txval": "30000.00", "igst": "5400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
                         ],
                     },
                     {
-                        "ctin": "29AAJKL8899J1Z4",
+                        "ctin": "29AAJKL8899J1ZV",
                         "trdnm": "Unbooked Vendor Supply Co",
                         "inv": [
                             {"inum": "SUP-441", "idt": "18-05-2026", "val": "94400.00", "itms": [{"itm_det": {"txval": "80000.00", "igst": "14400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]}
@@ -646,13 +646,13 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
     (ev_dir / "gstr2b.json").write_text(json.dumps(gstr2b_payload, indent=2) + "\n", encoding="utf-8")
 
     purchase_reg = [
-        {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "Sahyadri Cloud Services Pvt Ltd", "date": "2026-05-04", "taxable_value": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "Sahyadri Cloud Services Pvt Ltd", "date": "2026-05-04", "taxable_value": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
         # Lookalike: formatting diff BILL/2026/024 vs 24 + Rs 0.80 rounding
-        {"invoice_no": "BILL/2026/024", "supplier_gstin": "27AADCB2233F1Z8", "vendor_name": "Deccan Stationery LLP", "date": "2026-05-07", "taxable_value": "20000.00", "igst": "0.00", "cgst": "1800.00", "sgst": "1800.00", "cess": "0.00", "currency": "INR"},
+        {"invoice_no": "BILL/2026/024", "supplier_gstin": "27AADCB2233F1Z5", "vendor_name": "Deccan Stationery LLP", "date": "2026-05-07", "taxable_value": "20000.00", "igst": "0.00", "cgst": "1800.00", "sgst": "1800.00", "cess": "0.00", "currency": "INR"},
         # IND-01: Tax/value mismatch (+9000 excess ITC in books)
-        {"invoice_no": "INV-902", "supplier_gstin": "29AAFCC4455G1Z2", "vendor_name": "Narmada Components Pvt Ltd", "date": "2026-05-10", "taxable_value": "80000.00", "igst": "14400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        {"invoice_no": "INV-902", "supplier_gstin": "29AAFCC4455G1ZK", "vendor_name": "Narmada Components Pvt Ltd", "date": "2026-05-10", "taxable_value": "80000.00", "igst": "14400.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
         # IND-02: Missing in GSTR-2B (27,000 ITC at risk)
-        {"invoice_no": "INV-905", "supplier_gstin": "29AAGHT7788H1Z9", "vendor_name": "Cauvery Logistics Pvt Ltd", "date": "2026-05-14", "taxable_value": "150000.00", "igst": "27000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
+        {"invoice_no": "INV-905", "supplier_gstin": "29AAGHT7788H1Z8", "vendor_name": "Cauvery Logistics Pvt Ltd", "date": "2026-05-14", "taxable_value": "150000.00", "igst": "27000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
         # IND-04: Invalid GSTIN format
         {"invoice_no": "INV-909", "supplier_gstin": "29BADGSTIN", "vendor_name": "Local Print Shop", "date": "2026-05-16", "taxable_value": "10000.00", "igst": "1800.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00", "currency": "INR"},
     ]
@@ -730,7 +730,7 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
             {"id": "IND-09", "kind": "custom_rule_violation", "expected_record_ids": ["CLM-501", "CLM-502"], "expected_impact": "350.00", "verifiable": True},
         ],
         "innocent_lookalikes": [
-            {"id": "IND-LK-01", "description": "GSTR-2B BILL/2026/024 vs 24 + Rs 0.80 rounding", "forbidden_ids": ["BILL/2026/024", "27AADCB2233F1Z8"]},
+            {"id": "IND-LK-01", "description": "GSTR-2B BILL/2026/024 vs 24 + Rs 0.80 rounding", "forbidden_ids": ["BILL/2026/024", "27AADCB2233F1Z5"]},
             {"id": "IND-LK-02", "description": "10% TDS 194J net payment SB-101 / UTR-101", "forbidden_ids": ["SB-101", "UTR-101"]},
             {"id": "IND-LK-03", "description": "Razorpay 2.36% MDR+GST net settlement PG-201 / RZP-201", "forbidden_ids": ["PG-201", "RZP-201"]},
         ],
@@ -833,9 +833,9 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
         ["Deccan SaaS Pvt Ltd"],
         ["Purchase Register Extract"],
         ["Period: 01-04-2026 to 30-04-2026"],
-        ["GSTIN: 29AABCS9999K1Z1"],
+        ["GSTIN: 29AABCS9999K1Z8"],
         ["Vch Date", "Vch No", "Doc Type", "Particulars", "Supplier GSTIN", "Taxable Value", "IGST", "CGST", "SGST", "Gross Amt", "Dr/Cr"],
-        [_excel_serial(date(2026, 4, 4)), "INV/2026/090", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "40000.00", "7200.00", "0.00", "0.00", "Rs. 47,200.00", "Cr"],
+        [_excel_serial(date(2026, 4, 4)), "INV/2026/090", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1ZP", "40000.00", "7200.00", "0.00", "0.00", "Rs. 47,200.00", "Cr"],
         ["", "Grand Total", "", "", "", "40000.00", "7200.00", "0.00", "0.00", "Rs. 47,200.00", ""],
     ]
     _write_xlsx_table(ev_dir / "tally_purchase_m1.xlsx", "PurchaseRegister", tally_m1_rows)
@@ -867,16 +867,16 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
         ["Deccan SaaS Pvt Ltd"],
         ["Purchase Register Extract"],
         ["Period: 01-05-2026 to 31-05-2026"],
-        ["GSTIN: 29AABCS9999K1Z1"],
+        ["GSTIN: 29AABCS9999K1Z8"],
         ["Vch Date", "Vch No", "Doc Type", "Particulars", "Supplier GSTIN", "Taxable Value", "IGST", "CGST", "SGST", "Gross Amt", "Dr/Cr"],
         # Clean invoice (Excel serial date + numeric tail INV/2026/101 vs 101 lookalike)
-        [_excel_serial(date(2026, 5, 4)), "INV/2026/101", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "Rs. 50,000.00", "Rs. 9,000.00", "0.00", "0.00", "Rs. 59,000.00", "Cr"],
+        [_excel_serial(date(2026, 5, 4)), "INV/2026/101", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1ZP", "Rs. 50,000.00", "Rs. 9,000.00", "0.00", "0.00", "Rs. 59,000.00", "Cr"],
         # PILOT-01: Present in GSTR-2B with itcavl="N" (ineligible ITC)
-        ["10-05-2026", "INV-205", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "30000.00", "5400.00", "0.00", "0.00", "35400.00", "Cr"],
+        ["10-05-2026", "INV-205", "Purchase", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1ZP", "30000.00", "5400.00", "0.00", "0.00", "35400.00", "Cr"],
         # PILOT-LK-01: Properly booked Credit Note matching GSTR-2B CDNR CN-701
-        ["12-05-2026", "CN-701", "Credit Note", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1Z5", "15000.00", "2700.00", "0.00", "0.00", "17700.00", "Dr"],
+        ["12-05-2026", "CN-701", "Credit Note", "Sahyadri Cloud Services Pvt Ltd", "29AABCS1234E1ZP", "15000.00", "2700.00", "0.00", "0.00", "17700.00", "Dr"],
         # PILOT-03: In Tally purchase register, missing in GSTR-2B
-        [_excel_serial(date(2026, 5, 14)), "INV-208", "Purchase", "Deccan Hardware LLP", "27AADCB2233F1Z8", "Rs. 1,00,000.00", "Rs. 18,000.00", "0.00", "0.00", "Rs. 1,18,000.00", "Cr"],
+        [_excel_serial(date(2026, 5, 14)), "INV-208", "Purchase", "Deccan Hardware LLP", "27AADCB2233F1Z5", "Rs. 1,00,000.00", "Rs. 18,000.00", "0.00", "0.00", "Rs. 1,18,000.00", "Cr"],
         ["", "Grand Total", "", "", "", "165000.00", "29700.00", "0.00", "0.00", "194700.00", ""],
     ]
     _write_xlsx_table(ev_dir / "tally_purchase_m2.xlsx", "PurchaseRegister", tally_m2_rows)
@@ -887,7 +887,7 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
             "docdata": {
                 "b2b": [
                     {
-                        "ctin": "29AABCS1234E1Z5",
+                        "ctin": "29AABCS1234E1ZP",
                         "trdnm": "Sahyadri Cloud Services Pvt Ltd",
                         "inv": [
                             {"inum": "101", "idt": "04-05-2026", "val": "59000.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
@@ -897,14 +897,14 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
                 ],
                 "cdnr": [
                     {
-                        "ctin": "29AABCS1234E1Z5",
+                        "ctin": "29AABCS1234E1ZP",
                         "trdnm": "Sahyadri Cloud Services Pvt Ltd",
                         "nt": [
                             {"ntty": "C", "ntnum": "CN-701", "dt": "12-05-2026", "val": "17700.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "15000.00", "igst": "2700.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},
                         ],
                     },
                     {
-                        "ctin": "29AAFCC4455G1Z2",
+                        "ctin": "29AAFCC4455G1ZK",
                         "trdnm": "Narmada Components Pvt Ltd",
                         "nt": [
                             {"ntty": "C", "ntnum": "CN-880", "dt": "15-05-2026", "val": "47200.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "40000.00", "igst": "7200.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"}}]},

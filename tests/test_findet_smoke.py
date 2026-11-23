@@ -5,17 +5,20 @@ from __future__ import annotations
 
 import csv
 import importlib.util
+import datetime as dt
 import json
 import os
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 import zipfile
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -26,20 +29,25 @@ from case_manager import CaseError  # noqa: E402
 from checks.completeness import check_completeness_and_controls  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
 from checks.duplicates import check_duplicates  # noqa: E402
-from checks.finance_ops import check_declarative_rules, check_finance_ops_summary  # noqa: E402
+from checks.finance_ops import check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary  # noqa: E402
 from checks.forensics import check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from checks.vendors import check_vendor_beneficiaries  # noqa: E402
 from export_excel import _safe_sheet_name, sanitize_excel_text  # noqa: E402
+import extract_optional  # noqa: E402
 from finmath import (  # noqa: E402
     FINDET_VERSION,
     FinDataError,
     clean_text_cell,
+    compute_indian_gstin_checksum,
     extract_indian_pan,
     fmt_money,
+    indian_pan_entity_type,
     is_valid_indian_gstin,
+    is_valid_indian_ifsc,
     load_records,
+    name_similarity,
     normalize_name,
     parse_date,
     parse_decimal,
@@ -48,11 +56,13 @@ from finmath import (  # noqa: E402
 from map_table import (  # noqa: E402
     _detect_input_format,
     _parse_amount_with_dr_cr,
+    _read_calamine_rows,
     _read_html_table_rows,
     _read_ods_rows,
+    _read_scanned_pdf_ocr_trial,
     _read_xlsx_rows,
 )
-from triage import consolidate_check_results  # noqa: E402
+from triage import _build_title, consolidate_check_results  # noqa: E402
 
 
 class TestFinMath(unittest.TestCase):
@@ -666,15 +676,15 @@ class TestAntiGapProfilesAndIndiaSMB(unittest.TestCase):
             gfile = Path(tmp) / "gstr2b.json"
             gfile.write_text(json.dumps({
                 "data": {"docdata": {"b2b": [
-                    {"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "inv": [{"inum": "1", "idt": "04-05-2026", "val": "59000.80", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.80", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
-                    {"ctin": "29AAFCC4455G1Z2", "trdnm": "SupB", "inv": [{"inum": "B-2", "idt": "06-05-2026", "val": "23600.00", "itms": [{"itm_det": {"txval": "20000.00", "igst": "3600.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
-                    {"ctin": "29AAJKL8899J1Z4", "trdnm": "SupC", "inv": [{"inum": "C-3", "idt": "08-05-2026", "val": "11800.00", "itms": [{"itm_det": {"txval": "10000.00", "igst": "1800.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                    {"ctin": "29AABCS1234E1ZP", "trdnm": "SupA", "inv": [{"inum": "1", "idt": "04-05-2026", "val": "59000.80", "itms": [{"itm_det": {"txval": "50000.00", "igst": "9000.80", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                    {"ctin": "29AAFCC4455G1ZK", "trdnm": "SupB", "inv": [{"inum": "B-2", "idt": "06-05-2026", "val": "23600.00", "itms": [{"itm_det": {"txval": "20000.00", "igst": "3600.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
+                    {"ctin": "29AAJKL8899J1ZV", "trdnm": "SupC", "inv": [{"inum": "C-3", "idt": "08-05-2026", "val": "11800.00", "itms": [{"itm_det": {"txval": "10000.00", "igst": "1800.00", "cgst": "0", "sgst": "0", "cess": "0"}}]}]},
                 ]}}
             }), encoding="utf-8")
             grows = load_gstr2b_records(gfile)
             brows = [
-                {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1Z5", "taxable_value": "50000.00", "igst": "9000.00", "currency": "INR"},
-                {"invoice_no": "B-2", "supplier_gstin": "29AAFCC4455G1Z2", "taxable_value": "40000.00", "igst": "7200.00", "currency": "INR"},
+                {"invoice_no": "INV/2026/001", "supplier_gstin": "29AABCS1234E1ZP", "taxable_value": "50000.00", "igst": "9000.00", "currency": "INR"},
+                {"invoice_no": "B-2", "supplier_gstin": "29AAFCC4455G1ZK", "taxable_value": "40000.00", "igst": "7200.00", "currency": "INR"},
                 {"invoice_no": "D-4", "supplier_gstin": "29BAD", "taxable_value": "5000.00", "igst": "900.00", "currency": "INR"},
             ]
             gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
@@ -808,10 +818,10 @@ class TestV11PilotHardening(unittest.TestCase):
             gfile = Path(tmp) / "gstr2b.json"
             gfile.write_text(json.dumps({
                 "data": {"docdata": {
-                    "b2b": [{"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "inv": [
+                    "b2b": [{"ctin": "29AABCS1234E1ZP", "trdnm": "SupA", "inv": [
                         {"inum": "INV-1", "idt": "04-05-2026", "val": "35400.00", "itcavl": "N", "rsn": "Section 16(4)", "itms": [{"itm_det": {"txval": "30000.00", "igst": "5400.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
                     ]}],
-                    "cdnr": [{"ctin": "29AABCS1234E1Z5", "trdnm": "SupA", "nt": [
+                    "cdnr": [{"ctin": "29AABCS1234E1ZP", "trdnm": "SupA", "nt": [
                         {"ntty": "C", "ntnum": "CN-10", "dt": "10-05-2026", "val": "11800.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "10000.00", "igst": "1800.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
                         {"ntty": "C", "ntnum": "CN-20", "dt": "15-05-2026", "val": "23600.00", "itcavl": "Y", "itms": [{"itm_det": {"txval": "20000.00", "igst": "3600.00", "cgst": "0", "sgst": "0", "cess": "0"}}]},
                     ]}],
@@ -819,8 +829,8 @@ class TestV11PilotHardening(unittest.TestCase):
             }), encoding="utf-8")
             grows = load_gstr2b_records(gfile)
             brows = [
-                {"invoice_no": "INV-1", "supplier_gstin": "29AABCS1234E1Z5", "doc_type": "Purchase", "taxable_value": "30000.00", "igst": "5400.00", "currency": "INR"},
-                {"invoice_no": "CN-10", "supplier_gstin": "29AABCS1234E1Z5", "doc_type": "Credit Note", "taxable_value": "10000.00", "igst": "1800.00", "currency": "INR"},
+                {"invoice_no": "INV-1", "supplier_gstin": "29AABCS1234E1ZP", "doc_type": "Purchase", "taxable_value": "30000.00", "igst": "5400.00", "currency": "INR"},
+                {"invoice_no": "CN-10", "supplier_gstin": "29AABCS1234E1ZP", "doc_type": "Credit Note", "taxable_value": "10000.00", "igst": "1800.00", "currency": "INR"},
             ]
             gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
             kinds = {f["kind"] for f in gres["findings"]}
@@ -949,7 +959,7 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
             gfile.write_text(json.dumps({
                 "data": {"docdata": {
                     "b2b": [{
-                        "ctin": "27ABCDE1234F1Z5",
+                        "ctin": "27ABCDE1234F1Z0",
                         "trdnm": "MultiSlab Vendor",
                         "inv": [
                             {"inum": "INV-101", "idt": "10-05-2024", "igst": 0, "cgst": 7200, "sgst": 7200, "itcavl": "Yes", "items": [{"txval": 50000}, {"txval": 30000}]},
@@ -969,10 +979,10 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
 
             brows = [
                 # Two GST-slab rows for INV-101 summing to 80,000 + 7,200 + 7,200 (zero FP expected!)
-                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-101", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 2},
-                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-101", "taxable_value": "30000", "cgst": "2700", "sgst": "2700", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 3},
+                {"supplier_gstin": "27ABCDE1234F1Z0", "invoice_no": "INV-101", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 2},
+                {"supplier_gstin": "27ABCDE1234F1Z0", "invoice_no": "INV-101", "taxable_value": "30000", "cgst": "2700", "sgst": "2700", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 3},
                 # Total tax matches (9000), but CGST+SGST in books vs IGST in GSTR-2B -> tax-head swap!
-                {"supplier_gstin": "27ABCDE1234F1Z5", "invoice_no": "INV-SWAP", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 4},
+                {"supplier_gstin": "27ABCDE1234F1Z0", "invoice_no": "INV-SWAP", "taxable_value": "50000", "cgst": "4500", "sgst": "4500", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 4},
                 # Invalid GSTIN shared in both books and GSTR-2B -> deduplicated into 1 finding with 2 citations
                 {"supplier_gstin": "09RCM1234X1Z8", "invoice_no": "INV-RCM", "taxable_value": "30000", "cgst": "2700", "sgst": "2700", "currency": "INR", "_source_file": "pb.xlsx", "_source_row": 5},
             ]
@@ -1280,12 +1290,12 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
                     ["Return Period: 042026"],
                     ["Supplier Details", "", "", "", "Tax Amount (₹)", "", "", "", ""],
                     ["GSTIN of supplier", "Trade/Legal name", "Invoice number", "Invoice Date", "Taxable Value(₹)", "Integrated Tax(₹)", "Central Tax(₹)", "State/UT tax(₹)", "ITC Availability"],
-                    ["29AABCS1234E1Z5", "Sahyadri Cloud", "INV-1", "05-04-2026", "50000", "9000", "0", "0", "Yes"],
+                    ["29AABCS1234E1ZP", "Sahyadri Cloud", "INV-1", "05-04-2026", "50000", "9000", "0", "0", "Yes"],
                 ]))
                 zf.writestr("xl/worksheets/sheet3.xml", _ws_bytes([
                     ["FORM GSTR-2B - CDNR"],
                     ["GSTIN of supplier", "Trade/Legal name", "Note number", "Note type", "Taxable Value(₹)", "Integrated Tax(₹)", "ITC Availability"],
-                    ["29AAFCC4455G1Z2", "Narmada Components", "CN-99", "Credit Note", "10000", "1800", "Yes"],
+                    ["29AAFCC4455G1ZK", "Narmada Components", "CN-99", "Credit Note", "10000", "1800", "Yes"],
                 ]))
             g2b_loaded = load_gstr2b_records(g2b_xlsx)
             self.assertEqual(len(g2b_loaded), 2)
@@ -1332,7 +1342,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
     def test_vendors_duplicates_discrepancies_and_forensics_with_fp_guards(self) -> None:
         # 1. Vendors: blank vendor_id contact overlap + PAN-inside-GSTIN overlap + credit/reversal skip
         v_rows = [
-            {"vendor_id": "", "vendor_name": "Orbit Services", "bank_account": "BA-10", "tax_id": "29PANOR9999K1Z2", "phone": "+91 98111-22334", "email": "emp1@co.example", "status": "active", "_source_file": "v.csv", "_source_row": 2},
+            {"vendor_id": "", "vendor_name": "Orbit Services", "bank_account": "BA-10", "tax_id": "29PANOR9999K1ZT", "phone": "+91 98111-22334", "email": "emp1@co.example", "status": "active", "_source_file": "v.csv", "_source_row": 2},
         ]
         e_rows = [
             {"employee_id": "E01", "employee_name": "Staff One", "bank_account": "BA-EMP", "tax_id": "PANOR9999K", "phone": "9811122334", "email": "EMP1@CO.EXAMPLE", "address": "10 Main Rd", "_source_file": "e.csv", "_source_row": 2},
@@ -1392,8 +1402,8 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
                 {"vendor_id": "VB", "vendor_name": "Kaveri and Sons Trading", "bank_account": "B2", "tax_id": "T2", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 3},
                 {"vendor_id": "VC", "vendor_name": "Apex Global Supply Chain Mumbai", "bank_account": "B3", "tax_id": "T3", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 4},
                 {"vendor_id": "VD", "vendor_name": "Apex Global Supply Chain Delhi", "bank_account": "B4", "tax_id": "T4", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 5},
-                {"vendor_id": "VE", "vendor_name": "Narmada Logistics Pvt Ltd", "bank_account": "B5", "tax_id": "27AABCN1111A1Z5", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 6},
-                {"vendor_id": "VF", "vendor_name": "Narmada Logistcs Pvt Ltd", "bank_account": "B6", "tax_id": "29AABCN1111A1Z8", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 7},
+                {"vendor_id": "VE", "vendor_name": "Narmada Logistics Pvt Ltd", "bank_account": "B5", "tax_id": "27AABCN1111A1ZE", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 6},
+                {"vendor_id": "VF", "vendor_name": "Narmada Logistcs Pvt Ltd", "bank_account": "B6", "tax_id": "29AABCN1111A1ZA", "onboarded_date": "2025-01-01", "_source_file": "v.csv", "_source_row": 7},
             ],
             employees=e_rows,
             payments=[
@@ -1486,26 +1496,26 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
             ]
         }
         r_rows = [
-            {"record_id": "OK-1", "date": "2026-05-01", "amount": "1000.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "1000.00", "fee_amt": "20.00"},
+            {"record_id": "OK-1", "date": "2026-05-01", "amount": "1000.00", "currency": "INR", "gstin": "29AABCS1234E1ZP", "cost_center": "ENG", "gross_amt": "1000.00", "fee_amt": "20.00"},
             # Tiny 1p rounding above 2.5% stays within fee_tol rounding guard
-            {"record_id": "OK-ROUND", "date": "2026-05-02", "amount": "100.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "100.00", "fee_amt": "2.51"},
+            {"record_id": "OK-ROUND", "date": "2026-05-02", "amount": "100.00", "currency": "INR", "gstin": "29AABCS1234E1ZP", "cost_center": "ENG", "gross_amt": "100.00", "fee_amt": "2.51"},
             # Blank gross_field safely skipped; violates max_amount and required_fields
             {"record_id": "BAD-1", "date": "2026-05-03", "amount": "7500.00", "currency": "INR", "gstin": "", "cost_center": "ENG", "gross_amt": "", "fee_amt": "10.00"},
             # Violates fee_ratio_bounds (>2.5% + tolerance)
-            {"record_id": "BAD-FEE", "date": "2026-05-04", "amount": "2000.00", "currency": "INR", "gstin": "29AABCS1234E1Z5", "cost_center": "ENG", "gross_amt": "2000.00", "fee_amt": "95.00"},
+            {"record_id": "BAD-FEE", "date": "2026-05-04", "amount": "2000.00", "currency": "INR", "gstin": "29AABCS1234E1ZP", "cost_center": "ENG", "gross_amt": "2000.00", "fee_amt": "95.00"},
         ]
         rule_res = check_declarative_rules(r_rows, rule_doc, default_currency="INR")
         violated_ids = {(f["rule_id"], f["citations"][0]["record_id"]) for f in rule_res["findings"]}
         self.assertEqual(violated_ids, {("R-MAX", "BAD-1"), ("R-REQ", "BAD-1"), ("R-FEE", "BAD-FEE")})
 
     def test_intake_xml_ods_html_date1904_drcr_and_gstin_hardening(self) -> None:
-        self.assertEqual(FINDET_VERSION, "1.4.0")
+        self.assertEqual(FINDET_VERSION, "1.5.0")
         self.assertEqual(parse_decimal("(1,25,000)/-"), Decimal("-125000"))
         self.assertEqual(parse_decimal("1250-"), Decimal("-1250"))
         self.assertEqual(parse_decimal("INR1250"), Decimal("1250"))
         self.assertEqual(normalize_name("Acme Pvt. Ltd."), "acme")
-        self.assertTrue(is_valid_indian_gstin("97AABCU9603R1ZM"))
-        self.assertTrue(is_valid_indian_gstin("99AABCU9603R1ZM"))
+        self.assertTrue(is_valid_indian_gstin("97AABCU9603R1ZG"))
+        self.assertTrue(is_valid_indian_gstin("99AABCU9603R1ZC"))
         self.assertEqual(_parse_amount_with_dr_cr("2500", "Cr", col_label="Amt", sign_mode="credit_positive"), Decimal("2500"))
         with self.assertRaises(FinDataError):
             _parse_amount_with_dr_cr("-2500", "Cr", col_label="Amt", sign_mode="debit_positive")
@@ -1639,20 +1649,20 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
 
         # GST: B2BA supersedes original + CN missing in GSTR-2B + underclaimed_itc
         grows = [
-            {"gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "invoice_no": "INV-1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False, "is_amendment": False, "original_invoice_no": ""},
-            {"gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "invoice_no": "INV-1A", "date": "2026-04-06", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "15000", "igst": "2700", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "2700", "invoice_value": "17700", "currency": "INR", "is_rcm": False, "is_amendment": True, "original_invoice_no": "INV-1"},
+            {"gstin": "29AABCS1234E1ZP", "vendor_name": "SupA", "invoice_no": "INV-1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False, "is_amendment": False, "original_invoice_no": ""},
+            {"gstin": "29AABCS1234E1ZP", "vendor_name": "SupA", "invoice_no": "INV-1A", "date": "2026-04-06", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "15000", "igst": "2700", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "2700", "invoice_value": "17700", "currency": "INR", "is_rcm": False, "is_amendment": True, "original_invoice_no": "INV-1"},
         ]
         brows = [
-            {"invoice_no": "INV-1A", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "doc_type": "Purchase", "taxable_value": "15000", "igst": "2700", "currency": "INR"},
-            {"invoice_no": "CN-BOOK-1", "supplier_gstin": "29AABCS1234E1Z5", "vendor_name": "SupA", "doc_type": "Credit Note", "taxable_value": "2000", "igst": "360", "currency": "INR"},
+            {"invoice_no": "INV-1A", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "SupA", "doc_type": "Purchase", "taxable_value": "15000", "igst": "2700", "currency": "INR"},
+            {"invoice_no": "CN-BOOK-1", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "SupA", "doc_type": "Credit Note", "taxable_value": "2000", "igst": "360", "currency": "INR"},
         ]
         gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
         self.assertEqual([f["kind"] for f in gres["findings"]], ["credit_note_in_books_missing_in_gstr2b"])
 
         # Underclaimed ITC check
         g_under = check_gst_itc_reconciliation(
-            books=[{"invoice_no": "INV-U1", "supplier_gstin": "29AABCS1234E1Z5", "taxable_value": "10000", "igst": "1200", "currency": "INR"}],
-            gstr2b=[{"gstin": "29AABCS1234E1Z5", "invoice_no": "INV-U1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False}],
+            books=[{"invoice_no": "INV-U1", "supplier_gstin": "29AABCS1234E1ZP", "taxable_value": "10000", "igst": "1200", "currency": "INR"}],
+            gstr2b=[{"gstin": "29AABCS1234E1ZP", "invoice_no": "INV-U1", "date": "2026-04-05", "doc_type": "invoice", "itcavl": "Y", "taxable_value": "10000", "igst": "1800", "cgst": "0", "sgst": "0", "cess": "0", "total_tax": "1800", "invoice_value": "11800", "currency": "INR", "is_rcm": False}],
             tolerance=Decimal("1.00"),
         )
         self.assertEqual(g_under["findings"][0]["kind"], "gst_value_or_tax_mismatch")
@@ -1887,6 +1897,479 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
         check_forensic_red_flags(payments=payments, vendors=vendors, default_currency="INR")
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 10.0, f"5,000-row scaling smoke test exceeded budget: {elapsed:.2f}s")
+
+
+class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
+    def test_indian_validators_and_token_name_similarity(self) -> None:
+        self.assertEqual(compute_indian_gstin_checksum("29AABCS1234E1Z"), "P")
+        self.assertTrue(is_valid_indian_gstin("29AABCS1234E1ZP"))
+        self.assertFalse(is_valid_indian_gstin("29AABCS1234E1Z5"))
+        self.assertTrue(is_valid_indian_gstin("29AABCS1234E1Z5", verify_checksum=False))
+
+        self.assertTrue(is_valid_indian_ifsc("HDFC0001234"))
+        self.assertTrue(is_valid_indian_ifsc("sbin0004321"))
+        self.assertFalse(is_valid_indian_ifsc("HDFCO001234"))
+        self.assertFalse(is_valid_indian_ifsc("HDFC00012"))
+
+        self.assertEqual(indian_pan_entity_type("ABCPD1234F"), "Individual")
+        self.assertEqual(indian_pan_entity_type("AABCP1234F"), "Company")
+        self.assertEqual(indian_pan_entity_type("29AABCS1234E1ZP"), "Company")
+        self.assertEqual(indian_pan_entity_type("BAD"), "")
+        self.assertGreaterEqual(name_similarity("Acme Logistics Solutions", "Solutions Logistics Acme"), 0.99)
+
+    def test_gst_mod36_sec17_5_and_rule37_with_rcm_and_tds_guards(self) -> None:
+        books = [
+            {
+                "invoice_no": "INV-BADCHK",
+                "supplier_gstin": "29AABCS1234E1Z5",  # valid regex, bad Mod-36 checksum (expected P)
+                "vendor_name": "SupA",
+                "date": "2026-07-10",
+                "taxable_value": "10000.00",
+                "igst": "1800.00",
+            },
+            {
+                "invoice_no": "INV-CATER",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "SupA",
+                "date": "2026-07-15",
+                "category": "Outdoor Catering",
+                "taxable_value": "50000.00",
+                "cgst": "4500.00",
+                "sgst": "4500.00",
+            },
+            {
+                "invoice_no": "CN-CATER-REV",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "SupA",
+                "date": "2026-07-16",
+                "doc_type": "Credit Note",
+                "category": "Outdoor Catering",
+                "taxable_value": "5000.00",
+                "cgst": "450.00",
+                "sgst": "450.00",
+            },
+            {
+                "invoice_no": "INV-UNPAID",
+                "supplier_gstin": "29AAFCC4455G1ZK",
+                "vendor_name": "SupB",
+                "date": "2026-01-01",
+                "taxable_value": "100000.00",
+                "igst": "18000.00",
+            },
+            {
+                "invoice_no": "INV-RCM",
+                "supplier_gstin": "29AAFCC4455G1ZK",
+                "vendor_name": "SupB",
+                "date": "2026-01-02",
+                "rcm": "Y",
+                "taxable_value": "20000.00",
+                "igst": "3600.00",
+            },
+            {
+                "invoice_no": "INV-TDS",
+                "supplier_gstin": "29AAJKL8899J1ZV",
+                "vendor_name": "SupC",
+                "date": "2026-01-05",
+                "taxable_value": "100000.00",
+                "igst": "18000.00",
+            },
+            {
+                "invoice_no": "INV-ONACCT",
+                "supplier_gstin": "27AADCB2233F1Z5",
+                "vendor_name": "SupD",
+                "date": "2026-01-10",
+                "taxable_value": "50000.00",
+                "igst": "9000.00",
+            },
+        ]
+        gstr2b = [dict(r, doc_type="Credit Note" if r.get("doc_type") == "Credit Note" else "Invoice") for r in books]
+        payments = [
+            # 108,000 paid vs 118,000 gross (10% TDS deducted u/s 194J -> >= 88% covered)
+            {"record_id": "P1", "supplier_gstin": "29AAJKL8899J1ZV", "vendor_name": "SupC", "invoice_no": "INV-TDS", "date": "2026-02-01", "amount": "108000.00"},
+            # Unlinked on-account settlement within 180d for INV-ONACCT
+            {"record_id": "P2", "supplier_gstin": "27AADCB2233F1Z5", "vendor_name": "SupD", "date": "2026-02-15", "amount": "60000.00"},
+        ]
+
+        res = check_gst_itc_reconciliation(books, gstr2b, payments=payments, as_of_date="2026-08-15", default_currency="INR")
+        kinds = {f["kind"]: f for f in res["findings"]}
+        self.assertIn("invalid_gstin_format", kinds)
+        self.assertIn("Mod-36 check-digit", kinds["invalid_gstin_format"]["calculation"])
+        self.assertIn("gst_sec17_5_blocked_credit_risk", kinds)
+        self.assertEqual(kinds["gst_sec17_5_blocked_credit_risk"]["invoice_no"], "INV-CATER")
+        self.assertEqual(kinds["gst_sec17_5_blocked_credit_risk"]["excess_amount"], "9000.00")
+
+        r37 = [f for f in res["findings"] if f["kind"] == "gst_rule37_unpaid_180d_itc_risk"]
+        self.assertEqual(len(r37), 1)
+        self.assertEqual(r37[0]["invoice_no"], "INV-UNPAID")
+        self.assertEqual(r37[0]["excess_amount"], "18000.00")
+
+        lk_kinds = {lk["kind"] for lk in res["lookalikes_filtered"]}
+        self.assertIn("rule37_rcm_exempt", lk_kinds)
+        self.assertIn("rule37_on_account_payment_offset", lk_kinds)
+
+        # CLI flags --skip-gstin-checksum and --no-blocked-credit-screen work cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            bfile = tpath / "books.json"
+            gfile = tpath / "gstr2b.json"
+            bfile.write_text(json.dumps(books), encoding="utf-8")
+            gfile.write_text(json.dumps(gstr2b), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "verify_checks.py"),
+                    "gst-itc",
+                    "--books",
+                    str(bfile),
+                    "--gstr2b",
+                    str(gfile),
+                    "--skip-gstin-checksum",
+                    "--no-blocked-credit-screen",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_res = json.loads(proc.stdout)
+            cli_kinds = {f["kind"] for f in cli_res["findings"]}
+            self.assertNotIn("invalid_gstin_format", cli_kinds)
+            self.assertNotIn("gst_sec17_5_blocked_credit_risk", cli_kinds)
+
+    def test_sec40a3_gta_35k_msme_micro_small_scope_and_cfo_13week_cashflow(self) -> None:
+        txns = [
+            # GTA INR 25,000 cash -> filtered under Sec 40A(3) 35k transport exception
+            {"record_id": "C1", "vendor_id": "V1", "vendor_name": "Kaveri Freight GTA", "date": "2026-04-05", "amount": "-25000.00", "currency": "INR", "payment_mode": "Cash", "category": "freight"},
+            # GTA INR 40,000 cash -> flagged against 35k GTA cap
+            {"record_id": "C2", "vendor_id": "V1", "vendor_name": "Kaveri Freight GTA", "date": "2026-04-08", "amount": "-40000.00", "currency": "INR", "payment_mode": "Cash", "category": "goods carriage"},
+            # Standard non-GTA INR 15,000 cash -> flagged against 10k cap
+            {"record_id": "C3", "vendor_id": "V2", "vendor_name": "Metro Stationery", "date": "2026-04-10", "amount": "-15000.00", "currency": "INR", "payment_mode": "Cash", "category": "office"},
+            # Customer inflow
+            {"record_id": "IN1", "vendor_id": "CUST1", "vendor_name": "Alpha Buyer", "date": "2026-05-10", "amount": "120000.00", "currency": "INR", "direction": "inflow"},
+            {"record_id": "EXP1", "vendor_id": "V3", "vendor_name": "Cloud Host", "date": "2026-05-31", "amount": "-370000.00", "currency": "INR", "payment_mode": "NEFT"},
+        ]
+        open_inv = [
+            # Overdue 60d Micro AP -> flagged under Sec 43B(h); also due Week 1 for CFO forecast
+            {"record_id": "AP-MICRO", "vendor_name": "Micro Precision Works", "date": "2026-04-02", "due_date": "2026-05-02", "amount": "100000.00", "currency": "INR", "ledger_side": "AP", "msme_category": "micro"},
+            # Overdue 60d Medium & Trader AP -> filtered from Sec 43B(h) as non-applicable
+            {"record_id": "AP-MED", "vendor_name": "Medium Steel Ltd", "date": "2026-04-02", "due_date": "2026-05-02", "amount": "50000.00", "currency": "INR", "ledger_side": "AP", "msme_category": "medium"},
+            {"record_id": "AP-TRD", "vendor_name": "Wholesale Traders", "date": "2026-04-02", "due_date": "2026-05-02", "amount": "25000.00", "currency": "INR", "ledger_side": "AP", "msme_category": "trader"},
+            # Week 4 AP balloon causing crunch, followed by Week 6 AR recovery
+            {"record_id": "AP-W4", "vendor_name": "Landlord", "date": "2026-05-25", "due_date": "2026-06-24", "amount": "500000.00", "currency": "INR", "ledger_side": "AP"},
+            {"record_id": "AR-W6", "customer_name": "Enterprise Client", "date": "2026-05-25", "due_date": "2026-07-08", "amount": "600000.00", "currency": "INR", "ledger_side": "AR"},
+            # Past-due AR (must NOT inflate Week-1 cash!)
+            {"record_id": "AR-OLD", "customer_name": "Late Buyer", "date": "2026-03-15", "due_date": "2026-04-30", "amount": "400000.00", "currency": "INR", "ledger_side": "AR"},
+        ]
+
+        # Test cash exception & MSME 43B(h) scope filter on clean positive spend txns
+        cash_txns = [
+            {"record_id": "C1", "vendor_id": "V1", "vendor_name": "Kaveri Freight GTA", "date": "2026-04-05", "amount": "25000.00", "currency": "INR", "payment_mode": "Cash", "category": "freight"},
+            {"record_id": "C2", "vendor_id": "V1", "vendor_name": "Kaveri Freight GTA", "date": "2026-04-08", "amount": "40000.00", "currency": "INR", "payment_mode": "Cash", "category": "goods carriage"},
+            {"record_id": "C3", "vendor_id": "V2", "vendor_name": "Metro Stationery", "date": "2026-04-10", "amount": "15000.00", "currency": "INR", "payment_mode": "Cash", "category": "office"},
+        ]
+        ops_res = check_finance_ops_summary(
+            cash_txns,
+            open_invoices=open_inv[:3],
+            as_of_date="2026-06-01",
+            cash_daily_limit=Decimal("10000"),
+            overdue_alert_days=45,
+            ageing_basis="invoice_date",
+            default_currency="INR",
+        )
+        cash_hits = [f for f in ops_res["findings"] if f["kind"] == "cash_daily_limit_exceeded"]
+        self.assertEqual(len(cash_hits), 2)
+        gta_hit = next(f for f in cash_hits if f["date"] == "2026-04-08")
+        self.assertIn("35,000", gta_hit["calculation"])
+        msme_hits = [f for f in ops_res["findings"] if f["kind"] == "overdue_receivable_or_payable"]
+        self.assertEqual([f["record_id"] for f in msme_hits], ["AP-MICRO"])
+        ops_lk = {lk["kind"] for lk in ops_res["lookalikes_filtered"]}
+        self.assertIn("sec_40a3_gta_35k_exception", ops_lk)
+        self.assertIn("msme_43bh_non_applicable_excluded", ops_lk)
+
+        # Test 13-week CFO rolling cash flow & runway CLI + helper
+        cfo_res = check_cfo_cashflow_forecast(
+            txns,
+            open_invoices=open_inv,
+            cash_balance="300000",
+            as_of_date="2026-06-01",
+            horizon_weeks=13,
+            min_runway_weeks=Decimal("12"),
+            default_currency="INR",
+        )
+        cfo_kinds = {f["kind"]: f for f in cfo_res["findings"]}
+        self.assertIn("short_cash_runway", cfo_kinds)
+        self.assertIn("projected_cash_crunch", cfo_kinds)
+        # Opening 300k - 175k Week1 overdue AP - 500k Week4 AP = -375k trough (Week 6 AR +600k brings back to +225k)
+        self.assertEqual(cfo_kinds["projected_cash_crunch"]["first_negative_week"], 4)
+        self.assertEqual(cfo_kinds["projected_cash_crunch"]["trough_closing_cash"], "-375000.00")
+        cov_kinds = {c["kind"]: c for c in cfo_res["coverage_limitations"]}
+        self.assertIn("overdue_ar_excluded_from_assumed_collections", cov_kinds)
+        self.assertEqual(cov_kinds["overdue_ar_excluded_from_assumed_collections"]["amount"], "400000.00")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            tf = tpath / "tx.json"
+            of = tpath / "open.json"
+            tf.write_text(json.dumps(txns), encoding="utf-8")
+            of.write_text(json.dumps(open_inv), encoding="utf-8")
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPTS_DIR / "verify_checks.py"),
+                    "cfo-cashflow",
+                    "--input",
+                    str(tf),
+                    "--open-invoices",
+                    str(of),
+                    "--cash-balance",
+                    "300000",
+                    "--as-of-date",
+                    "2026-06-01",
+                    "--default-currency",
+                    "INR",
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            cli_cfo = json.loads(proc.stdout)
+            self.assertEqual(cli_cfo["check"], "cfo_cashflow")
+            self.assertEqual(len(cli_cfo["input_summary"]["rolling_13_week_forecast"]["INR"]), 13)
+
+    def test_sod_backdating_ifsc_twodigit_benford_gl_journals_and_triage_titles(self) -> None:
+        # 1. SoD & >30d backdated entry
+        invs = [
+            {
+                "invoice_id": "INV-1",
+                "vendor_id": "V1",
+                "vendor_name": "Saffron Corp",
+                "date": "2026-01-01",
+                "entry_date": "2026-02-15",  # 45d lag -> flagged
+                "amount": "25000.00",
+                "currency": "INR",
+                "created_by": "rajesh.sharma@acme.in",
+                "approved_by": "Rajesh Sharma",
+            },
+            {
+                "invoice_id": "INV-2",
+                "vendor_id": "V1",
+                "vendor_name": "Saffron Corp",
+                "date": "2026-02-10",
+                "entry_date": "2026-02-20",  # 10d lag -> NOT flagged
+                "amount": "15000.00",
+                "currency": "INR",
+                "created_by": "anita@acme.in",
+                "approved_by": "Rohan Kapoor",
+            },
+        ]
+        cmp_res = check_completeness_and_controls(invoices=invs, default_currency="INR")
+        cmp_kinds = {f["kind"] for f in cmp_res["findings"]}
+        self.assertIn("self_approved_transaction_sod", cmp_kinds)
+        self.assertIn("backdated_entry_anomaly", cmp_kinds)
+        back_hits = [f for f in cmp_res["findings"] if f["kind"] == "backdated_entry_anomaly"]
+        self.assertEqual([b["record_id"] for b in back_hits], ["INV-1"])
+
+        # 2. Invalid Indian IFSC check in vendors.py
+        vnds = [
+            {"vendor_id": "V1", "vendor_name": "Good IFSC", "bank_account": "BA1", "ifsc": "SBIN0001234", "status": "active"},
+            {"vendor_id": "V2", "vendor_name": "Bad IFSC", "bank_account": "BA2", "ifsc": "HDFCO001234", "status": "active"},
+        ]
+        vnd_res = check_vendor_beneficiaries(vnds, [], default_currency="INR")
+        ifsc_hits = [f for f in vnd_res["findings"] if f["kind"] == "invalid_vendor_ifsc"]
+        self.assertEqual(len(ifsc_hits), 1)
+        self.assertEqual(ifsc_hits[0]["vendor_id"], "V2")
+
+        # 3. Benford First-Two-Digits (N >= 300) + GL journal imbalance & period-end manual spikes
+        ben_pays = []
+        base_d = date(2026, 1, 1)
+        for i in range(100):
+            # Spread lower baseline values across digits 1..9 cleanly so dataset isn't floor-truncated
+            mant = Decimal(str(12 + (i * 87) % 87))
+            mult = Decimal(10 ** (i % 3))
+            amt = mant * mult + Decimal("1.23")
+            ben_pays.append(
+                {"payment_id": f"BP-{i:03d}", "vendor_id": "VB1", "vendor_name": "Regular", "date": (base_d + timedelta(days=i % 28)).isoformat(), "amount": str(amt), "currency": "INR"}
+            )
+        for j in range(220):
+            # Heavy spike right below 50 threshold -> leading pair "49" across 3 orders
+            mult = Decimal(10 ** (j % 3))
+            amt = Decimal("49") * mult + Decimal(f"{(j % 9) + 1}.{(j % 8) + 1}5")
+            ben_pays.append(
+                {"payment_id": f"BS-{j:03d}", "vendor_id": "VB2", "vendor_name": "SplitSpike", "date": (base_d + timedelta(days=j % 28)).isoformat(), "amount": str(amt), "currency": "INR"}
+            )
+
+        journals = [
+            # Unbalanced manual JE
+            {"journal_id": "JE-BAD", "date": "2026-05-05", "debit": "10000.00", "credit": "0.00", "currency": "INR"},
+            {"journal_id": "JE-BAD", "date": "2026-05-05", "debit": "0.00", "credit": "9500.00", "currency": "INR"},
+            # Earlier balanced manual JEs totaling 60,000
+            {"journal_id": "JE-M1", "date": "2026-05-06", "debit": "30000.00", "credit": "30000.00", "currency": "INR"},
+            {"journal_id": "JE-M2", "date": "2026-05-12", "debit": "30000.00", "credit": "30000.00", "currency": "INR"},
+            # 5 manual JEs on May 30-31 totaling 100,000 (>= 40% share & >= 50,000 min_round_amount)
+            {"journal_id": "JE-PE1", "date": "2026-05-30", "debit": "20000.00", "credit": "20000.00", "currency": "INR"},
+            {"journal_id": "JE-PE2", "date": "2026-05-30", "debit": "20000.00", "credit": "20000.00", "currency": "INR"},
+            {"journal_id": "JE-PE3", "date": "2026-05-31", "debit": "20000.00", "credit": "20000.00", "currency": "INR"},
+            {"journal_id": "JE-PE4", "date": "2026-05-31", "debit": "20000.00", "credit": "20000.00", "currency": "INR"},
+            {"journal_id": "JE-PE5", "date": "2026-05-31", "debit": "20000.00", "credit": "20000.00", "currency": "INR"},
+            # Automated subledger batch on May 31 (excluded from manual spike test!)
+            {"journal_id": "JE-AUTO1", "date": "2026-05-31", "debit": "500000.00", "credit": "500000.00", "source": "auto", "currency": "INR"},
+        ]
+
+        frd_res = check_forensic_red_flags(payments=ben_pays, journals=journals, default_currency="INR")
+        frd_kinds = {f["kind"]: f for f in frd_res["findings"]}
+        self.assertIn("benford_first_two_digits_anomaly", frd_kinds)
+        self.assertEqual(frd_kinds["benford_first_two_digits_anomaly"]["peak_two_digit"], 49)
+        self.assertIn("unbalanced_journal_entry", frd_kinds)
+        self.assertEqual(frd_kinds["unbalanced_journal_entry"]["excess_amount"], "500.00")
+        self.assertIn("period_end_journal_spike", frd_kinds)
+        self.assertEqual(frd_kinds["period_end_journal_spike"]["period_end_entry_count"], 5)
+
+        # Clean N=350 Benford-conforming payments must NOT trigger 2-digit Benford FP
+        clean_pays = [
+            {
+                "payment_id": f"BC-{i:03d}",
+                "vendor_id": "VC1",
+                "vendor_name": "CleanBenford",
+                "date": (base_d + timedelta(days=i % 28)).isoformat(),
+                "amount": str((Decimal(str(round(10 ** (1 + 3 * (i / 350)), 2)))).quantize(Decimal("0.01"))),
+                "currency": "INR",
+            }
+            for i in range(350)
+        ]
+        clean_frd = check_forensic_red_flags(payments=clean_pays, default_currency="INR")
+        self.assertNotIn("benford_first_two_digits_anomaly", {f["kind"] for f in clean_frd["findings"]})
+
+        # 4. Verify triage _build_title has dedicated wording (not generic fallback) for all 10 V1.5 kinds
+        new_kinds = [
+            ("gst_sec17_5_blocked_credit_risk", {"invoice_no": "I1", "matched_term": "catering"}),
+            ("gst_rule37_unpaid_180d_itc_risk", {"invoice_no": "I2", "days_elapsed": 210}),
+            ("projected_cash_crunch", {"first_negative_week": 4, "currency": "INR", "trough_closing_cash": "-50000"}),
+            ("short_cash_runway", {"runway_weeks": "6.5"}),
+            ("self_approved_transaction_sod", {"table": "invoices", "record_id": "I1", "actor": "Rajesh"}),
+            ("backdated_entry_anomaly", {"table": "invoices", "record_id": "I1", "lag_days": 45}),
+            ("invalid_vendor_ifsc", {"ifsc": "HDFCO001234", "vendor_name": "Beta"}),
+            ("benford_first_two_digits_anomaly", {"peak_two_digit": 49}),
+            ("unbalanced_journal_entry", {"journal_id": "JE-1", "total_debit": "100", "total_credit": "90"}),
+            ("period_end_journal_spike", {"month": "2026-05", "period_end_share_pct": "62.5"}),
+        ]
+        for k, extra in new_kinds:
+            payload = {"id": "X-1", "kind": k, **extra}
+            title = _build_title(payload, "F-001")
+            self.assertNotEqual(title, f"{k} (X-1)")
+
+    def test_optional_calamine_xlsb_and_opt_in_ocr_trial_mocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            # 1. .xlsb detection & mocked python-calamine conversion
+            xlsb_path = tpath / "ledger.xlsb"
+            with zipfile.ZipFile(xlsb_path, "w") as zf:
+                zf.writestr("xl/workbook.bin", b"mock-biff12")
+            self.assertEqual(_detect_input_format(xlsb_path), "xlsb")
+
+            class _FakeSheet:
+                def to_python(self, skip_empty_area: bool = False):
+                    return [
+                        ["Date", "Vendor", "Amount"],
+                        [dt.date(2026, 4, 1), "Acme Traders", 12500.0],
+                    ]
+
+            class _FakeWorkbook:
+                sheet_names = ["Transactions"]
+
+                def get_sheet_by_name(self, name: str):
+                    return _FakeSheet()
+
+                def close(self) -> None:
+                    pass
+
+            fake_cal = types.SimpleNamespace(CalamineWorkbook=types.SimpleNamespace(from_path=lambda p: _FakeWorkbook()))
+            with patch.dict(sys.modules, {"python_calamine": fake_cal}):
+                sheets, chosen, rows = _read_calamine_rows(xlsb_path)
+                self.assertEqual(sheets, ["Transactions"])
+                self.assertEqual(chosen, "Transactions")
+                self.assertEqual(rows[1][1], ["2026-04-01", "Acme Traders", "12500"])
+
+                out_csv = tpath / "xlsb_out.csv"
+                args = types.SimpleNamespace(
+                    input=str(xlsb_path),
+                    out=str(out_csv),
+                    sheet="",
+                    case_dir="",
+                    allow_non_private_dir=True,
+                )
+                rc, res = extract_optional.cmd_xlsb_to_csv(args)
+                self.assertEqual(rc, 0)
+                self.assertEqual(res["status"], "extracted_xlsb")
+                self.assertTrue(out_csv.exists())
+                self.assertIn("Acme Traders", out_csv.read_text(encoding="utf-8"))
+
+            # 2. Scanned PDF opt-in OCR trial (mocked pypdfium2 + rapidocr_onnxruntime + numpy)
+            scan_pdf = tpath / "scan.pdf"
+            scan_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
+
+            class _FakeImg:
+                def convert(self, mode: str):
+                    return self
+
+            class _FakeBitmap:
+                def to_pil(self):
+                    return _FakeImg()
+
+            class _FakePage:
+                def render(self, scale: float = 2.0):
+                    return _FakeBitmap()
+
+                def close(self) -> None:
+                    pass
+
+            class _FakePdfDoc:
+                def __len__(self) -> int:
+                    return 1
+
+                def __getitem__(self, idx: int):
+                    return _FakePage()
+
+                def close(self) -> None:
+                    pass
+
+            fake_pdfium = types.SimpleNamespace(PdfDocument=lambda path, password=None: _FakePdfDoc())
+            fake_box = [[0, 10], [100, 10], [100, 25], [0, 25]]
+            fake_rapid = types.SimpleNamespace(
+                RapidOCR=lambda: (lambda arr: ([(fake_box, "2026-04-05 Vendor Invoice 5000.00", 0.96)], None))
+            )
+            fake_np = types.SimpleNamespace(array=lambda img: [[0]])
+
+            with patch.dict(sys.modules, {"pypdfium2": fake_pdfium, "rapidocr_onnxruntime": fake_rapid, "numpy": fake_np}):
+                mode, ocr_rows, notice = _read_scanned_pdf_ocr_trial(scan_pdf)
+                self.assertEqual(mode, "pdf_ocr_trial")
+                self.assertIn("[TRIAL_OCR]", notice)
+                self.assertIn("Vendor Invoice", ocr_rows[1][1][2])
+
+                ocr_json = tpath / "ocr.json"
+                o_args = types.SimpleNamespace(
+                    input=str(scan_pdf),
+                    out=str(ocr_json),
+                    pdf_password="",
+                    case_dir="",
+                    allow_non_private_dir=True,
+                )
+                orc, ores = extract_optional.cmd_ocr_pdf(o_args)
+                self.assertEqual(orc, 0)
+                self.assertTrue(ores["experimental_trial_ocr"])
+                self.assertTrue(ocr_json.exists())
+
+        # 3. Verify install_skill.py --dry-run reports calamine & trial OCR keys without installing
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPTS_DIR / "install_skill.py"), "--dry-run"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        inst_res = json.loads(proc.stdout)
+        readiness = inst_res["document_format_readiness"]
+        self.assertIn("calamine_xlsb_fast_excel", readiness)
+        self.assertIn("ocr_trial_scanned_pdf", readiness)
+        self.assertIn("enable_ocr_trial_command", readiness)
+        self.assertTrue(readiness["ocr_trial_requirements_file"].endswith("requirements-ocr-trial.txt"))
 
 
 if __name__ == "__main__":

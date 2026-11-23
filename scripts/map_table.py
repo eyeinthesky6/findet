@@ -387,9 +387,15 @@ class _TableHTMLParser(HTMLParser):
         self.tables: list[list[list[str]]] = []
         self._table_stack: list[list[list[str]]] = []
         self._row_stack: list[list[str] | None] = []
-        self._in_cell = False
-        self._cell_colspan = 1
-        self._cell_parts: list[str] = []
+        self._cell_stack: list[tuple[int, int, list[str]]] = []
+
+    def _close_cell_at_depth(self, depth: int) -> None:
+        while self._cell_stack and self._cell_stack[-1][0] == depth:
+            _, span, parts = self._cell_stack.pop()
+            if self._row_stack and self._row_stack[-1] is not None:
+                self._row_stack[-1].append(clean_text_cell("".join(parts)))
+                if span > 1:
+                    self._row_stack[-1].extend([""] * (span - 1))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         t = tag.lower()
@@ -397,42 +403,42 @@ class _TableHTMLParser(HTMLParser):
             self._table_stack.append([])
             self._row_stack.append(None)
         elif t == "tr" and self._table_stack:
+            self._close_cell_at_depth(len(self._table_stack))
             self._row_stack[-1] = []
         elif t in {"td", "th"} and self._row_stack and self._row_stack[-1] is not None:
-            self._in_cell = True
-            self._cell_parts = []
+            depth = len(self._table_stack)
+            self._close_cell_at_depth(depth)
             span = 1
             for k, v in attrs:
                 if k.lower() == "colspan" and v and v.strip().isdigit():
                     span = max(1, min(int(v.strip()), 64))
                     break
-            self._cell_colspan = span
-        elif t == "br" and self._in_cell:
-            self._cell_parts.append(" ")
+            self._cell_stack.append((depth, span, []))
+        elif t == "br" and self._cell_stack and self._cell_stack[-1][0] == len(self._table_stack):
+            self._cell_stack[-1][2].append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
-        if t in {"td", "th"} and self._in_cell:
-            if self._row_stack and self._row_stack[-1] is not None:
-                self._row_stack[-1].append(clean_text_cell("".join(self._cell_parts)))
-                if self._cell_colspan > 1:
-                    self._row_stack[-1].extend([""] * (self._cell_colspan - 1))
-            self._in_cell = False
-            self._cell_colspan = 1
+        depth = len(self._table_stack)
+        if t in {"td", "th"}:
+            self._close_cell_at_depth(depth)
         elif t == "tr" and self._row_stack and self._row_stack[-1] is not None:
+            self._close_cell_at_depth(depth)
             cur_row = self._row_stack[-1]
             if any(cur_row) and self._table_stack:
                 self._table_stack[-1].append(cur_row)
             self._row_stack[-1] = None
         elif t == "table" and self._table_stack:
+            while self._cell_stack and self._cell_stack[-1][0] >= depth:
+                self._cell_stack.pop()
             cur_tbl = self._table_stack.pop()
             self._row_stack.pop()
             if cur_tbl:
                 self.tables.append(cur_tbl)
 
     def handle_data(self, data: str) -> None:
-        if self._in_cell:
-            self._cell_parts.append(data)
+        if self._cell_stack and self._cell_stack[-1][0] == len(self._table_stack):
+            self._cell_stack[-1][2].append(data)
 
 
 def _read_html_table_rows(text: str, filename: str) -> list[tuple[int, list[str]]]:

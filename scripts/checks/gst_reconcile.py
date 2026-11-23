@@ -980,11 +980,21 @@ def check_gst_itc_reconciliation(
                 }
             )
             continue
-        b_has_split = (b_item["igst"] + b_item["cgst"] + b_item["sgst"]) > Decimal("0")
-        g_has_split = (g_item["igst"] + g_item["cgst"] + g_item["sgst"]) > Decimal("0")
+        b_intra = b_item["cgst"] + b_item["sgst"]
+        g_intra = g_item["cgst"] + g_item["sgst"]
+        b_has_split = (b_item["igst"] + b_intra) > Decimal("0")
+        g_has_split = (g_item["igst"] + g_intra) > Decimal("0")
         igst_diff = abs(b_item["igst"] - g_item["igst"])
-        intra_diff = abs((b_item["cgst"] + b_item["sgst"]) - (g_item["cgst"] + g_item["sgst"]))
-        head_mismatch = b_has_split and g_has_split and (igst_diff > tolerance or intra_diff > tolerance)
+        intra_diff = abs(b_intra - g_intra)
+        head_mismatch = (
+            b_has_split
+            and g_has_split
+            and (
+                (igst_diff > tolerance and intra_diff > tolerance)
+                or ((b_item["igst"] > Decimal("0")) != (g_item["igst"] > Decimal("0")) and igst_diff > tolerance)
+                or ((b_intra > Decimal("0")) != (g_intra > Decimal("0")) and intra_diff > tolerance)
+            )
+        )
 
         if g_item["itcavl"] == "N":
             ineligible_itc_tax += b_item["total_tax"]

@@ -112,7 +112,7 @@ _CURRENCY_SUFFIX_RE = re.compile(
 )
 
 _CITATION_IN_TEXT_RE = re.compile(
-    r"\b([A-Za-z0-9_.-]+\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|json|jsonl)):(\d+)\b",
+    r"\b([A-Za-z0-9_.-]+\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|json|jsonl)(?:#[^:\s,;\)\]`\"']+)?):(\d+)\b",
     re.IGNORECASE,
 )
 
@@ -132,7 +132,7 @@ def _add_issue(
 
 
 def _norm_path_token(raw: str) -> str:
-    return raw.strip().replace("\\", "/").lower()
+    return raw.strip().replace("\\", "/").split("#", 1)[0].lower()
 
 
 def _format_indian_number(amount: Decimal) -> str:

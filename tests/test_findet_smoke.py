@@ -5037,6 +5037,134 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             rev_ok = review_report.review_case_deliverables(case_dir=cdir, report_path=rep["report_path"], xlsx_path=rep["xlsx_path"], log_review=False)
             self.assertTrue(rev_ok["passed"], rev_ok)
 
+    def test_e2e_xlsx_sheet_provenance_and_gst_head_swap_guard(self) -> None:
+        from checks.gst_reconcile import check_gst_itc_reconciliation
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            auth = tpath / "auth"
+            auth.mkdir()
+            wb = auth / "book.xlsx"
+            wb.write_text("placeholder", encoding="utf-8")
+            cdir = tpath / "case_xlsx"
+            self._run_script(
+                "case_manager.py",
+                "init",
+                "--case-dir", str(cdir),
+                "--case-id", "X-001",
+                "--title", "Excel Sheet Provenance",
+                "--concern", "Sheet provenance",
+                "--period", "2026-06",
+                "--business", "Ops",
+                "--objective", "Verify #Sheet normalization",
+                "--authorized-root", str(auth),
+                "--cloud-disclosure-acked",
+                "--allow-non-private-dir",
+            )
+            self._run_script(
+                "case_manager.py", "add-evidence", "--case-dir", str(cdir),
+                "--file", str(wb), "--source-owner", "F", "--period", "2026-06", "--independence", "internal_accounting",
+            )
+            self._run_script(
+                "case_manager.py", "log", "--case-dir", str(cdir),
+                "--action", "map_table", "--inputs-json", json.dumps([str(wb.resolve())]), "--summary", "Mapped sheet",
+            )
+            case_manager.upsert_finding_record(
+                cdir,
+                {
+                    "id": "F-001",
+                    "rank": 1,
+                    "title": "Sheet tag finding",
+                    "status": "verified_discrepancy",
+                    "evidence_confidence": "high",
+                    "financial_impact": "9000.00",
+                    "currency": "INR",
+                    "summary": "Matched item on Sheet1",
+                    "citations": [{"file": "book.xlsx#Sheet1", "row": 2}],
+                    "calculations": ["INR 9,000.00"],
+                    "alternative_explanations": ["Timing difference"],
+                },
+            )
+            rep = case_manager.cmd_report(types.SimpleNamespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
+            summary_file = tpath / "summary.md"
+            summary_file.write_text("Verified INR 9,000.00 at book.xlsx#Sheet1:2.\n", encoding="utf-8")
+            rev = review_report.review_case_deliverables(
+                case_dir=cdir,
+                report_path=rep["report_path"],
+                xlsx_path=rep["xlsx_path"],
+                summary_file=str(summary_file),
+                log_review=False,
+            )
+            self.assertTrue(rev["passed"], rev)
+            self.assertGreaterEqual(rev["checked"]["summary_citations"], 1)
+
+        # GST rounding diff on same CGST+SGST heads (IGST=0 on both sides) must NOT claim a tax-head swap,
+        # whereas an actual IGST vs CGST/SGST swap must still report it.
+        gst_res = check_gst_itc_reconciliation(
+            books=[
+                {
+                    "supplier_gstin": "27AAACP1234A1Z5",
+                    "invoice_no": "INV-RND",
+                    "date": "2024-05-27",
+                    "taxable_value": "13900",
+                    "cgst": "1251",
+                    "sgst": "1251",
+                    "igst": "0",
+                    "total_tax": "2502",
+                    "currency": "INR",
+                    "_source_file": "pb.xlsx#Purchase_Books",
+                    "_source_row": 2,
+                },
+                {
+                    "supplier_gstin": "27AAACP1234A1Z5",
+                    "invoice_no": "INV-SWAP",
+                    "date": "2024-05-28",
+                    "taxable_value": "50000",
+                    "cgst": "4500",
+                    "sgst": "4500",
+                    "igst": "0",
+                    "total_tax": "9000",
+                    "currency": "INR",
+                    "_source_file": "pb.xlsx#Purchase_Books",
+                    "_source_row": 3,
+                },
+            ],
+            gstr2b=[
+                {
+                    "supplier_gstin": "27AAACP1234A1Z5",
+                    "invoice_no": "INV-RND",
+                    "date": "2024-05-27",
+                    "taxable_value": "13889",
+                    "cgst": "1250",
+                    "sgst": "1250",
+                    "igst": "0",
+                    "total_tax": "2500",
+                    "itcavl": "N",
+                    "currency": "INR",
+                    "_source_file": "2b.xlsx#GSTR2B",
+                    "_source_row": 2,
+                },
+                {
+                    "supplier_gstin": "27AAACP1234A1Z5",
+                    "invoice_no": "INV-SWAP",
+                    "date": "2024-05-28",
+                    "taxable_value": "50000",
+                    "cgst": "0",
+                    "sgst": "0",
+                    "igst": "9000",
+                    "total_tax": "9000",
+                    "itcavl": "N",
+                    "currency": "INR",
+                    "_source_file": "2b.xlsx#GSTR2B",
+                    "_source_row": 3,
+                },
+            ],
+            verify_gstin_checksum=False,
+        )
+        by_inv = {f["invoice_no"]: f for f in gst_res["findings"]}
+        self.assertNotIn("tax-head swap", by_inv["INV-RND"]["calculation"])
+        self.assertIn("tax-head swap", by_inv["INV-SWAP"]["calculation"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ Ordinary accounting reconciliations may balance while transactions are fictitiou
 ## Scope
 A guided but largely autonomous **investigative screening assistant**, not a certified audit, legal conclusion, employee surveillance product or definitive fraud adjudicator.
 
-FinDet is **India-first** by design—built for Indian SMB founders, startups, and Chartered Accountants (INR, lakh grouping, `/-` notation, GST/GSTR-2B `.json`/`.xlsx`, TDS `194C`/`194J`, Razorpay/PG fees, Section `40A(3)` cash limits, MSME 45-day ageing, Tally/Zoho/Indian bank exports, and PAN-inside-GSTIN forensics)—while keeping the underlying verification core currency-agnostic (`--default-currency`) so other countries can be added later.
+FinDet is strictly **India-focused** by design—built for Indian SMB founders, startups, and Chartered Accountants (`INR`, lakh grouping, `/-` notation, ICAI FAIS / SA 240, Companies Act 2013 / Schedule III / CARO 2020, CGST / GSTR-2B `.json`/`.xlsx`, Income-tax Act TDS `194C`/`194J`/`194I`/`194H`/`194Q` & Sec `40A(3)`, MSMED Sec `43B(h)`, RBI NEFT/RTGS/IMPS/UPI/IFSC, Razorpay/Cashfree/PayU PG fees, TallyPrime/Zoho Books/Indian bank exports, and PAN-inside-GSTIN forensics). Multi-currency parsing (`--default-currency`) is retained strictly for currency isolation when Indian firms receive foreign vendor or export bills; overseas tax, payroll, banking, and regulatory regimes outside India are explicitly out of scope and must not contaminate FinDet checks, prompts, or playbooks.
 
 ## User journey
 1. **Intent:** Ask what the user wants investigated; capture their observations, objectives, business model, period and authorized scope.

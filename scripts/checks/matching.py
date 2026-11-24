@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import combinations
 import re
 from typing import Any
@@ -301,6 +301,16 @@ def check_invoice_payment_matching(
         else:
             pos_invs.append(item)
 
+    referenced_pay_keys: set[tuple[str, str, str]] = set()
+    for prow in payments:
+        pref = normalize_id(prow.get("invoice_ref") or "")
+        if not pref:
+            continue
+        pamt = parse_decimal(prow.get("amount"), field_name="payment.amount")
+        if pamt <= Decimal("0") or is_credit_or_reversal(prow, pamt):
+            continue
+        referenced_pay_keys.add((vendor_key(prow), resolve_currency(prow, default_currency), pref))
+
     # Apply explicit-ref credit notes before unreferenced credit notes so input row order never steals referenced matches.
     credit_invs.sort(key=lambda c: (0 if c["invoice_ref"] else 1, c["date"], c["id"]))
     cancelled_inv_ids: set[int] = set()
@@ -312,8 +322,8 @@ def check_invoice_payment_matching(
         if rem_c <= Decimal("0"):
             continue
         matched_credit = False
-        # Prefer explicit invoice_ref matches, then exact full-amount match, then partial reductions on earlier invoices
-        cands: list[tuple[int, int, date, int]] = []
+        # Prefer explicit invoice_ref matches, then unreferenced invoices without explicit payment refs, then earliest deterministic tie-break
+        cands: list[tuple[int, int, int, int, str, str, int]] = []
         ref_excess_cands: list[int] = []
         for idx, inv in enumerate(pos_invs):
             if inv["vendor_key"] != cred["vendor_key"] or inv["currency"] != cred["currency"]:
@@ -332,10 +342,25 @@ def check_invoice_payment_matching(
                 if ref_match:
                     ref_excess_cands.append(idx)
                 continue
-            cands.append((0 if ref_match else 1, amt_exact, -inv["date"].toordinal() if isinstance(inv["date"], date) else 0, idx))  # type: ignore[arg-type]
-        cands.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
+            pay_ref_penalty = (
+                0
+                if (ref_match or (inv["vendor_key"], inv["currency"], inv["norm_no"]) not in referenced_pay_keys)
+                else 1
+            )
+            cands.append(
+                (
+                    0 if ref_match else 1,
+                    pay_ref_penalty,
+                    amt_exact,
+                    -inv["date"].toordinal() if isinstance(inv["date"], date) else 0,
+                    inv["norm_no"],
+                    inv["id"],
+                    idx,
+                )
+            )
+        cands.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5], x[6]))
         if cands:
-            idx = cands[0][3]
+            idx = cands[0][6]
             inv = pos_invs[idx]
             matched_credit = True
             if _is_quarter_end_window(inv["date"]) and _is_following_quarter_opening_window(inv["date"], cred["date"]):
@@ -410,7 +435,9 @@ def check_invoice_payment_matching(
             continue
         washed_total = sum((abs(c["amount"]) for c in creds), Decimal("0"))
         if washed_total >= (inv["original_amount"] * Decimal("0.50")):
-            ratio_pct = ((washed_total / inv["original_amount"]) * Decimal("100")).quantize(Decimal("0.01"))
+            ratio_pct = ((washed_total / inv["original_amount"]) * Decimal("100")).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
             cn_ids = [c["id"] for c in creds]
             cn_dates = [c["date"].isoformat() for c in creds]
             finding_seq += 1
@@ -497,7 +524,7 @@ def check_invoice_payment_matching(
                 }
             )
             continue
-        p_cands: list[tuple[int, int, int]] = []
+        p_cands: list[tuple[int, int, int, str, str, int]] = []
         for pidx, pos in enumerate(pos_pays):
             if pidx in cancelled_pay_ids or pos["amount"] <= Decimal("0"):
                 continue
@@ -510,10 +537,10 @@ def check_invoice_payment_matching(
                 continue
             if abs(pos["amount"] - abs_rev) <= amount_tolerance or pos["amount"] > abs_rev + amount_tolerance:
                 exact_rank = 0 if abs(pos["amount"] - abs_rev) <= amount_tolerance else 1
-                p_cands.append((0 if ref_match else 1, exact_rank, pidx))
+                p_cands.append((0 if ref_match else 1, exact_rank, -pos["date"].toordinal(), pos["norm_ref"], pos["id"], pidx))
         p_cands.sort()
         if p_cands:
-            pidx = p_cands[0][2]
+            pidx = p_cands[0][5]
             pos = pos_pays[pidx]
             if abs(pos["amount"] - abs_rev) <= amount_tolerance:
                 cancelled_pay_ids.add(pidx)

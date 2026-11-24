@@ -24,6 +24,7 @@ from finmath import (
     normalize_name,
     parse_date,
     parse_optional_decimal,
+    quantize_money,
     read_text_auto,
     record_id_of,
     resolve_currency,
@@ -484,17 +485,17 @@ def _aggregate_multiline_rows(
     lookalikes: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Aggregate multi-rate slab rows (and supersede B2BA/CDNRA amendments) before matching."""
-    superseded_originals: set[tuple[str, str, str]] = {
-        (item["gstin"], item["orig_norm_inv"], item["agg_bucket"])
+    superseded_originals: set[tuple[str, str, str, str]] = {
+        (item["gstin"], item["orig_norm_inv"], item["agg_bucket"], item["currency"])
         for item in rows
         if item.get("is_amendment") and item.get("gstin") and item.get("orig_norm_inv")
     }
 
-    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    order: list[tuple[bool, tuple[str, str, str] | None, dict[str, Any] | None]] = []
+    grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
+    order: list[tuple[bool, tuple[str, str, str, str] | None, dict[str, Any] | None]] = []
     for item in rows:
         if item["gstin"] and item["norm_inv"]:
-            key = (item["gstin"], item["norm_inv"], item["agg_bucket"])
+            key = (item["gstin"], item["norm_inv"], item["agg_bucket"], item["currency"])
             if not item.get("is_amendment") and key in superseded_originals:
                 continue
             if key not in grouped:
@@ -1522,6 +1523,7 @@ def check_gst_itc_reconciliation(
             p_amt = parse_optional_decimal(prow.get("amount"), "payment.amount")
             if p_amt is None:
                 continue
+            p_cur = resolve_currency(prow, default_currency)
             p_dt = _try_parse_gst_date(prow.get("date") or prow.get("payment_date"), date_format)
             if p_dt is not None:
                 max_seen_dt = p_dt if max_seen_dt is None else max(max_seen_dt, p_dt)
@@ -1532,6 +1534,7 @@ def check_gst_itc_reconciliation(
                 "row": prow,
                 "amount": abs(p_amt),
                 "rem": abs(p_amt),
+                "currency": p_cur,
                 "date": p_dt,
                 "gstin": p_gstin,
                 "vendor_norm": p_vnorm,
@@ -1553,6 +1556,8 @@ def check_gst_itc_reconciliation(
                 if rem_rev <= Decimal("0"):
                     break
                 if pos["rem"] <= Decimal("0"):
+                    continue
+                if pos["currency"] != rev["currency"]:
                     continue
                 same_sup = bool(
                     (rev["gstin"] and pos["gstin"] == rev["gstin"])
@@ -1622,8 +1627,11 @@ def check_gst_itc_reconciliation(
             )
             supplier_pays = [
                 p for p in parsed_pays
-                if (item["gstin"] and p["gstin"] == item["gstin"])
-                or (b_vnorm and p["vendor_norm"] and (p["vendor_norm"] == b_vnorm or p["vendor_norm"] in b_vnorm or b_vnorm in p["vendor_norm"]))
+                if p["currency"] == item["currency"]
+                and (
+                    (item["gstin"] and p["gstin"] == item["gstin"])
+                    or (b_vnorm and p["vendor_norm"] and (p["vendor_norm"] == b_vnorm or p["vendor_norm"] in b_vnorm or b_vnorm in p["vendor_norm"]))
+                )
             ]
             linked_pays = [
                 p for p in supplier_pays
@@ -1676,7 +1684,7 @@ def check_gst_itc_reconciliation(
                 unpaid_ratio = ((inv_gross - paid_within) / inv_gross) if paid_within > Decimal("0") else Decimal("1")
                 if unpaid_ratio > Decimal("1"):
                     unpaid_ratio = Decimal("1")
-                itc_risk = (item["abs_total_tax"] * unpaid_ratio).quantize(Decimal("0.01"))
+                itc_risk = quantize_money(item["abs_total_tax"] * unpaid_ratio)
                 rule37_tax += itc_risk
                 finding_seq += 1
                 findings.append(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib
 import random
 import sys
@@ -22,11 +23,13 @@ for _p in (SCRIPTS_DIR, TOOLS_DIR):
 
 import check_circular_imports  # noqa: E402
 import report_code_hotspots  # noqa: E402
+from checks.discrepancies import check_amount_qty_rate  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_summary  # noqa: E402
 from checks.forensics import _benford_z_score, check_forensic_red_flags  # noqa: E402
-from checks.gst_reconcile import check_gst_itc_reconciliation  # noqa: E402
+from checks.gst_reconcile import _aggregate_multiline_rows, _normalize_gst_row, check_gst_itc_reconciliation  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
-from finmath import fmt_money, parse_decimal, quantize_money  # noqa: E402
+from finmath import FinDataError, fmt_money, parse_decimal, quantize_money  # noqa: E402
+from map_table import _excel_serial_to_iso  # noqa: E402
 
 
 def _load_opt_module(name: str) -> Any | None:
@@ -561,6 +564,345 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         hot = report_code_hotspots.build_report(REPO_ROOT, days=90, limit=5)
         self.assertEqual(len(hot["hotspots"]), 5)
         self.assertGreater(hot["hotspots"][0]["score"], 0)
+
+    def test_gst_rule37_currency_isolation_and_half_up_rounding(self) -> None:
+        books_cur = [
+            {
+                "invoice_no": "INV-USD-R37",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Cross Currency Vendor",
+                "date": "2026-01-01",
+                "taxable_value": "1000.00",
+                "igst": "180.00",
+                "cgst": "0.00",
+                "sgst": "0.00",
+                "invoice_value": "1180.00",
+                "currency": "INR",
+                "_source_file": "b.csv",
+                "_source_row": 2,
+            }
+        ]
+        g2b_cur = [dict(books_cur[0], doc_type="invoice", itcavl="Y", _source_file="g.json", _source_row="b2b[0]")]
+        pays_usd = [
+            {
+                "payment_id": "PAY-USD-1",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Cross Currency Vendor",
+                "invoice_ref": "INV-USD-R37",
+                "date": "2026-01-10",
+                "amount": "1180.00",
+                "currency": "USD",
+                "_source_file": "p.csv",
+                "_source_row": 2,
+            }
+        ]
+        res_cur = check_gst_itc_reconciliation(books_cur, g2b_cur, payments=pays_usd, as_of_date="2026-09-01")
+        r37_cur = [f for f in res_cur["findings"] if f["kind"] == "gst_rule37_unpaid_180d_itc_risk"]
+        self.assertEqual(len(r37_cur), 1)
+        self.assertEqual(r37_cur[0]["excess_amount"], "180.00")
+
+        look_agg: list[dict[str, Any]] = []
+        agg_rows = _aggregate_multiline_rows(
+            [
+                _normalize_gst_row(
+                    {"invoice_no": "INV-MIX", "supplier_gstin": "29AABCS1234E1ZP", "taxable_value": "100", "igst": "18", "currency": "INR"},
+                    "INR",
+                ),
+                _normalize_gst_row(
+                    {"invoice_no": "INV-MIX", "supplier_gstin": "29AABCS1234E1ZP", "taxable_value": "100", "igst": "18", "currency": "USD"},
+                    "INR",
+                ),
+            ],
+            "purchase_register",
+            look_agg,
+        )
+        self.assertEqual(sorted(r["currency"] for r in agg_rows), ["INR", "USD"])
+
+        # Half-paisa 100.05 * 0.5 = 50.025 -> canonical ROUND_HALF_UP 50.03
+        books_hp = [
+            {
+                "invoice_no": "INV-HP-1",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "HalfPaisa Vendor",
+                "date": "2026-01-01",
+                "taxable_value": "899.95",
+                "igst": "100.05",
+                "cgst": "0.00",
+                "sgst": "0.00",
+                "invoice_value": "1000.00",
+                "currency": "INR",
+                "_source_file": "b.csv",
+                "_source_row": 2,
+            }
+        ]
+        g2b_hp = [dict(books_hp[0], doc_type="invoice", itcavl="Y", _source_file="g.json", _source_row="b2b[0]")]
+        pays_hp = [
+            {
+                "payment_id": "PAY-HP-1",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "HalfPaisa Vendor",
+                "invoice_ref": "INV-HP-1",
+                "date": "2026-01-10",
+                "amount": "500.00",
+                "currency": "INR",
+                "_source_file": "p.csv",
+                "_source_row": 2,
+            }
+        ]
+        res_hp = check_gst_itc_reconciliation(books_hp, g2b_hp, payments=pays_hp, as_of_date="2026-09-01")
+        r37_hp = [f for f in res_hp["findings"] if f["kind"] == "gst_rule37_unpaid_180d_itc_risk"]
+        self.assertEqual(len(r37_hp), 1)
+        self.assertEqual(r37_hp[0]["excess_amount"], "50.03")
+
+    def test_matching_unreferenced_credit_note_and_reversal_permutation_invariance(self) -> None:
+        inv_a = {
+            "invoice_id": "INV-A",
+            "invoice_no": "INV-A",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-01",
+            "amount": "1000.00",
+            "currency": "INR",
+            "_source_file": "i.csv",
+            "_source_row": 2,
+        }
+        inv_b = {
+            "invoice_id": "INV-B",
+            "invoice_no": "INV-B",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-01",
+            "amount": "1000.00",
+            "currency": "INR",
+            "_source_file": "i.csv",
+            "_source_row": 3,
+        }
+        cn_unref = {
+            "invoice_id": "CN-1",
+            "invoice_no": "CN-1",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-05",
+            "amount": "-1000.00",
+            "record_type": "credit_note",
+            "currency": "INR",
+            "_source_file": "i.csv",
+            "_source_row": 4,
+        }
+        pay_b = {
+            "payment_id": "P-B",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "invoice_ref": "INV-B",
+            "date": "2026-04-10",
+            "amount": "1000.00",
+            "currency": "INR",
+            "_source_file": "p.csv",
+            "_source_row": 2,
+        }
+        res_ab = check_invoice_payment_matching([inv_a, inv_b, cn_unref], [pay_b])
+        res_ba = check_invoice_payment_matching([inv_b, inv_a, cn_unref], [pay_b])
+        self.assertEqual(res_ab["findings"], [])
+        self.assertEqual(res_ba["findings"], [])
+
+        pay_1 = {
+            "payment_id": "P-1",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-02",
+            "amount": "500.00",
+            "currency": "INR",
+            "_source_file": "p.csv",
+            "_source_row": 2,
+        }
+        pay_2 = {
+            "payment_id": "P-2",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-02",
+            "amount": "500.00",
+            "currency": "INR",
+            "_source_file": "p.csv",
+            "_source_row": 3,
+        }
+        rev_1 = {
+            "payment_id": "REV-1",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-03",
+            "amount": "-500.00",
+            "record_type": "reversal",
+            "currency": "INR",
+            "_source_file": "p.csv",
+            "_source_row": 4,
+        }
+        inv_p = {
+            "invoice_id": "INV-REV",
+            "invoice_no": "INV-REV",
+            "vendor_id": "V1",
+            "vendor_name": "V1",
+            "date": "2026-04-01",
+            "amount": "500.00",
+            "currency": "INR",
+            "_source_file": "i.csv",
+            "_source_row": 2,
+        }
+        r_p12 = check_invoice_payment_matching([inv_p], [pay_1, pay_2, rev_1])
+        r_p21 = check_invoice_payment_matching([inv_p], [pay_2, pay_1, rev_1])
+        self.assertEqual(r_p12["findings"], [])
+        self.assertEqual(r_p21["findings"], [])
+        self.assertEqual(r_p12["input_summary"], r_p21["input_summary"])
+
+    def test_cfo_cashflow_no_midloop_rounding_drift_exact_oracle(self) -> None:
+        anchor = date(2026, 6, 1)
+        open_mid = [
+            {
+                "invoice_id": f"AR-{i}",
+                "customer_name": "Cust",
+                "ledger_side": "AR",
+                "date": "2026-06-01",
+                "due_date": "2026-06-05",
+                "amount": "1.03",
+                "currency": "INR",
+                "_source_file": "o.csv",
+                "_source_row": i + 1,
+            }
+            for i in range(1, 101)
+        ] + [
+            {
+                "invoice_id": "AP-1",
+                "vendor_name": "Vend",
+                "ledger_side": "AP",
+                "date": "2026-06-01",
+                "due_date": "2026-06-05",
+                "amount": "82.20",
+                "currency": "INR",
+                "_source_file": "o.csv",
+                "_source_row": 102,
+            }
+        ]
+        res_cfo = check_cfo_cashflow_forecast(
+            [],
+            open_invoices=open_mid,
+            cash_balance="0.00",
+            as_of_date="2026-06-01",
+            horizon_weeks=1,
+            default_currency="INR",
+        )
+        hc = res_cfo["input_summary"]["stress_scenarios"]["INR"]["ar_haircut_20pct"]
+        self.assertEqual(hc["trough_closing_cash"], "0.20")
+        self.assertFalse(hc["breaches_zero"])
+
+        def _oracle_week_haircut(ar_cents: list[int], ap_cents: int) -> None:
+            ar_rows = [
+                {
+                    "invoice_id": f"ORA-{idx}",
+                    "customer_name": "Cust",
+                    "ledger_side": "AR",
+                    "date": anchor.isoformat(),
+                    "due_date": (anchor + timedelta(days=2)).isoformat(),
+                    "amount": fmt_money(Decimal(c) / Decimal("100")),
+                    "currency": "INR",
+                    "_source_file": "o.csv",
+                    "_source_row": idx + 1,
+                }
+                for idx, c in enumerate(ar_cents, start=1)
+            ] + [
+                {
+                    "invoice_id": "ORA-AP",
+                    "vendor_name": "Vend",
+                    "ledger_side": "AP",
+                    "date": anchor.isoformat(),
+                    "due_date": (anchor + timedelta(days=2)).isoformat(),
+                    "amount": fmt_money(Decimal(ap_cents) / Decimal("100")),
+                    "currency": "INR",
+                    "_source_file": "o.csv",
+                    "_source_row": len(ar_cents) + 2,
+                }
+            ]
+            out = check_cfo_cashflow_forecast(
+                [], open_invoices=ar_rows, cash_balance="0.00", as_of_date=anchor.isoformat(), horizon_weeks=1, default_currency="INR"
+            )
+            exact_in = quantize_money(sum((Decimal(c) / Decimal("100") for c in ar_cents), Decimal("0")) * Decimal("0.80"))
+            exact_close = quantize_money(exact_in - (Decimal(ap_cents) / Decimal("100")))
+            got_close = parse_decimal(out["input_summary"]["stress_scenarios"]["INR"]["ar_haircut_20pct"]["trough_closing_cash"], "close")
+            self.assertEqual(got_close, exact_close)
+
+        rng = random.Random(20261130)
+        fallback = [( [rng.randint(100, 1500) for _ in range(rng.randint(2, 25))], rng.randint(500, 5000) ) for _ in range(25)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(
+                st.lists(st.integers(min_value=100, max_value=1500), min_size=2, max_size=25),
+                st.integers(min_value=500, max_value=5000),
+            ),
+            lambda pair: _oracle_week_haircut(pair[0], pair[1]),
+            [(pair,) for pair in fallback],
+        )
+
+    def test_spend_spike_zero_mad_prior_outlier_not_masked(self) -> None:
+        base_txns = [
+            {"date": "2026-01-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "10000", "currency": "INR", "_source_file": "t.csv", "_source_row": 2},
+            {"date": "2026-02-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "10000", "currency": "INR", "_source_file": "t.csv", "_source_row": 3},
+            {"date": "2026-03-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "10000", "currency": "INR", "_source_file": "t.csv", "_source_row": 4},
+            {"date": "2026-04-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "100000", "currency": "INR", "_source_file": "t.csv", "_source_row": 5},
+        ]
+        res_spike = check_finance_ops_summary(
+            base_txns + [{"date": "2026-05-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "25000", "currency": "INR", "_source_file": "t.csv", "_source_row": 6}],
+            default_currency="INR",
+        )
+        m5 = [f for f in res_spike["findings"] if f["kind"] == "vendor_spend_spike" and f["month"] == "2026-05"]
+        self.assertEqual(len(m5), 1)
+        self.assertEqual(m5[0]["excess_amount"], "15000.00")
+
+        res_flat = check_finance_ops_summary(
+            base_txns + [{"date": "2026-05-10", "vendor_id": "V1", "vendor_name": "FlatCo", "amount": "12000", "currency": "INR", "_source_file": "t.csv", "_source_row": 6}],
+            default_currency="INR",
+        )
+        self.assertEqual([f for f in res_flat["findings"] if f["kind"] == "vendor_spend_spike" and f["month"] == "2026-05"], [])
+
+    def test_discrepancies_mixed_currency_po_permutation_invariance(self) -> None:
+        po_usd = {"po_id": "PO-1", "item_code": "IT-1", "qty": "1", "unit_price": "10", "currency": "USD", "_source_file": "p.csv", "_source_row": 2}
+        po_inr = {"po_id": "PO-1", "item_code": "IT-1", "qty": "1", "unit_price": "800", "currency": "INR", "_source_file": "p.csv", "_source_row": 3}
+        inv_l = [{"invoice_id": "INV-1", "po_id": "PO-1", "item_code": "IT-1", "qty": "2", "unit_price": "15", "tax_amount": "0", "line_total": "30", "currency": "USD", "_source_file": "l.csv", "_source_row": 2}]
+        r1 = check_amount_qty_rate(inv_l, po_lines=[po_usd, po_inr])
+        r2 = check_amount_qty_rate(inv_l, po_lines=[po_inr, po_usd])
+        self.assertEqual([(f["kind"], f["calculation"]) for f in r1["findings"]], [(f["kind"], f["calculation"]) for f in r2["findings"]])
+        self.assertEqual([f["kind"] for f in r1["findings"]], ["currency_mismatch"])
+
+    def test_msme_day45_boundary_and_ageing_buckets_by_side(self) -> None:
+        open_mixed = [
+            {"invoice_id": "AR-1", "customer_name": "Buyer", "ledger_side": "AR", "date": "2026-04-01", "due_date": "2026-04-15", "amount": "1000.00", "currency": "INR", "_source_file": "o.csv", "_source_row": 2},
+            {"invoice_id": "AP-1", "vendor_name": "Micro Supplier", "ledger_side": "AP", "msme_category": "micro", "date": "2026-04-01", "due_date": "2026-05-16", "amount": "2000.00", "currency": "INR", "_source_file": "o.csv", "_source_row": 3},
+        ]
+        # Exact Day 45 under invoice_date basis: still within 45-day Sec 43B(h) window (not overdue)
+        res_45 = check_finance_ops_summary(
+            [], open_invoices=open_mixed, as_of_date="2026-05-16", overdue_alert_days=45, ageing_basis="invoice_date", default_currency="INR"
+        )
+        self.assertEqual(res_45["findings"], [])
+        self.assertEqual(res_45["input_summary"]["ageing_buckets_by_side"]["INR"]["AR"]["31_60"], "1000.00")
+        self.assertEqual(res_45["input_summary"]["ageing_buckets_by_side"]["INR"]["AP"]["31_60"], "2000.00")
+        self.assertIn("mixed_ar_ap_open_items", {c["kind"] for c in res_45["coverage_limitations"]})
+
+        # Day 46 (> 45): flags both items
+        res_46 = check_finance_ops_summary(
+            [], open_invoices=open_mixed, as_of_date="2026-05-17", overdue_alert_days=45, ageing_basis="invoice_date", default_currency="INR"
+        )
+        self.assertEqual(len(res_46["findings"]), 2)
+        self.assertTrue(all(f["days_overdue"] == 46 for f in res_46["findings"]))
+
+    def test_no_bare_quantize_calls_in_scripts_ast(self) -> None:
+        bare_calls: list[str] = []
+        for py_path in sorted(SCRIPTS_DIR.rglob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "quantize":
+                    has_rounding = len(node.args) >= 2 or any(kw.arg == "rounding" for kw in node.keywords)
+                    if not has_rounding:
+                        bare_calls.append(f"{py_path.relative_to(REPO_ROOT)}:{node.lineno}")
+        self.assertEqual(bare_calls, [], f"Bare .quantize() calls missing explicit rounding mode: {bare_calls}")
+
+        with self.assertRaises(FinDataError):
+            _excel_serial_to_iso("999999999999")
 
 
 if __name__ == "__main__":

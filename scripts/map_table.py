@@ -1225,11 +1225,14 @@ def _suggest_currency_hint(headers: list[str], records: list[dict[str, Any]]) ->
 def _excel_serial_to_iso(value: str, *, date1904: bool = False) -> str:
     dec = parse_decimal(value, field_name="excel_serial_date")
     days = int(dec)
-    if date1904:
-        return (date(1904, 1, 1) + timedelta(days=days)).isoformat()
-    # Excel 1900 date system treats 1900 as a leap year (serial 60 = 1900-02-29)
-    base = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
-    return (base + timedelta(days=days)).isoformat()
+    try:
+        if date1904:
+            return (date(1904, 1, 1) + timedelta(days=days)).isoformat()
+        # Excel 1900 date system treats 1900 as a leap year (serial 60 = 1900-02-29)
+        base = date(1899, 12, 31) if days < 60 else date(1899, 12, 30)
+        return (base + timedelta(days=days)).isoformat()
+    except (OverflowError, ValueError) as exc:
+        raise FinDataError(f"Excel serial date out of valid calendar range: {value!r}") from exc
 
 
 def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:

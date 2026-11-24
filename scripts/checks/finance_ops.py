@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from finmath import (
@@ -20,6 +20,7 @@ from finmath import (
     parse_date,
     parse_decimal,
     parse_optional_decimal,
+    quantize_money,
     record_id_of,
     resolve_currency,
     vendor_key,
@@ -188,8 +189,9 @@ def check_finance_ops_summary(
                 prior_med: Decimal | None = None
                 mod_z: Decimal | None = None
                 mad_hit = False
+                mad_zero_step_hit = False
                 if len(prior_month_totals) >= 4:
-                    prior_med, _mad, mod_z = _modified_z_score(cur_amt, prior_month_totals)
+                    prior_med, prior_mad, mod_z = _modified_z_score(cur_amt, prior_month_totals)
                     if prior_med > Decimal("0"):
                         mad_delta = cur_amt - prior_med
                         mad_hit = (
@@ -198,8 +200,13 @@ def check_finance_ops_summary(
                             and mod_z is not None
                             and mod_z >= Decimal("3.5")
                         )
+                        mad_zero_step_hit = (
+                            prior_mad == Decimal("0")
+                            and cur_amt >= prior_med * spike_mult
+                            and mad_delta >= min_spike_amount
+                        )
 
-                if mean_hit or mad_hit:
+                if mean_hit or mad_hit or mad_zero_step_hit:
                     finding_seq += 1
                     vname = cur_items[0]["vendor_name"]
                     eff_delta = mean_delta if mean_hit else (cur_amt - (prior_med or Decimal("0")))
@@ -208,12 +215,18 @@ def check_finance_ops_summary(
                             f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
                             f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(eff_delta)})."
                         )
-                    else:
-                        mod_z_str = format(mod_z.quantize(Decimal("0.01")), "f") if mod_z is not None else "0.00"
+                    elif mad_hit and mod_z is not None:
+                        mod_z_str = format(mod_z.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
                         calc_msg = (
                             f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
                             f"{len(prior_months)}-month median {fmt_money(prior_med or Decimal('0'))} "
                             f"(+{fmt_money(eff_delta)}, modified Z={mod_z_str} >= 3.5; robust against prior outlier months)."
+                        )
+                    else:
+                        calc_msg = (
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
+                            f"{len(prior_months)}-month median {fmt_money(prior_med or Decimal('0'))} "
+                            f"(+{fmt_money(eff_delta)}, baseline MAD=0 with >=50% prior months flat; robust against prior outlier months)."
                         )
                     spike_finding: dict[str, Any] = {
                         "id": f"OPS-{finding_seq:03d}",
@@ -234,7 +247,7 @@ def check_finance_ops_summary(
                     if prior_med is not None:
                         spike_finding["prior_median"] = fmt_money(prior_med)
                     if mod_z is not None:
-                        spike_finding["modified_z_score"] = format(mod_z.quantize(Decimal("0.01")), "f")
+                        spike_finding["modified_z_score"] = format(mod_z.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
                     findings.append(spike_finding)
 
     # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day, Rs 35,000 for GTA)
@@ -368,6 +381,7 @@ def check_finance_ops_summary(
 
     # 3. AR / AP ageing buckets
     ageing_summary: dict[str, dict[str, str]] = {}
+    ageing_summary_by_side: dict[str, dict[str, dict[str, str]]] = {}
     if open_invoices:
         parsed_open: list[dict[str, Any]] = []
         max_seen_dt: date | None = None
@@ -446,14 +460,23 @@ def check_finance_ops_summary(
         buckets: dict[str, dict[str, Decimal]] = defaultdict(
             lambda: {"current": Decimal("0"), "1_30": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "90_plus": Decimal("0")}
         )
+        buckets_by_side: dict[str, dict[str, dict[str, Decimal]]] = defaultdict(
+            lambda: defaultdict(
+                lambda: {"current": Decimal("0"), "1_30": Decimal("0"), "31_60": Decimal("0"), "61_90": Decimal("0"), "90_plus": Decimal("0")}
+            )
+        )
+        seen_open_sides: set[str] = set()
         for item in parsed_open:
             overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
             bucket_amt = -abs(item["amount"]) if item["is_credit"] else item["amount"]
             buckets[item["currency"]][bkey] += bucket_amt
+            buckets_by_side[item["currency"]][item["side"]][bkey] += bucket_amt
+            seen_open_sides.add(item["side"])
             if item["is_credit"] or item["amount"] <= Decimal("0"):
                 continue
-            if overdue >= overdue_alert_days:
+            is_overdue_alert = (overdue > overdue_alert_days) if ageing_basis == "invoice_date" else (overdue >= overdue_alert_days)
+            if is_overdue_alert:
                 if (
                     ageing_basis == "invoice_date"
                     and item["side"] == "AP"
@@ -525,6 +548,20 @@ def check_finance_ops_summary(
                     ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
                 findings.append(ops_finding)
         ageing_summary = {cur: {b: fmt_money(v) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
+        ageing_summary_by_side = {
+            cur: {side_k: {b: fmt_money(v) for b, v in bmap.items()} for side_k, bmap in sorted(smap.items())}
+            for cur, smap in sorted(buckets_by_side.items())
+        }
+        if "AR" in seen_open_sides and "AP" in seen_open_sides:
+            coverage.append(
+                {
+                    "kind": "mixed_ar_ap_open_items",
+                    "detail": (
+                        "Open invoices contain both AR receivables and AP payables; combined ageing_buckets mixes sides, "
+                        "so use ageing_buckets_by_side to inspect AR and AP separately."
+                    ),
+                }
+            )
 
     monthly_out = {cur: {m: fmt_money(v) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}
     top_vendors_out = {
@@ -556,7 +593,11 @@ def check_finance_ops_summary(
             v_pos.sort(key=lambda kv: (-kv[1], kv[0]))
             v_sum = sum((t for _, t in v_pos), Decimal("0"))
             top_v, top_v_amt = v_pos[0]
-            top_v_pct = (top_v_amt / v_sum * Decimal("100")).quantize(Decimal("0.1")) if v_sum > Decimal("0") else Decimal("0.0")
+            top_v_pct = (
+                (top_v_amt / v_sum * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                if v_sum > Decimal("0")
+                else Decimal("0.0")
+            )
             cur_entry["vendors"] = {
                 "distinct_count": len(v_pos),
                 "top_counterparty": top_v,
@@ -601,7 +642,11 @@ def check_finance_ops_summary(
             c_list.sort(key=lambda x: (-x[1], x[0]))
             c_sum = sum((amt for _, amt, _ in c_list), Decimal("0"))
             top_c, top_c_amt, top_c_items = c_list[0]
-            top_c_pct = (top_c_amt / c_sum * Decimal("100")).quantize(Decimal("0.1")) if c_sum > Decimal("0") else Decimal("0.0")
+            top_c_pct = (
+                (top_c_amt / c_sum * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+                if c_sum > Decimal("0")
+                else Decimal("0.0")
+            )
             cur_entry["ar_customers"] = {
                 "distinct_count": len(c_list),
                 "top_counterparty": top_c,
@@ -654,6 +699,7 @@ def check_finance_ops_summary(
             "monthly_totals": monthly_out,
             "top_vendors": top_vendors_out,
             "ageing_buckets": ageing_summary,
+            "ageing_buckets_by_side": ageing_summary_by_side,
             "counterparty_concentration": concentration_summary,
         },
         findings=findings,
@@ -920,7 +966,7 @@ def _simulate_cashflow_schedule(
         w_end = ref_date + timedelta(days=w * 7 - 1)
         w_rows: list[dict[str, Any]] = []
         if use_open_schedule:
-            w_in = Decimal("0")
+            w_in_raw = Decimal("0")
             w_out = Decimal("0")
             for o in cur_open:
                 is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
@@ -929,18 +975,19 @@ def _simulate_cashflow_schedule(
                     if o["due_date"] >= ref_date:
                         eff_due = o["due_date"] + timedelta(days=ar_delay_days)
                         if w_start <= eff_due <= w_end:
-                            w_in += (o["amount"] * ar_factor).quantize(Decimal("0.01"))
+                            w_in_raw += o["amount"]
                             w_rows.append(o["row"])
                 elif is_ap and ((w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end)):
                     w_out += o["amount"]
                     w_rows.append(o["row"])
+            w_in = quantize_money(w_in_raw * ar_factor)
         else:
-            w_in = (weekly_in * ar_factor).quantize(Decimal("0.01"))
+            w_in = quantize_money(weekly_in * ar_factor)
             w_out = weekly_out
             w_rows = [t["row"] for t in cur_txns[-3:]]
 
         open_w = running_cash
-        close_w = (open_w + w_in - w_out).quantize(Decimal("0.01"))
+        close_w = quantize_money(open_w + w_in - w_out)
         running_cash = close_w
         w_entry = {
             "week": w,
@@ -1158,9 +1205,9 @@ def check_cfo_cashflow_forecast(
             obs_weeks = Decimal(obs_days) / Decimal("7")
         else:
             obs_weeks = Decimal("1")
-        weekly_in = (tot_in / obs_weeks).quantize(Decimal("0.01")) if cur_txns else Decimal("0.00")
-        weekly_out = (tot_out / obs_weeks).quantize(Decimal("0.01")) if cur_txns else Decimal("0.00")
-        weekly_net_burn = (weekly_out - weekly_in).quantize(Decimal("0.01"))
+        weekly_in = quantize_money(tot_in / obs_weeks) if cur_txns else Decimal("0.00")
+        weekly_out = quantize_money(tot_out / obs_weeks) if cur_txns else Decimal("0.00")
+        weekly_net_burn = quantize_money(weekly_out - weekly_in)
 
         cur_open = [o for o in parsed_open if o["currency"] == cur and not o["is_credit"] and o["amount"] > Decimal("0")]
         overdue_ar = Decimal("0")
@@ -1186,7 +1233,7 @@ def check_cfo_cashflow_forecast(
         start_cash = opening_cash if (opening_cash is not None and cur == primary_cur) else Decimal("0")
         runway_weeks: Decimal | None = None
         if opening_cash is not None and cur == primary_cur and weekly_net_burn > Decimal("0"):
-            runway_weeks = (start_cash / weekly_net_burn).quantize(Decimal("0.1"))
+            runway_weeks = (start_cash / weekly_net_burn).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
             if runway_weeks < min_runway:
                 finding_seq += 1
                 findings.append(
@@ -1228,7 +1275,7 @@ def check_cfo_cashflow_forecast(
         historical_summary[cur] = {
             "total_inflows": fmt_money(tot_in),
             "total_outflows": fmt_money(tot_out),
-            "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"))),
+            "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
             "weekly_avg_inflow": fmt_money(weekly_in),
             "weekly_avg_outflow": fmt_money(weekly_out),
             "weekly_net_burn": fmt_money(weekly_net_burn),

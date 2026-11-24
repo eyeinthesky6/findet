@@ -23,7 +23,10 @@ from finmath import (
 
 
 def _select_po_baseline(po_rows: list[dict[str, Any]]) -> dict[str, Any]:
-    pos_rows = [pr for pr in po_rows if pr["qty"] > Decimal("0") and pr["unit_price"] > Decimal("0")]
+    pos_rows = sorted(
+        [pr for pr in po_rows if pr["qty"] > Decimal("0") and pr["unit_price"] > Decimal("0")],
+        key=lambda pr: (pr["currency"], pr["unit_price"], pr["qty"]),
+    )
     if pos_rows:
         total_qty = sum((pr["qty"] for pr in pos_rows), Decimal("0"))
         weighted_price = sum((pr["qty"] * pr["unit_price"] for pr in pos_rows), Decimal("0")) / total_qty
@@ -32,10 +35,13 @@ def _select_po_baseline(po_rows: list[dict[str, Any]]) -> dict[str, Any]:
             "unit_price": weighted_price,
             "currency": pos_rows[0]["currency"],
         }
-    pos_price = [pr for pr in po_rows if pr["unit_price"] > Decimal("0")]
+    pos_price = sorted(
+        [pr for pr in po_rows if pr["unit_price"] > Decimal("0")],
+        key=lambda pr: (pr["currency"], pr["unit_price"]),
+    )
     if pos_price:
         return pos_price[0]
-    return po_rows[0]
+    return sorted(po_rows, key=lambda pr: (pr["currency"], pr["unit_price"], pr["qty"]))[0]
 
 
 def _select_rate_card(rc_list: list[dict[str, Any]], ref_date: date | None) -> dict[str, Any] | None:
@@ -152,6 +158,7 @@ def check_amount_qty_rate(
     # Parse invoice lines and run Check 1 (line arithmetic) + Check 3 (rate variance)
     lines_by_invoice: dict[str, list[dict[str, Any]]] = defaultdict(list)
     lines_by_po_item: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    po_currency_mismatch_emitted: set[tuple[str, str]] = set()
     discounts_observed = 0
     derived_unit_price_count = 0
 
@@ -232,8 +239,38 @@ def check_amount_qty_rate(
         ref_entry = None
         ref_source = ""
         if po_norm and (po_norm, item_norm) in po_index:
-            ref_entry = _select_po_baseline(po_index[(po_norm, item_norm)])
-            ref_source = "PO line"
+            po_list = po_index[(po_norm, item_norm)]
+            po_curs = sorted({pr["currency"] for pr in po_list if pr.get("currency")})
+            if len(po_curs) > 1:
+                if (po_norm, item_norm) not in po_currency_mismatch_emitted:
+                    po_currency_mismatch_emitted.add((po_norm, item_norm))
+                    cur_list = ", ".join(po_curs)
+                    sorted_po = sorted(po_list, key=lambda pr: (pr["currency"], pr["unit_price"], pr["qty"]))
+                    finding_seq += 1
+                    findings.append(
+                        {
+                            "id": f"DSC-{finding_seq:03d}",
+                            "kind": "currency_mismatch",
+                            "status": "verified_discrepancy",
+                            "evidence_confidence": "high",
+                            "po_id": parsed_line["po_raw"] or po_norm,
+                            "item_code": parsed_line["item_raw"] or item_norm,
+                            "currency": po_curs[0],
+                            "calculation": (
+                                f"PO lines for ({po_norm}, {item_norm}) mix multiple currencies ({cur_list}); "
+                                "refusing to blend cross-currency unit rates."
+                            ),
+                            "citations": [
+                                make_citation(r["row"], f"PO currency={r['currency']}") for r in sorted_po[:4]
+                            ],
+                            "alternative_explanations": [
+                                "Purchase order issued in foreign currency while freight or surcharge line used local INR.",
+                            ],
+                        }
+                    )
+            else:
+                ref_entry = _select_po_baseline(po_list)
+                ref_source = "PO line"
         elif (vkey, item_norm) in rate_index:
             ref_entry = _select_rate_card(rate_index[(vkey, item_norm)], line_date)
             if ref_entry is not None:
@@ -400,6 +437,8 @@ def check_amount_qty_rate(
         po_rows = po_index.get((po_key, item_key), [])
 
         # Currency consistency check across matched PO/GRN/invoice records
+        if (po_key, item_key) in po_currency_mismatch_emitted:
+            continue
         seen_curs = {
             r["currency"]
             for grp in (inv_lines, po_rows, grn_rows)

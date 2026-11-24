@@ -6,7 +6,7 @@ from bisect import bisect_left
 import calendar
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import combinations
 import math
 import re
@@ -1184,7 +1184,7 @@ def check_forensic_red_flags(
                 dest_vkey = chosen_items[0][1]["vendor_key"]
                 dest_vname = chosen_items[0][1]["vendor_name"]
                 dest_vid = chosen_items[0][1]["vendor_id"]
-                ratio_pct = ((out_total / in_amt) * Decimal("100")).quantize(Decimal("0.01"))
+                ratio_pct = ((out_total / in_amt) * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 out_ids = [item[1]["id"] for item in chosen_items]
                 out_dates = [item[1]["date"].isoformat() for item in chosen_items]
                 finding_seq += 1
@@ -1411,7 +1411,7 @@ def check_forensic_red_flags(
                     "kind": "benford_floor_truncated_dataset",
                     "min_amount": fmt_money(min_amt),
                     "p15_amount": fmt_money(p15_amt),
-                    "digit_1_share": format(digit1_share.quantize(Decimal("0.001")), "f"),
+                    "digit_1_share": format(digit1_share.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP), "f"),
                     "detail": (
                         f"Dataset appears threshold-truncated (min={fmt_money(min_amt)}, 15th pct={fmt_money(p15_amt)} "
                         f"with leading digit {p15_digit}, digit-1 share {digit1_share * Decimal('100'):.1f}% < 30.1% Benford expectation); "
@@ -1450,7 +1450,7 @@ def check_forensic_red_flags(
                 exp_cnt_max = _BENFORD_EXPECTED[max_dev_digit] * n_dec
                 is_excess_spike = Decimal(counts[max_dev_digit]) > exp_cnt_max
                 sig_d1 = sorted(((zv, d) for d, zv in z_by_d1.items() if zv > Decimal("2.576")), key=lambda x: (-x[0], x[1]))
-                peak_z1 = max(z_by_d1.values(), default=Decimal("0")).quantize(Decimal("0.01"))
+                peak_z1 = max(z_by_d1.values(), default=Decimal("0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 finding_seq += 1
                 findings.append(
                     {
@@ -1459,8 +1459,8 @@ def check_forensic_red_flags(
                         "status": "unexplained_anomaly",
                         "evidence_confidence": "low" if len(benford_eligible) < 100 else "medium",
                         "sample_size": len(benford_eligible),
-                        "chi_square": format(chi2.quantize(Decimal("0.01")), "f"),
-                        "mad": format(mad.quantize(Decimal("0.0001")), "f"),
+                        "chi_square": format(chi2.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f"),
+                        "mad": format(mad.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f"),
                         "peak_deviation_digit": max_dev_digit,
                         "peak_z_score": format(peak_z1, "f"),
                         "significant_digits": [d for _, d in sig_d1],
@@ -1519,7 +1519,7 @@ def check_forensic_red_flags(
                     exp_c2_max = _BENFORD_F2D_EXPECTED[max_d2] * n2_dec
                     is_spike_2 = Decimal(counts_2[max_d2]) > exp_c2_max
                     sig_d2 = sorted(((zv, d2) for d2, zv in z_by_d2.items() if zv > Decimal("2.576")), key=lambda x: (-x[0], x[1]))
-                    peak_z2 = max(z_by_d2.values(), default=Decimal("0")).quantize(Decimal("0.01"))
+                    peak_z2 = max(z_by_d2.values(), default=Decimal("0")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                     finding_seq += 1
                     findings.append(
                         {
@@ -1528,8 +1528,8 @@ def check_forensic_red_flags(
                             "status": "corroborated_suspicion" if len(f2_valid) >= 500 else "unexplained_anomaly",
                             "evidence_confidence": "high" if len(f2_valid) >= 500 else "medium",
                             "sample_size": len(f2_valid),
-                            "chi_square": format(chi2_2.quantize(Decimal("0.01")), "f"),
-                            "mad": format(mad_2.quantize(Decimal("0.0001")), "f"),
+                            "chi_square": format(chi2_2.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f"),
+                            "mad": format(mad_2.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP), "f"),
                             "peak_two_digit": max_d2,
                             "peak_z_score": format(peak_z2, "f"),
                             "significant_two_digits": [d2 for _, d2 in sig_d2[:10]],
@@ -1688,7 +1688,7 @@ def check_forensic_red_flags(
             pe_entries = [e for e in entries if e["date"].day >= last_dom - 1]
             pe_total = sum((e["amount"] for e in pe_entries), Decimal("0"))
             if len(pe_entries) >= 5 and m_total > Decimal("0") and pe_total >= min_round_amount and (pe_total / m_total) >= Decimal("0.40"):
-                pct_pe = (pe_total / m_total * Decimal("100")).quantize(Decimal("0.1"))
+                pct_pe = (pe_total / m_total * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
                 finding_seq += 1
                 findings.append(
                     {

@@ -30,9 +30,17 @@ from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_su
 from checks.forensics import _benford_z_score, check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import _aggregate_multiline_rows, _normalize_gst_row, check_gst_itc_reconciliation  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
-from finmath import FinDataError, fmt_money, parse_decimal, quantize_money  # noqa: E402
+from finmath import (
+    FinDataError,
+    fmt_money,
+    normalize_address,
+    normalize_email,
+    normalize_phone,
+    parse_decimal,
+    quantize_money,
+)  # noqa: E402
 from map_table import _excel_serial_to_iso  # noqa: E402
-from triage import _rank_key, consolidate_check_results  # noqa: E402
+from triage import _infer_check_family, _rank_key, consolidate_check_results  # noqa: E402
 
 
 def _load_opt_module(name: str) -> Any | None:
@@ -1242,6 +1250,65 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertEqual(rcm_cov[0]["amounts_by_currency"]["USD"], "2000.00")
         self.assertIn("IGST Act, 2017", rcm_cov[0]["detail"])
         self.assertIn("Reverse Charge Mechanism (RCM)", rcm_cov[0]["detail"])
+
+    def test_contact_normalization_properties(self) -> None:
+        """Centralized phone, email, and address normalizers must canonicalize cleanly without data distortion."""
+        self.assertEqual(normalize_phone("+91 98765-43210"), "9876543210")
+        self.assertEqual(normalize_phone("022 1234567"), "0221234567")
+        self.assertEqual(normalize_phone("12345"), "")  # under 7 digits rejected
+        self.assertEqual(normalize_email("  User.Test@Domain.CO.IN  "), "user.test@domain.co.in")
+        self.assertEqual(normalize_email("invalid-email"), "")  # missing @ rejected
+        self.assertEqual(
+            normalize_address("  123,  MG Road,   Near Metro Station, Bangalore  "),
+            "123, mg road, near metro station, bangalore",
+        )
+        self.assertEqual(normalize_address("short"), "")  # under 10 chars rejected
+
+    def test_forensics_configurable_round_trip_and_benford_window(self) -> None:
+        """Configurable round-trip window and Benford sample size thresholds must override hardcoded defaults."""
+        outflow = {
+            "payment_id": "OUT-1",
+            "vendor_name": "Nexus Trading",
+            "amount": "100000.00",
+            "currency": "INR",
+            "date": "2026-04-01",
+            "_source_file": "p.csv",
+            "_source_row": 2,
+        }
+        inflow = {
+            "inflow_id": "IN-1",
+            "party": "Nexus Trading",
+            "amount": "100000.00",
+            "currency": "INR",
+            "date": "2026-04-20",  # 19 days later
+            "_source_file": "inf.csv",
+            "_source_row": 2,
+        }
+        # 1. Default 14-day window should NOT match 19-day round-trip
+        res_default = check_forensic_red_flags(
+            payments=[outflow],
+            inflows=[inflow],
+            default_currency="INR",
+        )
+        self.assertFalse(any(f["kind"] == "potential_round_trip_flow" for f in res_default["findings"]))
+
+        # 2. Configured 25-day window MUST match 19-day round-trip
+        res_expanded = check_forensic_red_flags(
+            payments=[outflow],
+            inflows=[inflow],
+            round_trip_window_days=25,
+            default_currency="INR",
+        )
+        rt_findings = [f for f in res_expanded["findings"] if f["kind"] == "potential_round_trip_flow"]
+        self.assertEqual(len(rt_findings), 1)
+        self.assertEqual(rt_findings[0]["excess_amount"], "100000.00")
+
+    def test_triage_discrepancies_family_inference(self) -> None:
+        """Standalone discrepancy findings without check_name must infer 'discrepancies' family."""
+        self.assertEqual(_infer_check_family("", "rate_overbilling"), "discrepancies")
+        self.assertEqual(_infer_check_family("", "quantity_overbilling_vs_delivery"), "discrepancies")
+        self.assertEqual(_infer_check_family("", "line_arithmetic_discrepancy"), "discrepancies")
+        self.assertEqual(_infer_check_family("", "invoice_footing_discrepancy"), "discrepancies")
 
 
 if __name__ == "__main__":

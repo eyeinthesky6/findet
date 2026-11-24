@@ -23,7 +23,10 @@ from finmath import (
     make_citation,
     name_similarity,
     normalize_account,
+    normalize_address,
+    normalize_email,
     normalize_name,
+    normalize_phone,
     parse_date,
     parse_decimal,
     parse_optional_decimal,
@@ -166,21 +169,9 @@ _GENERIC_CATEGORY_TOKENS = {
 }
 
 
-def _norm_phone(value: Any) -> str:
-    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
-    if len(digits) < 7:
-        return ""
-    return digits[-10:] if len(digits) > 10 else digits
-
-
-def _norm_email(value: Any) -> str:
-    text = str(value or "").strip().lower()
-    return text if "@" in text and len(text) >= 5 else ""
-
-
-def _norm_address(value: Any) -> str:
-    text = " ".join(str(value or "").strip().lower().split())
-    return text if len(text) >= 10 else ""
+_norm_phone = normalize_phone
+_norm_email = normalize_email
+_norm_address = normalize_address
 
 
 def _safe_parse_optional_date(value: Any, *, field_name: str, fmt: str) -> date | None:
@@ -391,6 +382,8 @@ def check_forensic_red_flags(
     min_round_amount: Decimal = Decimal("50000"),
     large_amount: Decimal = Decimal("100000"),
     weekend_min_total: Decimal = Decimal("25000"),
+    round_trip_window_days: int = 14,
+    benford_min_sample_size: int = 50,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
@@ -1004,7 +997,13 @@ def check_forensic_red_flags(
             if amt < inflow_min:
                 continue
             party = str(
-                row.get("party_name") or row.get("payer_name") or row.get("vendor_name") or row.get("customer_name") or ""
+                row.get("party")
+                or row.get("party_name")
+                or row.get("payer_name")
+                or row.get("vendor_name")
+                or row.get("customer_name")
+                or row.get("counterparty")
+                or ""
             ).strip()
             parsed_inflows.append(
                 {
@@ -1033,7 +1032,7 @@ def check_forensic_red_flags(
             if out_tx["amount"] < inflow_min:
                 continue
             start_pos = bisect_left(inflow_dates, out_tx["date"])
-            cutoff_date = out_tx["date"] + timedelta(days=14)
+            cutoff_date = out_tx["date"] + timedelta(days=round_trip_window_days)
             for idx_in in range(start_pos, len(parsed_inflows)):
                 in_tx = parsed_inflows[idx_in]
                 if in_tx["date"] > cutoff_date:
@@ -1400,13 +1399,13 @@ def check_forensic_red_flags(
 
     # 7. Benford's Law first-digit analysis with sample-size, range, and floor-truncation guards
     benford_eligible = [p for p in parsed_payments if p["amount"] >= Decimal("10")]
-    if len(benford_eligible) < 50:
+    if len(benford_eligible) < benford_min_sample_size:
         coverage.append(
             {
                 "kind": "benford_insufficient_sample",
                 "count": len(benford_eligible),
-                "required": 50,
-                "detail": f"Only {len(benford_eligible)} eligible payments (>= 10); Benford first-digit test requires N >= 50.",
+                "required": benford_min_sample_size,
+                "detail": f"Only {len(benford_eligible)} eligible payments (>= 10); Benford first-digit test requires N >= {benford_min_sample_size}.",
             }
         )
     else:
@@ -1933,6 +1932,8 @@ def check_forensic_red_flags(
             "min_round_amount": fmt_money(min_round_amount),
             "large_amount": fmt_money(large_amount),
             "weekend_min_total": fmt_money(weekend_min_total),
+            "round_trip_window_days": round_trip_window_days,
+            "benford_min_sample_size": benford_min_sample_size,
             "default_currency": default_currency,
             "date_format": date_format,
         },

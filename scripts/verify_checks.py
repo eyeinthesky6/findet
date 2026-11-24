@@ -131,15 +131,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_ops.add_argument("--input", required=True)
     p_ops.add_argument("--open-invoices", default="")
     p_ops.add_argument("--as-of-date", default="")
-    p_ops.add_argument("--spike-pct", default="30")
-    p_ops.add_argument("--min-spike-amount", default="10000")
+    p_ops.add_argument("--spike-pct", default=None)
+    p_ops.add_argument("--min-spike-amount", default=None)
     p_ops.add_argument("--cash-daily-limit", default="")
     p_ops.add_argument(
         "--cash-receipt-daily-limit",
         default="",
         help="Optional daily cash receipt threshold for Income Tax Sec 269ST check (defaults to 200000 for INR).",
     )
-    p_ops.add_argument("--overdue-alert-days", type=int, default=60)
+    p_ops.add_argument("--overdue-alert-days", type=int, default=None)
     p_ops.add_argument(
         "--ageing-basis",
         choices=("due_date", "invoice_date"),
@@ -181,6 +181,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--min-round-amount", default="50000")
     p_frd.add_argument("--large-amount", default="100000")
     p_frd.add_argument("--weekend-min-total", default="25000")
+    p_frd.add_argument("--round-trip-window-days", type=int, default=None, help="Window in days to match outbound and inbound round-trip flows (default 14).")
+    p_frd.add_argument("--benford-min-sample-size", type=int, default=None, help="Minimum eligible payment count required to run Benford tests (default 50).")
     _add_common_flags(p_frd)
 
     return parser
@@ -308,12 +310,12 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         cash_receipt_lim = parse_decimal(raw_receipt_lim, "cash_receipt_daily_limit") if raw_receipt_lim else None
 
         raw_spike_pct = args.spike_pct
-        if raw_spike_pct == "30" and th.get("spend_spike_pct") not in (None, ""):
-            raw_spike_pct = str(th["spend_spike_pct"])
+        if raw_spike_pct is None:
+            raw_spike_pct = str(th.get("spend_spike_pct") or "30")
 
         raw_spike_amt = args.min_spike_amount
-        if raw_spike_amt == "10000" and th.get("min_spike_amount") not in (None, ""):
-            raw_spike_amt = str(th["min_spike_amount"])
+        if raw_spike_amt is None:
+            raw_spike_amt = str(th.get("min_spike_amount") or "10000")
 
         raw_conc_pct = args.concentration_alert_pct
         if (not raw_conc_pct) and th.get("concentration_alert_pct") not in (None, ""):
@@ -321,8 +323,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         conc_pct = parse_decimal(raw_conc_pct, "concentration_alert_pct") if raw_conc_pct else None
 
         overdue_days = args.overdue_alert_days
-        if overdue_days == 60 and th.get("overdue_alert_days") not in (None, ""):
-            overdue_days = int(th["overdue_alert_days"])
+        if overdue_days is None:
+            overdue_days = int(th.get("overdue_alert_days") or 60)
 
         return check_finance_ops_summary(
             load_records(args.input),
@@ -374,6 +376,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             raise FinDataError(
                 "Supply at least one input (--payments, --vendors, --employees, --inflows, or --journals) for forensics check."
             )
+        th = (profile.get("investigation_thresholds") or {}) if profile else {}
+        rt_days = args.round_trip_window_days if getattr(args, "round_trip_window_days", None) is not None else int(th.get("round_trip_window_days", 14))
+        benford_n = args.benford_min_sample_size if getattr(args, "benford_min_sample_size", None) is not None else int(th.get("benford_min_sample_size", 50))
         return check_forensic_red_flags(
             payments=load_records(args.payments) if args.payments else None,
             vendors=load_records(args.vendors) if args.vendors else None,
@@ -383,6 +388,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount"),
             large_amount=parse_decimal(args.large_amount, "large_amount"),
             weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
+            round_trip_window_days=rt_days,
+            benford_min_sample_size=benford_n,
             default_currency=default_cur,
             date_format=date_fmt,
         )

@@ -20,29 +20,19 @@ from finmath import (
     make_check_result,
     make_citation,
     normalize_account,
+    normalize_address,
+    normalize_email,
     normalize_name,
+    normalize_phone,
     parse_date,
     parse_decimal,
     record_id_of,
     resolve_currency,
 )
 
-
-def _norm_phone(value: Any) -> str:
-    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
-    if len(digits) < 7:
-        return ""
-    return digits[-10:] if len(digits) > 10 else digits
-
-
-def _norm_email(value: Any) -> str:
-    text = str(value or "").strip().lower()
-    return text if "@" in text and len(text) >= 5 else ""
-
-
-def _norm_address(value: Any) -> str:
-    text = " ".join(str(value or "").strip().lower().split())
-    return text if len(text) >= 10 else ""
+_norm_phone = normalize_phone
+_norm_email = normalize_email
+_norm_address = normalize_address
 
 
 def _norm_vendor_actor(raw: Any) -> str:

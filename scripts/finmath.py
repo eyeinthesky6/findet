@@ -196,6 +196,26 @@ def normalize_account(value: Any) -> str:
     return normalize_id(value)
 
 
+def normalize_phone(value: Any) -> str:
+    """Normalize phone number by keeping digits and taking trailing 10 digits when length >= 7."""
+    digits = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if len(digits) < 7:
+        return ""
+    return digits[-10:] if len(digits) > 10 else digits
+
+
+def normalize_email(value: Any) -> str:
+    """Normalize email address to lowercase stripped string if valid length and contains @."""
+    text = str(value or "").strip().lower()
+    return text if "@" in text and len(text) >= 5 else ""
+
+
+def normalize_address(value: Any) -> str:
+    """Normalize street/mailing address to single-spaced lowercase if length >= 10."""
+    text = " ".join(str(value or "").strip().lower().split())
+    return text if len(text) >= 10 else ""
+
+
 def compute_indian_gstin_checksum(gstin_14: str) -> str:
     """Compute the 15th GSTN Mod-36 checksum character from the first 14 GSTIN characters."""
     prefix = str(gstin_14 or "").strip().upper()

@@ -144,6 +144,8 @@ def _infer_check_family(check_name: str, kind: str) -> str:
         "weekend_disbursement_cluster",
     }:
         return "forensics"
+    if "overbilling" in k or "underpricing" in k or "underbilled" in k or "discrepancy" in k or "rate_" in k or "footing" in k:
+        return "discrepancies"
     if "vendor" in k or "beneficiary" in k or "ifsc" in k or "shared_" in k:
         return "vendors"
     if "duplicate" in k:

@@ -5314,6 +5314,225 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             )
             self.assertTrue(rev_ok["passed"], rev_ok)
 
+    def test_full_app_integration_and_detective_correlation_flow(self) -> None:
+        def _run_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return self._run_script(name, *args)
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            prof_dir = tpath / "profile"
+            case_dir = tpath / "case_full_int"
+            auth_dir = tpath / "evidence"
+            auth_dir.mkdir()
+
+            # 1. Profile Manager: Init profile and add benign exception
+            self.assertEqual(
+                _run_script(
+                    "profile_manager.py", "init",
+                    "--profile-dir", str(prof_dir),
+                    "--company", "Bharat Apex Industries",
+                    "--currency", "INR",
+                    "--allow-non-private-dir",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                _run_script(
+                    "profile_manager.py", "add-exception",
+                    "--profile-dir", str(prof_dir),
+                    "--kind", "recurring_vendor",
+                    "--subject", "State Electricity Board",
+                    "--approved-by", "CFO",
+                    "--reason", "Monthly utility tariff billing",
+                ).returncode,
+                0,
+            )
+
+            # 2. Case Manager: Init case and register evidence
+            inv_file = auth_dir / "invoices.csv"
+            inv_file.write_text("invoice_id,amount,vendor_name,date,currency\nINV-01,50000.00,Acme Global,2024-05-10,INR\n", encoding="utf-8")
+            po_file = auth_dir / "pos.csv"
+            po_file.write_text("po_id,amount,vendor_name,date,currency\nPO-01,50000.00,Acme Global,2024-05-01,INR\n", encoding="utf-8")
+            util_file = auth_dir / "utilities.csv"
+            util_file.write_text("invoice_id,amount,vendor_name,date,currency\nUT-01,120000.00,State Electricity Board,2024-05-15,INR\n", encoding="utf-8")
+
+            self.assertEqual(
+                _run_script(
+                    "case_manager.py", "init",
+                    "--case-dir", str(case_dir),
+                    "--case-id", "FULL-APP-01",
+                    "--title", "Full App Integration & Correlation",
+                    "--concern", "Holistic verification & cross-signal correlation",
+                    "--period", "2024-05",
+                    "--business", "Industrial Manufacturing",
+                    "--objective", "Validate correlation and full app pipeline",
+                    "--authorized-root", str(auth_dir),
+                    "--allow-non-private-dir",
+                ).returncode,
+                0,
+            )
+            for ef in (inv_file, po_file, util_file):
+                self.assertEqual(
+                    _run_script(
+                        "case_manager.py", "add-evidence",
+                        "--case-dir", str(case_dir),
+                        "--file", str(ef),
+                        "--source-owner", "Accounts",
+                        "--period", "2024-05",
+                        "--independence", "internal_accounting",
+                    ).returncode,
+                    0,
+                )
+                self.assertEqual(
+                    _run_script(
+                        "case_manager.py", "log",
+                        "--case-dir", str(case_dir),
+                        "--action", "map",
+                        "--tool", "map_table.py",
+                        "--summary", f"Mapped {ef.name}",
+                        "--inputs-json", json.dumps([str(ef)]),
+                    ).returncode,
+                    0,
+                )
+
+            # 3. Simulate check outputs:
+            # - Acme Global has 3 distinct check kinds across 2 families (vendors, matching) -> triggers entity convergence!
+            # - State Electricity Board spend spike -> matches profile benign exception!
+            c_vendors = {
+                "check": "vendors",
+                "findings": [
+                    {
+                        "kind": "vendor_category_scope_drift",
+                        "vendor_id": "V-ACME",
+                        "vendor_name": "Acme Global",
+                        "excess_amount": "50000.00",
+                        "currency": "INR",
+                        "calculation": "Category drift detected on Acme Global.",
+                        "citations": [{"file": "invoices.csv", "row": 2, "record_id": "INV-01"}],
+                        "alternative_explanations": ["Emergency procurement authorized."],
+                    },
+                    {
+                        "kind": "vendor_spend_spike",
+                        "vendor_id": "V-ACME",
+                        "vendor_name": "Acme Global",
+                        "excess_amount": "80000.00",
+                        "currency": "INR",
+                        "calculation": "Monthly spend spike on Acme Global.",
+                        "citations": [{"file": "invoices.csv", "row": 2, "record_id": "INV-01"}],
+                        "alternative_explanations": ["Seasonal batch order."],
+                    },
+                    {
+                        "kind": "vendor_spend_spike",
+                        "vendor_id": "V-SEB",
+                        "vendor_name": "State Electricity Board",
+                        "excess_amount": "120000.00",
+                        "currency": "INR",
+                        "calculation": "Utility spike in summer.",
+                        "citations": [{"file": "utilities.csv", "row": 2, "record_id": "UT-01"}],
+                        "alternative_explanations": ["Summer peak load tariff."],
+                    },
+                ],
+                "lookalikes_filtered": [],
+                "coverage_limitations": [],
+                "untrusted_text_warnings": [],
+            }
+            c_matching = {
+                "check": "matching",
+                "findings": [
+                    {
+                        "kind": "po_invoice_rate_variance",
+                        "vendor_id": "V-ACME",
+                        "vendor_name": "Acme Global",
+                        "excess_amount": "25000.00",
+                        "currency": "INR",
+                        "calculation": "Invoice rate exceeds PO rate.",
+                        "citations": [{"file": "pos.csv", "row": 2, "record_id": "PO-01"}],
+                        "alternative_explanations": ["Material price indexation."],
+                    }
+                ],
+                "lookalikes_filtered": [],
+                "coverage_limitations": [],
+                "untrusted_text_warnings": [],
+            }
+            working_dir = case_dir / "working"
+            working_dir.mkdir(parents=True, exist_ok=True)
+            v_json = working_dir / "check_vendors.json"
+            m_json = working_dir / "check_matching.json"
+            v_json.write_text(json.dumps(c_vendors), encoding="utf-8")
+            m_json.write_text(json.dumps(c_matching), encoding="utf-8")
+
+            # 4. Run Triage with --profile-dir, --case-dir, and --emit-correlation-findings
+            r_tri = _run_script(
+                "triage.py",
+                "--input", str(v_json),
+                "--input", str(m_json),
+                "--profile-dir", str(prof_dir),
+                "--case-dir", str(case_dir),
+                "--emit-correlation-findings",
+            )
+            self.assertEqual(r_tri.returncode, 0, r_tri.stderr)
+
+            # Verify working/correlations.json exists
+            self.assertTrue((working_dir / "correlations.json").is_file())
+            corr_doc = json.loads((working_dir / "correlations.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(corr_doc["entity_convergence"]), 1)
+            self.assertEqual(corr_doc["entity_convergence"][0]["display_name"], "Acme Global")
+
+            # Verify profile exception applied for State Electricity Board
+            find_doc = json.loads((case_dir / "findings.json").read_text(encoding="utf-8"))
+            f_seb = next((f for f in find_doc["findings"] if "State Electricity Board" in f["title"]), None)
+            self.assertIsNone(f_seb, "State Electricity Board should be suppressed by profile benign exception")
+
+            # Verify multi_signal_entity_convergence finding promoted
+            f_conv = next(f for f in find_doc["findings"] if f["check_kind"] == "multi_signal_entity_convergence")
+            self.assertIn("Acme Global", f_conv["title"])
+            self.assertEqual(f_conv["rank"], 1)
+
+            # 5. Record feedback on one finding
+            f_spike = next(f for f in find_doc["findings"] if f["check_kind"] == "vendor_spend_spike")
+            r_fb = _run_script(
+                "case_manager.py", "feedback",
+                "--case-dir", str(case_dir),
+                "--finding-id", f_spike["id"],
+                "--outcome", "dismissed",
+                "--explanation", "Verified seasonal batch volume approved via PO amendment.",
+                "--verification-basis", "documentation",
+            )
+            self.assertEqual(r_fb.returncode, 0, r_fb.stderr)
+
+            # 6. Generate Report with --xlsx
+            r_rep = _run_script("case_manager.py", "report", "--case-dir", str(case_dir), "--xlsx", "--allow-non-private-dir")
+            self.assertEqual(r_rep.returncode, 0, r_rep.stderr)
+            rep_data = json.loads(r_rep.stdout)
+            rep_text = Path(rep_data["report_path"]).read_text(encoding="utf-8")
+
+            # Check Report Markdown content
+            self.assertIn("## 2b. Cross-Signal Detective Correlations", rep_text)
+            self.assertIn("Acme Global", rep_text)
+            self.assertIn("Management reviewed & dismissed:", rep_text)
+
+            # Check Report XLSX workbook sheets
+            with zipfile.ZipFile(rep_data["xlsx_path"], "r") as zf:
+                wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+                self.assertIn("Detective_Correlations", wb_xml)
+                self.assertIn("Findings", wb_xml)
+
+            # 7. Pre-presentation review gate via review_report.py
+            summary_file = tpath / "exec_summary.md"
+            summary_file.write_text(
+                "Screening detected cross-signal entity convergence on Acme Global across 3 checks; "
+                "1 finding previously reviewed and dismissed by management based on verified documentation.\n",
+                encoding="utf-8",
+            )
+            rev_ok = review_report.review_case_deliverables(
+                case_dir=case_dir,
+                report_path=rep_data["report_path"],
+                xlsx_path=rep_data["xlsx_path"],
+                summary_file=str(summary_file),
+                log_review=False,
+            )
+            self.assertTrue(rev_ok["passed"], rev_ok.get("errors"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1252,7 +1252,7 @@ def check_forensic_red_flags(
                     "digit_1_share": format(digit1_share.quantize(Decimal("0.001")), "f"),
                     "detail": (
                         f"Dataset appears threshold-truncated (min={fmt_money(min_amt)}, 15th pct={fmt_money(p15_amt)} "
-                        f"with leading digit {p15_digit}, digit-1 share {float(digit1_share) * 100:.1f}% < 30.1% Benford expectation); "
+                        f"with leading digit {p15_digit}, digit-1 share {digit1_share * Decimal('100'):.1f}% < 30.1% Benford expectation); "
                         "Benford first-digit test skipped to prevent threshold false positives."
                     ),
                 }
@@ -1303,7 +1303,7 @@ def check_forensic_red_flags(
                             f"Benford first-digit deviation across N={len(benford_eligible)} payments: "
                             f"chi2={chi2:.2f} (>=20.09), MAD={mad:.4f} (>0.015); largest gap at digit '{max_dev_digit}' "
                             f"({counts[max_dev_digit]}/{len(benford_eligible)} = {counts[max_dev_digit] / len(benford_eligible) * 100:.1f}% "
-                            f"vs expected {float(_BENFORD_EXPECTED[max_dev_digit]) * 100:.1f}%)."
+                            f"vs expected {_BENFORD_EXPECTED[max_dev_digit] * Decimal('100'):.1f}%)."
                         ),
                         "citations": [make_citation(r, f"leading digit={max_dev_digit}") for r in flagged_rows[:10]],
                         "alternative_explanations": [
@@ -1366,7 +1366,7 @@ def check_forensic_red_flags(
                                 f"Benford First-Two-Digits deviation across N={len(f2_valid)} payments: "
                                 f"chi2={chi2_2:.2f} (>=122.94), MAD={mad_2:.4f} (>0.0022 Nigrini threshold); "
                                 f"peak anomaly at leading pair '{max_d2}' ({counts_2[max_d2]}/{len(f2_valid)} = "
-                                f"{counts_2[max_d2] / len(f2_valid) * 100:.2f}% vs expected {float(_BENFORD_F2D_EXPECTED[max_d2]) * 100:.2f}%)."
+                                f"{counts_2[max_d2] / len(f2_valid) * 100:.2f}% vs expected {_BENFORD_F2D_EXPECTED[max_d2] * Decimal('100'):.2f}%)."
                             ),
                             "citations": [make_citation(r, f"leading two digits={max_d2}") for r in flagged_2[:10]],
                             "alternative_explanations": [

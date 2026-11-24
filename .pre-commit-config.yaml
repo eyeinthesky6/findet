@@ -1,0 +1,51 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: findet-code-safety-and-hygiene
+        name: FinDet AST Safety & Repo Hygiene
+        entry: python tools/check_code_safety.py --all --staged
+        language: system
+        pass_filenames: false
+
+      - id: findet-security-self-audit
+        name: FinDet Security Guard Self-Audit
+        entry: python scripts/security_guard.py --self-audit
+        language: system
+        pass_filenames: false
+
+      - id: findet-gitleaks-staged
+        name: FinDet Staged Secret Scan (gitleaks)
+        entry: python tools/run_gitleaks.py
+        language: system
+        pass_filenames: false
+
+      - id: ruff-check
+        name: Ruff Lint Check
+        entry: ruff check scripts eval tests tools
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: mypy-check
+        name: Mypy Static Type Check
+        entry: mypy
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: unittest-suite
+        name: FinDet Stdlib Unit Test Suite
+        entry: python -m unittest discover -s tests
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: blind-eval
+        name: FinDet Blind Benchmark Evaluation
+        entry: python eval/run_blind_eval.py --seed 20261123
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

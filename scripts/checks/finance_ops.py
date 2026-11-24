@@ -382,8 +382,8 @@ def check_finance_ops_summary(
     # 3. AR / AP ageing buckets
     ageing_summary: dict[str, dict[str, str]] = {}
     ageing_summary_by_side: dict[str, dict[str, dict[str, str]]] = {}
+    parsed_open: list[dict[str, Any]] = []
     if open_invoices:
-        parsed_open: list[dict[str, Any]] = []
         max_seen_dt: date | None = None
         has_udyam_column = any(
             any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))

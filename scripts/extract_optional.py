@@ -141,7 +141,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         for c_idx in range(ws.ncols):
             cell = ws.cell(r_idx, c_idx)
             if cell.ctype == xlrd.XL_CELL_DATE:
-                dt = xlrd.xldate.xldate_as_datetime(cell.value, wb.datemode)
+                dt = xlrd.xldate.xldate_as_datetime(float(cell.value), wb.datemode)
                 row_vals.append(dt.date().isoformat())
             elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
                 row_vals.append("TRUE" if cell.value else "FALSE")
@@ -149,7 +149,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 num = float(cell.value)
                 row_vals.append(str(int(num)) if num.is_integer() else str(cell.value))
             elif cell.ctype == xlrd.XL_CELL_ERROR:
-                row_vals.append(xlrd.error_text_from_code.get(cell.value, "#ERR"))
+                row_vals.append(xlrd.error_text_from_code.get(int(cell.value), "#ERR"))
             else:
                 row_vals.append(clean_text_cell(cell.value))
         if r_idx == 0:

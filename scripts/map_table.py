@@ -547,7 +547,7 @@ def _read_xlsx_date1904_flag(path: Path) -> bool:
 def _read_calamine_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
     """Read .xlsb or large .xlsx/.xlsm workbooks via optional MIT-licensed python-calamine."""
     try:
-        from python_calamine import CalamineWorkbook
+        from python_calamine import CalamineWorkbook  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         raise _doc_lib_error("python-calamine", f"Excel binary/fast workbook '{path.name}'") from exc
 
@@ -583,7 +583,7 @@ def _read_scanned_pdf_ocr_trial(
     try:
         import numpy as np
         import pypdfium2 as pdfium
-        from rapidocr_onnxruntime import RapidOCR
+        from rapidocr_onnxruntime import RapidOCR  # pyright: ignore[reportMissingImports]
     except ImportError as exc:
         installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
         req_ocr = (_SCRIPTS_DIR.parent / "requirements-ocr-trial.txt").resolve()
@@ -613,10 +613,14 @@ def _read_scanned_pdf_ocr_trial(
             page = pdf_doc[p_idx]
             try:
                 if hasattr(page, "render"):
-                    bitmap = page.render(scale=2.0)
+                    bitmap = page.render(scale=2)
                     pil_img = bitmap.to_pil()
                 else:
-                    pil_img = page.render_topil(scale=2.0)
+                    render_func = getattr(page, "render_topil", None)
+                    if render_func is not None:
+                        pil_img = render_func(scale=2)
+                    else:
+                        continue
                 img_arr = np.array(pil_img.convert("RGB"))
             finally:
                 page.close()
@@ -700,7 +704,7 @@ def _read_xls_binary_rows(
         for c_idx in range(ws.ncols):
             cell = ws.cell(r_idx, c_idx)
             if cell.ctype == xlrd.XL_CELL_DATE:
-                dt = xlrd.xldate.xldate_as_datetime(cell.value, wb.datemode)
+                dt = xlrd.xldate.xldate_as_datetime(float(cell.value), wb.datemode)
                 vals.append(dt.date().isoformat())
             elif cell.ctype == xlrd.XL_CELL_BOOLEAN:
                 vals.append("TRUE" if cell.value else "FALSE")
@@ -903,6 +907,7 @@ def _read_raw_table(
 
     elif detected_fmt in {"xlsx", "xlsm", "xlsb", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
         src_label = path.name
+        raw_non_empty: list[tuple[Any, list[str]]] = []
         if detected_fmt in {"xlsx", "xlsm"}:
             security_warnings.extend(scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError))
             use_calamine = (

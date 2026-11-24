@@ -24,6 +24,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from case_manager import CaseError  # noqa: E402
 from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto  # noqa: E402
 from security_guard import strip_bidi_controls  # noqa: E402
 
@@ -533,8 +534,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        from case_manager import CaseError
-
         out_p = Path(args.out).expanduser() if args.out else None
         res = export_case_workbook(
             Path(args.case_dir),

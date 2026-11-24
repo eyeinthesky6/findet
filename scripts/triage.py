@@ -887,6 +887,7 @@ def consolidate_check_results(
 
     substantive_findings: list[dict[str, Any]] = []
     obj_id_by_tmp_fid: dict[str, int] = {}
+    seq = 0
     for seq, item in enumerate(active_raw, start=1):
         tmp_fid = f"F-{seq:03d}"
         obj_id_by_tmp_fid[tmp_fid] = id(item)

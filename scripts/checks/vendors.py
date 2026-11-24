@@ -186,7 +186,7 @@ def check_vendor_beneficiaries(
             if approved_by:
                 approved_changes[vid].append(ch_item)
         for vid in approved_changes:
-            approved_changes[vid].sort(key=lambda c: c["change_date"])
+            approved_changes[vid].sort(key=lambda c: (c["change_date"], c["idx"]))
         for eff_ch_vid in all_bank_changes:
             all_bank_changes[eff_ch_vid].sort(key=lambda c: (c["change_date"], c["idx"]))
 

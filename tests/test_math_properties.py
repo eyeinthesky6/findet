@@ -23,13 +23,16 @@ for _p in (SCRIPTS_DIR, TOOLS_DIR):
 
 import check_circular_imports  # noqa: E402
 import report_code_hotspots  # noqa: E402
+from checks.completeness import check_completeness_and_controls  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
+from checks.duplicates import check_duplicates  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_summary  # noqa: E402
 from checks.forensics import _benford_z_score, check_forensic_red_flags  # noqa: E402
 from checks.gst_reconcile import _aggregate_multiline_rows, _normalize_gst_row, check_gst_itc_reconciliation  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from finmath import FinDataError, fmt_money, parse_decimal, quantize_money  # noqa: E402
 from map_table import _excel_serial_to_iso  # noqa: E402
+from triage import _rank_key, consolidate_check_results  # noqa: E402
 
 
 def _load_opt_module(name: str) -> Any | None:
@@ -903,6 +906,124 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
 
         with self.assertRaises(FinDataError):
             _excel_serial_to_iso("999999999999")
+
+    def test_duplicates_credit_note_order_permutation_invariance(self) -> None:
+        """Referenced credit notes must deterministically claim matching invoices before unreferenced ones."""
+        i1 = {"record_id": "REC-1", "invoice_no": "INV-100", "vendor_name": "Vendor A", "amount": "5000.00", "currency": "INR", "date": "2026-04-01", "_source_file": "d.csv", "_source_row": 2}
+        i2 = {"record_id": "REC-2", "invoice_no": "INV-200", "vendor_name": "Vendor A", "amount": "5000.00", "currency": "INR", "date": "2026-04-02", "_source_file": "d.csv", "_source_row": 3}
+        cn_ref = {"record_id": "REC-3", "invoice_no": "CN-1", "invoice_ref": "INV-100", "record_type": "credit_note", "vendor_name": "Vendor A", "amount": "-5000.00", "currency": "INR", "date": "2026-04-05", "_source_file": "d.csv", "_source_row": 4}
+        cn_unref = {"record_id": "REC-4", "invoice_no": "CN-999", "record_type": "credit_note", "vendor_name": "Vendor A", "amount": "-5000.00", "currency": "INR", "date": "2026-04-05", "_source_file": "d.csv", "_source_row": 5}
+
+        # Order A: referenced credit note first
+        res_a = check_duplicates([i1, i2, cn_ref, cn_unref], default_currency="INR")
+        # Order B: unreferenced credit note first
+        res_b = check_duplicates([i1, i2, cn_unref, cn_ref], default_currency="INR")
+
+        # In both orders, CN-1 matches INV-100 via exact reference, leaving INV-200 active.
+        # CN-999 has only 1 positive candidate (INV-200) remaining without same_ref, so it does not cancel it.
+        rev_a = [x for x in res_a["lookalikes_filtered"] if x["kind"] == "credit_note_reversal"]
+        rev_b = [x for x in res_b["lookalikes_filtered"] if x["kind"] == "credit_note_reversal"]
+        self.assertEqual(len(rev_a), 1)
+        self.assertEqual(len(rev_b), 1)
+        self.assertEqual(rev_a[0]["credit_note_id"], "REC-3")
+        self.assertEqual(rev_a[0]["cancelled_record_id"], "REC-1")
+        self.assertEqual(rev_b[0]["credit_note_id"], "REC-3")
+        self.assertEqual(rev_b[0]["cancelled_record_id"], "REC-1")
+        self.assertEqual(res_a["findings"], res_b["findings"])
+
+    def test_matching_pass2_closest_date_permutation_invariance(self) -> None:
+        """Unreferenced Pass-2 matching must stably match closest-date candidate regardless of input order."""
+        inv = {"invoice_id": "INV-1", "invoice_no": "INV-1", "vendor_name": "Vendor X", "amount": "10000.00", "currency": "INR", "date": "2026-04-10", "_source_file": "i.csv", "_source_row": 2}
+        p_near = {"payment_id": "P-NEAR", "vendor_name": "Vendor X", "amount": "10000.00", "currency": "INR", "date": "2026-04-11", "_source_file": "p.csv", "_source_row": 2}
+        p_far = {"payment_id": "P-FAR", "vendor_name": "Vendor X", "amount": "10000.00", "currency": "INR", "date": "2026-04-20", "_source_file": "p.csv", "_source_row": 3}
+
+        # Order 1: P-FAR before P-NEAR
+        res1 = check_invoice_payment_matching([inv], [p_far, p_near], default_currency="INR")
+        # Order 2: P-NEAR before P-FAR
+        res2 = check_invoice_payment_matching([inv], [p_near, p_far], default_currency="INR")
+
+        # In both cases, P-NEAR (day diff 1) claims INV-1 over P-FAR (day diff 10)
+        unmatched_1 = [f["payment_id"] for f in res1["findings"] if f["kind"] == "unmatched_payment"]
+        unmatched_2 = [f["payment_id"] for f in res2["findings"] if f["kind"] == "unmatched_payment"]
+        self.assertEqual(unmatched_1, ["P-FAR"])
+        self.assertEqual(unmatched_2, ["P-FAR"])
+        self.assertEqual(res1["input_summary"]["matched_exact"], 1)
+        self.assertEqual(res2["input_summary"]["matched_exact"], 1)
+
+    def test_forensics_round_trip_same_party_priority_permutation_invariance(self) -> None:
+        """Round-trip detection must prioritize same-party matches regardless of payment row order."""
+        inflow = {"inflow_id": "IN-1", "party_name": "Acme Corp", "amount": "100000.00", "currency": "INR", "date": "2026-05-10", "_source_file": "b.csv", "_source_row": 2}
+        out_diff = {"payment_id": "OUT-DIFF", "vendor_name": "Unrelated Supplier", "amount": "100000.00", "currency": "INR", "date": "2026-05-05", "_source_file": "p.csv", "_source_row": 2}
+        out_same = {"payment_id": "OUT-SAME", "vendor_name": "Acme Corp", "amount": "100000.00", "currency": "INR", "date": "2026-05-05", "_source_file": "p.csv", "_source_row": 3}
+
+        # Order 1: OUT-DIFF before OUT-SAME
+        res1 = check_forensic_red_flags(payments=[out_diff, out_same], inflows=[inflow], default_currency="INR")
+        # Order 2: OUT-SAME before OUT-DIFF
+        res2 = check_forensic_red_flags(payments=[out_same, out_diff], inflows=[inflow], default_currency="INR")
+
+        rt1 = [f for f in res1["findings"] if f["kind"] == "potential_round_trip_flow"]
+        rt2 = [f for f in res2["findings"] if f["kind"] == "potential_round_trip_flow"]
+        self.assertEqual(len(rt1), 1)
+        self.assertEqual(len(rt2), 1)
+        self.assertEqual(rt1[0]["status"], "corroborated_suspicion")
+        self.assertEqual(rt2[0]["status"], "corroborated_suspicion")
+        self.assertEqual(rt1[0]["vendor_name"], "Acme Corp")
+        self.assertEqual(rt2[0]["vendor_name"], "Acme Corp")
+
+    def test_gst_multi_currency_followup_isolation(self) -> None:
+        """GST reconciliation must strictly isolate multi-currency tax totals without blending."""
+        books_multi = [
+            {"gstin": "29AABCS1234E1ZP", "vendor_name": "Local Vendor", "invoice_no": "INV-INR-1", "taxable_value": "10000.00", "total_tax": "1800.00", "currency": "INR", "date": "2026-04-05", "_source_file": "b.csv", "_source_row": 2},
+            {"gstin": "29AABCS1234E1ZP", "vendor_name": "Local Vendor", "invoice_no": "INV-USD-1", "taxable_value": "100.00", "total_tax": "18.00", "currency": "USD", "date": "2026-04-05", "_source_file": "b.csv", "_source_row": 3},
+        ]
+        # Empty GSTR-2B so both invoices are missing_in_gstr2b
+        res = check_gst_itc_reconciliation(books_multi, [{"gstin": "29AABCS9999E1ZP", "invoice_no": "DUMMY", "currency": "INR", "total_tax": "0.00", "_source_file": "g.json", "_source_row": 2}])
+        inp_sum = res["input_summary"]
+        self.assertEqual(inp_sum["total_itc_at_risk_books_only_and_mismatch"], "INR 1800.00, USD 18.00")
+        self.assertEqual(inp_sum["itc_at_risk_by_currency"], {"INR": "1800.00", "USD": "18.00"})
+        fup = inp_sum["vendor_followup_summary"][0]
+        self.assertEqual(fup["itc_at_risk"], "INR 1800.00, USD 18.00")
+        self.assertEqual(fup["itc_at_risk_by_currency"], {"INR": "1800.00", "USD": "18.00"})
+
+    def test_triage_rank_key_deterministic_tie_breaker(self) -> None:
+        """Triage ranking key must provide deterministic tie-breaking on identical impact/status/kind."""
+        f1 = {"id": "D-001", "kind": "exact_duplicate", "status": "corroborated_suspicion", "excess_amount": "5000.00", "currency": "INR", "vendor_name": "Alpha Ltd", "calculation": "calc 1"}
+        f2 = {"id": "D-002", "kind": "exact_duplicate", "status": "corroborated_suspicion", "excess_amount": "5000.00", "currency": "INR", "vendor_name": "Beta Ltd", "calculation": "calc 2"}
+        f3 = {"id": "D-003", "kind": "exact_duplicate", "status": "corroborated_suspicion", "excess_amount": "5000.00", "currency": "USD", "vendor_name": "Alpha Ltd", "calculation": "calc 3"}
+
+        sorted_1 = sorted([f3, f2, f1], key=_rank_key)
+        sorted_2 = sorted([f1, f3, f2], key=_rank_key)
+        self.assertEqual([f["id"] for f in sorted_1], [f["id"] for f in sorted_2])
+        # INR Alpha Ltd (f1) < INR Beta Ltd (f2) < USD Alpha Ltd (f3)
+        self.assertEqual([f["id"] for f in sorted_1], ["D-001", "D-002", "D-003"])
+
+        c_res1 = consolidate_check_results([{"check_name": "duplicates", "findings": [f3, f2, f1]}])
+        c_res2 = consolidate_check_results([{"check_name": "duplicates", "findings": [f1, f2, f3]}])
+        self.assertEqual(
+            [(f["id"], f["title"], f["financial_impact"]) for f in c_res1["findings"]],
+            [(f["id"], f["title"], f["financial_impact"]) for f in c_res2["findings"]],
+        )
+
+    def test_completeness_split_approval_exact_threshold_wording(self) -> None:
+        """Split-approval detection wording must cleanly distinguish exact threshold reach from excess."""
+        rows_exact = [
+            {"id": "I-1", "vendor_id": "V1", "vendor_name": "SplitCo", "amount": "25000.00", "currency": "INR", "date": "2026-04-01", "_source_file": "c.csv", "_source_row": 2},
+            {"id": "I-2", "vendor_id": "V1", "vendor_name": "SplitCo", "amount": "25000.00", "currency": "INR", "date": "2026-04-03", "_source_file": "c.csv", "_source_row": 3},
+        ]
+        res_exact = check_completeness_and_controls(invoices=rows_exact, approval_threshold=Decimal("50000"), default_currency="INR")
+        f_exact = [f for f in res_exact["findings"] if f["kind"] == "possible_approval_threshold_splitting"]
+        self.assertEqual(len(f_exact), 1)
+        self.assertIn("reaching approval threshold of 50000.00", f_exact[0]["calculation"])
+        self.assertNotIn("exceeding threshold by 0.00", f_exact[0]["calculation"])
+
+        rows_over = [
+            {"id": "I-1", "vendor_id": "V1", "vendor_name": "SplitCo", "amount": "25000.00", "currency": "INR", "date": "2026-04-01", "_source_file": "c.csv", "_source_row": 2},
+            {"id": "I-2", "vendor_id": "V1", "vendor_name": "SplitCo", "amount": "25001.00", "currency": "INR", "date": "2026-04-03", "_source_file": "c.csv", "_source_row": 3},
+        ]
+        res_over = check_completeness_and_controls(invoices=rows_over, approval_threshold=Decimal("50000"), default_currency="INR")
+        f_over = [f for f in res_over["findings"] if f["kind"] == "possible_approval_threshold_splitting"]
+        self.assertEqual(len(f_over), 1)
+        self.assertIn("exceeding threshold by 1.00", f_over[0]["calculation"])
 
 
 if __name__ == "__main__":

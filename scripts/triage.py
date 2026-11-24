@@ -157,10 +157,18 @@ def _infer_check_family(check_name: str, kind: str) -> str:
     return "other"
 
 
-def _rank_key(item: dict[str, Any]) -> tuple[int, Decimal, str]:
+def _rank_key(item: dict[str, Any]) -> tuple[int, Decimal, str, str, str, str, str]:
     raw_imp = item.get("excess_amount")
     impact = parse_decimal(raw_imp, "excess_amount") if raw_imp not in (None, "") else Decimal("0")
-    return (_STATUS_ORDER.get(item.get("status", "unexplained_anomaly"), 9), -impact, item.get("kind", ""))
+    return (
+        _STATUS_ORDER.get(item.get("status", "unexplained_anomaly"), 9),
+        -impact,
+        str(item.get("kind") or ""),
+        str(item.get("currency") or ""),
+        str(item.get("vendor_name") or item.get("vendor_key") or ""),
+        str(item.get("id") or ""),
+        str(item.get("calculation") or ""),
+    )
 
 
 def _merge_citations(existing: list[dict[str, Any]], incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:

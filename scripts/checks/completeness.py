@@ -380,6 +380,12 @@ def check_completeness_and_controls(
                     total_amt = sum((w["amount"] for w in window), Decimal("0"))
                     if total_amt >= thresh:
                         finding_seq += 1
+                        diff_over = total_amt - thresh
+                        thresh_clause = (
+                            f"exceeding threshold by {fmt_money(diff_over)}"
+                            if diff_over > Decimal("0")
+                            else f"reaching approval threshold of {fmt_money(thresh)}"
+                        )
                         findings.append(
                             {
                                 "id": f"CMP-{finding_seq:03d}",
@@ -395,7 +401,7 @@ def check_completeness_and_controls(
                                 "excess_amount": fmt_money(total_amt),
                                 "calculation": (
                                     f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_money(thresh)} "
-                                    f"sum to {cur} {fmt_money(total_amt)} (exceeding threshold by {fmt_money(total_amt - thresh)})."
+                                    f"sum to {cur} {fmt_money(total_amt)} ({thresh_clause})."
                                 ),
                                 "citations": [
                                     make_citation(w["row"], f"{cur} {fmt_money(w['amount'])} on {w['date'].isoformat()}")

@@ -687,6 +687,14 @@ def _match_gst_pairs(
     return matches, used_right
 
 
+def _format_currency_dict(d: dict[str, Decimal]) -> str:
+    if not d:
+        return "0.00"
+    if len(d) == 1:
+        return fmt_money(next(iter(d.values())))
+    return ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(d.items()))
+
+
 def _record_followup(
     vendor_followup: dict[tuple[str, str], dict[str, Any]],
     *,
@@ -695,6 +703,7 @@ def _record_followup(
     doc_no: str,
     issue_type: str,
     itc_at_risk: Decimal,
+    currency: str = "INR",
 ) -> None:
     fkey = (gstin, vendor_name)
     if fkey not in vendor_followup:
@@ -706,6 +715,7 @@ def _record_followup(
             "issue_types": [],
             "_doc_risks": {},
             "itc_at_risk": Decimal("0"),
+            "itc_at_risk_by_currency": {},
         }
     entry = vendor_followup[fkey]
     if issue_type == "in_books_missing_in_gstr2b" and doc_no and doc_no not in entry["missing_invoices"]:
@@ -715,10 +725,20 @@ def _record_followup(
     if issue_type and issue_type not in entry["issue_types"]:
         entry["issue_types"].append(issue_type)
     doc_key = f"DOC:{doc_no.upper()}" if doc_no else f"UNKEYED:{len(entry['_doc_risks']) + 1}:{issue_type}"
-    prev = entry["_doc_risks"].get(doc_key, Decimal("0"))
-    if itc_at_risk > prev:
-        entry["_doc_risks"][doc_key] = itc_at_risk
-    entry["itc_at_risk"] = sum(entry["_doc_risks"].values(), Decimal("0"))
+    prev_cur, prev_amt = entry["_doc_risks"].get(doc_key, (currency, Decimal("0")))
+    if itc_at_risk > prev_amt:
+        entry["_doc_risks"][doc_key] = (currency, itc_at_risk)
+
+    by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    for c_code, amt in entry["_doc_risks"].values():
+        by_cur[c_code] += amt
+    entry["itc_at_risk_by_currency"] = dict(by_cur)
+    if len(by_cur) == 1:
+        entry["itc_at_risk"] = next(iter(by_cur.values()))
+    elif not by_cur:
+        entry["itc_at_risk"] = Decimal("0")
+    else:
+        entry["itc_at_risk"] = Decimal("0")
 
 
 def check_gst_itc_reconciliation(
@@ -820,10 +840,12 @@ def check_gst_itc_reconciliation(
 
     rcm_entries: list[dict[str, Any]] = []
     rcm_tax_total = Decimal("0")
+    rcm_tax_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     for item in g_rows:
         if item["rcm"] == "Y":
             signed_rcm = -item["abs_total_tax"] if item["doc_type"] == "credit_note" else item["abs_total_tax"]
             rcm_tax_total += signed_rcm
+            rcm_tax_by_cur[item["currency"]] += signed_rcm
             rcm_entries.append(
                 {
                     "gstin": item["gstin"],
@@ -844,11 +866,24 @@ def check_gst_itc_reconciliation(
     reg_matches, matched_g = _match_gst_pairs(b_regular, g_regular, tolerance, date_format=date_format)
     exact_matches = 0
     matched_tax_at_risk = Decimal("0")
+    matched_tax_at_risk_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     head_mismatch_tax = Decimal("0")
+    head_mismatch_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     missing_in_2b_tax = Decimal("0")
+    missing_in_2b_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     missing_in_books_tax = Decimal("0")
+    missing_in_books_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     ineligible_itc_tax = Decimal("0")
+    ineligible_itc_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     unbooked_cn_itc_risk = Decimal("0")
+    unbooked_cn_by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    sec17_5_tax = Decimal("0")
+    sec17_5_by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    sec16_4_tax = Decimal("0")
+    sec16_4_by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    rule37a_tax = Decimal("0")
+    rule37a_by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    rule37_by_cur: dict[str, Decimal] = defaultdict(Decimal)
     vendor_followup: dict[tuple[str, str], dict[str, Any]] = {}
 
     for b_idx, b_item in enumerate(b_regular):
@@ -856,6 +891,7 @@ def check_gst_itc_reconciliation(
         if match_pair is None:
             if b_item["rcm"] == "Y":
                 rcm_tax_total += b_item["total_tax"]
+                rcm_tax_by_cur[b_item["currency"]] += b_item["total_tax"]
                 rcm_entries.append(
                     {
                         "source": "books",
@@ -884,6 +920,7 @@ def check_gst_itc_reconciliation(
                 )
                 continue
             missing_in_2b_tax += b_item["total_tax"]
+            missing_in_2b_by_cur[b_item["currency"]] += b_item["total_tax"]
             finding_seq += 1
             findings.append(
                 {
@@ -914,6 +951,7 @@ def check_gst_itc_reconciliation(
                 doc_no=b_item["invoice_no"],
                 issue_type="in_books_missing_in_gstr2b",
                 itc_at_risk=b_item["total_tax"],
+                currency=b_item["currency"],
             )
             continue
 
@@ -960,9 +998,11 @@ def check_gst_itc_reconciliation(
                 doc_no=f"{b_item['invoice_no']} (~{g_item['invoice_no']})",
                 issue_type="gst_probable_invoice_typo_match",
                 itc_at_risk=Decimal("0"),
+                currency=b_item["currency"],
             )
         if b_item["currency"] != g_item["currency"]:
             matched_tax_at_risk += b_item["total_tax"]
+            matched_tax_at_risk_by_cur[b_item["currency"]] += b_item["total_tax"]
             finding_seq += 1
             findings.append(
                 {
@@ -1003,6 +1043,7 @@ def check_gst_itc_reconciliation(
 
         if g_item["itcavl"] == "N":
             ineligible_itc_tax += b_item["total_tax"]
+            ineligible_itc_by_cur[b_item["currency"]] += b_item["total_tax"]
             finding_seq += 1
             rsn_note = f" (GSTR-2B reason: {g_item['itc_reason']})" if g_item["itc_reason"] else ""
             head_note = (
@@ -1043,6 +1084,7 @@ def check_gst_itc_reconciliation(
                 doc_no=b_item["invoice_no"],
                 issue_type="gstr2b_itc_ineligible",
                 itc_at_risk=b_item["total_tax"],
+                currency=b_item["currency"],
             )
             continue
 
@@ -1052,6 +1094,7 @@ def check_gst_itc_reconciliation(
         if taxable_diff <= tolerance and abs(tax_diff) <= tolerance:
             if head_mismatch:
                 head_mismatch_tax += b_item["total_tax"]
+                head_mismatch_by_cur[b_item["currency"]] += b_item["total_tax"]
                 finding_seq += 1
                 findings.append(
                     {
@@ -1085,6 +1128,7 @@ def check_gst_itc_reconciliation(
                     doc_no=b_item["invoice_no"],
                     issue_type="gst_tax_head_mismatch",
                     itc_at_risk=b_item["total_tax"],
+                    currency=b_item["currency"],
                 )
             elif match_mode != "probable_typo":
                 exact_matches += 1
@@ -1105,6 +1149,7 @@ def check_gst_itc_reconciliation(
             itc_risk = max(Decimal("0"), tax_diff)
             underclaimed = max(Decimal("0"), -tax_diff)
             matched_tax_at_risk += itc_risk
+            matched_tax_at_risk_by_cur[b_item["currency"]] += itc_risk
             finding_seq += 1
             extra_under = f"; potential underclaimed ITC = {fmt_money(underclaimed)}" if underclaimed > Decimal("0") else ""
             findings.append(
@@ -1142,12 +1187,14 @@ def check_gst_itc_reconciliation(
                     doc_no=b_item["invoice_no"],
                     issue_type="gst_value_or_tax_mismatch",
                     itc_at_risk=itc_risk,
+                    currency=b_item["currency"],
                 )
 
     for idx, g_item in enumerate(g_regular):
         if idx in matched_g:
             continue
         missing_in_books_tax += g_item["total_tax"]
+        missing_in_books_by_cur[g_item["currency"]] += g_item["total_tax"]
         finding_seq += 1
         findings.append(
             {
@@ -1178,6 +1225,7 @@ def check_gst_itc_reconciliation(
         match_pair = cn_matches.get(g_idx)
         if match_pair is None:
             unbooked_cn_itc_risk += g_item["abs_total_tax"]
+            unbooked_cn_by_cur[g_item["currency"]] += g_item["abs_total_tax"]
             finding_seq += 1
             findings.append(
                 {
@@ -1211,6 +1259,7 @@ def check_gst_itc_reconciliation(
                 doc_no=g_item["invoice_no"],
                 issue_type="gstr2b_credit_note_missing_in_books",
                 itc_at_risk=g_item["abs_total_tax"],
+                currency=g_item["currency"],
             )
             continue
 
@@ -1255,6 +1304,7 @@ def check_gst_itc_reconciliation(
         if cn_taxable_diff <= tolerance and cn_tax_diff <= tolerance:
             if cn_head_mismatch:
                 head_mismatch_tax += b_item["abs_total_tax"]
+                head_mismatch_by_cur[b_item["currency"]] += b_item["abs_total_tax"]
                 finding_seq += 1
                 findings.append(
                     {
@@ -1296,6 +1346,7 @@ def check_gst_itc_reconciliation(
         else:
             itc_risk = max(Decimal("0"), g_item["abs_total_tax"] - b_item["abs_total_tax"])
             matched_tax_at_risk += itc_risk
+            matched_tax_at_risk_by_cur[b_item["currency"]] += itc_risk
             finding_seq += 1
             findings.append(
                 {
@@ -1329,6 +1380,7 @@ def check_gst_itc_reconciliation(
                     doc_no=b_item["invoice_no"],
                     issue_type="gst_value_or_tax_mismatch",
                     itc_at_risk=itc_risk,
+                    currency=b_item["currency"],
                 )
 
     for b_idx, b_item in enumerate(b_cn):
@@ -1380,6 +1432,7 @@ def check_gst_itc_reconciliation(
             if hit or matched_code:
                 finding_seq += 1
                 sec17_5_tax += item["abs_total_tax"]
+                sec17_5_by_cur[item["currency"]] += item["abs_total_tax"]
                 reasons_17_5: list[str] = []
                 cite_tags: list[str] = []
                 if hit:
@@ -1432,6 +1485,7 @@ def check_gst_itc_reconciliation(
                 cutoff_dt_16 = date(fy_end_year, 11, 30)
                 if ref16_dt > cutoff_dt_16:
                     sec16_4_tax += item["abs_total_tax"]
+                    sec16_4_by_cur[item["currency"]] += item["abs_total_tax"]
                     finding_seq += 1
                     fy_label = f"FY {fy_end_year - 1}-{str(fy_end_year)[2:]}"
                     findings.append(
@@ -1472,6 +1526,7 @@ def check_gst_itc_reconciliation(
         st_tok = str(g_item.get("supplier_3b_status") or "").strip().lower()
         if st_tok in {"n", "no", "false", "0", "not filed", "unfiled", "pending", "defaulted"}:
             rule37a_tax += g_item["abs_total_tax"]
+            rule37a_by_cur[g_item["currency"]] += g_item["abs_total_tax"]
             finding_seq += 1
             findings.append(
                 {
@@ -1507,6 +1562,7 @@ def check_gst_itc_reconciliation(
                 doc_no=g_item["invoice_no"],
                 issue_type="gst_rule37a_supplier_3b_unfiled_risk",
                 itc_at_risk=g_item["abs_total_tax"],
+                currency=g_item["currency"],
             )
 
     # CGST Rule 37: 180-day supplier non-payment ITC reversal risk (RCM supplies exempt per first proviso)
@@ -1686,6 +1742,7 @@ def check_gst_itc_reconciliation(
                     unpaid_ratio = Decimal("1")
                 itc_risk = quantize_money(item["abs_total_tax"] * unpaid_ratio)
                 rule37_tax += itc_risk
+                rule37_by_cur[item["currency"]] += itc_risk
                 finding_seq += 1
                 findings.append(
                     {
@@ -1738,10 +1795,27 @@ def check_gst_itc_reconciliation(
             "issue_count": len(v["issue_docs"]),
             "issue_docs": v["issue_docs"],
             "issue_types": sorted(v["issue_types"]),
-            "itc_at_risk": fmt_money(v["itc_at_risk"]),
+            "itc_at_risk": (
+                fmt_money(v["itc_at_risk"])
+                if len(v.get("itc_at_risk_by_currency", {})) <= 1
+                else ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(v["itc_at_risk_by_currency"].items()))
+            ),
+            "itc_at_risk_by_currency": {c: fmt_money(a) for c, a in sorted(v.get("itc_at_risk_by_currency", {}).items())},
         }
-        for v in sorted(vendor_followup.values(), key=lambda x: -x["itc_at_risk"])
+        for v in sorted(
+            vendor_followup.values(),
+            key=lambda x: (
+                -(max(x.get("itc_at_risk_by_currency", {}).values()) if x.get("itc_at_risk_by_currency") else Decimal("0")),
+                x["gstin"],
+                x["vendor_name"],
+            ),
+        )
     ]
+
+    total_itc_risk_by_cur: dict[str, Decimal] = defaultdict(Decimal)
+    for d in (missing_in_2b_by_cur, matched_tax_at_risk_by_cur, ineligible_itc_by_cur, unbooked_cn_by_cur, head_mismatch_by_cur):
+        for c, a in d.items():
+            total_itc_risk_by_cur[c] += a
 
     return make_check_result(
         check_name="gst_itc",
@@ -1768,16 +1842,15 @@ def check_gst_itc_reconciliation(
             "rule37a_supplier_3b_unfiled_count": sum(1 for f in findings if f["kind"] == "gst_rule37a_supplier_3b_unfiled_risk"),
             "probable_typo_matches_count": sum(1 for f in findings if f["kind"] == "gst_probable_invoice_typo_match"),
             "rcm_invoices_count": len(rcm_entries),
-            "rcm_tax_total": fmt_money(rcm_tax_total),
+            "rcm_tax_total": _format_currency_dict(rcm_tax_by_cur),
             "rcm_entries": rcm_entries,
-            "total_itc_at_risk_books_only_and_mismatch": fmt_money(
-                missing_in_2b_tax + matched_tax_at_risk + ineligible_itc_tax + unbooked_cn_itc_risk + head_mismatch_tax
-            ),
-            "total_sec17_5_blocked_credit_risk": fmt_money(sec17_5_tax),
-            "total_sec16_4_time_barred_itc": fmt_money(sec16_4_tax),
-            "total_rule37_180d_itc_risk": fmt_money(rule37_tax),
-            "total_rule37a_supplier_3b_risk": fmt_money(rule37a_tax),
-            "total_unbooked_gstr2b_tax": fmt_money(missing_in_books_tax),
+            "total_itc_at_risk_books_only_and_mismatch": _format_currency_dict(total_itc_risk_by_cur),
+            "itc_at_risk_by_currency": {c: fmt_money(a) for c, a in sorted(total_itc_risk_by_cur.items())},
+            "total_sec17_5_blocked_credit_risk": _format_currency_dict(sec17_5_by_cur),
+            "total_sec16_4_time_barred_itc": _format_currency_dict(sec16_4_by_cur),
+            "total_rule37_180d_itc_risk": _format_currency_dict(rule37_by_cur),
+            "total_rule37a_supplier_3b_risk": _format_currency_dict(rule37a_by_cur),
+            "total_unbooked_gstr2b_tax": _format_currency_dict(missing_in_books_by_cur),
             "vendor_followup_summary": followup_list,
         },
         findings=findings,

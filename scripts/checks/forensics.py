@@ -1024,18 +1024,20 @@ def check_forensic_red_flags(
         parsed_inflows.sort(key=lambda x: (x["date"], x["amount"], record_id_of(x["row"])))
         inflow_dates = [x["date"] for x in parsed_inflows]
         matched_inflow_ids: set[int] = set()
-        for out_tx in parsed_payments:
+        matched_outflow_ids: set[int] = set()
+        candidate_rt_pairs: list[
+            tuple[int, Decimal, int, date, str, date, str, int, int, dict[str, Any], dict[str, Any], str, str]
+        ] = []
+
+        for idx_out, out_tx in enumerate(parsed_payments):
             if out_tx["amount"] < inflow_min:
                 continue
             start_pos = bisect_left(inflow_dates, out_tx["date"])
             cutoff_date = out_tx["date"] + timedelta(days=14)
-            best_cand: tuple[int, Decimal, int, int, dict[str, Any], str, str] | None = None
             for idx_in in range(start_pos, len(parsed_inflows)):
                 in_tx = parsed_inflows[idx_in]
                 if in_tx["date"] > cutoff_date:
                     break
-                if idx_in in matched_inflow_ids:
-                    continue
                 if out_tx["currency"] != in_tx["currency"]:
                     continue
                 day_diff = (in_tx["date"] - out_tx["date"]).days
@@ -1063,38 +1065,73 @@ def check_forensic_red_flags(
                         continue
                     rt_status = "unexplained_anomaly"
                     rt_conf = "low"
-                cand = (0 if same_party else 1, diff_ratio, day_diff, idx_in, in_tx, rt_status, rt_conf)
-                if best_cand is None or cand[:4] < best_cand[:4]:
-                    best_cand = cand
-            if best_cand is not None:
-                _, _, day_diff, idx_in, in_tx, rt_status, rt_conf = best_cand
-                matched_inflow_ids.add(idx_in)
-                finding_seq += 1
-                findings.append(
-                    {
-                        "id": f"FRD-{finding_seq:03d}",
-                        "kind": "potential_round_trip_flow",
-                        "status": rt_status,
-                        "evidence_confidence": rt_conf,
-                        "vendor_name": out_tx["vendor_name"],
-                        "inflow_party": in_tx["party"],
-                        "currency": out_tx["currency"],
-                        "excess_amount": fmt_money(in_tx["amount"]),
-                        "calculation": (
-                            f"Outflow {out_tx['currency']} {fmt_money(out_tx['amount'])} ({out_tx['date'].isoformat()}) "
-                            f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
-                            f"{in_tx['currency']} {fmt_money(in_tx['amount'])} ({in_tx['date'].isoformat()})."
-                        ),
-                        "citations": [
-                            make_citation(out_tx["row"], "outflow leg"),
-                            make_citation(in_tx["row"], "returning inflow leg"),
-                        ],
-                        "alternative_explanations": [
-                            "Returned vendor security deposit, failed NEFT/RTGS/wire bounce not tagged as reversal, or two-way netting settlement.",
-                            "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
-                        ],
-                    }
-                )
+                candidate_rt_pairs.append((
+                    0 if same_party else 1,
+                    diff_ratio,
+                    day_diff,
+                    out_tx["date"],
+                    out_tx["id"],
+                    in_tx["date"],
+                    in_tx["id"],
+                    idx_out,
+                    idx_in,
+                    out_tx,
+                    in_tx,
+                    rt_status,
+                    rt_conf,
+                ))
+
+        candidate_rt_pairs.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5], x[6]))
+        matched_rt_findings: list[dict[str, Any]] = []
+        for (
+            _same_tier,
+            _diff_r,
+            day_diff,
+            _odate,
+            _oid,
+            _idate,
+            _iid,
+            idx_out,
+            idx_in,
+            out_tx,
+            in_tx,
+            rt_status,
+            rt_conf,
+        ) in candidate_rt_pairs:
+            if idx_out in matched_outflow_ids or idx_in in matched_inflow_ids:
+                continue
+            matched_outflow_ids.add(idx_out)
+            matched_inflow_ids.add(idx_in)
+            matched_rt_findings.append({
+                "kind": "potential_round_trip_flow",
+                "status": rt_status,
+                "evidence_confidence": rt_conf,
+                "vendor_name": out_tx["vendor_name"],
+                "inflow_party": in_tx["party"],
+                "currency": out_tx["currency"],
+                "excess_amount": fmt_money(in_tx["amount"]),
+                "calculation": (
+                    f"Outflow {out_tx['currency']} {fmt_money(out_tx['amount'])} ({out_tx['date'].isoformat()}) "
+                    f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
+                    f"{in_tx['currency']} {fmt_money(in_tx['amount'])} ({in_tx['date'].isoformat()})."
+                ),
+                "citations": [
+                    make_citation(out_tx["row"], "outflow leg"),
+                    make_citation(in_tx["row"], "returning inflow leg"),
+                ],
+                "alternative_explanations": [
+                    "Returned vendor security deposit, failed NEFT/RTGS/wire bounce not tagged as reversal, or two-way netting settlement.",
+                    "Separate customer receipt that coincidentally matches an unrelated supplier payout.",
+                ],
+                "_sort_key": (out_tx["date"], out_tx["id"], in_tx["date"], in_tx["id"]),
+            })
+
+        matched_rt_findings.sort(key=lambda f: f["_sort_key"])
+        for rf in matched_rt_findings:
+            rf.pop("_sort_key", None)
+            finding_seq += 1
+            rf["id"] = f"FRD-{finding_seq:03d}"
+            findings.append(rf)
 
         # 5b. High-velocity pass-through layering / rapid siphoning (inflow drained 85%-101% within 0-3 days to another party)
         indexed_payments = sorted(enumerate(parsed_payments), key=lambda kv: (kv[1]["date"], kv[1]["amount"], kv[1]["id"]))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -138,6 +139,25 @@ def check_duplicates(
     for p_idx, pos in enumerate(parsed):
         parsed_by_vc[(pos["vendor_key"], pos["currency"])].append(p_idx)
 
+    # Deterministically order credit notes so explicit invoice reference matches evaluate
+    # before unreferenced credits, with stable date and ID tie-breaking.
+    def _credit_eval_key(c: dict[str, Any]) -> tuple[int, date, str]:
+        c_ref = normalize_id(c["row"].get("invoice_ref") or "")
+        if not c_ref:
+            c_ref = normalize_id(c["invoice_no"])
+        has_exact_ref = bool(
+            c_ref
+            and any(
+                parsed[p_idx]["norm_inv"] == c_ref
+                for p_idx in parsed_by_vc.get((c["vendor_key"], c["currency"]), [])
+                if parsed[p_idx]["norm_inv"]
+            )
+        )
+        tier = 0 if has_exact_ref else (1 if c["row"].get("invoice_ref") else 2)
+        return (tier, c["date"], c["id"])
+
+    credits.sort(key=_credit_eval_key)
+
     cancelled_indices: set[int] = set()
     used_credit_indices: set[int] = set()
     for c_idx, cred in enumerate(credits):
@@ -167,6 +187,7 @@ def check_duplicates(
                     0 if parsed[i]["date"] <= cred["date"] else 1,
                     parsed[i]["date"],
                     parsed[i]["id"],
+                    parsed[i]["norm_inv"],
                     i,
                 ),
             )

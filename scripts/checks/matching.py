@@ -744,13 +744,13 @@ def check_invoice_payment_matching(
         s_amts = sorted_inv_amt_by_vc.get(vc_key, [])
         if not s_idxs:
             continue
+        candidate_pairs: list[tuple[Decimal, int, date, str, date, str, int, int]] = []
         for pidx in p_list:
             if pidx in matched_pay_idxs:
                 continue
             pay = parsed_pays[pidx]
             lo = bisect_left(s_amts, pay["amount"] - amount_tolerance)
             hi = bisect_right(s_amts, pay["amount"] + amount_tolerance)
-            candidates = []
             for inv_pos in range(lo, hi):
                 iidx = s_idxs[inv_pos]
                 if iidx in matched_inv_idxs:
@@ -761,13 +761,23 @@ def check_invoice_payment_matching(
                 day_diff = (pay["date"] - inv["date"]).days
                 if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
                     amt_diff = abs(pay["amount"] - inv["amount"])
-                    candidates.append((amt_diff, abs(day_diff), inv["id"], iidx))
-            if candidates:
-                candidates.sort()
-                chosen_iidx = candidates[0][3]
-                matched_inv_idxs.add(chosen_iidx)
-                matched_pay_idxs.add(pidx)
-                matched_exact_count += 1
+                    candidate_pairs.append((
+                        amt_diff,
+                        abs(day_diff),
+                        pay["date"],
+                        pay["id"],
+                        inv["date"],
+                        inv["id"],
+                        pidx,
+                        iidx,
+                    ))
+        candidate_pairs.sort()
+        for _adiff, _ddays, _pdate, _pid, _idate, _iid, pidx, chosen_iidx in candidate_pairs:
+            if pidx in matched_pay_idxs or chosen_iidx in matched_inv_idxs:
+                continue
+            matched_inv_idxs.add(chosen_iidx)
+            matched_pay_idxs.add(pidx)
+            matched_exact_count += 1
 
     # Pass 2b: Unreferenced 1-to-1 net-of-deduction match (TDS / gateway fees) within date window
     max_rate = max((r for r in (deduction_rates or []) if Decimal("0") < r < Decimal("0.90")), default=Decimal("0"))
@@ -780,6 +790,7 @@ def check_invoice_payment_matching(
             ((active_invs[i]["tds_amount"] + active_invs[i]["fee_amount"]) for i in s_idxs if i not in matched_inv_idxs),
             default=Decimal("0"),
         )
+        net_candidate_pairs: list[tuple[int, date, str, date, str, int, int, dict[str, Any]]] = []
         for pidx in p_list:
             if pidx in matched_pay_idxs:
                 continue
@@ -792,7 +803,6 @@ def check_invoice_payment_matching(
             else:
                 hi_bound = exp_hi
             hi = bisect_right(s_amts, hi_bound)
-            net_cands = []
             for inv_pos in range(lo, hi):
                 iidx = s_idxs[inv_pos]
                 if iidx in matched_inv_idxs:
@@ -810,34 +820,45 @@ def check_invoice_payment_matching(
                         deduction_tolerance=deduction_tolerance,
                     )
                     if nm is not None:
-                        net_cands.append((abs(day_diff), inv["id"], iidx, nm))
-            if net_cands:
-                net_cands.sort(key=lambda x: (x[0], x[1]))
-                _, _, chosen_iidx, nm = net_cands[0]
-                inv = active_invs[chosen_iidx]
-                matched_inv_idxs.add(chosen_iidx)
-                matched_pay_idxs.add(pidx)
-                matched_net_deduction_count += 1
-                lookalikes.append(
-                    {
-                        "kind": "matched_net_of_deduction",
-                        "invoice_ids": [inv["id"]],
-                        "payment_ids": [pay["id"]],
-                        "gross_amount": fmt_money(nm["gross"]),
-                        "paid_amount": fmt_money(nm["paid"]),
-                        "implied_deduction": fmt_money(nm["implied_deduction"]),
-                        "matched_rate": nm["matched_rate"],
-                        "base_used": nm["base_used"],
-                        "currency": inv["currency"],
-                        "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
-                        "citations": [make_citation(inv["row"]), make_citation(pay["row"])],
-                    }
-                )
-                finding_seq, tds_finding = _check_194c_pan_rate_class(
-                    [inv], [pay], nm, inv["currency"], finding_seq
-                )
-                if tds_finding is not None:
-                    findings.append(tds_finding)
+                        net_candidate_pairs.append((
+                            abs(day_diff),
+                            pay["date"],
+                            pay["id"],
+                            inv["date"],
+                            inv["id"],
+                            pidx,
+                            iidx,
+                            nm,
+                        ))
+        net_candidate_pairs.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4]))
+        for _ddays, _pdate, _pid, _idate, _iid, pidx, chosen_iidx, nm in net_candidate_pairs:
+            if pidx in matched_pay_idxs or chosen_iidx in matched_inv_idxs:
+                continue
+            pay = parsed_pays[pidx]
+            inv = active_invs[chosen_iidx]
+            matched_inv_idxs.add(chosen_iidx)
+            matched_pay_idxs.add(pidx)
+            matched_net_deduction_count += 1
+            lookalikes.append(
+                {
+                    "kind": "matched_net_of_deduction",
+                    "invoice_ids": [inv["id"]],
+                    "payment_ids": [pay["id"]],
+                    "gross_amount": fmt_money(nm["gross"]),
+                    "paid_amount": fmt_money(nm["paid"]),
+                    "implied_deduction": fmt_money(nm["implied_deduction"]),
+                    "matched_rate": nm["matched_rate"],
+                    "base_used": nm["base_used"],
+                    "currency": inv["currency"],
+                    "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
+                    "citations": [make_citation(inv["row"]), make_citation(pay["row"])],
+                }
+            )
+            finding_seq, tds_finding = _check_194c_pan_rate_class(
+                [inv], [pay], nm, inv["currency"], finding_seq
+            )
+            if tds_finding is not None:
+                findings.append(tds_finding)
 
     # Pass 3: Bounded subset-sum (1 payment -> N invoices, then 1 invoice -> N payments).
     skipped_subset_limit = 0

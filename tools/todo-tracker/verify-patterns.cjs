@@ -69,7 +69,7 @@ console.log('')
 console.log('🔍 Running TODO tracker with test fixtures...\n')
 try {
   const output = execSync(
-    'node scripts/todo-tracker/todo-tracker.cjs --test-fixtures --output="docs/todo-tracker/pattern_verification_report.md"',
+    'node tools/todo-tracker/todo-tracker.cjs --test-fixtures --output="docs/todo-tracker/pattern_verification_report.md"',
     { encoding: 'utf8', cwd: path.join(__dirname, '..', '..') }
   )
 

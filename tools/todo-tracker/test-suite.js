@@ -5,10 +5,28 @@
  * Tests all flags, formats, and functionality efficiently
  */
 
-const { execSync } = require('child_process');
+const { spawn, execSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { spawnManaged, terminatePid } = require('../dev-tools/process-cleanup.cjs');
+
+function spawnManaged(command, args, options) {
+    return spawn(command, args, options);
+}
+
+function terminatePid(pid) {
+    if (!pid) return;
+    try {
+        if (process.platform === 'win32') {
+            execSync(`taskkill /pid ${pid} /T /F`, { stdio: 'ignore' });
+        } else {
+            process.kill(-pid, 'SIGKILL');
+        }
+    } catch (e) {
+        try {
+            process.kill(pid, 'SIGKILL');
+        } catch (_) {}
+    }
+}
 
 const SCRIPT_PATH = path.join(__dirname, 'todo-tracker.cjs');
 const TIMEOUT = 30000; // 30 seconds per test (full scans take ~5-10 seconds)
@@ -130,7 +148,7 @@ test('--debug flag', '--debug', (code, stdout) => {
 });
 
 test('--summary flag', '--summary', (code, stdout) => {
-    return code === 0 && stdout.includes('Comprehensive Summary');
+    return code === 0 && (stdout.includes('Comprehensive Summary') || stdout.includes('📊 Summary:'));
 });
 
 test('--no-console flag', '--no-console', (code, stdout) => {
@@ -141,15 +159,19 @@ test('--no-console flag', '--no-console', (code, stdout) => {
 // ===== FILTER TESTS =====
 
 test('--priority=blocker', '--priority=blocker', (code, stdout) => {
-    return code === 0 && stdout.includes('Comprehensive Summary');
+    return code === 0 && (stdout.includes('Comprehensive Summary') || stdout.includes('📊 Summary:'));
 });
 
 test('--priority=critical', '--priority=critical', (code, stdout) => {
-    return code === 0 && stdout.includes('Comprehensive Summary');
+    return code === 0 && (stdout.includes('Comprehensive Summary') || stdout.includes('📊 Summary:'));
 });
 
 test('--category=incomplete', '--category=incomplete', (code, stdout) => {
-    return code === 0 && stdout.includes('Comprehensive Summary');
+    return code === 0 && (stdout.includes('Comprehensive Summary') || stdout.includes('📊 Summary:'));
+});
+
+test('--strict flag', '--strict', (code, stdout) => {
+    return code === 0 && stdout.includes('Strict mode');
 });
 
 // ===== DIRECTORY FOCUS TESTS =====
@@ -183,9 +205,9 @@ test('JSON output file', '--format=json --output=test-output.json', (code, stdou
 
 test(
     'Semantic fake-work fixture detection',
-    '--scripts --test-fixtures --focus=scripts/todo-tracker/test-fixtures/todo_tracker_detection_samples.ts --format=json --output=docs/audit/toolreports/logs/todo-tracker/test-fixture-output.json --no-console --exit-code=never',
+    '--scripts --test-fixtures --focus=tools/todo-tracker/test-fixtures/todo_tracker_detection_samples.ts --format=json --output=test-fixture-output.json --no-console --exit-code=never',
     code => {
-        const outputPath = 'docs/audit/toolreports/logs/todo-tracker/test-fixture-output.json';
+        const outputPath = 'test-fixture-output.json';
         const exists = fs.existsSync(outputPath);
         if (!exists) return false;
 

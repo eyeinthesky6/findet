@@ -1,6 +1,6 @@
 const path = require('path');
 const fs = require('fs');
-const file = 'profitpilot/compliance/t2t_surveillance_monitor.py';
+const file = process.argv[2] || 'scripts/checks/forensics.py';
 const rootDir = process.cwd();
 const relativePath = path.relative(rootDir, file).replace(/\\/g, '/');
 
@@ -8,7 +8,7 @@ console.log('File:', file);
 console.log('Relative path:', relativePath);
 console.log('File exists:', fs.existsSync(file));
 
-const config = require('./.todo-tracker.config.js');
+const config = require(path.join(rootDir, '.todo-tracker.config.js'));
 const excludeFiles = [];
 const allPatterns = [...(config.exclude.always || []), ...(config.exclude.default || [])];
 

@@ -34,6 +34,18 @@
             "file": "tests/test_findet_smoke.py",
             "pattern": "MINIMAL_IMPLEMENTATION|STUB_IMPLEMENTATION|HARDCODED_DUMMY_PASSWORD|INSECURE_INPUT|TEMPORAL_LANGUAGE",
             "reason": "Exclude synthetic test fixtures creating minimal valid PDF/XLSX structures and testing optional dependency fallback mocks"
+        },
+        {
+            "file": "references/icai-fais-sa240.json",
+            "pattern": "PROCESS_VIOLATION",
+            "line": "missing evidence",
+            "reason": "ICAI SA 240 / FAIS standard guidance text on evidence evaluation"
+        },
+        {
+            "file": "references/india-statutory-guardrails.json",
+            "pattern": "BYPASS_SOLUTION",
+            "line": "bypass_flag_for_redacted_mocks",
+            "reason": "Statutory guardrail metadata documenting the CLI flag for synthetic/redacted test cases"
         }
     ]
 }

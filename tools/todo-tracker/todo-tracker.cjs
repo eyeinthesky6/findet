@@ -276,7 +276,7 @@ function getScanCacheContext(rootDir) {
 }
 
 function getCleanFileCache(filePath, scanCacheContext) {
-  if (enableAstParsing || !fs.existsSync(CACHE_DIR)) return null
+  if (isStrict || enableAstParsing || !fs.existsSync(CACHE_DIR)) return null
   try {
     const cacheFile = getScanCacheFilePath(filePath)
     if (!fs.existsSync(cacheFile)) return null
@@ -527,6 +527,7 @@ For more information, see scripts/todo-tracker/README.md
   process.exit(0)
 }
 
+const isStrict = args.includes('--strict') || process.env.TODO_TRACKER_STRICT === '1'
 const focusTargets = args
   .filter(arg => arg.startsWith('--focus='))
   .map(arg => arg.split('=')[1])
@@ -536,13 +537,13 @@ const includeDirs = [
   ...args.filter(arg => arg.startsWith('--include=')).map(arg => arg.split('=')[1])
 ]
 const configPath = args.find(arg => arg.startsWith('--config='))?.split('=')[1] || '.todo-tracker.config.js'
-const includeAll = args.includes('--all')
-const includeDebug = includeAll || args.includes('--debug')
-const includeConfigs = includeAll || args.includes('--configs')
-const includeScripts = includeAll || args.includes('--scripts')
+const includeAll = isStrict || args.includes('--all')
+const includeDebug = isStrict || includeAll || args.includes('--debug')
+const includeConfigs = isStrict || includeAll || args.includes('--configs')
+const includeScripts = isStrict || includeAll || args.includes('--scripts')
 const includeTestFixtures = includeAll || args.includes('--test-fixtures')
-const checkExclusions = includeAll || args.includes('--check-exclusions')
-const includeMd = false
+const checkExclusions = isStrict || includeAll || args.includes('--check-exclusions')
+const includeMd = args.includes('--include-md') || args.includes('--md')
 
 // Parse format flags (can be multiple: markdown, json, table, html)
 const formatArgs = args.filter(arg => arg.startsWith('--format=')).map(arg => arg.split('=')[1]?.toLowerCase()).filter(f => f)
@@ -594,7 +595,7 @@ const enableAstParsing = args.includes('--ast') || process.env.TODO_TRACKER_ENAB
 const exitCodeArg = args.find(arg => arg.startsWith('--exit-code='))?.split('=')[1]?.toLowerCase()
 const exitCodeLevel = ['blocker', 'critical', 'all', 'never'].includes(exitCodeArg)
   ? exitCodeArg
-  : 'blocker'
+  : (isStrict ? 'critical' : 'blocker')
 
 const maxIssuesArg = args.find(arg => arg.startsWith('--max-issues='))?.split('=')[1]
 const maxIssues = maxIssuesArg ? parseInt(maxIssuesArg, 10) : null
@@ -2334,6 +2335,9 @@ const todos = {
 }
 
 log("🔍 Scanning for explicit TODOs, deceptive patterns, and temporary code...")
+if (isStrict) {
+  log("⚡ Strict mode: Cache bypassed, fast-scan hint skipping disabled, strict exit code enabled")
+}
 if (includeDebug) {
   log("🐛 Debug mode: Including debug statements (console.log, debugger, etc.)")
 }
@@ -2374,8 +2378,11 @@ function shouldExclude(line, file) {
   // Exclude pattern definitions in todo-tracker.cjs itself (not lazy coding, just pattern definitions)
   // Check for both old location (scripts/todo-tracker.cjs) and new location (scripts/todo-tracker/todo-tracker.cjs)
   const normalizedScannerFilePath = file.replace(/\\/g, '/')
+  const normalizedSelfScriptPath = SCRIPT_PATH.replace(/\\/g, '/')
   const isTodoTrackerSelfFile =
-    normalizedScannerFilePath.endsWith('/scripts/todo-tracker/todo-tracker.cjs') ||
+    normalizedScannerFilePath === normalizedSelfScriptPath ||
+    normalizedScannerFilePath.endsWith('/todo-tracker.cjs') ||
+    normalizedScannerFilePath.endsWith('tools/todo-tracker/todo-tracker.cjs') ||
     normalizedScannerFilePath.endsWith('scripts/todo-tracker/todo-tracker.cjs')
   if (isTodoTrackerSelfFile) {
     // Exclude pattern array definitions (lines with regex patterns)
@@ -3456,6 +3463,9 @@ function shouldExcludeFile(filePath, rootDir, skipGitignore = false) {
     // Check if file matches any exclusion pattern
     for (const pattern of excludeFiles) {
       if (pattern.test(relativePath) || pattern.test(normalizedFilePath)) {
+        if (includeTestFixtures && (normalizedFilePath.includes('/test-fixtures/') || relativePath.includes('test-fixtures/'))) {
+          return false
+        }
         // Check if file is explicitly included (override exclusion)
         if (hasIncludeOverride(relativePath, normalizedFilePath, includeDirs)) {
           return false // Explicitly included via config or CLI
@@ -3666,12 +3676,14 @@ function scanCodeComprehensive() {
     ...(config?.exclude?.default || [])
   ]
 
-  // Extract directory names from glob patterns
+  // Extract top-level directory names strictly from single-level directory glob patterns (e.g. "docs/**", "node_modules/**")
+  // Avoid capturing files ("turbo.json", "package.json") or parent directories of deep paths ("tools/todo-tracker/**")
   for (const pattern of allExcludePatterns) {
-    // Extract directory name from patterns like "docs/**", "scripts/**", "node_modules/**"
-    const match = pattern.match(/^([^\/\*\?]+)/)
-    if (match && !excludeDirs.includes(match[1])) {
-      excludeDirs.push(match[1])
+    const parts = pattern.split('/')
+    if (parts.length === 2 && parts[1] === '**' && !/[*?.]/.test(parts[0])) {
+      if (!excludeDirs.includes(parts[0])) {
+        excludeDirs.push(parts[0])
+      }
     }
   }
 
@@ -3699,7 +3711,7 @@ function scanCodeComprehensive() {
     excludeFiles = excludeFiles.filter(pattern => {
       const patternStr = pattern.toString()
       // Remove patterns matching scripts/** or scripts/
-      return !patternStr.includes('scripts') || patternStr.includes('scripts/todo-tracker')
+      return !patternStr.includes('scripts') || patternStr.includes('scripts/todo-tracker') || patternStr.includes('tools/todo-tracker')
     })
   }
 
@@ -3724,7 +3736,11 @@ function scanCodeComprehensive() {
           || (path.basename(dir) === 'scripts' && file === 'archive')) return
         // Check if directory should be excluded
         if (excludeDirs.includes(file)) {
-          return
+          if (includeTestFixtures && file === 'test-fixtures') {
+            // Include test fixtures when --test-fixtures flag is set
+          } else {
+            return
+          }
         }
 
         // Exclude test directories (tests are NOT source code)
@@ -4348,7 +4364,7 @@ function scanCodeComprehensive() {
     }
 
     const content = fs.readFileSync(file, "utf8")
-    if (!hasFastScanHint(content)) {
+    if (!isStrict && !hasFastScanHint(content)) {
       setCleanFileCache(file, scanCacheContext)
       return
     }

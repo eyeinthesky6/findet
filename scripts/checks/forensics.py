@@ -794,7 +794,7 @@ def check_forensic_red_flags(
             continue
         if amt != amt.to_integral_value():
             continue
-        if int(amt) % 1000 != 0:
+        if amt % Decimal("1000") != Decimal("0"):
             continue
         cadence_dates = same_amt_dates[(p["vendor_key"], p["currency"], amt)]
         if _has_recurring_cadence(cadence_dates):

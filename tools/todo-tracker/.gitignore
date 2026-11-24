@@ -1,0 +1,10 @@
+# Local experiment files
+*.log
+*.tmp
+test-*.json
+node_modules/
+
+# Keep the main script and docs tracked
+!todo-tracker.cjs
+!README.md
+!docs/

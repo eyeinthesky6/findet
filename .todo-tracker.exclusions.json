@@ -1,0 +1,39 @@
+{
+    "patterns": [
+        {
+            "file": "scripts/checks/forensics.py",
+            "pattern": "TEMPORAL_LANGUAGE|DECEPTIVE_LANGUAGE",
+            "line": "quick.*fix|override",
+            "reason": "Exclude ICAI SA 240 journal entry fraud audit regex searching for 'quick fix', 'plug', 'last minute' in journal voucher memos"
+        },
+        {
+            "file": "scripts/checks/matching.py",
+            "pattern": "TEMPORAL_LANGUAGE",
+            "line": "without hiding later settlements",
+            "reason": "Exclude accounting documentation explaining chronological partial payment allocation"
+        },
+        {
+            "file": "scripts/export_excel.py",
+            "pattern": "PROCESS_VIOLATION|CONDITIONAL_SUCCESS",
+            "line": "Missing Evidence|missing evidence-manifest\\.json",
+            "reason": "Exclude ICAI SA 500 audit gap labels used for reporting uninspected or missing evidence"
+        },
+        {
+            "file": "eval/run_blind_eval.py",
+            "pattern": "INCOMPLETE_IMPLEMENTATION",
+            "line": "Case 2: Incomplete evidence",
+            "reason": "Exclude benchmark test suite scenario name testing anti-gap detection on incomplete evidence"
+        },
+        {
+            "file": "tests/test_codebase_hardening.py",
+            "pattern": "MINIMAL_IMPLEMENTATION|TEMPORAL_LANGUAGE",
+            "line": "Build valid minimal uncompressed XLSX",
+            "reason": "Exclude synthetic test generator constructing minimal valid uncompressed XLSX archive"
+        },
+        {
+            "file": "tests/test_findet_smoke.py",
+            "pattern": "MINIMAL_IMPLEMENTATION|STUB_IMPLEMENTATION|HARDCODED_DUMMY_PASSWORD|INSECURE_INPUT|TEMPORAL_LANGUAGE",
+            "reason": "Exclude synthetic test fixtures creating minimal valid PDF/XLSX structures and testing optional dependency fallback mocks"
+        }
+    ]
+}

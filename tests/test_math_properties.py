@@ -1336,6 +1336,33 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertEqual(normalize_actor("rajesh.sharma@company.com"), "rajesh sharma@company.com")
         self.assertEqual(normalize_actor("  JOHN_DOE  "), "john doe")
 
+    def test_coercion_guards_boolean_and_round_sum_decimal(self) -> None:
+        """Verify strict coercion guards: 'false' string does not coerce to True in amendment checks, and round sums use pure Decimal."""
+        from checks.gst_reconcile import _normalize_gst_row
+        from checks.forensics import check_forensic_red_flags
+
+        # 1. 'is_amendment' with 'false' string must evaluate to False (preventing false supersession)
+        norm_false = _normalize_gst_row(
+            {"invoice_no": "INV-01", "gstin": "27AAPFU0939F1ZV", "is_amendment": "false", "taxable_value": "1000", "currency": "INR"},
+            default_currency="INR",
+        )
+        self.assertFalse(norm_false["is_amendment"])
+
+        norm_true = _normalize_gst_row(
+            {"invoice_no": "INV-02", "gstin": "27AAPFU0939F1ZV", "is_amendment": "true", "taxable_value": "1000", "currency": "INR"},
+            default_currency="INR",
+        )
+        self.assertTrue(norm_true["is_amendment"])
+
+        # 2. Round-sum pure Decimal: values like 50000.00 must qualify without int coercion errors
+        pays = [
+            {"payment_id": "P1", "vendor_name": "Consult Co", "date": "2024-03-10", "amount": "50000.00", "currency": "INR"},
+            {"payment_id": "P2", "vendor_name": "Consult Co", "date": "2024-03-25", "amount": "50000.00", "currency": "INR"},
+        ]
+        res = check_forensic_red_flags(payments=pays, default_currency="INR")
+        round_finds = [f for f in res["findings"] if f["kind"] == "round_sum_high_value_anomalies"]
+        self.assertEqual(len(round_finds), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

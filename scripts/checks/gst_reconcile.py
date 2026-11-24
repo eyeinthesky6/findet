@@ -443,7 +443,10 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
         "doc_type": doc_type,
         "agg_bucket": agg_bucket,
         "explicit_doc_type": explicit_cn or explicit_dn,
-        "is_amendment": bool(row.get("is_amendment")),
+        "is_amendment": (
+            row.get("is_amendment") is True
+            or str(row.get("is_amendment") or "").strip().lower() in {"true", "1", "yes", "y"}
+        ),
         "orig_norm_inv": normalize_id(row.get("original_invoice_no") or ""),
         "invoice_no": inv_no,
         "norm_inv": normalize_id(inv_no),

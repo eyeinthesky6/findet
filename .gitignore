@@ -56,6 +56,8 @@ node_modules/
 .serena/
 .vscode/
 .idea/
+.todo-tracker-cache/
+docs/todo-tracker/
 *.swp
 *.swo
 *~

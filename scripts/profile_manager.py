@@ -164,6 +164,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             "mappings": {},
             "benign_exceptions": [],
             "recipes": [],
+            "investigation_thresholds": {},
             "created_at": now,
             "updated_at": now,
         }
@@ -310,7 +311,51 @@ def cmd_show(args: argparse.Namespace) -> dict[str, Any]:
         "benign_exceptions_count": len(profile.get("benign_exceptions") or []),
         "benign_exceptions": profile.get("benign_exceptions") or [],
         "recipes": profile.get("recipes") or [],
+        "investigation_thresholds": profile.get("investigation_thresholds") or {},
     }
+
+
+def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
+    profile_dir = Path(args.profile_dir).expanduser()
+    pfile = _ensure_profile(profile_dir)
+    raw_doc = load_json_object(args.thresholds_json)
+    if not isinstance(raw_doc, dict):
+        raise CaseError("Thresholds JSON must be an object.")
+    validated: dict[str, Any] = {}
+    for k, v in raw_doc.items():
+        if k in (
+            "spend_spike_pct",
+            "min_spike_amount",
+            "cash_daily_limit",
+            "cash_receipt_daily_limit",
+            "concentration_alert_pct",
+        ):
+            d = parse_decimal(v, k)
+            if d < Decimal("0"):
+                raise CaseError(f"Threshold '{k}' cannot be negative.")
+            validated[k] = format(d, "f")
+        elif k in ("overdue_alert_days", "benford_min_sample_size", "round_trip_window_days"):
+            try:
+                iv = int(v)
+            except (ValueError, TypeError):
+                raise CaseError(f"Threshold '{k}' must be an integer.") from None
+            if iv < 1:
+                raise CaseError(f"Threshold '{k}' must be >= 1.")
+            validated[k] = iv
+        else:
+            raise CaseError(
+                f"Unsupported threshold key '{k}'. Supported keys: spend_spike_pct, min_spike_amount, "
+                "cash_daily_limit, cash_receipt_daily_limit, concentration_alert_pct, overdue_alert_days, "
+                "benford_min_sample_size, round_trip_window_days."
+            )
+
+    with dir_lock(profile_dir):
+        profile = read_json(pfile)
+        cur_th = profile.setdefault("investigation_thresholds", {})
+        cur_th.update(validated)
+        profile["updated_at"] = utc_now()
+        atomic_write_json(pfile, profile)
+        return {"status": "saved_thresholds", "investigation_thresholds": profile["investigation_thresholds"]}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -349,6 +394,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_show.add_argument("--profile-dir", required=True)
     p_show.add_argument("--json", action="store_true")
 
+    p_th = sub.add_parser("set-thresholds", help="Set custom investigation and statutory thresholds for this profile.")
+    p_th.add_argument("--profile-dir", required=True)
+    p_th.add_argument("--thresholds-json", required=True, help="JSON string or file containing threshold key-values.")
+
     return parser
 
 
@@ -361,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
         "add-exception": cmd_add_exception,
         "save-recipe": cmd_save_recipe,
         "show": cmd_show,
+        "set-thresholds": cmd_set_thresholds,
     }
     try:
         res = dispatch[args.command](args)

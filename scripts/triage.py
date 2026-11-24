@@ -330,6 +330,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Temporary bank account ping-pong cycle for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "structured_cash_splitting_smurfing":
         return f"Structured cash splitting near Sec 40A(3) daily limit for {raw.get('vendor_name') or raw.get('vendor_key')}"
+    if kind == "sec_269st_cash_receipt_limit_exceeded":
+        return f"Cash receipt exceeding Sec 269ST limit (Rs 2 Lakhs) from {raw.get('customer_name') or raw.get('payer_name') or raw.get('vendor_name') or 'customer'}"
     if kind == "pass_through_layering_siphoning":
         return f"Rapid pass-through fund drain via {raw.get('outflow_vendor_name') or raw.get('vendor_name') or 'counterparty'}"
     if kind == "circular_fund_flow_ring":

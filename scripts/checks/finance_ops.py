@@ -17,6 +17,7 @@ from finmath import (
     is_valid_indian_udyam,
     make_check_result,
     make_citation,
+    normalize_name,
     parse_date,
     parse_decimal,
     parse_optional_decimal,
@@ -107,6 +108,7 @@ def check_finance_ops_summary(
     spike_pct: Decimal = Decimal("30"),
     min_spike_amount: Decimal = Decimal("10000"),
     cash_daily_limit: Decimal | None = None,
+    cash_receipt_daily_limit: Decimal | None = None,
     overdue_alert_days: int = 60,
     ageing_basis: str = "due_date",
     concentration_alert_pct: Decimal | None = None,
@@ -127,6 +129,7 @@ def check_finance_ops_summary(
     vendor_monthly: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     vendor_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
     cash_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
+    cash_receipts_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
     seen_months: set[str] = set()
 
     for row in transactions:
@@ -147,20 +150,36 @@ def check_finance_ops_summary(
         is_cash_mode = ("cash" in pmode) or (
             not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
         )
-        if cash_daily_limit is not None and not is_rev and amt > Decimal("0") and is_cash_mode:
-            gta_text = " ".join(
-                str(row.get(k) or "")
-                for k in ("category", "memo", "description", "narration", "vendor_name")
-            )
-            cash_by_day[(vkey, dt, cur)].append(
-                {
-                    "row": row,
-                    "amount": amt,
-                    "vendor_name": vname,
-                    "is_gta": bool(_GTA_TRANSPORT_RE.search(gta_text)),
-                    "has_freight_hint": bool(re.search(r"\b(?:freight|logistics|transport)\b", gta_text, re.IGNORECASE)),
-                }
-            )
+        is_inflow_receipt = (
+            str(row.get("direction") or row.get("txn_type") or row.get("type") or "").strip().upper()
+            in ("IN", "INFLOW", "RECEIPT", "CUSTOMER_PAYMENT", "SALES_RECEIPT")
+            or bool(str(row.get("customer_name") or "").strip() and not str(row.get("vendor_name") or "").strip())
+        )
+        if not is_rev and amt > Decimal("0") and is_cash_mode:
+            if is_inflow_receipt:
+                cname = str(row.get("customer_name") or row.get("payer") or vname).strip()
+                ckey = normalize_name(cname) or vkey
+                cash_receipts_by_day[(ckey, dt, cur)].append(
+                    {
+                        "row": row,
+                        "amount": amt,
+                        "customer_name": cname,
+                    }
+                )
+            elif cash_daily_limit is not None:
+                gta_text = " ".join(
+                    str(row.get(k) or "")
+                    for k in ("category", "memo", "description", "narration", "vendor_name")
+                )
+                cash_by_day[(vkey, dt, cur)].append(
+                    {
+                        "row": row,
+                        "amount": amt,
+                        "vendor_name": vname,
+                        "is_gta": bool(_GTA_TRANSPORT_RE.search(gta_text)),
+                        "has_freight_hint": bool(re.search(r"\b(?:freight|logistics|transport)\b", gta_text, re.IGNORECASE)),
+                    }
+                )
 
     # 1. Vendor spend spike check across every month with a positive prior average baseline
     if len(seen_months) >= 2:
@@ -379,9 +398,54 @@ def check_finance_ops_summary(
                         continue
                 idx += 1
 
+    # 2c. Daily cash receipt check (India Sec 269ST >= Rs 2,00,000 / day from a person, 100% penalty u/s 271DA)
+    eff_receipt_limit = (
+        cash_receipt_daily_limit
+        if cash_receipt_daily_limit is not None
+        else (Decimal("200000") if (default_currency == "INR" or any(cur == "INR" for _, _, cur in cash_receipts_by_day)) else None)
+    )
+    if eff_receipt_limit is not None:
+        for (ckey, dt, cur), items in sorted(cash_receipts_by_day.items()):
+            day_sum = sum((i["amount"] for i in items), Decimal("0"))
+            cur_limit = (
+                Decimal("200000")
+                if (cur == "INR" and cash_receipt_daily_limit is None)
+                else eff_receipt_limit
+            )
+            if cur_limit is not None and day_sum >= cur_limit:
+                cname = items[0]["customer_name"]
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"OPS-{finding_seq:03d}",
+                        "kind": "sec_269st_cash_receipt_limit_exceeded",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "customer_key": ckey,
+                        "customer_name": cname,
+                        "currency": cur,
+                        "date": dt.isoformat(),
+                        "excess_amount": fmt_money(day_sum),
+                        "calculation": (
+                            f"{len(items)} cash receipt(s) from '{cname}' on {dt.isoformat()} total "
+                            f"{cur} {fmt_money(day_sum)}, reaching or exceeding Income Tax Sec 269ST threshold "
+                            f"{cur} {fmt_money(cur_limit)} (penalty under Section 271DA is 100% of the sum received)."
+                        ),
+                        "citations": [make_citation(i["row"], f"cash receipt {fmt_money(i['amount'])}") for i in items],
+                        "alternative_explanations": [
+                            "Direct cash deposit by customer into company bank account via bank branch counter (verify whether bank slip shows cash deposit by bearer or ECS/cheque transfer).",
+                            "Receipt from government, banking company, or post office savings bank exempt under Sec 269ST proviso.",
+                        ],
+                        "recommended_corroboration": [
+                            "Inspect stamped bank deposit counterfoil and verify whether the receipt relates to multiple separate invoices or a single transaction.",
+                        ],
+                    }
+                )
+
     # 3. AR / AP ageing buckets
     ageing_summary: dict[str, dict[str, str]] = {}
     ageing_summary_by_side: dict[str, dict[str, dict[str, str]]] = {}
+    banker_dp_ineligible_ar: dict[str, str] = {}
     parsed_open: list[dict[str, Any]] = []
     if open_invoices:
         max_seen_dt: date | None = None
@@ -562,6 +626,11 @@ def check_finance_ops_summary(
                     ),
                 }
             )
+        banker_dp_ineligible_ar = {
+            cur: fmt_money(buckets_by_side[cur]["AR"]["90_plus"])
+            for cur in sorted(buckets_by_side)
+            if buckets_by_side[cur].get("AR", {}).get("90_plus", Decimal("0")) > Decimal("0")
+        }
 
     monthly_out = {cur: {m: fmt_money(v) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}
     top_vendors_out = {
@@ -687,6 +756,7 @@ def check_finance_ops_summary(
             "spike_pct": str(spike_pct),
             "min_spike_amount": fmt_money(min_spike_amount),
             "cash_daily_limit": fmt_money(cash_daily_limit) if cash_daily_limit is not None else None,
+            "cash_receipt_daily_limit": fmt_money(cash_receipt_daily_limit) if cash_receipt_daily_limit is not None else None,
             "overdue_alert_days": overdue_alert_days,
             "ageing_basis": ageing_basis,
             "concentration_alert_pct": str(concentration_alert_pct) if concentration_alert_pct is not None else None,
@@ -700,6 +770,7 @@ def check_finance_ops_summary(
             "top_vendors": top_vendors_out,
             "ageing_buckets": ageing_summary,
             "ageing_buckets_by_side": ageing_summary_by_side,
+            "banker_drawing_power_ineligible_ar": banker_dp_ineligible_ar,
             "counterparty_concentration": concentration_summary,
         },
         findings=findings,

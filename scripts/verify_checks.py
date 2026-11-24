@@ -134,6 +134,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ops.add_argument("--spike-pct", default="30")
     p_ops.add_argument("--min-spike-amount", default="10000")
     p_ops.add_argument("--cash-daily-limit", default="")
+    p_ops.add_argument(
+        "--cash-receipt-daily-limit",
+        default="",
+        help="Optional daily cash receipt threshold for Income Tax Sec 269ST check (defaults to 200000 for INR).",
+    )
     p_ops.add_argument("--overdue-alert-days", type=int, default=60)
     p_ops.add_argument(
         "--ageing-basis",
@@ -289,19 +294,45 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             screen_blocked_credits=not args.no_blocked_credit_screen,
         )
     if args.command == "spend-summary":
+        th = (profile.get("investigation_thresholds") or {}) if profile else {}
         raw_cash_lim = args.cash_daily_limit
-        if (not raw_cash_lim) and profile and profile.get("cash_daily_limit") not in (None, ""):
+        if (not raw_cash_lim) and th.get("cash_daily_limit") not in (None, ""):
+            raw_cash_lim = str(th["cash_daily_limit"])
+        elif (not raw_cash_lim) and profile and profile.get("cash_daily_limit") not in (None, ""):
             raw_cash_lim = str(profile["cash_daily_limit"])
         cash_lim = parse_decimal(raw_cash_lim, "cash_daily_limit") if raw_cash_lim else None
-        conc_pct = parse_decimal(args.concentration_alert_pct, "concentration_alert_pct") if args.concentration_alert_pct else None
+
+        raw_receipt_lim = getattr(args, "cash_receipt_daily_limit", "")
+        if (not raw_receipt_lim) and th.get("cash_receipt_daily_limit") not in (None, ""):
+            raw_receipt_lim = str(th["cash_receipt_daily_limit"])
+        cash_receipt_lim = parse_decimal(raw_receipt_lim, "cash_receipt_daily_limit") if raw_receipt_lim else None
+
+        raw_spike_pct = args.spike_pct
+        if raw_spike_pct == "30" and th.get("spend_spike_pct") not in (None, ""):
+            raw_spike_pct = str(th["spend_spike_pct"])
+
+        raw_spike_amt = args.min_spike_amount
+        if raw_spike_amt == "10000" and th.get("min_spike_amount") not in (None, ""):
+            raw_spike_amt = str(th["min_spike_amount"])
+
+        raw_conc_pct = args.concentration_alert_pct
+        if (not raw_conc_pct) and th.get("concentration_alert_pct") not in (None, ""):
+            raw_conc_pct = str(th["concentration_alert_pct"])
+        conc_pct = parse_decimal(raw_conc_pct, "concentration_alert_pct") if raw_conc_pct else None
+
+        overdue_days = args.overdue_alert_days
+        if overdue_days == 60 and th.get("overdue_alert_days") not in (None, ""):
+            overdue_days = int(th["overdue_alert_days"])
+
         return check_finance_ops_summary(
             load_records(args.input),
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
             as_of_date=args.as_of_date or None,
-            spike_pct=parse_decimal(args.spike_pct, "spike_pct"),
-            min_spike_amount=parse_decimal(args.min_spike_amount, "min_spike_amount"),
+            spike_pct=parse_decimal(raw_spike_pct, "spike_pct"),
+            min_spike_amount=parse_decimal(raw_spike_amt, "min_spike_amount"),
             cash_daily_limit=cash_lim,
-            overdue_alert_days=args.overdue_alert_days,
+            cash_receipt_daily_limit=cash_receipt_lim,
+            overdue_alert_days=overdue_days,
             ageing_basis=args.ageing_basis,
             concentration_alert_pct=conc_pct,
             default_currency=default_cur,

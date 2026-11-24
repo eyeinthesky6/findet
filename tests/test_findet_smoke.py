@@ -4958,6 +4958,19 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             created_v2 = json.loads((prof_dir / "recipes" / "myrec.json").read_text(encoding="utf-8"))["created_at"]
             self.assertEqual(created_v1, created_v2)
 
+            th_res = profile_manager.cmd_set_thresholds(
+                argparse.Namespace(
+                    profile_dir=str(prof_dir),
+                    thresholds_json=json.dumps({"spend_spike_pct": "40.0", "cash_receipt_daily_limit": "250000.00", "overdue_alert_days": 45}),
+                )
+            )
+            self.assertEqual(th_res["status"], "saved_thresholds")
+            self.assertEqual(th_res["investigation_thresholds"]["spend_spike_pct"], "40.0")
+            self.assertEqual(th_res["investigation_thresholds"]["cash_receipt_daily_limit"], "250000.00")
+            self.assertEqual(th_res["investigation_thresholds"]["overdue_alert_days"], 45)
+            show_res = profile_manager.cmd_show(argparse.Namespace(profile_dir=str(prof_dir), json=True))
+            self.assertEqual(show_res["investigation_thresholds"]["spend_spike_pct"], "40.0")
+
             cfo_csv = tpath / "cfo.csv"
             cfo_csv.write_text("date,direction,amount,currency\n2026-05-01,inflow,10000.00,INR\n", encoding="utf-8")
             r_buf = self._run_script(

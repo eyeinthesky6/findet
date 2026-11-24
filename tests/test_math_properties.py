@@ -1025,6 +1025,52 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertEqual(len(f_over), 1)
         self.assertIn("exceeding threshold by 1.00", f_over[0]["calculation"])
 
+    def test_sec_269st_cash_receipt_threshold(self) -> None:
+        """Section 269ST prohibits cash receipts of Rs 2,00,000 or more per person per day."""
+        # 1. Cash receipt of Rs 2,50,000 from Customer A -> flag
+        # 2. Two cash receipts of Rs 1,10,000 each on same date from Customer B -> aggregate Rs 2,20,000 -> flag
+        # 3. Cash receipt of Rs 1,50,000 from Customer C -> compliant (< Rs 2 Lakhs)
+        # 4. Bank receipt of Rs 10,00,000 from Customer D -> non-cash -> compliant
+        txns = [
+            {"id": "R1", "customer_name": "Cust Alpha", "amount": "250000.00", "payment_mode": "cash", "date": "2026-05-10", "direction": "IN", "_source_file": "bank.csv", "_source_row": 2},
+            {"id": "R2", "customer_name": "Cust Beta", "amount": "110000.00", "payment_mode": "cash", "date": "2026-05-12", "direction": "IN", "_source_file": "bank.csv", "_source_row": 3},
+            {"id": "R3", "customer_name": "Cust Beta", "amount": "110000.00", "payment_mode": "cash", "date": "2026-05-12", "direction": "IN", "_source_file": "bank.csv", "_source_row": 4},
+            {"id": "R4", "customer_name": "Cust Gamma", "amount": "150000.00", "payment_mode": "cash", "date": "2026-05-15", "direction": "IN", "_source_file": "bank.csv", "_source_row": 5},
+            {"id": "R5", "customer_name": "Cust Delta", "amount": "1000000.00", "payment_mode": "neft", "date": "2026-05-16", "direction": "IN", "_source_file": "bank.csv", "_source_row": 6},
+        ]
+        res = check_finance_ops_summary(txns, default_currency="INR")
+        findings = [f for f in res["findings"] if f["kind"] == "sec_269st_cash_receipt_limit_exceeded"]
+        self.assertEqual(len(findings), 2)
+        names = {f["customer_name"] for f in findings}
+        self.assertEqual(names, {"Cust Alpha", "Cust Beta"})
+        self.assertNotIn("Cust Gamma", names)
+        self.assertNotIn("Cust Delta", names)
+        alpha_f = next(f for f in findings if f["customer_name"] == "Cust Alpha")
+        self.assertEqual(alpha_f["excess_amount"], "250000.00")
+        self.assertIn("Sec 269ST threshold INR 200000.00", alpha_f["calculation"])
+        beta_f = next(f for f in findings if f["customer_name"] == "Cust Beta")
+        self.assertEqual(beta_f["excess_amount"], "220000.00")
+        self.assertIn("2 cash receipt(s)", beta_f["calculation"])
+
+    def test_banker_drawing_power_ineligible_ar_annotation(self) -> None:
+        """Receivables older than 90 days must be summarized as ineligible for bank drawing power."""
+        open_items = [
+            {"id": "AR-1", "customer_name": "Cust A", "amount": "50000.00", "currency": "INR", "date": "2026-01-01", "ledger_side": "AR"},
+            {"id": "AR-2", "customer_name": "Cust B", "amount": "30000.00", "currency": "INR", "date": "2026-04-15", "ledger_side": "AR"},
+            {"id": "AP-1", "vendor_name": "Supp C", "amount": "40000.00", "currency": "INR", "date": "2026-01-01", "ledger_side": "AP"},
+        ]
+        res = check_finance_ops_summary(
+            transactions=[],
+            open_invoices=open_items,
+            as_of_date="2026-05-01",
+            ageing_basis="invoice_date",
+            default_currency="INR",
+        )
+        ineligible_map = res["input_summary"].get("banker_drawing_power_ineligible_ar", {})
+        self.assertIn("INR", ineligible_map)
+        # AR-1 is dated 2026-01-01 (120 days old > 90 days), AR-2 is dated 2026-04-15 (16 days old)
+        self.assertEqual(ineligible_map["INR"], "50000.00")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -766,6 +766,9 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     check_kind = str(raw.get("check_kind") or "").strip()
     if check_kind:
         out["check_kind"] = check_kind
+    for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
+        if fb_field in raw and raw[fb_field] is not None:
+            out[fb_field] = raw[fb_field]
     return out
 
 
@@ -781,6 +784,10 @@ def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[s
         existing = next((f for f in findings if f.get("id") == validated["id"]), None)
         validated["created_at"] = existing["created_at"] if existing else now
         validated["updated_at"] = now
+        if existing is not None:
+            for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
+                if fb_field in existing and fb_field not in validated:
+                    validated[fb_field] = existing[fb_field]
 
         if existing is not None:
             findings[findings.index(existing)] = validated
@@ -1172,6 +1179,8 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "journal_entries": len(journal),
         "recent_journal": journal[-5:],
         "feedback_entries": len(feedback),
+        "feedback_dismissed_count": sum(1 for fb in feedback if fb.get("outcome") == "dismissed"),
+        "feedback_confirmed_count": sum(1 for fb in feedback if fb.get("outcome") == "confirmed"),
     }
     return payload
 
@@ -1210,6 +1219,9 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                     str(f["financial_impact"])
                 )
 
+        dismissed_findings = [f for f in findings if f.get("feedback_outcome") == "dismissed"]
+        active_findings = [f for f in findings if f.get("feedback_outcome") != "dismissed"]
+
         alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
         insufficient = [f for f in findings if f["status"] == "insufficient_evidence"]
         ev_gaps = [r for r in integrity_rows if r["coverage_gaps"]]
@@ -1233,6 +1245,10 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "## 2. Executive Checkpoint Summary",
             f"- **Total findings recorded:** {len(findings)}",
         ]
+        if dismissed_findings:
+            lines.append(
+                f"- **Management reviewed & dismissed:** {len(dismissed_findings)} finding(s) previously reviewed and dismissed by management."
+            )
         if impact_by_currency:
             totals_str = ", ".join(f"{cur} {quantize_money(amt):,.2f}" for cur, amt in sorted(impact_by_currency.items()))
             lines.append(f"- **Quantified discrepancy/exposure across leads (non-additive across overlapping schemes):** {totals_str}")
@@ -1245,10 +1261,13 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             lines.append(f"- **INTEGRITY ALERT:** {len(alerts)} source file(s) changed or missing since initial intake!")
         lines.append("")
 
-        top_five = findings[:5]
+        top_five = active_findings[:5]
         lines.append("### Top Ranked Leads (Checkpoint Selection)")
         if not top_five:
-            lines.append("_No findings recorded._")
+            if dismissed_findings:
+                lines.append("_All recorded findings have been reviewed and dismissed by management._")
+            else:
+                lines.append("_No findings recorded._")
         else:
             lines.append("| Rank | ID | Status | Evidence Confidence | Quantified Impact | Title |")
             lines.append("| --- | --- | --- | --- | --- | --- |")
@@ -1324,10 +1343,15 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 if f.get("financial_impact") is not None
                 else "Not quantified"
             )
+            fb_note = ""
+            if f.get("feedback_outcome") == "dismissed":
+                fb_note = f" | **Management review:** `dismissed` ({f.get('feedback_explanation', '')})"
+            elif f.get("feedback_outcome"):
+                fb_note = f" | **Management review:** `{f['feedback_outcome']}` ({f.get('feedback_explanation', '')})"
             lines.extend(
                 [
                     f"### {f['id']}: {f['title']}",
-                    f"- **Classification:** `{f['status']}` | **Evidence confidence:** `{f['evidence_confidence']}` | **Quantified impact:** {imp}",
+                    f"- **Classification:** `{f['status']}` | **Evidence confidence:** `{f['evidence_confidence']}` | **Quantified impact:** {imp}{fb_note}",
                     f"- **Summary:** {f['summary']}",
                     "- **Source citations:**",
                 ]
@@ -1494,6 +1518,14 @@ def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
                 "summary": f"Recorded local feedback for {args.finding_id}: {args.outcome}",
             },
         )
+        for f in find_doc.get("findings", []):
+            if f.get("id") == args.finding_id:
+                f["feedback_outcome"] = args.outcome
+                f["feedback_explanation"] = args.explanation
+                f["feedback_basis"] = args.verification_basis
+                f["feedback_updated_at"] = entry["timestamp"]
+                break
+        _atomic_write_json(case_dir / "findings.json", find_doc)
         return entry
 
 
@@ -1626,10 +1658,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "resume" and not args.json:
         print(f"Case {result['case_id']} ({result['title']}) — Period: {result['period']}")
+        fb_part = f" | Feedback: {result['feedback_entries']}" if result.get("feedback_entries") else ""
+        if result.get("feedback_dismissed_count"):
+            fb_part += f" ({result['feedback_dismissed_count']} dismissed)"
         print(
             f"Evidence: {result['integrity_ok_count']}/{result['evidence_count']} intact | "
             f"Hypotheses: {result['hypotheses_total']} | Findings: {result['findings_total']} | "
-            f"Journal steps: {result['journal_entries']}"
+            f"Journal steps: {result['journal_entries']}{fb_part}"
         )
         if result["integrity_alerts"]:
             print("INTEGRITY ALERTS:")

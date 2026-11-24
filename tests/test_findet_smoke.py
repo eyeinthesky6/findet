@@ -5183,6 +5183,137 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
         self.assertNotIn("tax-head swap", by_inv["INV-RND"]["calculation"])
         self.assertIn("tax-head swap", by_inv["INV-SWAP"]["calculation"])
 
+    def test_case_manager_feedback_lifecycle_and_dismissed_suppression(self) -> None:
+        def _run_cm(*args: str) -> subprocess.CompletedProcess[str]:
+            return self._run_script("case_manager.py", *args)
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            cdir = tpath / "case_fb"
+            auth = tpath / "evidence"
+            auth.mkdir()
+            inv_csv = auth / "invoices.csv"
+            inv_csv.write_text("invoice_id,amount,vendor_name,date,currency\nINV-001,48000.00,Apex Logistics,2024-03-12,INR\n", encoding="utf-8")
+
+            # 1. Init case & register evidence
+            self.assertEqual(
+                _run_cm(
+                    "init",
+                    "--case-dir", str(cdir),
+                    "--case-id", "FB-TEST-1",
+                    "--title", "Feedback Lifecycle",
+                    "--concern", "Bank change anomaly",
+                    "--period", "FY 2023-24",
+                    "--business", "Logistics",
+                    "--objective", "Verify vendor bank details",
+                    "--authorized-root", str(auth),
+                    "--allow-non-private-dir",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                _run_cm(
+                    "add-evidence",
+                    "--case-dir", str(cdir),
+                    "--file", str(inv_csv),
+                    "--source-owner", "Accounts",
+                    "--independence", "internal_accounting",
+                    "--period", "FY 2023-24",
+                ).returncode,
+                0,
+            )
+            self.assertEqual(
+                _run_cm(
+                    "log",
+                    "--case-dir", str(cdir),
+                    "--action", "map",
+                    "--tool", "map_table.py",
+                    "--summary", "Mapped invoices.csv for analysis",
+                    "--inputs-json", json.dumps([str(inv_csv)]),
+                ).returncode,
+                0,
+            )
+
+            # 2. Upsert finding
+            f_payload = {
+                "id": "FIND-VENDOR-002",
+                "rank": 1,
+                "title": "Vendor bank details change with subsequent payout",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "medium",
+                "financial_impact": "48000.00",
+                "currency": "INR",
+                "summary": "Bank account modified before ₹48,000 disbursement.",
+                "citations": [{"file": "invoices.csv", "row": 2, "record_id": "INV-001"}],
+                "calculations": ["Disbursement of INR 48,000.00 to updated bank details."],
+                "alternative_explanations": ["Merger or restructuring approved by Board."],
+                "missing_evidence": ["Board resolution or NCLT scheme document."],
+                "hypothesis_ids": [],
+            }
+            f_json_file = tpath / "finding.json"
+            f_json_file.write_text(json.dumps(f_payload), encoding="utf-8")
+            self.assertEqual(
+                _run_cm("upsert-finding", "--case-dir", str(cdir), "--json-file", str(f_json_file)).returncode,
+                0,
+            )
+
+            # 3. Record management feedback with --outcome dismissed
+            r_fb = _run_cm(
+                "feedback",
+                "--case-dir", str(cdir),
+                "--finding-id", "FIND-VENDOR-002",
+                "--outcome", "dismissed",
+                "--explanation", "Verified Board Resolution BR-88 and MCA Form INC-28 confirming NCLT merger.",
+                "--verification-basis", "documentation",
+            )
+            self.assertEqual(r_fb.returncode, 0, r_fb.stderr)
+
+            # 4. Check findings.json has been updated
+            find_doc = json.loads((cdir / "findings.json").read_text(encoding="utf-8"))
+            f_rec = next(f for f in find_doc["findings"] if f["id"] == "FIND-VENDOR-002")
+            self.assertEqual(f_rec["feedback_outcome"], "dismissed")
+            self.assertIn("BR-88", f_rec["feedback_explanation"])
+
+            # 5. Check resume reflects dismissed count
+            r_res = json.loads(_run_cm("resume", "--case-dir", str(cdir), "--json").stdout)
+            self.assertEqual(r_res["feedback_entries"], 1)
+            self.assertEqual(r_res["feedback_dismissed_count"], 1)
+            self.assertEqual(r_res["feedback_confirmed_count"], 0)
+
+            # 6. Generate report and verify dismissed finding presentation
+            r_rep = _run_cm("report", "--case-dir", str(cdir), "--xlsx", "--allow-non-private-dir")
+            self.assertEqual(r_rep.returncode, 0, r_rep.stderr)
+            rep_data = json.loads(r_rep.stdout)
+            rep_text = Path(rep_data["report_path"]).read_text(encoding="utf-8")
+
+            # Section 2 executive note
+            self.assertIn("1 finding(s) previously reviewed and dismissed by management", rep_text)
+            # Top ranked leads table: filtered out of active leads
+            self.assertIn("_All recorded findings have been reviewed and dismissed by management._", rep_text)
+            # Detailed findings: annotated with management review
+            self.assertIn("**Management review:** `dismissed`", rep_text)
+
+            # 7. Re-upserting finding preserves feedback fields
+            f_reupsert = dict(f_payload)
+            f_reupsert["summary"] = "Updated summary while preserving feedback."
+            f_json_file.write_text(json.dumps(f_reupsert), encoding="utf-8")
+            self.assertEqual(
+                _run_cm("upsert-finding", "--case-dir", str(cdir), "--json-file", str(f_json_file)).returncode,
+                0,
+            )
+            find_doc_after = json.loads((cdir / "findings.json").read_text(encoding="utf-8"))
+            f_rec_after = next(f for f in find_doc_after["findings"] if f["id"] == "FIND-VENDOR-002")
+            self.assertEqual(f_rec_after["feedback_outcome"], "dismissed")
+
+            # 8. review_report.py review passes cleanly on the deliverable
+            rev_ok = review_report.review_case_deliverables(
+                case_dir=cdir,
+                report_path=rep_data["report_path"],
+                xlsx_path=rep_data["xlsx_path"],
+                log_review=False,
+            )
+            self.assertTrue(rev_ok["passed"], rev_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

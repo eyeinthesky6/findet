@@ -291,6 +291,9 @@ def export_case_workbook(
         ["Ready For Checkpoint", "YES" if gap_summary["ready_for_checkpoint"] else "NO"],
         ["Investigative Notice", "Screening output only; not a certified audit or legal finding."],
     ]
+    dismissed_count = sum(1 for f in findings if f.get("feedback_outcome") == "dismissed")
+    if dismissed_count:
+        summary_rows.append(["Management Reviewed & Dismissed", f"{dismissed_count} finding(s) dismissed by management"])
 
     findings_rows: list[list[Any]] = [
         [
@@ -306,6 +309,8 @@ def export_case_workbook(
             "Calculations",
             "Alternative Explanations",
             "Missing Evidence",
+            "Review Outcome",
+            "Review Explanation",
         ]
     ]
     for f in findings:
@@ -330,6 +335,8 @@ def export_case_workbook(
                 "; ".join(str(x) for x in (f.get("calculations") or [])),
                 "; ".join(str(x) for x in (f.get("alternative_explanations") or [])),
                 "; ".join(str(x) for x in (f.get("missing_evidence") or [])),
+                f.get("feedback_outcome", ""),
+                f.get("feedback_explanation", ""),
             ]
         )
 

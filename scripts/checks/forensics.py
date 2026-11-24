@@ -154,6 +154,31 @@ _INTANGIBLE_HIGH_RISK_CATEGORY_RE = re.compile(
     re.IGNORECASE,
 )
 
+_CASH_BANK_RE = re.compile(
+    r"\b(cash|bank|petty\s*cash|hdfc|icici|sbi|axis|citi|kotak|current\s*a/?c|checking)\b",
+    re.IGNORECASE,
+)
+_CASH_BANK_EXCLUDE_RE = re.compile(
+    r"\b(overdraft|od|cc|loan|credit\s*card|borrowing)\b",
+    re.IGNORECASE,
+)
+_FIXED_ASSET_RE = re.compile(
+    r"\b(fixed\s*assets?|plant|machinery|equipment|furniture|computers?|vehicles?|leasehold|ppe|property)\b",
+    re.IGNORECASE,
+)
+_FIXED_ASSET_EXCLUDE_RE = re.compile(
+    r"\b(accumulated\s*depreciation|depr(?:eciation)?|reserve|impairment|amorti[sz]ation)\b",
+    re.IGNORECASE,
+)
+_REVENUE_RE = re.compile(
+    r"\b(sales?|revenue|turnover|operating\s*income)\b",
+    re.IGNORECASE,
+)
+_REVENUE_EXCLUDE_RE = re.compile(
+    r"\b(returns?|discounts?|allowances?|rebates?|refunds?|deferred|unearned)\b",
+    re.IGNORECASE,
+)
+
 _GENERIC_CATEGORY_TOKENS = {
     "",
     "general",
@@ -384,6 +409,7 @@ def check_forensic_red_flags(
     weekend_min_total: Decimal = Decimal("25000"),
     round_trip_window_days: int = 14,
     benford_min_sample_size: int = 50,
+    rsf_threshold: Decimal = Decimal("10.0"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
@@ -971,6 +997,49 @@ def check_forensic_red_flags(
                 ],
             }
         )
+
+    # 4d. Nigrini Relative Size Factor (RSF) outlier analysis (Mark Nigrini, Forensic Analytics, Ch. 10)
+    for (vkey, cur), txns in sorted(vendor_txns.items()):
+        if not vkey or len(txns) < 2:
+            continue
+        sorted_amts = sorted(txns, key=lambda t: (t["amount"], t["date"]), reverse=True)
+        m1_item = sorted_amts[0]
+        m2_item = sorted_amts[1]
+        m1 = m1_item["amount"]
+        m2 = m2_item["amount"]
+        if m2 <= Decimal("0") or m1 < large_amount:
+            continue
+        rsf_val = (m1 / m2).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if rsf_val >= rsf_threshold:
+            finding_seq += 1
+            vname = m1_item["vendor_name"] or vkey
+            findings.append(
+                {
+                    "id": f"FRD-{finding_seq:03d}",
+                    "kind": "relative_size_factor_anomaly",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "high" if rsf_val >= (rsf_threshold * Decimal("2")) else "medium",
+                    "vendor_key": vkey,
+                    "vendor_name": vname,
+                    "currency": cur,
+                    "max_amount": fmt_money(m1),
+                    "second_max_amount": fmt_money(m2),
+                    "rsf_ratio": str(rsf_val),
+                    "excess_amount": fmt_money(m1),
+                    "calculation": (
+                        f"Vendor '{vname}' largest payout {cur} {fmt_money(m1)} is {rsf_val}x its second largest "
+                        f"payout {cur} {fmt_money(m2)} (Nigrini RSF >= {rsf_threshold} and amount >= {fmt_money(large_amount)})."
+                    ),
+                    "citations": [
+                        make_citation(m1_item["row"], f"max payout={cur} {fmt_money(m1)}"),
+                        make_citation(m2_item["row"], f"2nd max={cur} {fmt_money(m2)}"),
+                    ],
+                    "alternative_explanations": [
+                        "Legitimate one-off capital equipment acquisition, annual enterprise software license renewal, or security deposit.",
+                        "Consolidation of historical supplier accounts under a single vendor master record.",
+                    ],
+                }
+            )
 
     # 5. Potential round-trip / circular fund flows
     if inflows is not None:
@@ -1926,6 +1995,133 @@ def check_forensic_red_flags(
                     }
                 )
 
+        # 8e. Contra-natural account balances (ICAI SA 240 & Schedule III Trial Balance Integrity)
+        acct_net_totals: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+            lambda: {"dr": Decimal("0"), "cr": Decimal("0"), "rows": []}
+        )
+        for row in journal_rows:
+            raw_acct = str(row.get("account") or row.get("account_code") or row.get("ledger") or row.get("gl_account") or "").strip()
+            if not raw_acct:
+                continue
+            cur = resolve_currency(row, default_currency)
+            dr_val = parse_optional_decimal(
+                row.get("debit") if row.get("debit") not in (None, "") else (row.get("debit_amount") or row.get("dr")),
+                "journal.debit",
+            )
+            cr_val = parse_optional_decimal(
+                row.get("credit") if row.get("credit") not in (None, "") else (row.get("credit_amount") or row.get("cr")),
+                "journal.credit",
+            )
+            if dr_val == Decimal("0") and cr_val == Decimal("0") and row.get("amount") not in (None, ""):
+                raw_amt = parse_decimal(row.get("amount"), field_name="journal.amount")
+                side_tok = str(row.get("dc") or row.get("dr_cr") or row.get("entry_side") or "").strip().lower()
+                if side_tok in {"dr", "debit", "d"}:
+                    dr_val = raw_amt
+                elif side_tok in {"cr", "credit", "c"}:
+                    cr_val = raw_amt
+            acct_net_totals[(raw_acct, cur)]["dr"] += dr_val
+            acct_net_totals[(raw_acct, cur)]["cr"] += cr_val
+            acct_net_totals[(raw_acct, cur)]["rows"].append(row)
+
+        for (acct_name, cur), abal in sorted(acct_net_totals.items()):
+            dr_total = abal["dr"]
+            cr_total = abal["cr"]
+            net_bal = dr_total - cr_total
+            # 1. Cash / Bank: Natural Debit
+            if (
+                _CASH_BANK_RE.search(acct_name)
+                and not _CASH_BANK_EXCLUDE_RE.search(acct_name)
+                and net_bal < -Decimal("0.01")
+                and abs(net_bal) >= Decimal("1000")
+            ):
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "contra_natural_account_balance",
+                        "subtype": "negative_cash_or_bank_balance",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "account": acct_name,
+                        "currency": cur,
+                        "total_debit": fmt_money(dr_total),
+                        "total_credit": fmt_money(cr_total),
+                        "excess_amount": fmt_money(abs(net_bal)),
+                        "calculation": (
+                            f"Cash/Bank account '{acct_name}' exhibits a net credit (negative) balance of {cur} {fmt_money(abs(net_bal))} "
+                            f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
+                        ),
+                        "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
+                        "alternative_explanations": [
+                            "Authorized bank overdraft or cash credit (OD/CC) facility recorded in a standard bank ledger.",
+                            "Timing difference from cheques issued or electronic batch payouts prior to receipt clearing.",
+                        ],
+                    }
+                )
+            # 2. Fixed Assets: Natural Debit
+            elif (
+                _FIXED_ASSET_RE.search(acct_name)
+                and not _FIXED_ASSET_EXCLUDE_RE.search(acct_name)
+                and net_bal < -Decimal("0.01")
+                and abs(net_bal) >= Decimal("1000")
+            ):
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "contra_natural_account_balance",
+                        "subtype": "credit_fixed_asset_balance",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "account": acct_name,
+                        "currency": cur,
+                        "total_debit": fmt_money(dr_total),
+                        "total_credit": fmt_money(cr_total),
+                        "excess_amount": fmt_money(abs(net_bal)),
+                        "calculation": (
+                            f"Fixed asset account '{acct_name}' exhibits a net credit balance of {cur} {fmt_money(abs(net_bal))} "
+                            f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
+                        ),
+                        "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
+                        "alternative_explanations": [
+                            "Accumulated depreciation posted directly against gross asset ledger instead of contra-asset account.",
+                            "Gross disposal proceeds credited without retiring original asset purchase cost.",
+                        ],
+                    }
+                )
+            # 3. Revenue / Sales: Natural Credit
+            elif (
+                _REVENUE_RE.search(acct_name)
+                and not _REVENUE_EXCLUDE_RE.search(acct_name)
+                and net_bal > Decimal("0.01")
+                and net_bal >= Decimal("1000")
+                and cr_total > Decimal("0")
+            ):
+                finding_seq += 1
+                findings.append(
+                    {
+                        "id": f"FRD-{finding_seq:03d}",
+                        "kind": "contra_natural_account_balance",
+                        "subtype": "debit_revenue_balance",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "medium",
+                        "account": acct_name,
+                        "currency": cur,
+                        "total_debit": fmt_money(dr_total),
+                        "total_credit": fmt_money(cr_total),
+                        "excess_amount": fmt_money(net_bal),
+                        "calculation": (
+                                f"Revenue account '{acct_name}' exhibits a net debit balance of {cur} {fmt_money(net_bal)} "
+                                f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
+                            ),
+                            "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
+                            "alternative_explanations": [
+                                "Substantial post-sale credit notes, volume rebates, or sales returns exceeding period billing.",
+                                "Misclassification of operational expense or cost of goods sold into sales ledger.",
+                            ],
+                        }
+                    )
+
     return make_check_result(
         check_name="forensics",
         parameters={
@@ -1934,6 +2130,7 @@ def check_forensic_red_flags(
             "weekend_min_total": fmt_money(weekend_min_total),
             "round_trip_window_days": round_trip_window_days,
             "benford_min_sample_size": benford_min_sample_size,
+            "rsf_threshold": str(rsf_threshold),
             "default_currency": default_currency,
             "date_format": date_format,
         },

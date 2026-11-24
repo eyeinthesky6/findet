@@ -183,6 +183,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--weekend-min-total", default="25000")
     p_frd.add_argument("--round-trip-window-days", type=int, default=None, help="Window in days to match outbound and inbound round-trip flows (default 14).")
     p_frd.add_argument("--benford-min-sample-size", type=int, default=None, help="Minimum eligible payment count required to run Benford tests (default 50).")
+    p_frd.add_argument("--rsf-threshold", default=None, help="Nigrini Relative Size Factor (RSF) threshold (default 10.0).")
     _add_common_flags(p_frd)
 
     return parser
@@ -379,6 +380,10 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         th = (profile.get("investigation_thresholds") or {}) if profile else {}
         rt_days = args.round_trip_window_days if getattr(args, "round_trip_window_days", None) is not None else int(th.get("round_trip_window_days", 14))
         benford_n = args.benford_min_sample_size if getattr(args, "benford_min_sample_size", None) is not None else int(th.get("benford_min_sample_size", 50))
+        raw_rsf = getattr(args, "rsf_threshold", None)
+        if raw_rsf is None:
+            raw_rsf = str(th.get("rsf_threshold", "10.0"))
+        rsf_th = parse_decimal(raw_rsf, "rsf_threshold")
         return check_forensic_red_flags(
             payments=load_records(args.payments) if args.payments else None,
             vendors=load_records(args.vendors) if args.vendors else None,
@@ -390,6 +395,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
             round_trip_window_days=rt_days,
             benford_min_sample_size=benford_n,
+            rsf_threshold=rsf_th,
             default_currency=default_cur,
             date_format=date_fmt,
         )

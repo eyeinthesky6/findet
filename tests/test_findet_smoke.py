@@ -5533,6 +5533,88 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             )
             self.assertTrue(rev_ok["passed"], rev_ok.get("errors"))
 
+    def test_nigrini_relative_size_factor_anomaly_and_controls(self) -> None:
+        """Verify Nigrini Relative Size Factor (RSF) outlier anomaly detection with false-positive controls."""
+        from checks.forensics import check_forensic_red_flags
+
+        # 1. Outlier payout with high RSF (150,000 / 5,200 = 28.85 >= 10.0 and >= 100,000)
+        pays_anomaly = [
+            {"payment_id": "P-01", "vendor_name": "Apex Tech", "amount": "5000", "date": "2024-01-15", "currency": "INR"},
+            {"payment_id": "P-02", "vendor_name": "Apex Tech", "amount": "5200", "date": "2024-02-15", "currency": "INR"},
+            {"payment_id": "P-03", "vendor_name": "Apex Tech", "amount": "4800", "date": "2024-03-15", "currency": "INR"},
+            {"payment_id": "P-04", "vendor_name": "Apex Tech", "amount": "150000", "date": "2024-04-10", "currency": "INR"},
+        ]
+        res_anom = check_forensic_red_flags(payments=pays_anomaly, default_currency="INR")
+        rsf_finds = [f for f in res_anom["findings"] if f["kind"] == "relative_size_factor_anomaly"]
+        self.assertEqual(len(rsf_finds), 1)
+        self.assertEqual(rsf_finds[0]["vendor_name"], "Apex Tech")
+        self.assertEqual(rsf_finds[0]["max_amount"], "150000.00")
+        self.assertEqual(rsf_finds[0]["second_max_amount"], "5200.00")
+        self.assertEqual(rsf_finds[0]["rsf_ratio"], "28.85")
+        self.assertEqual(rsf_finds[0]["evidence_confidence"], "high")
+
+        # 2. Negative control: Low RSF below threshold (15,000 / 5,200 = 2.88 < 10.0)
+        pays_normal = [
+            {"payment_id": "P-01", "vendor_name": "Apex Tech", "amount": "5000", "date": "2024-01-15", "currency": "INR"},
+            {"payment_id": "P-02", "vendor_name": "Apex Tech", "amount": "5200", "date": "2024-02-15", "currency": "INR"},
+            {"payment_id": "P-03", "vendor_name": "Apex Tech", "amount": "15000", "date": "2024-03-15", "currency": "INR"},
+        ]
+        res_norm = check_forensic_red_flags(payments=pays_normal, default_currency="INR")
+        rsf_norm = [f for f in res_norm["findings"] if f["kind"] == "relative_size_factor_anomaly"]
+        self.assertEqual(len(rsf_norm), 0)
+
+        # 3. Negative control: Single transaction (N=1 < 2, RSF undefined)
+        pays_single = [
+            {"payment_id": "P-01", "vendor_name": "Apex Tech", "amount": "200000", "date": "2024-01-15", "currency": "INR"},
+        ]
+        res_single = check_forensic_red_flags(payments=pays_single, default_currency="INR")
+        rsf_single = [f for f in res_single["findings"] if f["kind"] == "relative_size_factor_anomaly"]
+        self.assertEqual(len(rsf_single), 0)
+
+        # 4. Negative control: High ratio but below materiality (50 / 5 = 10.0, but max < 100,000)
+        pays_immaterial = [
+            {"payment_id": "P-01", "vendor_name": "Apex Tech", "amount": "5", "date": "2024-01-15", "currency": "INR"},
+            {"payment_id": "P-02", "vendor_name": "Apex Tech", "amount": "50", "date": "2024-02-15", "currency": "INR"},
+        ]
+        res_immaterial = check_forensic_red_flags(payments=pays_immaterial, default_currency="INR")
+        rsf_immaterial = [f for f in res_immaterial["findings"] if f["kind"] == "relative_size_factor_anomaly"]
+        self.assertEqual(len(rsf_immaterial), 0)
+
+    def test_contra_natural_account_balances_and_controls(self) -> None:
+        """Verify Contra-Natural account balance detection (ICAI SA 240) with exclusion controls."""
+        from checks.forensics import check_forensic_red_flags
+
+        # 1. Anomalies: Negative cash/bank, credit fixed asset, debit revenue
+        journals_anom = [
+            # Negative Bank Balance: Debits 50,000, Credits 300,000 -> Net Credit 250,000
+            {"entry_id": "J-01", "account": "HDFC Current Account", "debit": "50000", "credit": "0", "currency": "INR", "date": "2024-03-31"},
+            {"entry_id": "J-02", "account": "HDFC Current Account", "debit": "0", "credit": "300000", "currency": "INR", "date": "2024-03-31"},
+            # Credit Fixed Asset: Debits 20,000, Credits 140,000 -> Net Credit 120,000
+            {"entry_id": "J-03", "account": "Computer Equipment", "debit": "20000", "credit": "0", "currency": "INR", "date": "2024-03-31"},
+            {"entry_id": "J-04", "account": "Computer Equipment", "debit": "0", "credit": "140000", "currency": "INR", "date": "2024-03-31"},
+            # Debit Revenue: Debits 180,000, Credits 100,000 -> Net Debit 80,000
+            {"entry_id": "J-05", "account": "Domestic Sales Revenue", "debit": "180000", "credit": "0", "currency": "INR", "date": "2024-03-31"},
+            {"entry_id": "J-06", "account": "Domestic Sales Revenue", "debit": "0", "credit": "100000", "currency": "INR", "date": "2024-03-31"},
+        ]
+        res_anom = check_forensic_red_flags(journals=journals_anom, default_currency="INR")
+        contra_finds = [f for f in res_anom["findings"] if f["kind"] == "contra_natural_account_balance"]
+        self.assertEqual(len(contra_finds), 3)
+        subtypes = {f["subtype"] for f in contra_finds}
+        self.assertEqual(subtypes, {"negative_cash_or_bank_balance", "credit_fixed_asset_balance", "debit_revenue_balance"})
+
+        # 2. Controls: Legitimate Bank Overdraft, Accumulated Depreciation, and Sales Returns
+        journals_legit = [
+            # Legitimate Bank Overdraft (credit liability balance)
+            {"entry_id": "J-11", "account": "SBI Bank Overdraft OD A/c", "debit": "0", "credit": "500000", "currency": "INR", "date": "2024-03-31"},
+            # Legitimate Accumulated Depreciation (credit contra-asset balance)
+            {"entry_id": "J-12", "account": "Accumulated Depreciation - Plant", "debit": "0", "credit": "200000", "currency": "INR", "date": "2024-03-31"},
+            # Legitimate Sales Returns (debit contra-revenue balance)
+            {"entry_id": "J-13", "account": "Sales Returns & Allowances", "debit": "50000", "credit": "0", "currency": "INR", "date": "2024-03-31"},
+        ]
+        res_legit = check_forensic_red_flags(journals=journals_legit, default_currency="INR")
+        contra_legit = [f for f in res_legit["findings"] if f["kind"] == "contra_natural_account_balance"]
+        self.assertEqual(len(contra_legit), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

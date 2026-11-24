@@ -17,7 +17,8 @@ import zipfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from xml.sax.saxutils import escape as xml_escape
+# Output XML entity escaping only (not parsing untrusted XML)
+from xml.sax.saxutils import escape as xml_escape  # nosec B406
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:

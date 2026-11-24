@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+"""Property-based financial math conservation laws, forensic math upgrades, and tooling tests."""
+
+from __future__ import annotations
+
+import importlib
+import random
+import sys
+import tempfile
+import unittest
+from datetime import date, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Callable
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SCRIPTS_DIR = REPO_ROOT / "scripts"
+TOOLS_DIR = REPO_ROOT / "tools"
+for _p in (SCRIPTS_DIR, TOOLS_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+import check_circular_imports  # noqa: E402
+import report_code_hotspots  # noqa: E402
+from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_summary  # noqa: E402
+from checks.forensics import _benford_z_score, check_forensic_red_flags  # noqa: E402
+from checks.gst_reconcile import check_gst_itc_reconciliation  # noqa: E402
+from checks.matching import check_invoice_payment_matching  # noqa: E402
+from finmath import fmt_money, parse_decimal, quantize_money  # noqa: E402
+
+
+def _load_opt_module(name: str) -> Any | None:
+    try:
+        return importlib.import_module(name)
+    except ImportError:
+        return None
+
+
+_HYP = _load_opt_module("hypothesis")
+_HYP_ST = _load_opt_module("hypothesis.strategies")
+_TIME_MACHINE = _load_opt_module("time_machine")
+
+
+def _format_indian_commas(whole_digits: str) -> str:
+    if len(whole_digits) <= 3:
+        return whole_digits
+    last3 = whole_digits[-3:]
+    rem = whole_digits[:-3]
+    groups: list[str] = []
+    while len(rem) > 2:
+        groups.append(rem[-2:])
+        rem = rem[:-2]
+    if rem:
+        groups.append(rem)
+    return ",".join([*reversed(groups), last3])
+
+
+def _verify_decimal_roundtrip_law(cents: int, negative: bool) -> None:
+    val = (Decimal(cents) / Decimal("100")).quantize(Decimal("0.01"))
+    if negative and val > Decimal("0"):
+        val = -val
+    formatted = fmt_money(val)
+    assert parse_decimal(formatted, "amount") == val
+    assert quantize_money(val) == val
+
+    abs_str = fmt_money(abs(val))
+    whole, frac = abs_str.split(".")
+    indian_fmt = f"{_format_indian_commas(whole)}.{frac}"
+    raw_indian = f"(Rs. {indian_fmt}/-)" if val < Decimal("0") else f"INR {indian_fmt}"
+    assert parse_decimal(raw_indian, "indian_amount") == val
+
+
+def _verify_split_payment_credit_conservation(
+    inv_cents: int,
+    credit_bps: int,
+    split_bps: int,
+) -> None:
+    gross = (Decimal(inv_cents) / Decimal("100")).quantize(Decimal("0.01"))
+    credit = quantize_money(gross * Decimal(credit_bps) / Decimal("10000"))
+    net_due = gross - credit
+    p1 = quantize_money(net_due * Decimal(split_bps) / Decimal("10000"))
+    p2 = net_due - p1
+
+    invoices: list[dict[str, Any]] = [
+        {
+            "invoice_id": "INV-PROP-1",
+            "invoice_no": "INV-PROP-1",
+            "vendor_id": "V-PROP",
+            "vendor_name": "Prop Vendor Ltd",
+            "date": "2026-04-01",
+            "amount": fmt_money(gross),
+            "currency": "INR",
+            "_source_file": "inv.csv",
+            "_source_row": 2,
+        }
+    ]
+    if credit > Decimal("0"):
+        invoices.append(
+            {
+                "invoice_id": "CN-PROP-1",
+                "invoice_no": "CN-PROP-1",
+                "invoice_ref": "INV-PROP-1",
+                "vendor_id": "V-PROP",
+                "vendor_name": "Prop Vendor Ltd",
+                "date": "2026-04-03",
+                "amount": fmt_money(-credit),
+                "currency": "INR",
+                "record_type": "credit_note",
+                "_source_file": "inv.csv",
+                "_source_row": 3,
+            }
+        )
+    payments: list[dict[str, Any]] = []
+    if p1 > Decimal("0"):
+        payments.append(
+            {
+                "payment_id": "P-PROP-1",
+                "vendor_id": "V-PROP",
+                "vendor_name": "Prop Vendor Ltd",
+                "invoice_ref": "INV-PROP-1",
+                "date": "2026-04-05",
+                "amount": fmt_money(p1),
+                "currency": "INR",
+                "_source_file": "pay.csv",
+                "_source_row": 2,
+            }
+        )
+    if p2 > Decimal("0"):
+        payments.append(
+            {
+                "payment_id": "P-PROP-2",
+                "vendor_id": "V-PROP",
+                "vendor_name": "Prop Vendor Ltd",
+                "invoice_ref": "INV-PROP-1",
+                "date": "2026-04-08",
+                "amount": fmt_money(p2),
+                "currency": "INR",
+                "_source_file": "pay.csv",
+                "_source_row": 3,
+            }
+        )
+
+    res = check_invoice_payment_matching(invoices, payments, default_currency="INR")
+    assert res["findings"] == [], f"Unexpected findings for settled net balance: {res['findings']}"
+
+
+def _verify_cashflow_conservation_law(
+    opening_cents: int,
+    horizon_weeks: int,
+    items: list[tuple[bool, int, int]],
+) -> None:
+    anchor = date(2026, 6, 1)
+    open_cash = (Decimal(opening_cents) / Decimal("100")).quantize(Decimal("0.01"))
+    open_rows: list[dict[str, Any]] = []
+    for idx, (is_ap, day_off, amt_cents) in enumerate(items, start=1):
+        due = anchor + timedelta(days=day_off)
+        amt = (Decimal(amt_cents) / Decimal("100")).quantize(Decimal("0.01"))
+        open_rows.append(
+            {
+                "invoice_id": f"OI-{idx}",
+                "vendor_name": f"Party {idx}" if is_ap else "",
+                "customer_name": "" if is_ap else f"Customer {idx}",
+                "ledger_side": "AP" if is_ap else "AR",
+                "date": anchor.isoformat(),
+                "due_date": due.isoformat(),
+                "amount": fmt_money(amt),
+                "currency": "INR",
+                "_source_file": "open.csv",
+                "_source_row": idx + 1,
+            }
+        )
+
+    res = check_cfo_cashflow_forecast(
+        transactions=[],
+        open_invoices=open_rows,
+        cash_balance=fmt_money(open_cash),
+        as_of_date=anchor.isoformat(),
+        horizon_weeks=horizon_weeks,
+        default_currency="INR",
+    )
+    sched = res["input_summary"]["rolling_13_week_forecast"]["INR"]
+    assert len(sched) == horizon_weeks
+    assert parse_decimal(sched[0]["opening_cash"], "open") == open_cash
+    for idx, wk in enumerate(sched):
+        o = parse_decimal(wk["opening_cash"], "open")
+        i_val = parse_decimal(wk["projected_inflows"], "in")
+        out_val = parse_decimal(wk["projected_outflows"], "out")
+        c = parse_decimal(wk["closing_cash"], "close")
+        assert o + i_val - out_val == c
+        if idx + 1 < len(sched):
+            next_o = parse_decimal(sched[idx + 1]["opening_cash"], "next_open")
+            assert c == next_o
+
+
+def _verify_gst_permutation_invariance(seed: int) -> None:
+    rng = random.Random(seed)
+    slabs = [
+        {"txval": "10000.00", "igst": "1800.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"},
+        {"txval": "5000.00", "igst": "250.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"},
+        {"txval": "2000.00", "igst": "560.00", "cgst": "0.00", "sgst": "0.00", "cess": "0.00"},
+    ]
+    gstr_items_a = [{"itm_det": dict(s)} for s in slabs]
+    gstr_items_b = list(gstr_items_a)
+    rng.shuffle(gstr_items_b)
+
+    books_base = [
+        {
+            "invoice_no": "INV-PERM-1",
+            "supplier_gstin": "29AABCS1234E1ZP",
+            "vendor_name": "Slab Vendor",
+            "date": "2026-04-05",
+            "taxable_value": s["txval"],
+            "igst": s["igst"],
+            "cgst": "0.00",
+            "sgst": "0.00",
+            "currency": "INR",
+            "_source_file": "books.csv",
+            "_source_row": idx + 2,
+        }
+        for idx, s in enumerate(slabs)
+    ]
+    books_shuffled = list(books_base)
+    rng.shuffle(books_shuffled)
+
+    def _run(book_rows: list[dict[str, Any]], items: list[dict[str, Any]]) -> dict[str, Any]:
+        return check_gst_itc_reconciliation(
+            books=book_rows,
+            gstr2b=[
+                {
+                    "gstin": "29AABCS1234E1ZP",
+                    "vendor_name": "Slab Vendor",
+                    "invoice_no": "INV-PERM-1",
+                    "date": "2026-04-05",
+                    "doc_type": "invoice",
+                    "itcavl": "Y",
+                    "taxable_value": "17000.00",
+                    "igst": "2610.00",
+                    "cgst": "0.00",
+                    "sgst": "0.00",
+                    "cess": "0.00",
+                    "total_tax": "2610.00",
+                    "invoice_value": "19610.00",
+                    "itms": items,
+                    "currency": "INR",
+                    "is_rcm": False,
+                    "_source_file": "gstr2b.json",
+                    "_source_row": "b2b[0].inv[0]",
+                }
+            ],
+        )
+
+    res_a = _run(books_base, gstr_items_a)
+    res_b = _run(books_shuffled, gstr_items_b)
+    assert res_a["findings"] == res_b["findings"] == []
+    assert res_a["input_summary"] == res_b["input_summary"]
+
+
+def _with_hypothesis_or_deterministic(
+    strategy_builder: Callable[[Any], Any],
+    runner: Callable[..., None],
+    fallback_cases: list[tuple[Any, ...]],
+) -> None:
+    if _HYP is not None and _HYP_ST is not None:
+        wrapped = _HYP.settings(max_examples=60, deadline=None, derandomize=True)(
+            _HYP.given(strategy_builder(_HYP_ST))(runner)
+        )
+        wrapped()
+        return
+    for args in fallback_cases:
+        runner(*args)
+
+
+class TestMathPropertiesAndUpgrades(unittest.TestCase):
+    def test_property_decimal_roundtrip_and_indian_formatting(self) -> None:
+        rng = random.Random(20261124)
+        fallback = [(rng.randint(1, 50_000_000), rng.choice((False, True))) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(st.integers(min_value=1, max_value=999_999_999), st.booleans()),
+            lambda pair: _verify_decimal_roundtrip_law(pair[0], pair[1]),
+            [((c, n),) for c, n in fallback],
+        )
+
+    def test_property_split_payment_credit_note_conservation(self) -> None:
+        rng = random.Random(20261125)
+        fallback = [
+            (rng.randint(500, 10_000_000), rng.randint(0, 5000), rng.randint(1000, 9000))
+            for _ in range(50)
+        ]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(
+                st.integers(min_value=500, max_value=10_000_000),
+                st.integers(min_value=0, max_value=5000),
+                st.integers(min_value=1000, max_value=9000),
+            ),
+            lambda tup: _verify_split_payment_credit_conservation(tup[0], tup[1], tup[2]),
+            [(tup,) for tup in fallback],
+        )
+
+    def test_property_cashflow_week_conservation(self) -> None:
+        rng = random.Random(20261126)
+        fallback: list[tuple[tuple[int, int, list[tuple[bool, int, int]]],]] = []
+        for _ in range(40):
+            items = [
+                (rng.choice((True, False)), rng.randint(-5, 80), rng.randint(100, 500_000))
+                for _ in range(rng.randint(1, 10))
+            ]
+            fallback.append(((rng.randint(0, 5_000_000), rng.randint(4, 16), items),))
+
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(
+                st.integers(min_value=0, max_value=5_000_000),
+                st.integers(min_value=4, max_value=16),
+                st.lists(
+                    st.tuples(
+                        st.booleans(),
+                        st.integers(min_value=-5, max_value=80),
+                        st.integers(min_value=100, max_value=500_000),
+                    ),
+                    min_size=1,
+                    max_size=12,
+                ),
+            ),
+            lambda tup: _verify_cashflow_conservation_law(tup[0], tup[1], tup[2]),
+            fallback,
+        )
+
+    def test_property_gst_multiline_permutation_invariance(self) -> None:
+        for seed in range(20):
+            _verify_gst_permutation_invariance(202600 + seed)
+
+    def test_benford_per_digit_z_score_and_significant_digits(self) -> None:
+        self.assertEqual(_benford_z_score(Decimal("30"), Decimal("0.30103"), Decimal("100")), Decimal("0"))
+        z_spike = _benford_z_score(Decimal("80"), Decimal("0.07918"), Decimal("120"))
+        self.assertGreater(z_spike, Decimal("10"))
+
+        # F1D population (N=120, spanning >= 2 orders of magnitude) with strong digit-5 manipulation
+        f1_pays = [
+            {
+                "payment_id": f"Z1-{i}",
+                "vendor_id": f"V{i}",
+                "vendor_name": f"Vendor {i} Ltd",
+                "po_id": f"PO-{i}",
+                "date": "2026-04-05",
+                "amount": f"{51234 + i * 73}.{i % 90 + 10:02d}",
+                "currency": "INR",
+                "_source_file": "pay.csv",
+                "_source_row": i + 2,
+            }
+            for i in range(95)
+        ] + [
+            {
+                "payment_id": f"Z1-TAIL-{i}",
+                "vendor_id": f"VT{i}",
+                "vendor_name": f"Base Vendor {i}",
+                "po_id": f"PO-T{i}",
+                "date": "2026-04-06",
+                "amount": f"{12 + (i if i < 8 else (i % 7 + 2) * 10)}.50",
+                "currency": "INR",
+                "_source_file": "pay.csv",
+                "_source_row": 200 + i,
+            }
+            for i in range(25)
+        ]
+        f1_res = check_forensic_red_flags(payments=f1_pays, default_currency="INR")
+        f1_finding = next(f for f in f1_res["findings"] if f["kind"] == "benford_first_digit_anomaly")
+        self.assertGreater(Decimal(f1_finding["peak_z_score"]), Decimal("2.576"))
+        self.assertIn(5, f1_finding["significant_digits"])
+        self.assertIn("peak Z=", f1_finding["calculation"])
+
+        # F2D population (N=360) with strong '49' threshold cluster
+        f2_pays = [
+            {
+                "payment_id": f"Z2-49-{i}",
+                "vendor_id": f"VF{i}",
+                "vendor_name": f"Cluster Vendor {i}",
+                "po_id": f"PO-C{i}",
+                "date": "2026-04-10",
+                "amount": f"{49123 + (i % 70) * 11}.25",
+                "currency": "INR",
+                "_source_file": "pay2.csv",
+                "_source_row": i + 2,
+            }
+            for i in range(180)
+        ] + [
+            {
+                "payment_id": f"Z2-BASE-{i}",
+                "vendor_id": f"VB{i}",
+                "vendor_name": f"Other Vendor {i}",
+                "po_id": f"PO-B{i}",
+                "date": "2026-04-11",
+                "amount": f"{(10 + (i % 80)) * (10 if i % 2 else 1) + (i % 9)}.35",
+                "currency": "INR",
+                "_source_file": "pay2.csv",
+                "_source_row": 200 + i,
+            }
+            for i in range(180)
+        ]
+        f2_res = check_forensic_red_flags(payments=f2_pays, default_currency="INR")
+        f2_finding = next(f for f in f2_res["findings"] if f["kind"] == "benford_first_two_digits_anomaly")
+        self.assertGreater(Decimal(f2_finding["peak_z_score"]), Decimal("2.576"))
+        self.assertIn(49, f2_finding["significant_two_digits"])
+
+    def test_multihop_circular_fund_flow_ring_and_acyclic_control(self) -> None:
+        ring_pays = [
+            {
+                "payment_id": "RING-1",
+                "source_party": "Alpha Holdings Pvt Ltd",
+                "vendor_name": "Beta Trading Co",
+                "date": "2026-05-01",
+                "amount": "1000000.00",
+                "currency": "INR",
+                "_source_file": "transfers.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "RING-2",
+                "source_party": "Beta Trading Co",
+                "vendor_name": "Gamma Logistics LLP",
+                "date": "2026-05-04",
+                "amount": "950000.00",
+                "currency": "INR",
+                "_source_file": "transfers.csv",
+                "_source_row": 3,
+            },
+            {
+                "payment_id": "RING-3",
+                "source_party": "Gamma Logistics LLP",
+                "vendor_name": "Alpha Holdings Pvt Ltd",
+                "date": "2026-05-08",
+                "amount": "920000.00",
+                "currency": "INR",
+                "_source_file": "transfers.csv",
+                "_source_row": 4,
+            },
+            # Acyclic chain must NOT emit a ring
+            {
+                "payment_id": "LIN-1",
+                "source_party": "Delta Steel",
+                "vendor_name": "Epsilon Fabrication",
+                "date": "2026-05-02",
+                "amount": "400000.00",
+                "currency": "INR",
+                "_source_file": "transfers.csv",
+                "_source_row": 5,
+            },
+            {
+                "payment_id": "LIN-2",
+                "source_party": "Epsilon Fabrication",
+                "vendor_name": "Zeta Distributors",
+                "date": "2026-05-05",
+                "amount": "390000.00",
+                "currency": "INR",
+                "_source_file": "transfers.csv",
+                "_source_row": 6,
+            },
+        ]
+        res = check_forensic_red_flags(payments=ring_pays, default_currency="INR")
+        rings = [f for f in res["findings"] if f["kind"] == "circular_fund_flow_ring"]
+        self.assertEqual(len(rings), 1)
+        self.assertEqual(rings[0]["hop_count"], 3)
+        self.assertEqual(rings[0]["excess_amount"], "920000.00")
+        self.assertEqual(len(rings[0]["citations"]), 3)
+
+    def test_robust_median_mad_spend_spike_catches_outlier_masked_spike(self) -> None:
+        # Month 3 had a huge one-off outlier (500,000), inflating the mean (108,100) above Month 6 (65,000).
+        # Median (10,200) + MAD (300) still flags Month 6 via Modified Z-score (>= 3.5).
+        txns = [
+            {"record_id": "M1", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-01-10", "amount": "9800.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 2},
+            {"record_id": "M2", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-02-10", "amount": "10000.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 3},
+            {"record_id": "M3", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-03-10", "amount": "500000.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 4},
+            {"record_id": "M4", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-04-10", "amount": "10200.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 5},
+            {"record_id": "M5", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-05-10", "amount": "10500.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 6},
+            {"record_id": "M6", "vendor_id": "V1", "vendor_name": "Robust Vendor", "date": "2026-06-10", "amount": "65000.00", "currency": "INR", "_source_file": "t.csv", "_source_row": 7},
+        ]
+        res = check_finance_ops_summary(transactions=txns, default_currency="INR")
+        m6_spikes = [f for f in res["findings"] if f["kind"] == "vendor_spend_spike" and f["month"] == "2026-06"]
+        self.assertEqual(len(m6_spikes), 1)
+        self.assertEqual(m6_spikes[0]["prior_median"], "10200.00")
+        self.assertGreater(Decimal(m6_spikes[0]["modified_z_score"]), Decimal("3.5"))
+        self.assertIn("median", m6_spikes[0]["calculation"])
+
+    def test_frozen_statutory_cutoffs_msme_and_gst_rule37(self) -> None:
+        # Day 180 vs Day 181 boundary under Rule 37 (no reversal at Day 180, reversal risk at Day 181)
+        books = [
+            {"invoice_no": "R37-180", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "Sup Co", "date": "2025-10-03", "taxable_value": "10000", "igst": "1800", "currency": "INR", "_source_file": "b.csv", "_source_row": 2},
+            {"invoice_no": "R37-181", "supplier_gstin": "29AABCS1234E1ZP", "vendor_name": "Sup Co", "date": "2025-10-02", "taxable_value": "10000", "igst": "1800", "currency": "INR", "_source_file": "b.csv", "_source_row": 3},
+        ]
+        g2b = [
+            {
+                "gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Sup Co",
+                "invoice_no": inv,
+                "date": dt_s,
+                "doc_type": "invoice",
+                "itcavl": "Y",
+                "taxable_value": "10000",
+                "igst": "1800",
+                "cgst": "0",
+                "sgst": "0",
+                "cess": "0",
+                "total_tax": "1800",
+                "invoice_value": "11800",
+                "currency": "INR",
+                "is_rcm": False,
+                "_source_file": "g.json",
+                "_source_row": f"b2b[0].inv[{idx}]",
+            }
+            for idx, (inv, dt_s) in enumerate((("R37-180", "2025-10-03"), ("R37-181", "2025-10-02")))
+        ]
+
+        def _check_on(ref_iso: str) -> None:
+            res = check_gst_itc_reconciliation(books=books, gstr2b=g2b, payments=[], as_of_date=ref_iso)
+            r37_invs = {f["invoice_no"] for f in res["findings"] if f["kind"] == "gst_rule37_unpaid_180d_itc_risk"}
+            self.assertEqual(r37_invs, {"R37-181"})
+
+        if _TIME_MACHINE is not None:
+            with _TIME_MACHINE.travel("2026-04-01"):
+                _check_on("2026-04-01")
+                msme_res = check_finance_ops_summary(
+                    transactions=[],
+                    open_invoices=[
+                        {
+                            "invoice_id": "MSME-YR",
+                            "vendor_name": "Tiny Parts Micro",
+                            "doc_type": "payable",
+                            "msme_category": "micro",
+                            "date": "2026-02-14",
+                            "amount": "50000",
+                            "currency": "INR",
+                            "_source_file": "ap.csv",
+                            "_source_row": 2,
+                        }
+                    ],
+                    as_of_date=date.today().isoformat(),
+                    ageing_basis="invoice_date",
+                    overdue_alert_days=45,
+                    default_currency="INR",
+                )
+                self.assertEqual(len(msme_res["findings"]), 1)
+        else:
+            _check_on("2026-04-01")
+
+    def test_circular_imports_and_hotspots_tooling(self) -> None:
+        live_cycles = check_circular_imports.find_import_cycles(REPO_ROOT)
+        self.assertTrue(live_cycles["passed"], live_cycles)
+        self.assertGreaterEqual(live_cycles["modules_scanned"], 25)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            sdir = tpath / "scripts"
+            sdir.mkdir()
+            (sdir / "mod_a.py").write_text("import mod_b\n", encoding="utf-8")
+            (sdir / "mod_b.py").write_text("import mod_a\n", encoding="utf-8")
+            (sdir / "tc_a.py").write_text("from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    import tc_b\n", encoding="utf-8")
+            (sdir / "tc_b.py").write_text("import tc_a\n", encoding="utf-8")
+            syn_res = check_circular_imports.find_import_cycles(tpath, roots=("scripts",))
+            self.assertFalse(syn_res["passed"])
+            self.assertEqual(syn_res["cycle_count"], 1)
+            self.assertEqual(syn_res["cycles"], [["mod_a", "mod_b", "mod_a"]])
+
+        hot = report_code_hotspots.build_report(REPO_ROOT, days=90, limit=5)
+        self.assertEqual(len(hot["hotspots"]), 5)
+        self.assertGreater(hot["hotspots"][0]["score"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

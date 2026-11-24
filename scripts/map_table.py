@@ -18,7 +18,8 @@ import os
 import posixpath
 import re
 import sys
-import xml.etree.ElementTree as ET
+# All XML parsing goes through _safe_parse_xml() which rejects DOCTYPE/ENTITY first
+import xml.etree.ElementTree as ET  # nosec B405
 import zipfile
 from datetime import date, datetime, timedelta
 from decimal import Decimal, DecimalException
@@ -80,7 +81,8 @@ def _safe_parse_xml(raw: bytes | str, label: str = "XML") -> ET.Element:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
     if _XML_UNSAFE_DECL_RE.search(raw_bytes[:65536]):
         raise FinDataError(f"Rejected unsafe DOCTYPE/ENTITY declaration in {label}.")
-    return ET.fromstring(raw_bytes)
+    # Unsafe DOCTYPE/ENTITY declarations explicitly rejected above
+    return ET.fromstring(raw_bytes)  # nosec B314
 
 
 def _suggest_header_skip_rows(non_empty: list[tuple[int, list[str]]]) -> int:
@@ -573,7 +575,8 @@ def _read_calamine_rows(path: Path, sheet_name: str = "") -> tuple[list[str], st
 
 def _read_scanned_pdf_ocr_trial(
     path: Path,
-    pdf_password: str = "",
+    # Empty default sentinel, not a credential
+    pdf_password: str = "",  # nosec B107
 ) -> tuple[str, list[tuple[Any, list[str]]], str]:
     """Run opt-in local offline CPU OCR (pypdfium2 + rapidocr-onnxruntime) on scanned PDFs."""
     scan_pdf_safety(path, error_cls=FinDataError)
@@ -713,7 +716,11 @@ def _read_xls_binary_rows(
     return sheet_names, ws.name, rows
 
 
-def _read_pdf_rows(path: Path, pdf_password: str = "") -> tuple[str, list[tuple[Any, list[str]]]]:
+def _read_pdf_rows(
+    path: Path,
+    # Empty default sentinel, not a credential
+    pdf_password: str = "",  # nosec B107
+) -> tuple[str, list[tuple[Any, list[str]]]]:
     try:
         import pdfplumber
     except ImportError as exc:

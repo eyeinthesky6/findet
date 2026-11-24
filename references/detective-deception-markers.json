@@ -90,6 +90,7 @@
       ],
       "findet_check_kinds": [
         "pass_through_layering_siphoning",
+        "circular_fund_flow_ring",
         "potential_round_trip_flow",
         "rapid_onboarding_or_dormant_spike"
       ],

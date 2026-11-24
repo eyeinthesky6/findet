@@ -520,8 +520,9 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     con = duckdb.connect(":memory:")
     try:
         _harden_duckdb_pre_load(con)
-        union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p)}" for p in paths)
-        con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")
+        # All identifiers escaped via _quote_ident against schema allowlist before DuckDB sandbox lock
+        union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p)}" for p in paths)  # nosec B608
+        con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")  # nosec B608
         _seal_duckdb_sandbox(con)
 
         desc_rows = con.execute("DESCRIBE _src").fetchall()
@@ -542,60 +543,52 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if args.amount_col:
             acol_q = _quote_ident(args.amount_col)
             p_expr = _duckdb_parsed_amount_expr(acol_q)
+            unparse_sql = f"SELECT COUNT(*) FROM _src WHERE {acol_q} IS NOT NULL AND TRIM(CAST({acol_q} AS VARCHAR)) <> '' AND {p_expr} IS NULL"  # nosec B608
             unparseable_amount_rows = int(
-                _fetchone_required(
-                    con.execute(
-                        f"SELECT COUNT(*) FROM _src WHERE {acol_q} IS NOT NULL AND TRIM(CAST({acol_q} AS VARCHAR)) <> '' AND {p_expr} IS NULL"
-                    ),
-                    "unparseable_amount_rows",
-                )[0]
+                _fetchone_required(con.execute(unparse_sql), "unparseable_amount_rows")[0]
             )
         date_range: dict[str, Any] | None = None
         monthly_summary: list[dict[str, Any]] = []
         if args.date_col:
             dcol = _quote_ident(args.date_col)
-            mm_row = _fetchone_required(con.execute(f"SELECT MIN({dcol}), MAX({dcol}) FROM _src"), "date_range")
+            mm_sql = f"SELECT MIN({dcol}), MAX({dcol}) FROM _src"  # nosec B608
+            mm_row = _fetchone_required(con.execute(mm_sql), "date_range")
             date_range = {"min": _json_safe(mm_row[0]), "max": _json_safe(mm_row[1])}
             month_expr = f"SUBSTR(CAST({dcol} AS VARCHAR), 1, 7)"
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
                 amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
-                mrows = con.execute(
-                    f"SELECT {month_expr} AS ym, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
-                    "FROM _src GROUP BY 1 ORDER BY 1"
-                ).fetchall()
+                m_sql = f"SELECT {month_expr} AS ym, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src GROUP BY 1 ORDER BY 1"  # nosec B608
+                mrows = con.execute(m_sql).fetchall()
                 monthly_summary = [
                     {"month": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
                     for r in mrows
                 ]
             else:
-                mrows = con.execute(
-                    f"SELECT {month_expr} AS ym, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY 1"
-                ).fetchall()
+                m_sql = f"SELECT {month_expr} AS ym, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY 1"  # nosec B608
+                mrows = con.execute(m_sql).fetchall()
                 monthly_summary = [{"month": _json_safe(r[0]), "count": int(r[1])} for r in mrows]
 
         distinct_vendors: int | None = None
         top_vendors: list[dict[str, Any]] = []
         if args.vendor_col:
             vcol = _quote_ident(args.vendor_col)
+            dv_sql = f"SELECT COUNT(DISTINCT {vcol}) FROM _src"  # nosec B608
             distinct_vendors = int(
-                _fetchone_required(con.execute(f"SELECT COUNT(DISTINCT {vcol}) FROM _src"), "distinct_vendors")[0]
+                _fetchone_required(con.execute(dv_sql), "distinct_vendors")[0]
             )
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
                 amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
-                vrows = con.execute(
-                    f"SELECT {vcol} AS vendor, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt "
-                    f"FROM _src GROUP BY 1 ORDER BY ABS(SUM({amt_expr})) DESC, COUNT(*) DESC LIMIT 10"
-                ).fetchall()
+                tv_sql = f"SELECT {vcol} AS vendor, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src GROUP BY 1 ORDER BY ABS(SUM({amt_expr})) DESC, COUNT(*) DESC LIMIT 10"  # nosec B608
+                vrows = con.execute(tv_sql).fetchall()
                 top_vendors = [
                     {"vendor": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
                     for r in vrows
                 ]
             else:
-                vrows = con.execute(
-                    f"SELECT {vcol} AS vendor, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 10"
-                ).fetchall()
+                tv_sql = f"SELECT {vcol} AS vendor, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY COUNT(*) DESC LIMIT 10"  # nosec B608
+                vrows = con.execute(tv_sql).fetchall()
                 top_vendors = [{"vendor": _json_safe(r[0]), "count": int(r[1])} for r in vrows]
 
         exact_dup_groups: int | None = None
@@ -603,18 +596,14 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             vcol = _quote_ident(args.vendor_col)
             icol = _quote_ident(args.invoice_col)
             acol = _quote_ident(args.amount_col)
-            exact_dup_groups = int(
-                _fetchone_required(
-                    con.execute(
-                        "SELECT COUNT(*) FROM ("
-                        f"SELECT {vcol}, {icol}, {acol} FROM _src "
-                        f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
-                        f"GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
-                        ") t"
-                    ),
-                    "exact_dup_groups",
-                )[0]
+            dup_sql = (
+                "SELECT COUNT(*) FROM ("  # nosec B608
+                f"SELECT {vcol}, {icol}, {acol} FROM _src "
+                f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
+                "GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
+                ") t"
             )
+            exact_dup_groups = int(_fetchone_required(con.execute(dup_sql), "exact_dup_groups")[0])
     finally:
         con.close()
 
@@ -683,7 +672,8 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     try:
         _harden_duckdb_pre_load(con)
         for alias, src in tables:
-            con.execute(f"CREATE TEMP TABLE {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}")
+            tbl_sql = f"CREATE TEMP TABLE {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}"  # nosec B608
+            con.execute(tbl_sql)
         _seal_duckdb_sandbox(con)
         cur = con.execute(clean_sql)
         headers = [str(d[0]) for d in (cur.description or [])]

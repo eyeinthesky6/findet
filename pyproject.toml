@@ -16,3 +16,9 @@ warn_unused_ignores = true
 ignore_missing_imports = true
 explicit_package_bases = true
 mypy_path = ["scripts", "tools"]
+
+[tool.bandit]
+exclude_dirs = ["tests", "eval", ".venv"]
+# B404/B603/B607: All subprocess calls in scripts/tools use argument arrays (no shell=True, enforced by security_guard.py).
+# SQL/XML/password checks remain enabled globally with surgical inline suppressions on validated helpers.
+skips = ["B404", "B603", "B607"]

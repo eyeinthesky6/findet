@@ -39,6 +39,7 @@ _CONCEALMENT_OR_SIPHONING_KINDS = {
     "vendor_bank_account_ping_pong",
     "structured_cash_splitting_smurfing",
     "pass_through_layering_siphoning",
+    "circular_fund_flow_ring",
     "potential_round_trip_flow",
     "period_end_credit_note_washing",
     "vendor_category_scope_drift",
@@ -138,6 +139,7 @@ def _infer_check_family(check_name: str, kind: str) -> str:
         "rapid_onboarding_or_dormant_spike",
         "potential_round_trip_flow",
         "pass_through_layering_siphoning",
+        "circular_fund_flow_ring",
         "vendor_category_scope_drift",
         "weekend_disbursement_cluster",
     }:
@@ -322,6 +324,10 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Structured cash splitting near Sec 40A(3) daily limit for {raw.get('vendor_name') or raw.get('vendor_key')}"
     if kind == "pass_through_layering_siphoning":
         return f"Rapid pass-through fund drain via {raw.get('outflow_vendor_name') or raw.get('vendor_name') or 'counterparty'}"
+    if kind == "circular_fund_flow_ring":
+        parties = raw.get("ring_parties") or []
+        ring_label = " -> ".join(str(p) for p in parties[:3]) if parties else (raw.get("vendor_name") or raw.get("id", fid))
+        return f"Multi-hop circular fund-flow ring ({ring_label})"
     if kind == "vendor_category_scope_drift":
         return f"Sudden service-category drift for routine supplier {raw.get('vendor_name') or raw.get('vendor_key')}"
     if kind == "stale_unadjusted_vendor_advance":

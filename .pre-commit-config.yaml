@@ -16,6 +16,20 @@ repos:
         language: system
         pass_filenames: false
 
+      - id: findet-circular-imports
+        name: FinDet Circular Import Guard
+        entry: python tools/check_circular_imports.py
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: findet-bandit-security
+        name: FinDet Bandit Static Security Audit
+        entry: python tools/run_bandit.py
+        language: system
+        types: [python]
+        pass_filenames: false
+
       - id: findet-gitleaks-staged
         name: FinDet Staged Secret Scan (gitleaks)
         entry: python tools/run_gitleaks.py
@@ -35,6 +49,13 @@ repos:
         language: system
         types: [python]
         pass_filenames: false
+
+      - id: property-tests
+        name: FinDet Mathematical Property Tests
+        entry: python -m pytest tests/test_math_properties.py -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
 
       - id: unittest-suite
         name: FinDet Stdlib Unit Test Suite

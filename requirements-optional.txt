@@ -5,3 +5,4 @@
 xlrd>=2.0.1
 pdfplumber>=0.11.0
 python-calamine>=0.2.0
+pillow>=13.0.0

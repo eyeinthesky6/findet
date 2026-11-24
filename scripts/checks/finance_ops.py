@@ -58,6 +58,26 @@ def _resolve_open_item_side(row: dict[str, Any]) -> tuple[str, bool]:
         return "AP", True
     return "AR", True
 
+
+def _decimal_median(values: list[Decimal]) -> Decimal:
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / Decimal("2")
+
+
+def _modified_z_score(value: Decimal, baseline: list[Decimal]) -> tuple[Decimal, Decimal, Decimal | None]:
+    """Compute exact-Decimal median, MAD, and Iglewicz-Hoaglin modified Z-score (None when MAD=0)."""
+    med = _decimal_median(baseline)
+    deviations = [abs(x - med) for x in baseline]
+    mad = _decimal_median(deviations)
+    if mad <= Decimal("0"):
+        return med, mad, None
+    mod_z = (Decimal("0.6745") * (value - med)) / mad
+    return med, mad, mod_z
+
 _GTA_TRANSPORT_RE = re.compile(
     r"\b(?:gta|goods\s+transport\s+agency|goods\s+carriage|plying\s+carriage|lorry|trucking|transporter)\b",
     re.IGNORECASE,
@@ -156,35 +176,66 @@ def check_finance_ops_summary(
                 cur_amt = sum((x["amount"] for x in cur_items), Decimal("0"))
                 if cur_amt <= Decimal("0"):
                     continue
-                prior_sum = sum((x["amount"] for m in prior_months for x in months_map[m]), Decimal("0"))
+                prior_month_totals = [sum((x["amount"] for x in months_map[m]), Decimal("0")) for m in prior_months]
+                prior_sum = sum(prior_month_totals, Decimal("0"))
                 prior_avg = prior_sum / Decimal(len(prior_months))
-                if prior_avg <= Decimal("0"):
-                    continue
-                delta = cur_amt - prior_avg
-                if cur_amt >= prior_avg * spike_mult and delta >= min_spike_amount:
+                mean_delta = cur_amt - prior_avg
+                mean_hit = (
+                    prior_avg > Decimal("0")
+                    and cur_amt >= prior_avg * spike_mult
+                    and mean_delta >= min_spike_amount
+                )
+                prior_med: Decimal | None = None
+                mod_z: Decimal | None = None
+                mad_hit = False
+                if len(prior_month_totals) >= 4:
+                    prior_med, _mad, mod_z = _modified_z_score(cur_amt, prior_month_totals)
+                    if prior_med > Decimal("0"):
+                        mad_delta = cur_amt - prior_med
+                        mad_hit = (
+                            cur_amt >= prior_med * spike_mult
+                            and mad_delta >= min_spike_amount
+                            and mod_z is not None
+                            and mod_z >= Decimal("3.5")
+                        )
+
+                if mean_hit or mad_hit:
                     finding_seq += 1
                     vname = cur_items[0]["vendor_name"]
-                    findings.append(
-                        {
-                            "id": f"OPS-{finding_seq:03d}",
-                            "kind": "vendor_spend_spike",
-                            "status": "unexplained_anomaly",
-                            "evidence_confidence": "medium",
-                            "vendor_key": vkey,
-                            "vendor_name": vname,
-                            "currency": cur,
-                            "month": cur_month,
-                            "excess_amount": fmt_money(delta),
-                            "calculation": (
-                                f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
-                                f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(delta)})."
-                            ),
-                            "citations": [make_citation(x["row"], f"{cur_month}={fmt_money(x['amount'])}") for x in cur_items],
-                            "alternative_explanations": [
-                                "Annual SaaS/insurance renewal, seasonal inventory stock-up, or approved expansion.",
-                            ],
-                        }
-                    )
+                    eff_delta = mean_delta if mean_hit else (cur_amt - (prior_med or Decimal("0")))
+                    if mean_hit:
+                        calc_msg = (
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
+                            f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(eff_delta)})."
+                        )
+                    else:
+                        mod_z_str = format(mod_z.quantize(Decimal("0.01")), "f") if mod_z is not None else "0.00"
+                        calc_msg = (
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
+                            f"{len(prior_months)}-month median {fmt_money(prior_med or Decimal('0'))} "
+                            f"(+{fmt_money(eff_delta)}, modified Z={mod_z_str} >= 3.5; robust against prior outlier months)."
+                        )
+                    spike_finding: dict[str, Any] = {
+                        "id": f"OPS-{finding_seq:03d}",
+                        "kind": "vendor_spend_spike",
+                        "status": "unexplained_anomaly",
+                        "evidence_confidence": "medium",
+                        "vendor_key": vkey,
+                        "vendor_name": vname,
+                        "currency": cur,
+                        "month": cur_month,
+                        "excess_amount": fmt_money(eff_delta),
+                        "calculation": calc_msg,
+                        "citations": [make_citation(x["row"], f"{cur_month}={fmt_money(x['amount'])}") for x in cur_items],
+                        "alternative_explanations": [
+                            "Annual SaaS/insurance renewal, seasonal inventory stock-up, or approved expansion.",
+                        ],
+                    }
+                    if prior_med is not None:
+                        spike_finding["prior_median"] = fmt_money(prior_med)
+                    if mod_z is not None:
+                        spike_finding["modified_z_score"] = format(mod_z.quantize(Decimal("0.01")), "f")
+                    findings.append(spike_finding)
 
     # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day, Rs 35,000 for GTA)
     if cash_daily_limit is not None:

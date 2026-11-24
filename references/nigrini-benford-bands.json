@@ -48,6 +48,7 @@
       "min_orders_of_magnitude_p05_p95": 2,
       "chi_square_df8_p01": "20.09",
       "mad_nonconformity": "0.015",
+      "z_stat_p01_threshold": "2.576",
       "excess_amount_rule": "Reported only when peak deviation digit exceeds expected count; None when peak deviation is a deficit."
     }
   },
@@ -84,6 +85,7 @@
       "min_orders_of_magnitude_p05_p95": 2,
       "chi_square_df89_p01": "122.94",
       "mad_nonconformity": "0.0022",
+      "z_stat_p01_threshold": "2.576",
       "common_threshold_gaming_pairs": [
         "24",
         "49",

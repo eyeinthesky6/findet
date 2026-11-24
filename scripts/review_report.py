@@ -518,7 +518,8 @@ def review_case_deliverables(
             )
         else:
             id_token = str(gap["id"]).lower()
-            extra_token = ""
+            # Text matching buffer for filename disclosure check, not a secret
+            extra_token = ""  # nosec B105
             if gap["kind"] == "uninspected_evidence":
                 for ev in gap_summary.get("uninspected_evidence", []):
                     if ev["evidence_id"] == gap["id"]:

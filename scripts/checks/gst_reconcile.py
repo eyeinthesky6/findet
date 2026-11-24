@@ -510,7 +510,8 @@ def _aggregate_multiline_rows(
             if unkeyed_item is not None:
                 result.append(unkeyed_item)
             continue
-        assert order_key is not None
+        if order_key is None:
+            continue
         grp = grouped[order_key]
         if any(g.get("is_amendment") for g in grp) and any(not g.get("is_amendment") for g in grp):
             grp = [g for g in grp if g.get("is_amendment")]

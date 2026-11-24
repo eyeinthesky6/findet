@@ -277,6 +277,98 @@ def _orders_of_magnitude(min_val: Decimal, max_val: Decimal) -> int:
     return orders
 
 
+def _benford_z_score(obs_cnt: Decimal, exp_prop: Decimal, n_dec: Decimal) -> Decimal:
+    """Compute Nigrini continuity-corrected per-digit Benford Z-statistic in exact Decimal."""
+    if n_dec <= Decimal("0") or exp_prop <= Decimal("0") or exp_prop >= Decimal("1"):
+        return Decimal("0")
+    diff = abs((obs_cnt / n_dec) - exp_prop)
+    corr = Decimal("0.5") / n_dec
+    if diff <= corr:
+        return Decimal("0")
+    denom = ((exp_prop * (Decimal("1") - exp_prop)) / n_dec).sqrt()
+    if denom <= Decimal("0"):
+        return Decimal("0")
+    return (diff - corr) / denom
+
+
+def _dfs_ring_step(
+    adj: dict[str, list[dict[str, Any]]],
+    seen_node_cycles: set[tuple[str, ...]],
+    visit_budget: list[int],
+    out_rings: list[tuple[list[str], list[dict[str, Any]], Decimal, Decimal, int]],
+    start: str,
+    curr: str,
+    path_nodes: list[str],
+    path_edges: list[dict[str, Any]],
+    min_a: Decimal,
+    max_a: Decimal,
+    first_dt: date,
+    prev_dt: date,
+) -> None:
+    if visit_budget[0] <= 0:
+        return
+    visit_budget[0] -= 1
+    for e in adj.get(curr, ()):
+        if e["date"] < prev_dt or (e["date"] - first_dt).days > 30:
+            continue
+        nxt = e["dst"]
+        new_min = min(min_a, e["amt"])
+        new_max = max(max_a, e["amt"])
+        if new_max <= Decimal("0") or (new_min / new_max) < Decimal("0.80"):
+            continue
+        if nxt == start:
+            if len(path_edges) + 1 >= 3:
+                cyc_key = tuple(path_nodes)
+                if cyc_key not in seen_node_cycles:
+                    seen_node_cycles.add(cyc_key)
+                    full_edges = [*path_edges, e]
+                    ring_parties = [fe["src_disp"] for fe in full_edges]
+                    span_days = (full_edges[-1]["date"] - full_edges[0]["date"]).days
+                    out_rings.append((ring_parties, full_edges, new_min, new_max, span_days))
+        elif nxt > start and nxt not in path_nodes and len(path_edges) + 1 < 5:
+            _dfs_ring_step(
+                adj,
+                seen_node_cycles,
+                visit_budget,
+                out_rings,
+                start,
+                nxt,
+                [*path_nodes, nxt],
+                [*path_edges, e],
+                new_min,
+                new_max,
+                first_dt,
+                e["date"],
+            )
+
+
+def _collect_ring_cycles(
+    adj: dict[str, list[dict[str, Any]]],
+    seen_node_cycles: set[tuple[str, ...]],
+    visit_budget: list[int],
+    out_rings: list[tuple[list[str], list[dict[str, Any]], Decimal, Decimal, int]],
+) -> None:
+    for start_node in sorted(adj.keys()):
+        for e0 in adj[start_node]:
+            nxt0 = e0["dst"]
+            if nxt0 <= start_node:
+                continue
+            _dfs_ring_step(
+                adj,
+                seen_node_cycles,
+                visit_budget,
+                out_rings,
+                start_node,
+                nxt0,
+                [start_node, nxt0],
+                [e0],
+                e0["amt"],
+                e0["amt"],
+                e0["date"],
+                e0["date"],
+            )
+
+
 def _fallback_cur(default_currency: str | None) -> str:
     return default_currency.strip().upper() if (default_currency and default_currency.strip()) else "UNSPECIFIED"
 
@@ -1144,6 +1236,76 @@ def check_forensic_red_flags(
             }
         )
 
+    # 5c. Multi-hop circular fund-flow ring detection (3..5 directed hops within 30d & >=80% amount conservation)
+    ring_edges_by_cur: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for p in parsed_payments:
+        if p["amount"] < min_round_amount:
+            continue
+        row = p["row"]
+        src_raw = str(
+            row.get("source_party") or row.get("from_party") or row.get("payer") or row.get("from_entity") or ""
+        ).strip()
+        dst_raw = str(row.get("vendor_name") or row.get("to_party") or row.get("payee") or "").strip()
+        src_norm = normalize_name(src_raw)
+        dst_norm = normalize_name(dst_raw)
+        if src_norm and dst_norm and src_norm != dst_norm:
+            ring_edges_by_cur[p["currency"]].append(
+                {
+                    "src": src_norm,
+                    "dst": dst_norm,
+                    "src_disp": src_raw,
+                    "dst_disp": dst_raw,
+                    "amt": p["amount"],
+                    "date": p["date"],
+                    "id": p["id"],
+                    "row": row,
+                }
+            )
+
+    for cur, cur_edges in sorted(ring_edges_by_cur.items()):
+        cur_edges.sort(key=lambda e: (e["date"], e["id"], e["src"], e["dst"]))
+        adj: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for edge in cur_edges:
+            adj[edge["src"]].append(edge)
+        seen_node_cycles: set[tuple[str, ...]] = set()
+        visit_budget = [5000]
+        ring_cycles: list[tuple[list[str], list[dict[str, Any]], Decimal, Decimal, int]] = []
+        _collect_ring_cycles(adj, seen_node_cycles, visit_budget, ring_cycles)
+        for ring_parties, full_edges, new_min, new_max, span_days in ring_cycles:
+            finding_seq += 1
+            ring_chain = " -> ".join([*ring_parties, ring_parties[0]])
+            findings.append(
+                {
+                    "id": f"FRD-{finding_seq:03d}",
+                    "kind": "circular_fund_flow_ring",
+                    "status": "corroborated_suspicion",
+                    "evidence_confidence": "high",
+                    "ring_parties": ring_parties,
+                    "hop_count": len(full_edges),
+                    "record_ids": [fe["id"] for fe in full_edges],
+                    "currency": cur,
+                    "excess_amount": fmt_money(new_min),
+                    "calculation": (
+                        f"Directed {len(full_edges)}-hop circular fund-flow ring detected: {ring_chain} "
+                        f"over {span_days}d (transfer band {cur} {fmt_money(new_min)}..{fmt_money(new_max)})."
+                    ),
+                    "citations": [
+                        make_citation(
+                            fe["row"],
+                            f"hop {hi}: {fe['src_disp']}->{fe['dst_disp']} ({cur} {fmt_money(fe['amt'])})",
+                        )
+                        for hi, fe in enumerate(full_edges, start=1)
+                    ],
+                    "alternative_explanations": [
+                        "Documented intercompany treasury sweep, cash pooling, or multi-party trade netting agreement across group entities.",
+                        "Back-to-back intra-group working-capital settlement supported by board/audit-committee RPT approvals.",
+                    ],
+                    "recommended_corroboration": [
+                        "Verify MCA DIN/director ownership links, bank UTR trails, and GST e-way bills/actual delivery across every entity in the ring.",
+                    ],
+                }
+            )
+
     # 6. Weekend disbursement cluster (>= 3 manual weekend payouts totaling >= weekend_min_total)
     weekend_by_cur: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in parsed_payments:
@@ -1262,6 +1424,7 @@ def check_forensic_red_flags(
             mad_sum = Decimal("0")
             max_dev_digit = 1
             max_dev_val = Decimal("-1")
+            z_by_d1: dict[int, Decimal] = {}
             for d in range(1, 10):
                 exp_prop = _BENFORD_EXPECTED[d]
                 exp_cnt = exp_prop * n_dec
@@ -1271,6 +1434,7 @@ def check_forensic_red_flags(
                 chi2 += (diff_cnt * diff_cnt) / exp_cnt
                 abs_prop_diff = abs(obs_prop - exp_prop)
                 mad_sum += abs_prop_diff
+                z_by_d1[d] = _benford_z_score(obs_cnt, exp_prop, n_dec)
                 if abs_prop_diff > max_dev_val:
                     max_dev_val = abs_prop_diff
                     max_dev_digit = d
@@ -1285,6 +1449,8 @@ def check_forensic_red_flags(
                 flagged_rows = [p["row"] for p in benford_eligible if _leading_digit(p["amount"]) == max_dev_digit]
                 exp_cnt_max = _BENFORD_EXPECTED[max_dev_digit] * n_dec
                 is_excess_spike = Decimal(counts[max_dev_digit]) > exp_cnt_max
+                sig_d1 = sorted(((zv, d) for d, zv in z_by_d1.items() if zv > Decimal("2.576")), key=lambda x: (-x[0], x[1]))
+                peak_z1 = max(z_by_d1.values(), default=Decimal("0")).quantize(Decimal("0.01"))
                 finding_seq += 1
                 findings.append(
                     {
@@ -1296,12 +1462,14 @@ def check_forensic_red_flags(
                         "chi_square": format(chi2.quantize(Decimal("0.01")), "f"),
                         "mad": format(mad.quantize(Decimal("0.0001")), "f"),
                         "peak_deviation_digit": max_dev_digit,
+                        "peak_z_score": format(peak_z1, "f"),
+                        "significant_digits": [d for _, d in sig_d1],
                         "digit_counts": {str(k): v for k, v in counts.items()},
                         "currency": primary_cur,
                         "excess_amount": fmt_money(cur_totals.get(primary_cur, Decimal("0"))) if is_excess_spike else None,
                         "calculation": (
                             f"Benford first-digit deviation across N={len(benford_eligible)} payments: "
-                            f"chi2={chi2:.2f} (>=20.09), MAD={mad:.4f} (>0.015); largest gap at digit '{max_dev_digit}' "
+                            f"chi2={chi2:.2f} (>=20.09), MAD={mad:.4f} (>0.015), peak Z={peak_z1:.2f}; largest gap at digit '{max_dev_digit}' "
                             f"({counts[max_dev_digit]}/{len(benford_eligible)} = {counts[max_dev_digit] / len(benford_eligible) * 100:.1f}% "
                             f"vs expected {_BENFORD_EXPECTED[max_dev_digit] * Decimal('100'):.1f}%)."
                         ),
@@ -1325,6 +1493,7 @@ def check_forensic_red_flags(
                 mad2_sum = Decimal("0")
                 max_d2 = 10
                 max_d2_dev = Decimal("-1")
+                z_by_d2: dict[int, Decimal] = {}
                 for d2 in range(10, 100):
                     exp_p2 = _BENFORD_F2D_EXPECTED[d2]
                     exp_c2 = exp_p2 * n2_dec
@@ -1334,6 +1503,7 @@ def check_forensic_red_flags(
                     chi2_2 += (diff2 * diff2) / exp_c2
                     abs_d2 = abs(obs_p2 - exp_p2)
                     mad2_sum += abs_d2
+                    z_by_d2[d2] = _benford_z_score(obs_c2, exp_p2, n2_dec)
                     if abs_d2 > max_d2_dev:
                         max_d2_dev = abs_d2
                         max_d2 = d2
@@ -1348,6 +1518,8 @@ def check_forensic_red_flags(
                     pcur2 = next(iter(sorted(cur2_totals.keys())), fb_cur)
                     exp_c2_max = _BENFORD_F2D_EXPECTED[max_d2] * n2_dec
                     is_spike_2 = Decimal(counts_2[max_d2]) > exp_c2_max
+                    sig_d2 = sorted(((zv, d2) for d2, zv in z_by_d2.items() if zv > Decimal("2.576")), key=lambda x: (-x[0], x[1]))
+                    peak_z2 = max(z_by_d2.values(), default=Decimal("0")).quantize(Decimal("0.01"))
                     finding_seq += 1
                     findings.append(
                         {
@@ -1359,12 +1531,14 @@ def check_forensic_red_flags(
                             "chi_square": format(chi2_2.quantize(Decimal("0.01")), "f"),
                             "mad": format(mad_2.quantize(Decimal("0.0001")), "f"),
                             "peak_two_digit": max_d2,
+                            "peak_z_score": format(peak_z2, "f"),
+                            "significant_two_digits": [d2 for _, d2 in sig_d2[:10]],
                             "peak_count": counts_2[max_d2],
                             "currency": pcur2,
                             "excess_amount": fmt_money(cur2_totals.get(pcur2, Decimal("0"))) if is_spike_2 else None,
                             "calculation": (
                                 f"Benford First-Two-Digits deviation across N={len(f2_valid)} payments: "
-                                f"chi2={chi2_2:.2f} (>=122.94), MAD={mad_2:.4f} (>0.0022 Nigrini threshold); "
+                                f"chi2={chi2_2:.2f} (>=122.94), MAD={mad_2:.4f} (>0.0022 Nigrini threshold), peak Z={peak_z2:.2f}; "
                                 f"peak anomaly at leading pair '{max_d2}' ({counts_2[max_d2]}/{len(f2_valid)} = "
                                 f"{counts_2[max_d2] / len(f2_valid) * 100:.2f}% vs expected {_BENFORD_F2D_EXPECTED[max_d2] * Decimal('100'):.2f}%)."
                             ),

@@ -13,6 +13,7 @@ from finmath import (
     detect_prompt_injection_markers,
     fmt_money,
     is_credit_or_reversal,
+    is_valid_indian_gstin,
     make_check_result,
     make_citation,
     normalize_id,
@@ -47,6 +48,34 @@ def _same_actor(maker: Any, checker: Any) -> bool:
     c_local = c.split("@", 1)[0]
     # Only equate email local-part vs display name when multi-token (e.g. "rajesh.sharma@..." vs "Rajesh Sharma")
     return (" " in m_local) and m_local == c_local
+
+
+def _splitting_entity_key(row: dict[str, Any]) -> tuple[str, str]:
+    """Returns (entity_key, display_label). Uses 10-character PAN if present, else vendor_key."""
+    raw_pan = str(
+        row.get("pan")
+        or row.get("supplier_pan")
+        or row.get("vendor_pan")
+        or row.get("tax_id")
+        or ""
+    ).strip().upper()
+    if (
+        len(raw_pan) == 10
+        and raw_pan[:5].isalpha()
+        and raw_pan[5:9].isdigit()
+        and raw_pan[9].isalpha()
+    ):
+        return f"PAN:{raw_pan}", f"PAN {raw_pan}"
+    raw_gstin = str(
+        row.get("gstin")
+        or row.get("supplier_gstin")
+        or row.get("ctin")
+        or ""
+    ).strip().upper()
+    if len(raw_gstin) == 15 and is_valid_indian_gstin(raw_gstin, verify_checksum=False):
+        pan_sub = raw_gstin[2:12]
+        return f"PAN:{pan_sub}", f"PAN {pan_sub}"
+    return vendor_key(row), ""
 
 
 def _try_parse_opt_date(raw: Any, fmt: str) -> date | None:
@@ -336,7 +365,8 @@ def check_completeness_and_controls(
                 doc_id = normalize_id(
                     row.get("invoice_no") or row.get("invoice_id") or row.get("po_id") or row.get("record_id") or ""
                 )
-                by_vc[(vendor_key(row), cur)].append(
+                ekey, elabel = _splitting_entity_key(row)
+                by_vc[(ekey, cur)].append(
                     {
                         "row": row,
                         "id": record_id_of(row),
@@ -345,6 +375,7 @@ def check_completeness_and_controls(
                         "amount": amt,
                         "currency": cur,
                         "vendor_name": str(row.get("vendor_name") or "").strip(),
+                        "entity_label": elabel,
                     }
                 )
 
@@ -386,6 +417,13 @@ def check_completeness_and_controls(
                             if diff_over > Decimal("0")
                             else f"reaching approval threshold of {fmt_money(thresh)}"
                         )
+                        vnames = sorted({w["vendor_name"] for w in window if w["vendor_name"]})
+                        vname_disp = " / ".join(vnames) if vnames else window[0]["vendor_name"]
+                        pan_note = (
+                            f" (linked across sister concerns via {window[0]['entity_label']})"
+                            if window[0].get("entity_label") and len(vnames) > 1
+                            else ""
+                        )
                         findings.append(
                             {
                                 "id": f"CMP-{finding_seq:03d}",
@@ -393,7 +431,7 @@ def check_completeness_and_controls(
                                 "status": "corroborated_suspicion",
                                 "evidence_confidence": "medium",
                                 "vendor_key": vkey,
-                                "vendor_name": window[0]["vendor_name"],
+                                "vendor_name": vname_disp,
                                 "currency": cur,
                                 "record_ids": [w["id"] for w in window],
                                 "threshold": fmt_money(thresh),
@@ -401,7 +439,7 @@ def check_completeness_and_controls(
                                 "excess_amount": fmt_money(total_amt),
                                 "calculation": (
                                     f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_money(thresh)} "
-                                    f"sum to {cur} {fmt_money(total_amt)} ({thresh_clause})."
+                                    f"sum to {cur} {fmt_money(total_amt)} ({thresh_clause}){pan_note}."
                                 ),
                                 "citations": [
                                     make_citation(w["row"], f"{cur} {fmt_money(w['amount'])} on {w['date'].isoformat()}")

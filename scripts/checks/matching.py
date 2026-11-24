@@ -48,8 +48,8 @@ def _is_quarter_end_window(d: date) -> bool:
 
 
 def _is_following_quarter_opening_window(inv_date: date, cn_date: date) -> bool:
-    """True when credit note date falls within days 1..15 of the quarter immediately following inv_date."""
-    if cn_date <= inv_date or not (1 <= cn_date.day <= 15):
+    """True when credit note date falls within opening month (days 1..31) of the quarter immediately following inv_date."""
+    if cn_date <= inv_date or not (1 <= cn_date.day <= 31):
         return False
     if inv_date.month == 3:
         return cn_date.year == inv_date.year and cn_date.month == 4

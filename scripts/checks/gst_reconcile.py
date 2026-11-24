@@ -1570,6 +1570,8 @@ def check_gst_itc_reconciliation(
     if payments is not None:
         pos_pays_37: list[dict[str, Any]] = []
         rev_pays_37: list[dict[str, Any]] = []
+        cross_border_pays: dict[str, Decimal] = defaultdict(Decimal)
+        cross_border_count = 0
         max_seen_dt: date | None = None
         for item in b_rows:
             dt = _try_parse_gst_date(item.get("raw_date"), date_format)
@@ -1586,6 +1588,14 @@ def check_gst_itc_reconciliation(
             p_inv = str(prow.get("invoice_ref") or prow.get("invoice_no") or prow.get("invoice_id") or prow.get("ref_no") or "").strip()
             p_gstin = str(prow.get("supplier_gstin") or prow.get("gstin") or prow.get("ctin") or "").strip().upper()
             p_vnorm = normalize_name(str(prow.get("vendor_name") or ""))
+            if (
+                p_cur != "INR"
+                and p_amt > Decimal("0")
+                and not is_credit_or_reversal(prow, p_amt)
+                and (not p_gstin or not is_valid_indian_gstin(p_gstin, verify_checksum=False))
+            ):
+                cross_border_pays[p_cur] += abs(p_amt)
+                cross_border_count += 1
             p_entry: dict[str, Any] = {
                 "row": prow,
                 "amount": abs(p_amt),
@@ -1628,6 +1638,22 @@ def check_gst_itc_reconciliation(
                 ded = min(pos["rem"], rem_rev)
                 pos["rem"] -= ded
                 rem_rev -= ded
+
+        if cross_border_pays:
+            cur_summary = ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(cross_border_pays.items()))
+            coverage.append(
+                {
+                    "kind": "cross_border_import_of_services_rcm_advisory",
+                    "payment_count": cross_border_count,
+                    "amounts_by_currency": {c: fmt_money(a) for c, a in sorted(cross_border_pays.items())},
+                    "detail": (
+                        f"Payments include {cross_border_count} cross-border non-INR disbursement(s) without Indian GSTIN ({cur_summary}). "
+                        "Cross-border import of services from overseas suppliers is not reported in GSTR-2B but attracts "
+                        "statutory Reverse Charge Mechanism (RCM) IGST liability u/s 5(3) of the IGST Act, 2017 "
+                        "(payable in cash via GSTR-3B Table 3.1(d) with self-invoicing u/s 31(3)(f) before claiming ITC)."
+                    ),
+                }
+            )
 
         parsed_pays = [
             {**p, "amount": p["rem"], "rem_unlinked": p["rem"]}

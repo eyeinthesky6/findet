@@ -1071,6 +1071,178 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         # AR-1 is dated 2026-01-01 (120 days old > 90 days), AR-2 is dated 2026-04-15 (16 days old)
         self.assertEqual(ineligible_map["INR"], "50000.00")
 
+    def test_quarter_end_credit_note_washing_extended_horizon(self) -> None:
+        """Credit note washing on day 20 of following quarter must be detected under extended opening month window."""
+        invoices = [
+            {
+                "invoice_id": "INV-MAR-STUFF",
+                "invoice_no": "INV-MAR-STUFF",
+                "vendor_id": "V-WASH",
+                "vendor_name": "Washing Vendor",
+                "date": "2026-03-30",
+                "amount": "100000.00",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 2,
+            },
+            {
+                "invoice_id": "CN-APR-WASH",
+                "invoice_no": "CN-APR-WASH",
+                "invoice_ref": "INV-MAR-STUFF",
+                "vendor_id": "V-WASH",
+                "vendor_name": "Washing Vendor",
+                "date": "2026-04-20",
+                "amount": "-80000.00",
+                "record_type": "credit_note",
+                "currency": "INR",
+                "_source_file": "invoices.csv",
+                "_source_row": 3,
+            },
+        ]
+        payments = [
+            {
+                "payment_id": "PAY-DUMMY",
+                "vendor_id": "V-OTHER",
+                "vendor_name": "Other Vendor",
+                "date": "2026-04-15",
+                "amount": "5000.00",
+                "currency": "INR",
+                "_source_file": "payments.csv",
+                "_source_row": 2,
+            }
+        ]
+        res = check_invoice_payment_matching(
+            invoices=invoices,
+            payments=payments,
+            as_of_date="2026-04-30",
+            default_currency="INR",
+        )
+        wash = [f for f in res["findings"] if f["kind"] == "period_end_credit_note_washing"]
+        self.assertEqual(len(wash), 1)
+        self.assertEqual(wash[0]["invoice_id"], "INV-MAR-STUFF")
+        self.assertEqual(wash[0]["excess_amount"], "80000.00")
+
+    def test_split_threshold_sister_concerns_pan_linking(self) -> None:
+        """Invoices across sister concerns under different vendor IDs sharing a PAN must be grouped for threshold splitting."""
+        rows = [
+            {
+                "id": "INV-SISTER-1",
+                "vendor_id": "V-ALPHA",
+                "vendor_name": "Alpha Corp LLP",
+                "gstin": "27AAACL1234F1Z5",
+                "amount": "28000.00",
+                "currency": "INR",
+                "date": "2026-04-02",
+                "_source_file": "invoices.csv",
+                "_source_row": 2,
+            },
+            {
+                "id": "INV-SISTER-2",
+                "vendor_id": "V-BETA",
+                "vendor_name": "Alpha Logistics",
+                "gstin": "29AAACL1234F2Z4",
+                "amount": "26000.00",
+                "currency": "INR",
+                "date": "2026-04-05",
+                "_source_file": "invoices.csv",
+                "_source_row": 3,
+            },
+        ]
+        res = check_completeness_and_controls(
+            invoices=rows,
+            approval_threshold=Decimal("50000.00"),
+            default_currency="INR",
+        )
+        split_findings = [f for f in res["findings"] if f["kind"] == "possible_approval_threshold_splitting"]
+        self.assertEqual(len(split_findings), 1)
+        f = split_findings[0]
+        self.assertIn("PAN:AAACL1234F", f["vendor_key"])
+        self.assertIn("Alpha Corp LLP / Alpha Logistics", f["vendor_name"])
+        self.assertEqual(f["combined_amount"], "54000.00")
+        self.assertIn("linked across sister concerns via PAN AAACL1234F", f["calculation"])
+
+    def test_cross_border_import_of_services_rcm_advisory(self) -> None:
+        """Overseas disbursements in non-INR currency without Indian GSTIN must emit an Import of Services RCM advisory."""
+        books = [
+            {
+                "invoice_no": "INV-LOCAL-1",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Local Vendor",
+                "date": "2026-04-10",
+                "taxable_value": "10000.00",
+                "igst": "1800.00",
+                "cgst": "0.00",
+                "sgst": "0.00",
+                "total_tax": "1800.00",
+                "currency": "INR",
+                "_source_file": "pr.csv",
+                "_source_row": 2,
+            }
+        ]
+        gstr2b = [
+            {
+                "invoice_no": "INV-LOCAL-1",
+                "gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Local Vendor",
+                "invoice_date": "2026-04-10",
+                "taxable_value": "10000.00",
+                "igst": "1800.00",
+                "cgst": "0.00",
+                "sgst": "0.00",
+                "total_tax": "1800.00",
+                "itcavl": "Y",
+                "currency": "INR",
+                "_source_file": "g2b.json",
+                "_source_row": 2,
+            }
+        ]
+        payments = [
+            {
+                "payment_id": "PAY-DOMESTIC",
+                "supplier_gstin": "29AABCS1234E1ZP",
+                "vendor_name": "Local Vendor",
+                "invoice_ref": "INV-LOCAL-1",
+                "date": "2026-05-01",
+                "amount": "11800.00",
+                "currency": "INR",
+                "_source_file": "pays.csv",
+                "_source_row": 2,
+            },
+            {
+                "payment_id": "PAY-OVERSEAS-1",
+                "vendor_name": "Cloud Hosting Corp",
+                "invoice_ref": "AWS-2026-04",
+                "date": "2026-05-02",
+                "amount": "1500.00",
+                "currency": "USD",
+                "_source_file": "pays.csv",
+                "_source_row": 3,
+            },
+            {
+                "payment_id": "PAY-OVERSEAS-2",
+                "vendor_name": "Dev Tools Inc",
+                "invoice_ref": "GH-2026-04",
+                "date": "2026-05-03",
+                "amount": "500.00",
+                "currency": "USD",
+                "_source_file": "pays.csv",
+                "_source_row": 4,
+            },
+        ]
+        res = check_gst_itc_reconciliation(
+            books=books,
+            gstr2b=gstr2b,
+            payments=payments,
+            as_of_date="2026-05-15",
+            default_currency="INR",
+        )
+        rcm_cov = [c for c in res["coverage_limitations"] if c["kind"] == "cross_border_import_of_services_rcm_advisory"]
+        self.assertEqual(len(rcm_cov), 1)
+        self.assertEqual(rcm_cov[0]["payment_count"], 2)
+        self.assertEqual(rcm_cov[0]["amounts_by_currency"]["USD"], "2000.00")
+        self.assertIn("IGST Act, 2017", rcm_cov[0]["detail"])
+        self.assertIn("Reverse Charge Mechanism (RCM)", rcm_cov[0]["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()

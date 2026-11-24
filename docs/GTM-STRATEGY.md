@@ -97,7 +97,7 @@ flowchart TD
     subgraph Product ["Product-Led Conversion Wedge"]
         W1["Run Free Monthly 11th-14th GSTR-2B & Cashflow Health Check"]
         W2["Uncovers Immediate ₹50k+ Leakage / Tax Exposure"]
-        W3["Upgrade to Paid Firm / Multi-Entity License"]
+        W3["Convert to High-Ticket Pre-Audit Diagnostic or Sidecar Feed"]
     end
 
     Inbound --> Product
@@ -119,41 +119,64 @@ flowchart TD
 
 ---
 
-## 5. Monetization & Packaging Strategy (No Cloud Bloat)
+## 5. Monetization & Packaging Strategy: High-Ticket Advisory & Proprietary Sidecar Feed
 
-FinDet intentionally avoids the bloated multi-tenant cloud SaaS model to preserve its core security moat (zero data exfiltration). Instead, it monetizes through **local software licensing and professional firm tooling**:
+FinDet intentionally avoids the naive low-price cloud SaaS tier model (e.g., ₹15,000/year commodity subscriptions). Low-cost subscription software suffers from high customer acquisition costs, low perceived value, self-implementation fatigue, and high churn in Indian B2B markets. Furthermore, CFOs and founders do not buy recurring software subscriptions for tools they only touch during quarterly reviews or tax crises.
+
+Instead, FinDet monetizes through a **High-Ticket Outcome-Driven Triad**:
+1. **High-Ticket Pre-Audit Diagnostic Engagements ("The Clean Slate Audit Pack")**: Fixed-scope, high-margin forensic health checks prior to statutory audits, funding due diligence, or DGGI/tax notice resolution.
+2. **Proprietary Local Sidecar Feed (Enclave Subscription)**: An always-on, on-premise background daemon for enterprise private clouds and ERP servers that continuously screens transactions with zero cloud data exfiltration.
+3. **Fractional CFO & CA Practice Force-Multiplier Licenses**: Partner revenue-share and practice-wide enablement licenses that turn advisors into high-velocity diagnostic powerhouses.
 
 ```mermaid
-classDiagram
-    class CommunityEdition {
-        +Price: Free & Open Source
-        +Target: Individual Founders & Devs
-        +100% Offline Python stdlib core
-        +All Core Verification Checks
-        +Standard Markdown & CLI Output
-    }
+flowchart TD
+    subgraph Stream1 ["1. High-Ticket Pre-Audit Diagnostic"]
+        E1["Series A/B Startups & Mid-Market (₹25Cr–₹250Cr)"]
+        E2["Fixed Fee: ₹1,50,000 – ₹5,00,000 per Engagement"]
+        E3["Deliverable: 100% Population Clean Slate Dossier (GSTR-2B, 43B(h), 269ST, CARO 2020)"]
+    end
 
-    class ProfessionalEdition {
-        +Price: ₹15,000 / year ($180)
-        +Target: High-Growth Startups & Single CFOs
-        +Automated Multi-Year Memory Profiles
-        +Branded Audit Excel Reports
-        +Custom Policy JSON Recipes
-        +DuckDB Scale Acceleration Pack
-    }
+    subgraph Stream2 ["2. Proprietary Local Sidecar Feed"]
+        S1["Enterprise On-Premise / Private Enclave Daemon"]
+        S2["Annual License: ₹3,00,000 – ₹12,00,000 / year"]
+        S3["Deliverable: Automated Daily ERP Ingestion, Real-Time Anomaly Webhooks, Bi-Weekly Statutory Rule Updates"]
+    end
 
-    class CA_Firm_Edition {
-        +Price: ₹45,000 / year ($550) (up to 5 staff)
-        +Target: Chartered Accountancy Firms
-        +Multi-Client Workspace Manager
-        +ICAI Working Paper & CARO Compliance Pack
-        +Batch Multi-Entity Group Consolidation
-        +Priority Statutory Rule Updates (GST/TDS)
-    }
+    subgraph Stream3 ["3. Advisory Partner Force-Multiplier"]
+        P1["Boutique CFO Firms & Mid-Tier CA Practices"]
+        P2["Partner Model: ₹1,20,000 / yr Base + 20% Rev-Share on Engagements"]
+        P3["Deliverable: ICAI SA 230 Working Paper Generator, Multi-Entity Consolidation, Co-Branded Deliverables"]
+    end
 
-    CommunityEdition <|-- ProfessionalEdition
-    ProfessionalEdition <|-- CA_Firm_Edition
+    Stream1 --> Stream2
+    P1 --> Stream1
+    Stream3 --> Stream2
 ```
+
+### Offering 1: The "Clean Slate" Pre-Audit & Statutory Diagnostic (₹1,50,000 – ₹5,00,000 per engagement)
+- **Target Audience:** VC/PE-backed tech startups, manufacturing enterprises, and D2C brands preparing for their annual statutory audit (Companies Act 2013), Tax Audit (Form 3CD), or an upcoming Series B/C funding round.
+- **Value Proposition:** An exhaustive full-population forensic scan that surfaces every hidden liability, ineligible ITC claim, supplier 45-day default, and circular transaction before external auditors, statutory inspectors, or due-diligence teams find them.
+- **Core Deliverables:**
+  - Executive Risk Dashboard & Prioritized Exposure Matrix.
+  - Form 3CD Clause 22 (MSME 43B(h) Interest & Principal disallowance schedule).
+  - CGST Rule 37/37A 180-Day Clawback Schedule with exact 18% interest calculations.
+  - High-Velocity Fund Layering & Circular Flow Map (with bank UTR citations).
+  - Clean Slate Resolution Playbook with actionable management correction steps.
+
+### Offering 2: Proprietary Local Sidecar Feed (₹3,00,000 – ₹12,00,000 / year per corporate group)
+- **Target Audience:** Mid-market multi-entity enterprises running TallyPrime, SAP Business One, or Zoho Books in private enclaves who cannot permit financial data to leave their internal network.
+- **Value Proposition:** A zero-telemetry local background daemon ("Sidecar") that executes continuous automated pre-clearance checks on all scheduled ERP ledger dumps.
+- **Key Capabilities:**
+  - **Always-On Screening:** Detects split purchase orders, bank detail switches, and vendor duplicate billings within minutes of ledger entry.
+  - **Statutory Rules Feed:** Regular local updates for revised GST notification thresholds, TDS section changes, and judicial precedence rules without software code recompilation.
+  - **Local Air-Gapped Operation:** Operates 100% offline; reports generated directly onto the company's internal shared drive or secure private webhook.
+
+### Offering 3: Fractional CFO & Advisory Practice Partner Program (₹1,20,000 / yr + Rev-Share)
+- **Target Audience:** Independent fractional CFOs and 3-to-15 partner Chartered Accountancy firms looking to expand high-margin advisory billings.
+- **Partner Economics:**
+  - FinDet licenses its CLI and agent skill to the practice for an annual enablement fee (₹1,20,000/year).
+  - Partners bundle the Pre-Audit Diagnostic into their advisory client onboarding, billing the client ₹2,00,000 to ₹4,00,000 per diagnostic.
+  - Partner retains 80% of client fees; FinDet earns 20% technology platform royalty plus Sidecar annual subscription upsells.
 
 ---
 
@@ -198,7 +221,7 @@ To prevent legal exposure and maintain ethical integrity, all marketing and deli
 
 | Quarter | Focus Milestone | Target Metrics |
 | :--- | :--- | :--- |
-| **Q1 (Launch)** | Public Open-Source Release + Marketplace Skill Listing. Seed 25 Fractional CFO pilot testers. | 500 GitHub stars, 25 active CFO pilot users, 0 critical data defects. |
-| **Q2 (Expansion)** | Launch CA Firm Edition. Deliver 5 regional ICAI CPE workshops on local CAATs automation. | 50 paying CA firm licenses, 100+ active monthly audits conducted. |
-| **Q3 (Scale)** | Integrate with local accounting firm workflows; release automated TallyPrime one-click export recipes. | ₹25 Lakhs ARR, 150+ paying firms, 20 partner CFO agencies. |
-| **Q4 (Maturity)** | Establish FinDet as the standard pre-audit screening tool for Indian Series A/B tech startups. | ₹75 Lakhs ARR, 350+ paying firms, community library of 50+ custom recipes. |
+| **Q1 (Launch)** | Public Open-Source Core Release + Marketplace Skill Listing. Seed 20 Fractional CFO pilot practices and deliver 10 High-Ticket Pre-Audit Diagnostics. | 10 completed diagnostic engagements, ₹20 Lakhs revenue, 500 GitHub stars, 0 critical data defects. |
+| **Q2 (Expansion)** | Roll out Proprietary Local Sidecar Feed to 15 mid-market manufacturing/startup enterprises; deliver 5 regional ICAI CPE workshops on forensic automation. | 15 active Sidecar subscriptions (₹60 Lakhs ARR), 30 completed diagnostic packs. |
+| **Q3 (Scale)** | Scale Fractional CFO & CA Partner Network to 40 advisory practices; release automated local Tally/SAP private enclave sidecar connectors. | ₹1.5 Crore ARR (Sidecar feeds + partner diagnostic royalties), 40 active partner firms. |
+| **Q4 (Maturity)** | Establish FinDet as the standard pre-audit diagnostic shield for Indian Series A/B/C tech startups and mid-market enterprises. | ₹3.5 Crore ARR, 75+ active enterprise Sidecar deployments, 150+ annual diagnostic audits conducted. |

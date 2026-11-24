@@ -9,32 +9,24 @@ from decimal import Decimal
 from typing import Any
 
 from finmath import (
-    FinDataError,
     detect_prompt_injection_markers,
     fmt_money,
     is_credit_or_reversal,
     is_valid_indian_gstin,
     make_check_result,
     make_citation,
+    normalize_actor,
     normalize_id,
-    normalize_name,
     parse_date,
     parse_decimal,
+    parse_optional_date,
     record_id_of,
     resolve_currency,
     vendor_key,
 )
 
-
 def _norm_actor(raw: Any) -> str:
-    text = str(raw or "").strip().lower()
-    if not text:
-        return ""
-    if "@" in text:
-        local, _, domain = text.partition("@")
-        clean_local = normalize_name(re.sub(r"[._-]+", " ", local))
-        return f"{clean_local}@{domain.strip()}"
-    return normalize_name(re.sub(r"[._-]+", " ", text))
+    return normalize_actor(raw)
 
 
 def _same_actor(maker: Any, checker: Any) -> bool:
@@ -79,19 +71,7 @@ def _splitting_entity_key(row: dict[str, Any]) -> tuple[str, str]:
 
 
 def _try_parse_opt_date(raw: Any, fmt: str) -> date | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    candidates = [text]
-    if len(text) > 10 and text[10] in {"T", " "}:
-        candidates.append(text[:10])
-    for cand in candidates:
-        for dfmt in (fmt, "%Y-%m-%d", "%d-%m-%Y"):
-            try:
-                return parse_date(cand, field_name="entry_date", fmt=dfmt)
-            except (FinDataError, ValueError):
-                continue
-    return None
+    return parse_optional_date(raw, field_name="entry_date", fmt=fmt)
 
 _SEQ_RE = re.compile(r"^(.*?)(\d+)$")
 _NON_GOODS_GRN_CATEGORIES = {

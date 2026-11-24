@@ -1310,6 +1310,32 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertEqual(_infer_check_family("", "line_arithmetic_discrepancy"), "discrepancies")
         self.assertEqual(_infer_check_family("", "invoice_footing_discrepancy"), "discrepancies")
 
+    def test_finmath_unified_helpers_properties(self) -> None:
+        """Verify mathematical invariance of decimal_median, parse_optional_date, and normalize_actor."""
+        from finmath import decimal_median, normalize_actor, parse_optional_date
+
+        # 1. decimal_median invariance
+        self.assertEqual(decimal_median([]), Decimal("0"))
+        self.assertEqual(decimal_median([Decimal("42")]), Decimal("42"))
+        self.assertEqual(decimal_median([Decimal("10"), Decimal("20"), Decimal("30")]), Decimal("20"))
+        self.assertEqual(decimal_median([Decimal("10"), Decimal("20"), Decimal("30"), Decimal("40")]), Decimal("25"))
+        # Unordered input must produce same median
+        self.assertEqual(decimal_median([Decimal("40"), Decimal("10"), Decimal("30"), Decimal("20")]), Decimal("25"))
+
+        # 2. parse_optional_date multi-format fallback
+        self.assertIsNone(parse_optional_date(None))
+        self.assertIsNone(parse_optional_date(""))
+        self.assertEqual(str(parse_optional_date("2024-03-15")), "2024-03-15")
+        self.assertEqual(str(parse_optional_date("15-03-2024")), "2024-03-15")
+        self.assertEqual(str(parse_optional_date("15/03/2024")), "2024-03-15")
+        self.assertEqual(str(parse_optional_date("2024-03-15T14:30:00Z")), "2024-03-15")
+
+        # 3. normalize_actor identity equivalence
+        self.assertEqual(normalize_actor(""), "")
+        self.assertEqual(normalize_actor("Rajesh.Sharma"), "rajesh sharma")
+        self.assertEqual(normalize_actor("rajesh.sharma@company.com"), "rajesh sharma@company.com")
+        self.assertEqual(normalize_actor("  JOHN_DOE  "), "john doe")
+
 
 if __name__ == "__main__":
     unittest.main()

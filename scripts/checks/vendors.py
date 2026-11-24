@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
-import re
 from typing import Any
 
 from finmath import (
@@ -20,6 +19,7 @@ from finmath import (
     make_check_result,
     make_citation,
     normalize_account,
+    normalize_actor,
     normalize_address,
     normalize_email,
     normalize_name,
@@ -33,11 +33,8 @@ from finmath import (
 _norm_phone = normalize_phone
 _norm_email = normalize_email
 _norm_address = normalize_address
-
-
 def _norm_vendor_actor(raw: Any) -> str:
-    txt = re.sub(r"[._-]+", " ", str(raw or "").strip())
-    return normalize_name(txt)
+    return normalize_actor(raw)
 
 
 def _build_vendor_directory(

@@ -13,7 +13,7 @@ import re
 from typing import Any
 
 from finmath import (
-    FinDataError,
+    decimal_median,
     detect_prompt_injection_markers,
     extract_indian_pan,
     fmt_money,
@@ -23,12 +23,14 @@ from finmath import (
     make_citation,
     name_similarity,
     normalize_account,
+    normalize_actor,
     normalize_address,
     normalize_email,
     normalize_name,
     normalize_phone,
     parse_date,
     parse_decimal,
+    parse_optional_date,
     parse_optional_decimal,
     record_id_of,
     resolve_currency,
@@ -200,12 +202,7 @@ _norm_address = normalize_address
 
 
 def _safe_parse_optional_date(value: Any, *, field_name: str, fmt: str) -> date | None:
-    if value is None or not str(value).strip():
-        return None
-    try:
-        return parse_date(value, field_name=field_name, fmt=fmt)
-    except FinDataError:
-        return None
+    return parse_optional_date(value, field_name=field_name, fmt=fmt)
 
 
 _BRANCH_QUALIFIER_TOKENS = {
@@ -900,9 +897,8 @@ def check_forensic_red_flags(
             gap_days = (ordered[idx]["date"] - ordered[idx - 1]["date"]).days
             if gap_days < 90:
                 continue
-            prior = sorted(t["amount"] for t in ordered[:idx])
-            mid = len(prior) // 2
-            median_prior = prior[mid] if (len(prior) % 2 == 1) else (prior[mid - 1] + prior[mid]) / Decimal("2")
+            prior = [t["amount"] for t in ordered[:idx]]
+            median_prior = decimal_median(prior)
             cur_amt = ordered[idx]["amount"]
             if median_prior > Decimal("0") and cur_amt >= median_prior * Decimal("3") and cur_amt >= min_round_amount:
                 spikes.append((gap_days, median_prior, ordered[idx]))
@@ -950,13 +946,8 @@ def check_forensic_red_flags(
         intangible_total = sum((t["amount"] for t in intangible_rows), Decimal("0"))
         if intangible_total < min_round_amount:
             continue
-        routine_amts = sorted(t["amount"] for t in routine_rows)
-        rmid = len(routine_amts) // 2
-        routine_med = (
-            routine_amts[rmid]
-            if (len(routine_amts) % 2 == 1)
-            else (routine_amts[rmid - 1] + routine_amts[rmid]) / Decimal("2")
-        )
+        routine_amts = [t["amount"] for t in routine_rows]
+        routine_med = decimal_median(routine_amts)
         max_intangible = max(t["amount"] for t in intangible_rows)
         if routine_med > Decimal("0") and max_intangible <= (routine_med * Decimal("1.5")) and max_intangible < min_round_amount:
             continue
@@ -1663,9 +1654,7 @@ def check_forensic_red_flags(
         all_manual_jes: list[dict[str, Any]] = []
         any_journal_has_narration = False
 
-        def _norm_je_actor(raw_val: Any) -> str:
-            txt = re.sub(r"[._-]+", " ", str(raw_val or "").strip())
-            return normalize_name(txt)
+        _norm_je_actor = normalize_actor
 
         for idx_j, row in enumerate(journal_rows):
             jid = str(row.get("journal_id") or row.get("entry_id") or row.get("voucher_no") or row.get("je_id") or "").strip()

@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 from finmath import (
-    FinDataError,
     detect_prompt_injection_markers,
     fmt_money,
     id_similarity,
@@ -22,7 +21,7 @@ from finmath import (
     make_citation,
     normalize_id,
     normalize_name,
-    parse_date,
+    parse_optional_date,
     parse_optional_decimal,
     quantize_money,
     read_text_auto,
@@ -63,17 +62,7 @@ def _is_valid_gstin(gstin: str, *, verify_checksum: bool = True) -> bool:
 
 
 def _try_parse_gst_date(raw: Any, fmt: str = "%Y-%m-%d") -> date | None:
-    text = str(raw or "").strip()
-    if not text:
-        return None
-    for candidate_fmt in (fmt, "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"):
-        if not candidate_fmt:
-            continue
-        try:
-            return parse_date(text, field_name="gst.date", fmt=candidate_fmt)
-        except (FinDataError, ValueError):
-            continue
-    return None
+    return parse_optional_date(raw, field_name="gst.date", fmt=fmt)
 
 
 def _dec_or_alt(entry: dict[str, Any], primary: str, alt: str, label: str) -> Decimal:

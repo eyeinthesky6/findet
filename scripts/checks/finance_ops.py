@@ -10,6 +10,7 @@ from typing import Any
 
 from finmath import (
     FinDataError,
+    decimal_median,
     detect_prompt_injection_markers,
     fmt_money,
     is_credit_or_reversal,
@@ -62,12 +63,7 @@ def _resolve_open_item_side(row: dict[str, Any]) -> tuple[str, bool]:
 
 
 def _decimal_median(values: list[Decimal]) -> Decimal:
-    ordered = sorted(values)
-    n = len(ordered)
-    mid = n // 2
-    if n % 2 == 1:
-        return ordered[mid]
-    return (ordered[mid - 1] + ordered[mid]) / Decimal("2")
+    return decimal_median(values)
 
 
 def _modified_z_score(value: Decimal, baseline: list[Decimal]) -> tuple[Decimal, Decimal, Decimal | None]:

@@ -174,6 +174,18 @@ def fmt_decimal(value: Decimal) -> str:
     return format(value, "f")
 
 
+def decimal_median(values: Iterable[Decimal]) -> Decimal:
+    """Compute the exact median of Decimal values using standard midpoint calculation."""
+    ordered = sorted(values)
+    if not ordered:
+        return Decimal("0")
+    n = len(ordered)
+    mid = n // 2
+    if n % 2 == 1:
+        return ordered[mid]
+    return (ordered[mid - 1] + ordered[mid]) / Decimal("2")
+
+
 def parse_date(value: Any, field_name: str = "date", fmt: str = "%Y-%m-%d") -> date:
     if value is None or not str(value).strip():
         raise FinDataError(f"Missing required date field '{field_name}'.")
@@ -184,6 +196,30 @@ def parse_date(value: Any, field_name: str = "date", fmt: str = "%Y-%m-%d") -> d
         raise FinDataError(
             f"Invalid date for '{field_name}': {value!r} (expected {fmt})."
         ) from exc
+
+
+def parse_optional_date(
+    value: Any,
+    *,
+    field_name: str = "date",
+    fmt: str = "%Y-%m-%d",
+    fallback_formats: tuple[str, ...] = ("%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"),
+) -> date | None:
+    """Parse an optional date, gracefully falling back to common alternative formats."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    candidates = [text]
+    if len(text) > 10 and text[10] in {"T", " "}:
+        candidates.append(text[:10])
+    tested_formats = (fmt,) + tuple(f for f in fallback_formats if f != fmt)
+    for cand in candidates:
+        for dfmt in tested_formats:
+            try:
+                return datetime.strptime(cand, dfmt).date()
+            except ValueError:
+                continue
+    return None
 
 
 def normalize_id(value: Any) -> str:
@@ -284,6 +320,18 @@ def normalize_name(value: Any) -> str:
             break
         text = updated
     return text.rstrip(".,;")
+
+
+def normalize_actor(raw: Any) -> str:
+    """Normalize a user, maker, checker, or approver identifier/email."""
+    text = str(raw or "").strip().lower()
+    if not text:
+        return ""
+    if "@" in text:
+        local, _, domain = text.partition("@")
+        clean_local = normalize_name(re.sub(r"[._-]+", " ", local))
+        return f"{clean_local}@{domain.strip()}"
+    return normalize_name(re.sub(r"[._-]+", " ", text))
 
 
 def _get_rapidfuzz_fuzz() -> Any | None:

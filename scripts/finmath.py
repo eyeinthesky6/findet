@@ -8,6 +8,7 @@ IEEE-754 rounding drift in financial calculations.
 from __future__ import annotations
 
 import csv
+import errno
 import hashlib
 import io
 import json
@@ -655,8 +656,17 @@ def load_json_object(raw_arg: str) -> dict[str, Any]:
     text = raw_arg.strip()
     if text.startswith("@"):
         text = Path(text[1:]).expanduser().read_text(encoding="utf-8-sig")
-    elif Path(text).exists() and Path(text).is_file():
-        text = Path(text).read_text(encoding="utf-8-sig")
+    else:
+        path = Path(text)
+        try:
+            is_file = path.is_file()
+        except OSError as exc:
+            # Some filesystems reject long inline JSON as a filename during the probe.
+            if exc.errno != errno.ENAMETOOLONG:
+                raise
+            is_file = False
+        if is_file:
+            text = path.read_text(encoding="utf-8-sig")
     data = json.loads(text, parse_float=Decimal)
     if not isinstance(data, dict):
         raise FinDataError("JSON argument must be an object.")

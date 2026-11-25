@@ -830,7 +830,7 @@ def review_case_deliverables(
             _add_issue(errors, "taskboard_report_drift", "The Markdown taskboard differs from the current case. Regenerate the report.")
         if (OVERVIEW_START in report_text or OVERVIEW_END in report_text
                 or any(f.get("decision") or f.get("incident") for f in validated_findings)):
-            receipt = next((
+            receipt: dict[str, Any] = next((
                 item for item in reversed(journal) if item.get("action") == "generate_report"
                 and resolved_report and item.get("report_path") == str(resolved_report.resolve())
             ), {})

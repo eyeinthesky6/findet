@@ -631,6 +631,7 @@ class TestAntiGapProfilesAndIndiaSMB(unittest.TestCase):
             r_pmap = self._run_script(
                 "profile_manager.py", "save-mapping", "--profile-dir", str(pdir), "--name", "tally-bills",
                 "--config-json", json.dumps({
+                    "drop_row_regex": "unused_footer_" * 20,
                     "columns": {"invoice_id": "BillNo", "date": "Dt", "amount": "Amt", "vendor_name": "Party"},
                     "date_col": ["date"], "date_format": "%d/%m/%Y", "default_currency": "INR",
                 }),

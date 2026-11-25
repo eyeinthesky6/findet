@@ -10,6 +10,7 @@ from itertools import combinations
 import re
 from typing import Any
 
+from checks.india_tds import load_tds_rate_sections, tds_screen_rates
 from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
@@ -68,12 +69,12 @@ def _check_194c_pan_rate_class(
     net_match: dict[str, Any],
     cur: str,
     finding_seq: int,
+    tds_rate_sections: dict[str, list[dict[str, Any]]],
+    coverage: list[dict[str, Any]],
 ) -> tuple[int, dict[str, Any] | None]:
-    """Screen INR net-of-TDS matches against Sec 194C 1% (Individual/HUF) vs 2% (Company/Firm/Other) PAN rules."""
-    if cur != "INR":
-        return finding_seq, None
+    """Screen a net settlement against the dated contractor rates by PAN class."""
     rate_str = net_match.get("matched_rate")
-    if rate_str not in {"0.01", "0.02"}:
+    if cur != "INR" or rate_str is None:
         return finding_seq, None
     pan = next((x["pan"] for x in (inv_list + pay_list) if x.get("pan")), "")
     if not pan:
@@ -84,30 +85,39 @@ def _check_194c_pan_rate_class(
     if any(tok in sec_clean for tok in ("194O", "194IA", "194Q", "LDC", "197")):
         return finding_seq, None
 
+    first_payment = min(payment["date"] for payment in pay_list)
+    event_dates = {min(invoice["date"], first_payment) for invoice in inv_list}
+    rate_options = {tds_screen_rates(tds_rate_sections, "194C", event) for event in event_dates}
+    rates = next(iter(rate_options)) if len(rate_options) == 1 else None
+    if rates is None or rates.other_pan is None:
+        if not any(gap["kind"] == "tds_section_screen_unavailable" for gap in coverage):
+            coverage.append({
+                "kind": "tds_section_screen_unavailable",
+                "detail": "The contractor rate screen was unavailable for some matched records. Confirm the applicable rates and dates separately.",
+            })
+        return finding_seq, None
+
     entity_code = pan[3]
     entity_type = indian_pan_entity_type(pan) or f"Code '{entity_code}'"
     base_val = net_match.get("base_value") or net_match["gross"]
     inv_ids = [i["id"] for i in inv_list]
     pay_ids = [p["id"] for p in pay_list]
 
-    if rate_str == "0.01" and entity_code not in {"P", "H"}:
-        expected_rate = "0.02"
-        diff_amt = quantize_money(base_val * Decimal("0.01"))
-        desc = (
-            f"Matched deduction at 1% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
-            f"with PAN {pan} ({entity_type}); Sec 194C requires 2% for non-Individual/HUF entities "
-            f"(potential TDS shortfall = INR {fmt_money(diff_amt)})."
-        )
-    elif rate_str == "0.02" and entity_code in {"P", "H"} and "194C" in sec_clean:
-        expected_rate = "0.01"
-        diff_amt = quantize_money(base_val * Decimal("0.01"))
-        desc = (
-            f"Matched Sec 194C deduction at 2% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
-            f"with PAN {pan} ({entity_type}); Sec 194C rate for Individual/HUF is 1% "
-            f"(potential over-deduction = INR {fmt_money(diff_amt)})."
-        )
-    else:
+    rate = Decimal(rate_str)
+    expected_rate = rates.for_pan(pan)
+    if rate == expected_rate or rate not in {rates.standard, rates.other_pan}:
         return finding_seq, None
+    if rate > expected_rate and "194C" not in sec_clean:
+        return finding_seq, None
+    diff_amt = quantize_money(base_val * abs(rate - expected_rate))
+    actual_pct = format((rate * 100).normalize(), "f")
+    expected_pct = format((expected_rate * 100).normalize(), "f")
+    difference = "shortfall" if rate < expected_rate else "over-deduction"
+    desc = (
+        f"Matched deduction at {actual_pct}% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
+        f"with PAN {pan} ({entity_type}). The contractor screen expects {expected_pct}% "
+        f"(potential TDS {difference} = INR {fmt_money(diff_amt)})."
+    )
 
     finding_seq += 1
     return finding_seq, {
@@ -120,7 +130,7 @@ def _check_194c_pan_rate_class(
         "pan": pan,
         "pan_entity_type": entity_type,
         "matched_rate": rate_str,
-        "expected_194c_rate": expected_rate,
+        "expected_194c_rate": format(expected_rate, "f"),
         "currency": cur,
         "excess_amount": fmt_money(diff_amt),
         "calculation": desc,
@@ -277,6 +287,7 @@ def check_invoice_payment_matching(
             extra={"reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services."},
         )
 
+    tds_rate_sections = load_tds_rate_sections() if deduction_rates else {}
     pos_invs: list[dict[str, Any]] = []
     credit_invs: list[dict[str, Any]] = []
     for row in invoices:
@@ -722,6 +733,8 @@ def check_invoice_payment_matching(
                     net_match,
                     first_inv["currency"],
                     finding_seq,
+                    tds_rate_sections,
+                    coverage,
                 )
                 if tds_finding is not None:
                     findings.append(tds_finding)
@@ -893,7 +906,7 @@ def check_invoice_payment_matching(
                 }
             )
             finding_seq, tds_finding = _check_194c_pan_rate_class(
-                [inv], [pay], nm, inv["currency"], finding_seq
+                [inv], [pay], nm, inv["currency"], finding_seq, tds_rate_sections, coverage,
             )
             if tds_finding is not None:
                 findings.append(tds_finding)
@@ -1004,6 +1017,8 @@ def check_invoice_payment_matching(
                             nm,
                             pay["currency"],
                             finding_seq,
+                            tds_rate_sections,
+                            coverage,
                         )
                         if tds_finding is not None:
                             findings.append(tds_finding)

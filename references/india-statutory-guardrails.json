@@ -239,10 +239,20 @@
   },
   "tds_rates": {
     "fy_reference": "FY 2025-26 / FY 2026-27 baseline (confirm latest Finance Act amendments with CA)",
+    "rate_sources": {
+      "legacy_rates": "https://www.incometaxindia.gov.in/w/tds-rates-1",
+      "commission_october_2024_change": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-194H_2026-05-05_12-03-52_4d42fe_en.pdf/727d309f-e83b-36ca-514a-784f96e606ee?version=2.0",
+      "goods_july_2021_start": "https://www.incometaxindia.gov.in/documents/d/guest/circular_13_2021-pdf",
+      "2026_transition": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance"
+    },
     "sections": [
       {
         "section": "194C",
         "nature_of_payment": "Payments to contractors / sub-contractors (works & supply of labour)",
+        "effective_from": "2021-04-01",
+        "allow_undated": true,
+        "screen_rate_key": "individual_huf_pan_P_H",
+        "other_pan_rate_key": "company_firm_other_pan",
         "rates": {
           "individual_huf_pan_P_H": "0.01",
           "company_firm_other_pan": "0.02"
@@ -258,9 +268,18 @@
       {
         "section": "194H",
         "nature_of_payment": "Commission or brokerage (other than insurance commission)",
+        "effective_from": "2024-10-01",
+        "screen_rate_key": "standard_rate",
         "rates": {
           "standard_rate": "0.02"
         },
+        "previous_rate_periods": [
+          {
+            "effective_from": "2021-04-01",
+            "effective_to": "2024-10-01",
+            "rates": { "standard_rate": "0.05" }
+          }
+        ],
         "thresholds_inr": {
           "annual_aggregate": "20000.00"
         },
@@ -269,6 +288,9 @@
       {
         "section": "194I",
         "nature_of_payment": "Rent of plant/machinery or land/building/furniture",
+        "effective_from": "2021-04-01",
+        "allow_undated": true,
+        "screen_rate_key": "plant_machinery_equipment",
         "rates": {
           "plant_machinery_equipment": "0.02",
           "land_building_furniture_fittings": "0.10"
@@ -282,6 +304,9 @@
       {
         "section": "194J",
         "nature_of_payment": "Fees for professional/technical services, royalty, non-compete, director fees",
+        "effective_from": "2021-04-01",
+        "allow_undated": true,
+        "screen_rate_key": "technical_services_call_center_film_royalty",
         "rates": {
           "technical_services_call_center_film_royalty": "0.02",
           "professional_services_other_royalty_director_fees": "0.10"
@@ -295,6 +320,9 @@
       {
         "section": "194Q",
         "nature_of_payment": "Purchase of goods (buyer prior-FY turnover > Rs 10 crore)",
+        "effective_from": "2021-07-01",
+        "allow_undated": true,
+        "screen_rate_key": "on_amount_exceeding_threshold",
         "rates": {
           "on_amount_exceeding_threshold": "0.001"
         },
@@ -302,6 +330,14 @@
           "annual_aggregate": "5000000.00"
         },
         "notes": "Takes precedence over TCS u/s 206C(1H) when both apply."
+      },
+      {
+        "section": "194A",
+        "nature_of_payment": "Interest other than interest on securities",
+        "effective_from": "2021-04-01",
+        "allow_undated": true,
+        "screen_rate_key": "standard_rate",
+        "rates": { "standard_rate": "0.10" }
       }
     ],
     "general_rules": {

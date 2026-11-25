@@ -31,7 +31,7 @@ This audit uses the locally committed workspace and retrieval checkpoint `f4b4e9
 ## Where simpler rules help
 
 - **Use business identifiers for high-confidence checks.** A documented employee, invoice line, filing period, or settlement batch makes a number explainable. Reserve amount-based inference for finding leads when the exact identifier is absent.
-- **Share simple accounting rules across modules.** The new alias helper distinguishes explicit zero from blank in the touched checks. Statutory assumptions and applicable periods still appear in more than one detector. A single dated policy table would let users confirm the legal basis once and reuse it across reconciliation and screening.
+- **Share dated TDS rates across reconciliation and screening.** The existing India guardrails table now supplies rates for books TDS and contractor PAN checks. An unavailable rate is a coverage gap. GST comparisons, challan and credit checks, and numerical settlement matching keep their own inputs and still run.
 - **Describe the calculation users actually get.** The FP&A check provides a price/volume bridge on paired exports. Users who need a separate product-mix effect need an explicit product dimension and a reconciliation to the total.
 - **Share the case records between report formats.** Markdown and Excel use one copy of the required case records and coverage checks for a paired export. The reviewer still checks the reports against the saved case. A workbook failure is recorded as a partial export, and Markdown can be reviewed independently.
 

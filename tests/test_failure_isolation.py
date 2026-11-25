@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,152 @@ def test_unmapped_tax_section_leaves_gst_and_bank_matching_running(tmp_path: Pat
     invoice = _input(case, "invoice", [{"invoice_id": "A-1", "vendor_id": "V1", "date": "2026-04-01", "amount": 500}])
     payment = _input(case, "payment", [{"payment_id": "P-1", "invoice_ref": "A-1", "vendor_id": "V1", "date": "2026-04-02", "amount": 500}])
     assert _check(case, "match", "--invoices", invoice, "--payments", payment)["input_summary"]["matched_exact"] == 1
+
+
+def test_tds_rate_uses_the_earlier_event_at_the_october_2024_boundary(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    tds = _input(case, "commissions", [
+        {
+            "tds_section": "194H", "gross_amount": 100000, "tds_deducted": 2000,
+            "credit_date": "2024-09-30", "payment_date": "2024-10-01", "deduction_date": "2024-10-02",
+        },
+        {"tds_section": "194H", "gross_amount": 100000, "tds_deducted": 2000, "credit_date": "2024-10-01"},
+        {"tds_section": "194H", "gross_amount": 100000, "tds_deducted": 0, "payment_date": "2024-10-01"},
+    ])
+    result = _check(case, "tax-crossfile", "--books-tds", tds)
+    assert sorted(Decimal(f["excess_amount"]) for f in result["findings"]) == [Decimal("2000"), Decimal("3000")]
+
+
+def test_missing_or_invalid_tds_dates_leave_gst_challan_and_credit_checks_running(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    tds = _input(case, "tds-dates", [
+        {"tds_section": "194H", "gross_amount": 100000, "tds_deducted": 0},
+        {"tds_section": "194H", "gross_amount": 100000, "tds_deducted": 0, "credit_date": "invalid"},
+        {"tds_section": "194Q", "gross_amount": 500000, "tds_deducted": 0, "payment_date": "2021-06-30"},
+        {"tds_section": "194Q", "gross_amount": 500000, "tds_deducted": 0, "payment_date": "2021-07-01"},
+        {"tds_section": "194J", "gross_amount": 100000, "tds_deducted": 1000,
+         "deductor_tan": "BLRA12345B", "tds_receivable": 1000},
+    ])
+    sales = _input(case, "sales", [{"return_period": "2026-04", "taxable_value": 1000}])
+    gstr1 = _input(case, "gstr1", [{"return_period": "2026-04", "taxable_value": 900}])
+    challans = _input(case, "challans", [
+        {"deduction_date": "2026-04-01", "deposit_date": "2026-05-08", "due_date": "2026-05-07", "amount": 750},
+    ])
+    portal = _input(case, "credits", [{"deductor_tan": "BLRA12345B", "tds_deposited": 1200}])
+    result = _check(
+        case, "tax-crossfile", "--books-tds", tds, "--sales-register", sales, "--gstr1", gstr1,
+        "--tds-challans", challans, "--portal-26as", portal,
+    )
+    assert sorted((f["kind"], Decimal(f["excess_amount"])) for f in result["findings"]) == [
+        ("gst_outward_sales_gstr1_3b_mismatch", Decimal("100")),
+        ("tds_26as_ais_unbooked_credit", Decimal("200")),
+        ("tds_late_challan_deposit_201_1a", Decimal("750")),
+        ("tds_short_deduction_by_section", Decimal("500")),
+        ("tds_short_deduction_by_section", Decimal("1000")),
+    ]
+    assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in result["coverage_limitations"])
+
+
+@pytest.mark.parametrize("failure", ["missing", "invalid", "overlapping"])
+def test_bad_contractor_rule_leaves_other_rates_and_matches_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks import india_tds, tax_crossfile
+    from checks.matching import check_invoice_payment_matching
+
+    document = json.loads(india_tds._RULES_PATH.read_text(encoding="utf-8"))
+    sections = document["tds_rates"]["sections"]
+    contractor = next(section for section in sections if section["section"] == "194C")
+    if failure == "invalid":
+        contractor["rates"]["company_firm_other_pan"] = "NaN"
+    elif failure == "missing":
+        sections.remove(contractor)
+    else:
+        contractor["previous_rate_periods"] = [{
+            "effective_from": "2024-04-01", "effective_to": "2026-04-01", "rates": contractor["rates"],
+        }]
+    rules_path = tmp_path / "policy.json"
+    rules_path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(india_tds, "_RULES_PATH", rules_path)
+    tax = tax_crossfile.check_tax_crossfile_reconciliation(
+        books_tds=[
+            {"tds_section": "194C", "deduction_date": "2025-05-01", "gross_amount": 100000, "tds_deducted": 0},
+            {"tds_section": "194J", "deduction_date": "2025-05-01", "gross_amount": 100000, "tds_deducted": 1000},
+        ],
+        default_currency="INR",
+    )
+    assert [(f["tds_section"], Decimal(f["excess_amount"])) for f in tax["findings"]] == [("194J", Decimal("1000"))]
+    assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in tax["coverage_limitations"])
+
+    match = check_invoice_payment_matching(
+        [
+            {"invoice_id": "A1", "vendor_id": "V1", "date": "2025-05-01", "amount": 100000,
+             "pan": "AABCS1234E", "tds_section": "194C"},
+            {"invoice_id": "A2", "vendor_id": "V2", "date": "2025-05-01", "amount": 500},
+        ],
+        [
+            {"payment_id": "P1", "invoice_ref": "A1", "vendor_id": "V1", "date": "2025-05-02", "amount": 99000},
+            {"payment_id": "P2", "invoice_ref": "A2", "vendor_id": "V2", "date": "2025-05-02", "amount": 500},
+        ],
+        deduction_rates=[Decimal("0.01")], default_currency="INR",
+    )
+    assert not match["findings"]
+    assert match["input_summary"]["matched_exact"] == match["input_summary"]["matched_net_of_deduction"] == 1
+    assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in match["coverage_limitations"])
+
+
+def test_tds_rate_refactor_preserves_all_six_supported_sections(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    expected_rates = [
+        ("194A", "", "0.10"),
+        ("194C", "ABCPD1234F", "0.01"),
+        ("194C", "AABCS1234E", "0.02"),
+        ("194H", "", "0.02"),
+        ("194I", "", "0.02"),
+        ("194J", "", "0.02"),
+        ("194Q", "", "0.001"),
+    ]
+    base = Decimal("100003.18")
+    books = _input(case, "rate-parity", [
+        {"tds_section": section, "pan": pan, "deduction_date": "2026-04-01",
+         "base_amount": str(base), "tds_deducted": 0}
+        for section, pan, _ in expected_rates
+    ])
+    result = _check(case, "tax-crossfile", "--books-tds", books)
+    expected = [(section, round(base * Decimal(rate), 2)) for section, _, rate in expected_rates]
+    assert [(f["tds_section"], Decimal(f["excess_amount"])) for f in result["findings"]] == expected
+    assert not result["coverage_limitations"]
+
+
+@pytest.mark.parametrize("malformed", [False, True], ids=["missing-period", "invalid-old-rate"])
+def test_bad_historical_commission_rule_leaves_current_commission_screen_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, malformed: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks import india_tds, tax_crossfile
+
+    document = json.loads(india_tds._RULES_PATH.read_text(encoding="utf-8"))
+    commission = next(row for row in document["tds_rates"]["sections"] if row["section"] == "194H")
+    if malformed:
+        commission["previous_rate_periods"][0]["rates"]["standard_rate"] = "-0.05"
+    else:
+        del commission["previous_rate_periods"]
+    rules_path = tmp_path / "policy.json"
+    rules_path.write_text(json.dumps(document), encoding="utf-8")
+    monkeypatch.setattr(india_tds, "_RULES_PATH", rules_path)
+
+    result = tax_crossfile.check_tax_crossfile_reconciliation(
+        books_tds=[
+            {"tds_section": "194H", "credit_date": day, "gross_amount": 100000, "tds_deducted": 0}
+            for day in ("2024-09-30", "2024-10-01")
+        ],
+        default_currency="INR",
+    )
+    assert [(finding["tds_screen_date"], finding["excess_amount"]) for finding in result["findings"]] == [
+        ("2024-10-01", "2000.00"),
+    ]
+    assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in result["coverage_limitations"])
 
 
 def test_excel_write_failure_leaves_reviewable_markdown_and_an_explicit_partial_result(

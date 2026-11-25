@@ -8,6 +8,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from checks.india_tds import load_tds_rate_sections, tds_screen_rates
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
@@ -20,17 +21,6 @@ from finmath import (
     quantize_money,
     require_single_currency,
 )
-
-# Minimum statutory TDS rates under Indian Income-tax Act (1961)
-_TDS_SECTION_MIN_RATE: dict[str, Decimal] = {
-    "194C": Decimal("1"),    # 1% Ind/HUF, 2% Company/Firm
-    "194J": Decimal("2"),    # 2% technical/call-centre, 10% professional
-    "194I": Decimal("2"),    # 2% plant/machinery, 10% land/building
-    "194H": Decimal("2"),    # 2% (reduced from 5% w.e.f. Oct 2024)
-    "194Q": Decimal("0.1"),  # 0.1% purchase of goods > 50L
-    "194A": Decimal("10"),
-}
-
 
 def _taxable_val(row: dict[str, Any]) -> Decimal:
     return parse_optional_decimal(first_supplied(row, "taxable_value", "taxable_amount", "subtotal", "amount"), "taxable_value")
@@ -95,6 +85,18 @@ def _tds_due_date(deduction_date: date) -> date:
     if deduction_date.month == 12:
         return date(deduction_date.year + 1, 1, 7)
     return date(deduction_date.year, deduction_date.month + 1, 7)
+
+
+def _tds_rate_date(row: dict[str, Any], date_format: str) -> date | None:
+    events = [
+        parse_date(raw, field, fmt=date_format)
+        for field in ("credit_date", "payment_date")
+        if (raw := first_supplied(row, field)) is not None
+    ]
+    if events:
+        return min(events)
+    raw = first_supplied(row, "deduction_date", "date")
+    return parse_date(raw, "deduction_date", fmt=date_format) if raw is not None else None
 
 
 def check_tax_crossfile_reconciliation(
@@ -181,26 +183,33 @@ def check_tax_crossfile_reconciliation(
             })
 
     # 4. Books TDS short deduction by section & PAN
-    unsupported_tds_sections: set[str] = set()
+    tds_rate_sections = load_tds_rate_sections() if books_tds else {}
+    unavailable_tds_sections: set[str] = set()
     for row in (books_tds or []):
         sec = str(row.get("tds_section") or row.get("section") or "").strip().upper()
-        if sec not in _TDS_SECTION_MIN_RATE:
-            if sec:
-                unsupported_tds_sections.add(sec)
+        if not sec:
             continue
         cert = str(first_supplied(row, "lower_deduction_cert", "cert_197") or "").strip().lower()
         if cert not in {"", "0", "false", "no", "n", "none", "n/a"}:
             lookalikes.append({"kind": "tds_short_deduction_by_section", "reason": "Section 197 lower/nil deduction certificate recorded.", "citations": [make_citation(row)]})
             continue
+        try:
+            rate_date = _tds_rate_date(row, date_format)
+        except FinDataError:
+            unavailable_tds_sections.add(sec)
+            continue
+        rates = tds_screen_rates(tds_rate_sections, sec, rate_date)
+        if rates is None:
+            unavailable_tds_sections.add(sec)
+            continue
         base = parse_optional_decimal(row.get("gross_amount") or row.get("base_amount") or row.get("amount"), "gross_amount", Decimal("0"))
         tds_ded = parse_optional_decimal(first_supplied(row, "tds_deducted", "tds_amount", "tds"), "tds_deducted")
         if base <= Decimal("0"):
             continue
-        min_rate = _TDS_SECTION_MIN_RATE[sec]
         pan = str(row.get("pan") or "").strip().upper()
-        if sec == "194C" and len(pan) == 10 and pan[3] not in {"P", "H"}:
-            min_rate = Decimal("2")
-        expected_min_tds = (base * min_rate) / Decimal("100")
+        rate = rates.for_pan(pan)
+        min_rate = format((rate * 100).normalize(), "f")
+        expected_min_tds = base * rate
         if (expected_min_tds - tds_ded) > tolerance:
             short = expected_min_tds - tds_ded
             findings.append({
@@ -208,6 +217,8 @@ def check_tax_crossfile_reconciliation(
                 "status": "unexplained_anomaly",
                 "severity": "high",
                 "tds_section": sec,
+                "tds_screen_date": rate_date.isoformat() if rate_date else None,
+                "tds_screen_rate": format(rate, "f"),
                 "currency": currency,
                 "excess_amount": str(quantize_money(short)),
                 "calculation": (
@@ -218,8 +229,13 @@ def check_tax_crossfile_reconciliation(
                 "citations": [make_citation(row, f"Sec {sec} short TDS {fmt_money(short)}")],
             })
 
-    if unsupported_tds_sections:
-        coverage.append({"kind": "tds_section_screen_unavailable", "count": len(unsupported_tds_sections), "detail": "Some recorded TDS sections have no configured rate screen. Confirm the governing tax year and applicable provisions."})
+    if unavailable_tds_sections:
+        sections = ", ".join(sorted(unavailable_tds_sections))
+        coverage.append({
+            "kind": "tds_section_screen_unavailable",
+            "count": len(unavailable_tds_sections),
+            "detail": f"Rate screening skipped for some {sections} records. Check the credit or payment date and confirm a valid rate rule for the period.",
+        })
 
     # 5. Late TDS challan deposit u/s 201(1A)
     for row in (tds_challans or []):

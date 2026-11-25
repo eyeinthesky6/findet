@@ -564,12 +564,15 @@ def review_case_deliverables(
     case_dir: Path,
     report_path: str | None = None,
     xlsx_path: str | None = None,
+    markdown_only: bool = False,
     summary_file: str | None = None,
     allow_open_tasks: bool = False,
     strict_evidence: bool = False,
     log_review: bool = True,
 ) -> dict[str, Any]:
     """Run all deterministic pre-presentation checks against a FinDet case."""
+    if markdown_only and xlsx_path is not None:
+        raise CaseError("Choose either Markdown-only review or an explicit workbook.")
     resolved_case_dir = case_dir.expanduser().resolve()
     _ensure_case_exists(resolved_case_dir)
 
@@ -597,6 +600,11 @@ def review_case_deliverables(
     taskboard = case_taskboard_rows(tasks_doc.get("tasks", []), gap_summary["unmet_task_dependencies"])
 
     resolved_report = _resolve_report_path(resolved_case_dir, case_id, report_path)
+    report_location = str(resolved_report.resolve()) if resolved_report else None
+    receipt = next((
+        item for item in reversed(journal) if item.get("action") == "generate_report"
+        and report_location and item.get("report_path") == report_location
+    ), {})
     report_text = ""
     if resolved_report is None or not resolved_report.is_file():
         _add_issue(
@@ -834,10 +842,6 @@ def review_case_deliverables(
             _add_issue(errors, "taskboard_report_drift", "The Markdown taskboard differs from the current case. Regenerate the report.")
         if (OVERVIEW_START in report_text or OVERVIEW_END in report_text
                 or any(f.get("decision") or f.get("incident") for f in validated_findings)):
-            receipt: dict[str, Any] = next((
-                item for item in reversed(journal) if item.get("action") == "generate_report"
-                and resolved_report and item.get("report_path") == str(resolved_report.resolve())
-            ), {})
             queue = receipt.get("founder_queue") or {}
             overview = render_founder_overview(
                 validated_findings, read_case_correlations(resolved_case_dir),
@@ -906,8 +910,16 @@ def review_case_deliverables(
                 )
 
     # 5. Optional / present XLSX workbook parity
-    resolved_xlsx, xlsx_explicit = _resolve_xlsx_path(resolved_case_dir, case_id, resolved_report, xlsx_path)
-    if xlsx_explicit and (resolved_xlsx is None or not resolved_xlsx.is_file()):
+    resolved_xlsx = None
+    xlsx_required = False
+    if not markdown_only:
+        if not xlsx_path and receipt.get("xlsx_status") == "failed":
+            _add_issue(errors, "xlsx_export_failed", "The latest paired export failed. Regenerate the workbook or review Markdown alone.")
+        else:
+            resolved_xlsx, xlsx_required = _resolve_xlsx_path(
+                resolved_case_dir, case_id, resolved_report, xlsx_path or receipt.get("xlsx_path"),
+            )
+    if xlsx_required and (resolved_xlsx is None or not resolved_xlsx.is_file()):
         _add_issue(
             errors,
             "missing_xlsx",
@@ -1204,7 +1216,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--case-dir", required=True, help="FinDet case directory.")
     parser.add_argument("--report", default=None, help="Optional explicit path to Markdown report.")
-    parser.add_argument("--xlsx", default=None, help="Optional explicit path to .xlsx deliverable.")
+    formats = parser.add_mutually_exclusive_group()
+    formats.add_argument("--xlsx", default=None, help="Optional explicit path to .xlsx deliverable.")
+    formats.add_argument("--markdown-only", action="store_true", help="Review Markdown and its evidence without Excel parity checks.")
     parser.add_argument(
         "--summary-file",
         default=None,
@@ -1229,6 +1243,7 @@ def main(argv: list[str] | None = None) -> int:
             case_dir=Path(args.case_dir),
             report_path=args.report,
             xlsx_path=args.xlsx,
+            markdown_only=args.markdown_only,
             summary_file=args.summary_file,
             allow_open_tasks=bool(args.allow_open_tasks),
             strict_evidence=args.strict_evidence,

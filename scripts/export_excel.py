@@ -24,8 +24,17 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError  # noqa: E402
-from finmath import _os_replace_with_retry, clean_text_cell, protect_inputs, read_text_auto, workspace_output_path, workspace_write_path  # noqa: E402
+from case_manager import (  # noqa: E402
+    CaseError,
+    CaseReportData,
+    case_taskboard_rows,
+    check_safe_private_dir,
+    largest_active_impact_by_currency,
+    load_case_report_data,
+    payout_assessment_rows,
+    report_output_path,
+)
+from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto, workspace_write_path  # noqa: E402
 from security_guard import strip_bidi_controls  # noqa: E402
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|")
@@ -231,14 +240,14 @@ def export_case_workbook(
     out_path: Path | None = None,
     *,
     allow_non_private: bool = False,
+    case_data: CaseReportData | None = None,
 ) -> dict[str, Any]:
     """Export findings, coverage gaps, task ledger, and GST follow-up to a multi-sheet .xlsx workbook."""
     cdir = case_dir.expanduser().resolve()
-    manifest = _read_json_safe(cdir / "evidence-manifest.json", {})
-    if not manifest:
-        raise FileNotFoundError(f"Case workspace not initialized in '{cdir}' (missing evidence-manifest.json).")
-
-    case_id = str(manifest.get("case_id") or cdir.name)
+    if case_data is None:
+        case_data = load_case_report_data(cdir)
+    manifest = case_data.manifest
+    case_id = str(manifest["case_id"])
     case_meta = manifest.get("case_meta") or {}
     md_meta = _parse_case_md_meta(cdir / "CASE.md")
     title_val = str(case_meta.get("title") or md_meta.get("Title") or case_id)
@@ -246,34 +255,10 @@ def export_case_workbook(
     period_val = str(case_meta.get("period") or md_meta.get("Period in Scope") or md_meta.get("Period") or "N/A")
     concern_val = str(case_meta.get("concern") or md_meta.get("Concern") or "")
 
-    find_doc = _read_json_safe(cdir / "findings.json", {"findings": []})
-    tasks_doc = _read_json_safe(cdir / "tasks.json", {"tasks": []})
-    hyp_doc = _read_json_safe(cdir / "hypotheses.json", {"hypotheses": []})
-    findings = find_doc.get("findings", [])
-    tasks = tasks_doc.get("tasks", [])
-
-    # Also compute lightweight anti-gap view via case_manager helper if available
-    from case_manager import (  # noqa: E402
-        _compute_case_gaps,
-        _read_jsonl,
-        _verify_evidence_integrity,
-        case_taskboard_rows,
-        check_safe_private_dir,
-        largest_active_impact_by_currency,
-        payout_assessment_rows,
-    )
-
-    integrity_rows = _verify_evidence_integrity(manifest)
-    journal = _read_jsonl(cdir / "investigation-log.jsonl")
-    gap_summary = _compute_case_gaps(
-        manifest=manifest,
-        hyp_doc=hyp_doc,
-        tasks_doc=tasks_doc,
-        journal=journal,
-        integrity_rows=integrity_rows,
-        user_inputs=_read_jsonl(cdir / "user-inputs.jsonl"),
-    )
-
+    findings = case_data.findings
+    tasks = case_data.tasks
+    integrity_rows = case_data.integrity_rows
+    gap_summary = case_data.gap_summary
     impact_by_currency = largest_active_impact_by_currency(findings)
 
     totals_str = ", ".join(f"{c} {format(v, 'f')}" for c, v in sorted(impact_by_currency.items())) or "None"
@@ -385,7 +370,7 @@ def export_case_workbook(
         ("Coverage_Gaps", coverage_rows),
         ("Task_Ledger", task_rows),
     ]
-    payout_rows = payout_assessment_rows(hyp_doc.get("hypotheses", []))
+    payout_rows = payout_assessment_rows(case_data.hypotheses)
     if payout_rows:
         sheets.append(("Payout_Review", [
             ["Hypothesis ID", "Status", "Outcome", "Alternative Status", "Explanation", "Next Evidence", "Source Rows"],
@@ -518,8 +503,7 @@ def export_case_workbook(
                     )
                 sheets.append(("Detective_Correlations", dc_rows))
 
-    dest = workspace_output_path(out_path or f"reports/{case_id}-report.xlsx", cdir)
-    protect_inputs(dest, (ev["resolved_path"] for ev in manifest.get("evidence", [])))
+    dest = report_output_path(cdir, out_path or f"reports/{case_id}-report.xlsx", manifest)
     check_safe_private_dir(dest.parent, allow_non_private=allow_non_private or bool(case_meta.get("allow_non_private_dir", False)))
     written_sheets = write_multi_sheet_xlsx(dest, sheets)
     return {

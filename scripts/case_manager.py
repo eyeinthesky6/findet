@@ -24,6 +24,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
@@ -1890,18 +1891,34 @@ def read_case_correlations(case_dir: Path) -> dict[str, Any]:
     return document if isinstance(document, dict) else {}
 
 
-def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
-    case_dir = Path(args.case_dir).expanduser()
-    _ensure_case_exists(case_dir)
+@dataclass(frozen=True)
+class CaseReportData:
+    manifest: dict[str, Any]
+    findings: list[dict[str, Any]]
+    hypotheses: list[dict[str, Any]]
+    tasks: list[dict[str, Any]]
+    user_inputs: list[dict[str, Any]]
+    integrity_rows: list[dict[str, Any]]
+    gap_summary: dict[str, Any]
 
+
+def load_case_report_data(case_dir: Path) -> CaseReportData:
+    """Read the case records shared by both report formats."""
+    _ensure_case_exists(case_dir)
     with dir_lock(case_dir):
         manifest = _read_json(case_dir / "evidence-manifest.json")
+        if not isinstance(manifest, dict) or not manifest.get("case_id"):
+            raise CaseError("evidence-manifest.json must contain a case ID.")
         hyp_doc = _read_json(case_dir / "hypotheses.json")
         find_doc = _read_json(case_dir / "findings.json")
         tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+        for doc, key in ((hyp_doc, "hypotheses"), (find_doc, "findings"), (tasks_doc, "tasks")):
+            if not isinstance(doc, dict) or not isinstance(doc.get(key), list) or any(
+                not isinstance(item, dict) for item in doc[key]
+            ):
+                raise CaseError(f"{key}.json must contain a list of {key} records.")
         user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
         journal = _read_jsonl(case_dir / "investigation-log.jsonl")
-        feedback = _read_jsonl(case_dir / "feedback.jsonl")
         integrity_rows = _verify_evidence_integrity(manifest)
         gap_summary = _compute_case_gaps(
             manifest=manifest,
@@ -1911,11 +1928,48 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             integrity_rows=integrity_rows,
             user_inputs=user_inputs,
         )
+        return CaseReportData(
+            manifest=manifest,
+            findings=find_doc["findings"],
+            hypotheses=hyp_doc["hypotheses"],
+            tasks=tasks_doc["tasks"],
+            user_inputs=user_inputs,
+            integrity_rows=integrity_rows,
+            gap_summary=gap_summary,
+        )
 
+
+def report_output_path(case_dir: Path, path: str | Path, manifest: dict[str, Any]) -> Path:
+    """Choose a case-local report destination separate from case records and evidence."""
+    target = workspace_output_path(path, case_dir)
+    protected_names = (
+        "CASE.md", "plan.md", "evidence-manifest.json", "hypotheses.json", "findings.json", "tasks.json",
+        "investigation-log.jsonl", "user-inputs.jsonl", "feedback.jsonl", ".findet.lock", ".findet.evict.lock",
+        "working/correlations.json",
+    )
+    protect_inputs(target, (
+        *(case_dir / name for name in protected_names),
+        *((case_dir / "working").glob("*.json")),
+        *(item["resolved_path"] for item in manifest.get("evidence", [])),
+    ))
+    return target
+
+
+def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
+    case_dir = Path(args.case_dir).expanduser()
+    _ensure_case_exists(case_dir)
+
+    with dir_lock(case_dir):
+        case_data = load_case_report_data(case_dir)
+        manifest = case_data.manifest
+        gap_summary = case_data.gap_summary
+        integrity_rows = case_data.integrity_rows
+        user_inputs = case_data.user_inputs
+        feedback = _read_jsonl(case_dir / "feedback.jsonl")
         meta = manifest.get("case_meta", {})
         case_id = manifest["case_id"]
-        findings = sorted(find_doc.get("findings", []), key=lambda f: (f.get("rank", 999), f.get("id", "")))
-        hypotheses = hyp_doc.get("hypotheses", [])
+        findings = sorted(case_data.findings, key=lambda f: (f.get("rank", 999), f.get("id", "")))
+        hypotheses = case_data.hypotheses
 
         impact_by_currency = largest_active_impact_by_currency(findings)
 
@@ -2134,7 +2188,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         lines.append("")
 
         lines.append("## 9. User Requests & Task Completion Ledger")
-        tasks = tasks_doc.get("tasks", [])
+        tasks = case_data.tasks
         if user_inputs:
             lines.append("### Verbatim User Inputs & Constraints")
             for inp in user_inputs:
@@ -2150,23 +2204,29 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         lines.extend(["</details>", ""])
 
         allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
-        out_path = workspace_output_path(args.out or f"reports/{case_id}-report.md", case_dir)
+        out_path = report_output_path(case_dir, args.out or f"reports/{case_id}-report.md", manifest)
         check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
-        sources = [ev["resolved_path"] for ev in manifest.get("evidence", [])]
-        protect_inputs(out_path, sources)
+        xlsx_target = None
         if getattr(args, "xlsx", False):
-            protect_inputs(workspace_output_path(out_path.with_suffix(".xlsx"), case_dir), sources)
+            xlsx_target = report_output_path(case_dir, out_path.with_suffix(".xlsx"), manifest)
+            protect_inputs(xlsx_target, [out_path])
         _atomic_write_text(out_path, "\n".join(lines))
         xlsx_path_str: str | None = None
-        if getattr(args, "xlsx", False):
+        xlsx_status = "not_requested"
+        xlsx_error: str | None = None
+        if xlsx_target is not None:
             from export_excel import export_case_workbook
 
-            xlsx_res = export_case_workbook(
-                case_dir,
-                out_path.with_suffix(".xlsx"),
-                allow_non_private=allow_non_private,
-            )
-            xlsx_path_str = xlsx_res["xlsx_path"]
+            try:
+                xlsx_res = export_case_workbook(
+                    case_dir, xlsx_target, allow_non_private=allow_non_private, case_data=case_data,
+                )
+            except (OSError, ValueError, FinDataError) as exc:
+                xlsx_status = "failed"
+                xlsx_error = str(exc)
+            else:
+                xlsx_status = "exported"
+                xlsx_path_str = xlsx_res["xlsx_path"]
 
         _append_jsonl(
             case_dir / "investigation-log.jsonl",
@@ -2174,14 +2234,19 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 "action": "generate_report",
                 "report_path": str(out_path.resolve()),
                 "xlsx_path": xlsx_path_str,
+                "xlsx_status": xlsx_status,
                 "findings_count": len(findings),
                 "founder_queue": {"limit": queue_limit, "focus_finding": focus_finding},
-                "summary": f"Generated defensible report at {out_path.name}.",
+                "summary": (
+                    f"Generated Markdown report at {out_path.name}. Excel export failed."
+                    if xlsx_error is not None else f"Generated report at {out_path.name}."
+                ),
             },
         )
         out_res: dict[str, Any] = {
-            "status": "reported",
+            "status": "partial_report" if xlsx_error is not None else "reported",
             "report_path": str(out_path.resolve()),
+            "xlsx_status": xlsx_status,
             "findings_count": len(findings),
             "integrity_alerts": len(alerts),
             "locations": _locations_summary(
@@ -2193,6 +2258,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         }
         if xlsx_path_str:
             out_res["xlsx_path"] = xlsx_path_str
+        if xlsx_error is not None:
+            out_res["xlsx_error"] = xlsx_error
         return out_res
 
 
@@ -2602,7 +2669,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  - {h['id']}: {h['statement']}")
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False, default=_json_default))
-    return 0
+    return 2 if args.command == "report" and result["status"] == "partial_report" else 0
 
 
 if __name__ == "__main__":

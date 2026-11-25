@@ -21,7 +21,7 @@ Use questions to uncover operational facts and legitimate alternatives. Avoid as
 
 ## Keep the case taskboard current
 
-Use the case task ledger as the taskboard. Record the initial actionable request with `record-input --kind request` and later requests with `--kind follow_up`. Link each to its input ID with `upsert-task --request-ref` and create tasks for checkable work or decisions. Record every material agent action in the investigation journal, including exact inputs, the method and outcome, and the associated task when useful. Keep routine reads within the journal entry for the work they support.
+Use the case task ledger as the taskboard. Record the initial actionable request with `record-input --kind request` and later requests with `--kind follow_up`. When the host provides a stable reference for the request, pass it with `--request-key` and reuse the same key on retry. Link each request to its input ID with `upsert-task --request-ref` and create tasks for checkable work or decisions. Record every material agent action in the investigation journal, including exact inputs, the method and outcome, and the associated task when useful. Keep routine reads within the journal entry for the work they support.
 
 Use the same case-scoped task ID from intake through closure. Pass `--case-dir` and `--task-id` to `verify_checks.py` and `triage.py` for work on a ready task. Use `case_manager.py log --task-id T-ID` to record manual checks, access requests or new information, including while the task is waiting. Review the result against the task's objective before closing it.
 

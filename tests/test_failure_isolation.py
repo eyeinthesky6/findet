@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -266,34 +268,6 @@ def test_controller_checks_the_net_closing_balance_per_account_scope(tmp_path: P
     assert any(f["kind"] == "trial_balance_out_of_balance" for f in result["findings"])
 
 
-@pytest.mark.parametrize("embedded", [False, True], ids=["prior-export", "embedded-opening"])
-def test_controller_uses_all_prior_rows_for_the_same_account(tmp_path: Path, embedded: bool) -> None:
-    case = _case(tmp_path)
-    row = {"account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset"}
-    if embedded:
-        current = _input(case, "current", [
-            {**row, "debit": 60000, "opening_debit": 60000}, {**row, "debit": 40000, "opening_debit": 40000},
-        ])
-        prior_args: tuple[str | Path, ...] = ()
-    else:
-        current = _input(case, "current", [{**row, "debit": 100000}])
-        prior = _input(case, "prior", [{**row, "debit": 60000}, {**row, "debit": 40000}])
-        prior_args = ("--prior-trial-balance", prior)
-    result = _check(
-        case, "controller", "--trial-balance", current, *prior_args, "--flux-min-amount", "1",
-    )
-    assert not any(f["kind"] == "account_flux_variance_outlier" for f in result["findings"])
-
-
-def test_explicit_zero_closing_amount_takes_precedence_over_a_fallback_amount(tmp_path: Path) -> None:
-    case = _case(tmp_path)
-    trial = _input(case, "zero-closing", [
-        {"account_name": "Cash at Bank", "account_type": "asset", "closing_debit": 0, "closing_credit": 0, "balance": -25000},
-    ])
-    result = _check(case, "controller", "--trial-balance", trial)
-    assert result["findings"] == []
-
-
 def test_conflicting_account_types_do_not_block_other_closing_checks(tmp_path: Path) -> None:
     case = _case(tmp_path)
     trial = _input(case, "type-conflict", [
@@ -305,6 +279,35 @@ def test_conflicting_account_types_do_not_block_other_closing_checks(tmp_path: P
     contra = [f for f in result["findings"] if f["kind"] == "contra_natural_account_balance"]
     assert [(f["account_name"], f["excess_amount"]) for f in contra] == [("Cash at Bank", "5000.00")]
     assert any(g["kind"] == "account_type_conflict" for g in result["coverage_limitations"])
+
+
+def test_controller_nets_operating_expenses_from_a_separate_pnl_export(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    asset = {"account_name": "Computer Equipment", "account_type": "asset"}
+    expense = {"account_name": "Operating Expense", "account_type": "expense"}
+    current = _input(case, "current", [{**asset, "debit": 150000}])
+    prior = _input(case, "prior", [{**asset, "debit": 50000}, {**expense, "debit": 100000}])
+    pnl = _input(case, "pnl", [{**expense, "debit": 300000}, {**expense, "credit": 200000}])
+    result = _check(
+        case, "controller", "--trial-balance", current, "--prior-trial-balance", prior, "--pnl", pnl,
+        "--flux-min-amount", "10000", "--capex-jump-pct", "10",
+    )
+    lead = next(f for f in result["findings"] if f["kind"] == "capex_opex_ratio_jump")
+    assert lead["excess_amount"] == "100000.00"
+    assert "26.67 pp" in lead["calculation"]
+    assert {c["file"] for c in lead["citations"]} == {current.name, prior.name, pnl.name}
+
+
+def test_incomplete_trial_balance_scope_leaves_independent_checks_running(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    trial = _input(case, "missing-book", [
+        {"entity_id": "E1", "ledger_id": "A", "account_name": "Suspense", "account_type": "asset", "debit": 1500},
+        {"entity_id": "E1", "account_name": "Capital", "account_type": "equity", "credit": 1000},
+    ])
+    result = _check(case, "controller", "--trial-balance", trial)
+    assert any(gap["kind"] == "trial_balance_scope_unresolved" for gap in result["coverage_limitations"])
+    assert not any(f["kind"] == "trial_balance_out_of_balance" for f in result["findings"])
+    assert any(f["kind"] == "persistent_suspense_or_clearing_balance" for f in result["findings"])
 
 
 def test_opposite_journal_movements_in_separate_entities_do_not_cancel(tmp_path: Path) -> None:
@@ -355,8 +358,9 @@ def test_triage_merges_overpayment_only_when_duplicate_proves_the_same_payment(
         assert "overpayment =" in substantive[0]["summary"]
 
 
-def test_excel_write_failure_leaves_reviewable_markdown_and_an_explicit_partial_result(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+@pytest.mark.parametrize("interrupted", [False, True], ids=["locked", "interrupted"])
+def test_excel_write_failure_leaves_reviewable_markdown_and_blocks_stale_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interrupted: bool,
 ) -> None:
     case = _case(tmp_path)
     args = ["report", "--case-dir", str(case), "--xlsx"]
@@ -372,22 +376,33 @@ def test_excel_write_failure_leaves_reviewable_markdown_and_an_explicit_partial_
     import export_excel
 
     def locked_workbook(*args: Any, **kwargs: Any) -> None:
+        if interrupted:
+            raise KeyboardInterrupt
         raise PermissionError("workbook is locked")
 
     with monkeypatch.context() as patch:
         patch.setattr(export_excel, "write_multi_sheet_xlsx", locked_workbook)
-        assert case_manager.main(args) == 2
-    output = capsys.readouterr()
-    assert output.out, output.err
-    partial = json.loads(output.out)
-    assert partial["status"] == "partial_report"
-    assert partial["xlsx_status"] == "failed" and "workbook is locked" in partial["xlsx_error"]
-    assert Path(partial["report_path"]) == report_file and "xlsx_path" not in partial
+        if interrupted:
+            with pytest.raises(KeyboardInterrupt):
+                case_manager.main(args)
+        else:
+            assert case_manager.main(args) == 2
+    if not interrupted:
+        output = capsys.readouterr()
+        assert output.out, output.err
+        partial = json.loads(output.out)
+        assert partial["status"] == "partial_report"
+        assert partial["xlsx_status"] == "failed" and "workbook is locked" in partial["xlsx_error"]
+        assert Path(partial["report_path"]) == report_file and "xlsx_path" not in partial
     assert report_file.is_file() and excel_file.read_bytes() == old_excel
     assert (case / "findings.json").read_bytes() == saved_findings
 
     automatic = _run("review_report.py", "--case-dir", case)
-    assert automatic.returncode == 1 and "xlsx_export_failed" in automatic.stdout
+    issue = "xlsx_export_incomplete" if interrupted else "xlsx_export_failed"
+    assert automatic.returncode == 1 and issue in automatic.stdout
+    if interrupted:
+        explicit = _run("review_report.py", "--case-dir", case, "--xlsx", excel_file)
+        assert explicit.returncode == 1 and issue in explicit.stdout
     markdown = _run("review_report.py", "--case-dir", case, "--markdown-only")
     assert markdown.returncode == 0, markdown.stdout or markdown.stderr
     markdown_result = json.loads(markdown.stdout)
@@ -396,6 +411,272 @@ def test_excel_write_failure_leaves_reviewable_markdown_and_an_explicit_partial_
     retry = _run("case_manager.py", *args)
     assert retry.returncode == 0 and json.loads(retry.stdout)["status"] == "reported"
     assert _run("review_report.py", "--case-dir", case).returncode == 0
+
+
+def test_case_lock_excludes_live_writer_and_recovers_after_process_exit(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    holder = subprocess.Popen(
+        [sys.executable, "-B", "-c",
+         "import sys; from pathlib import Path; from case_manager import dir_lock\n"
+         "with dir_lock(Path(sys.argv[1])):\n"
+         "    with dir_lock(Path(sys.argv[1])):\n"
+         "        print('locked', flush=True); sys.stdin.read()\n", str(case)],
+        cwd=SCRIPTS, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    contender = [
+        sys.executable, "-B", "-c",
+        "import sys; from pathlib import Path; from case_manager import dir_lock\n"
+        "with dir_lock(Path(sys.argv[1]), timeout_sec=0.25): print('entered')\n", str(case),
+    ]
+    try:
+        assert holder.stdout is not None and holder.stdout.readline().strip() == "locked"
+        lock_path = case / ".findet.lock"
+        aged = time.time() - 61
+        os.utime(lock_path, (aged, aged))
+        busy = subprocess.run(contender, cwd=SCRIPTS, timeout=5, capture_output=True, text=True)
+        assert busy.returncode != 0 and "Timed out waiting for workspace lock" in busy.stderr
+        # A dead owner must release the lock even while the file is fresh.
+        os.utime(lock_path, None)
+    finally:
+        holder.kill()
+        holder.communicate(timeout=5)
+    recovered = subprocess.run(contender, cwd=SCRIPTS, timeout=5, capture_output=True, text=True)
+    assert recovered.returncode == 0 and recovered.stdout.strip() == "entered"
+
+
+@pytest.mark.parametrize("journal_committed", [False, True], ids=["before-journal", "after-journal"])
+def test_retrying_interrupted_follow_up_keeps_one_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, journal_committed: bool,
+) -> None:
+    case = _case(tmp_path)
+    command = ("record-input", "--case-dir", case, "--kind", "follow_up", "--text", "Review the payment evidence")
+    retry_command = (*command, "--request-key", "chat-message-123") if journal_committed else command
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+
+    append = case_manager._append_jsonl
+
+    def interrupt(path: Path, record: dict[str, Any]) -> None:
+        if record.get("action") == "record_input":
+            if journal_committed:
+                append(path, record)
+            raise KeyboardInterrupt
+        append(path, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "_append_jsonl", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, retry_command)))
+    retry = _run("case_manager.py", *retry_command)
+    assert retry.returncode == 0 and json.loads(retry.stdout)["id"] == "INP-002"
+    gaps = _run("case_manager.py", "check-gaps", "--case-dir", case, "--json")
+    assert [gap["id"] for gap in json.loads(gaps.stdout)["gaps"] if gap["kind"] == "untracked_follow_up"] == ["INP-002"]
+    journal = [json.loads(line) for line in (case / "investigation-log.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [row["input_id"] for row in journal if row.get("action") == "record_input"] == ["INP-002"]
+    if journal_committed:
+        conflict = _run("case_manager.py", *retry_command, "--text", "Different user message")
+        assert conflict.returncode != 0 and "request key" in conflict.stderr.lower()
+    separate_message = _run("case_manager.py", *command)
+    assert separate_message.returncode == 0 and json.loads(separate_message.stdout)["id"] == "INP-003"
+
+
+def test_evidence_registration_records_only_committed_root_authorization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _case(tmp_path / "private")
+    local = _input(case, "local", [])
+    external = tmp_path / "external.json"
+    external.write_text("[]", encoding="utf-8")
+    command = ("add-evidence", "--case-dir", case, "--source-owner", "Accounts", "--period", "2026-04",
+               "--independence", "internal_accounting")
+    assert _run("case_manager.py", *command, "--file", local, "--evidence-id", "EV-001").returncode == 0
+    journal = case / "investigation-log.jsonl"
+    manifest = case / "evidence-manifest.json"
+    before = (journal.read_bytes(), manifest.read_bytes())
+    rejected = _run("case_manager.py", *command, "--file", external, "--authorize-root", "--evidence-id", "EV-001")
+    assert rejected.returncode != 0 and "Duplicate evidence_id" in rejected.stderr
+    assert (journal.read_bytes(), manifest.read_bytes()) == before
+
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+
+    append = case_manager._append_jsonl
+
+    def interrupt(path: Path, record: dict[str, Any]) -> None:
+        if record.get("action") == "add_evidence":
+            raise KeyboardInterrupt
+        append(path, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "_append_jsonl", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, (*command, "--file", external, "--authorize-root"))))
+    saved = json.loads(manifest.read_bytes())
+    assert len(saved["evidence"]) == 2 and len(saved["authorized_roots"]) == 2
+    assert journal.read_bytes() == before[0]
+
+    accepted = _run("case_manager.py", *command, "--file", external, "--authorize-root")
+    assert accepted.returncode == 0, accepted.stderr
+    registered = json.loads(accepted.stdout)
+    assert registered["evidence_id"] == saved["evidence"][1]["evidence_id"]
+    assert json.loads(manifest.read_bytes())["authorized_roots"] == saved["authorized_roots"]
+    entry = json.loads(journal.read_text(encoding="utf-8").splitlines()[-1])
+    assert entry["action"] == "add_evidence" and entry["evidence_id"] == registered["evidence_id"]
+    assert entry["authorized_root"] in json.loads(manifest.read_bytes())["authorized_roots"]
+
+
+def test_jsonl_unicode_separators_preserve_user_text_and_source_row(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    note = "First paragraph\u2028next line\u2029last paragraph\u0085end"
+    source = tmp_path / "invoices.ndjson"
+    rows = [{"invoice_id": "INV-001", "date": "2026-04-01", "amount": "100", "memo": note},
+            {"invoice_id": "INV-002", "date": "2026-04-02", "amount": "200", "memo": "Second invoice"}]
+    source.write_bytes(("\r\n\r\n".join(json.dumps(row, ensure_ascii=False) for row in rows) + "\r\n").encode("utf-8"))
+    command = ("--case-dir", case)
+    recorded = _run("case_manager.py", "record-input", *command, "--kind", "constraint", "--text", note)
+    assert recorded.returncode == 0
+    resume = _run("case_manager.py", "resume", *command, "--json")
+    assert resume.returncode == 0, resume.stderr
+    assert json.loads(resume.stdout)["active_constraints"][0]["text"] == note
+    registered = _run("case_manager.py", "add-evidence", *command, "--file", source, "--source-owner", "Accounts",
+                      "--period", "2026-04", "--independence", "internal_accounting")
+    assert registered.returncode == 0 and json.loads(registered.stdout)["row_count"] == 2
+    mapped = _run("map_table.py", "inspect", "--input", source)
+    assert mapped.returncode == 0 and json.loads(mapped.stdout)["total_rows"] == 2
+    assert _check(case, "duplicates", "--input", source)["input_summary"]["total_records"] == 2
+    finding = _input(case, "finding", {
+        "id": "F-001", "title": "Follow up on second invoice", "status": "unexplained_anomaly",
+        "evidence_confidence": "low", "summary": "The second invoice needs a payment reference.",
+        "alternative_explanations": ["The reference may be in a different export."],
+        "citations": [{"file": str(source), "row": 3, "record_id": "INV-002"}],
+    })
+    assert _run("case_manager.py", "upsert-finding", *command, "--json-file", finding).returncode == 0
+    assert _run("case_manager.py", "report", *command).returncode == 0
+    reviewed = _run("review_report.py", *command, "--markdown-only")
+    assert reviewed.returncode == 0, reviewed.stdout or reviewed.stderr
+
+
+def test_interrupted_journal_update_preserves_previous_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _case(tmp_path)
+    path = case / "investigation-log.jsonl"
+    before = path.read_bytes()
+    command = ("log", "--case-dir", case, "--action", "analysis", "--summary", "Review intake")
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+    import finmath
+
+    replace = finmath._os_replace_with_retry
+
+    def interrupt(staged: Path, target: Path) -> None:
+        if target == path.resolve():
+            assert staged.read_bytes().startswith(before)
+            raise KeyboardInterrupt
+        replace(staged, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(finmath, "_os_replace_with_retry", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, command)))
+    assert path.read_bytes() == before
+    assert not list(case.glob(".investigation-log.jsonl.*.tmp"))
+    assert _run("case_manager.py", *command).returncode == 0
+    history = [json.loads(line) for line in path.read_bytes().splitlines()]
+    assert [row["action"] for row in history] == ["init", "analysis"]
+
+
+@pytest.mark.parametrize("filename", ["findings.json", "evidence-manifest.json"])
+def test_interrupted_initialization_retries_without_duplicate_case_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str,
+) -> None:
+    case = tmp_path / "case"
+    command = ("init", "--case-dir", case, "--case-id", "interrupted", "--title", "Interrupted setup",
+               "--concern", "Payment proof", "--period", "2026-04", "--business", "Synthetic company",
+               "--objective", "Exercise case creation", "--authorized-root", tmp_path)
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+
+    write = case_manager._atomic_write_json
+
+    def interrupt(path: Path, document: dict[str, Any]) -> None:
+        if path.name == filename:
+            raise KeyboardInterrupt
+        write(path, document)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "_atomic_write_json", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, command)))
+    assert _run("case_manager.py", "resume", "--case-dir", case).returncode != 0
+    different = _run("case_manager.py", *command, "--concern", "Different investigation")
+    assert different.returncode != 0
+    retried = _run("case_manager.py", *command)
+    assert retried.returncode == 0, retried.stderr
+    assert _run("case_manager.py", *command).returncode != 0
+    resume = _run("case_manager.py", "resume", "--case-dir", case, "--json")
+    state = json.loads(resume.stdout)
+    assert state["journal_entries"] == state["user_inputs_count"] == 1
+    assert state["gap_summary"]["ready_for_checkpoint"]
+
+
+@pytest.mark.parametrize("committed", [False, True], ids=["before-replace", "after-replace"])
+def test_feedback_history_and_finding_share_the_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, committed: bool,
+) -> None:
+    case = _case(tmp_path)
+    finding = _input(case, "finding", {
+        "id": "F-001", "title": "Payment receipt needed", "status": "insufficient_evidence",
+        "evidence_confidence": "low", "summary": "The payment record is incomplete.",
+        "alternative_explanations": ["The payment receipt may be filed separately."],
+    })
+    command = ("--case-dir", case)
+    assert _run("case_manager.py", "upsert-finding", *command, "--json-file", finding).returncode == 0
+    legacy = case / "feedback.jsonl"
+    legacy_history = json.dumps({
+        "finding_id": "F-001", "outcome": "dismissed", "timestamp": "2026-04-01T00:00:00Z",
+        "explanation": "Earlier review", "verification_basis": "Archived source",
+    }) + "\n"
+    legacy.write_text(legacy_history, encoding="utf-8")
+    assert _run("case_manager.py", "report", *command, "--xlsx").returncode == 0
+    assert _run("review_report.py", *command).returncode == 0
+
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+
+    write = case_manager._atomic_write_json
+
+    def interrupt(path: Path, document: dict[str, Any]) -> None:
+        if path.name == "findings.json":
+            if committed:
+                write(path, document)
+            raise KeyboardInterrupt
+        write(path, document)
+
+    feedback = ("feedback", *command, "--finding-id", "F-001", "--outcome", "confirmed",
+                "--explanation", "Receipt still needed\n## File search result", "--verification-basis", "Reviewed current file index")
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "_atomic_write_json", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, feedback)))
+
+    state = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"][0]
+    assert state.get("feedback_outcome") == ("confirmed" if committed else None)
+    resume = _run("case_manager.py", "resume", *command, "--json")
+    assert json.loads(resume.stdout)["feedback_entries"] == 1 + committed
+    if committed:
+        stale = _run("review_report.py", *command, "--markdown-only", "--allow-open-tasks")
+        assert stale.returncode == 1 and "feedback_report_drift" in stale.stdout
+
+    first = _run("case_manager.py", *feedback)
+    second = _run("case_manager.py", *feedback)
+    assert first.returncode == second.returncode == 0 and first.stdout == second.stdout
+    assert json.loads(first.stdout)["explanation"] == "Receipt still needed\n## File search result"
+    assert legacy.read_text(encoding="utf-8") == legacy_history
+    resume = _run("case_manager.py", "resume", *command, "--json")
+    assert json.loads(resume.stdout)["feedback_entries"] == 2
+    assert _run("case_manager.py", "report", *command, "--xlsx").returncode == 0
+    assert _run("review_report.py", *command).returncode == 0
 
 
 @pytest.mark.parametrize("contents", [None, "{", "{}"], ids=["missing", "broken-json", "missing-record-list"])

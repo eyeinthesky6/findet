@@ -22,6 +22,7 @@ from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
+from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -179,7 +180,12 @@ def parse_optional_decimal(value: Any, field_name: str = "amount", default: Deci
     return parse_decimal(value, field_name=field_name)
 
 
-def quantize_money(value: Decimal) -> Decimal:
+def quantize_money(value: Decimal | Fraction) -> Decimal:
+    if isinstance(value, Fraction):
+        # Round the exact ratio to minor units without first approximating it as a Decimal.
+        cents, remainder = divmod(abs(value.numerator) * 100, value.denominator)
+        rounded = Decimal(cents + int(2 * remainder >= value.denominator)).scaleb(-2)
+        return rounded.copy_negate() if value < 0 else rounded
     return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
@@ -472,6 +478,14 @@ def read_text_auto(path: str | Path) -> tuple[str, str]:
     return raw.decode("latin-1"), "latin-1"
 
 
+def iter_jsonl_lines(text: str) -> Iterator[tuple[int, str]]:
+    """Yield nonblank records with physical line numbers, preserving Unicode inside each record."""
+    for number, raw in enumerate(io.StringIO(text, newline=None), start=1):
+        line = raw.strip()
+        if line:
+            yield number, line
+
+
 def _os_replace_with_retry(src: Path, dst: Path) -> None:
     """Replace destination atomically with short backoff for transient Windows file locks."""
     for attempt in range(5):
@@ -540,10 +554,8 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
         _os_replace_with_retry(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline: str = "\n") -> None:
@@ -560,10 +572,8 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline
         if os.name != "nt":
             os.chmod(tmp_path, 0o600)
         _os_replace_with_retry(tmp_path, path)
-    except Exception:
-        if tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
-        raise
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
 
 def read_csv_rows(text: str, delimiter: str = ",") -> Iterator[tuple[int, list[str]]]:
@@ -624,10 +634,7 @@ def load_records(
                 row["_extra_columns"] = values[len(headers):]
             raw_rows.append((idx, row))
     elif suffix in {".jsonl", ".ndjson"}:
-        for idx, line in enumerate(text.splitlines(), start=1):
-            stripped = line.strip()
-            if stripped:
-                raw_rows.append((idx, json.loads(stripped, parse_float=Decimal)))
+        raw_rows.extend((idx, json.loads(line, parse_float=Decimal)) for idx, line in iter_jsonl_lines(text))
     else:
         parsed = json.loads(text, parse_float=Decimal)
         if not isinstance(parsed, list):

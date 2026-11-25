@@ -35,6 +35,7 @@ from case_manager import (  # noqa: E402
     _validate_finding_payload,
     _verify_evidence_integrity,
     append_journal_entry,
+    case_feedback_history,
     evidence_retrieval_report_lines,
     case_taskboard_rows,
     dir_lock,
@@ -43,7 +44,9 @@ from case_manager import (  # noqa: E402
     payout_evidence_scope,
     read_case_correlations,
     read_json,
+    render_case_feedback_log,
     render_case_taskboard,
+    render_finding_review_note,
     render_payout_assessment,
     superseded_payout_findings,
     utc_now,
@@ -53,6 +56,7 @@ from export_excel import sanitize_excel_text  # noqa: E402
 from finmath import (  # noqa: E402
     ENGINE_TAG,
     FinDataError,
+    iter_jsonl_lines,
     parse_decimal,
     read_csv_rows,
     read_text_auto,
@@ -373,7 +377,7 @@ def _read_citable_rows(path: Path, section: str) -> dict[str, set[str]] | None:
         rows = list(read_csv_rows(text, delimiter="\t" if suffix == ".tsv" else ","))
     elif suffix in {".jsonl", ".ndjson"}:
         text, _ = read_text_auto(path)
-        rows = [(i, json.loads(line)) for i, line in enumerate(text.splitlines(), 1) if line.strip()]
+        rows = [(number, json.loads(line)) for number, line in iter_jsonl_lines(text)]
     elif suffix == ".json":
         text, _ = read_text_auto(path)
         doc = json.loads(text)
@@ -583,6 +587,7 @@ def review_case_deliverables(
         manifest = read_json(resolved_case_dir / "evidence-manifest.json")
         hyp_doc = read_json(resolved_case_dir / "hypotheses.json")
         find_doc = read_json(resolved_case_dir / "findings.json")
+        feedback = case_feedback_history(resolved_case_dir, find_doc)
         case_id = str(manifest["case_id"])
         tasks_doc = _load_tasks_doc(resolved_case_dir, case_id)
         journal = _read_jsonl(resolved_case_dir / "investigation-log.jsonl")
@@ -602,7 +607,7 @@ def review_case_deliverables(
     resolved_report = _resolve_report_path(resolved_case_dir, case_id, report_path)
     report_location = str(resolved_report.resolve()) if resolved_report else None
     receipt = next((
-        item for item in reversed(journal) if item.get("action") == "generate_report"
+        item for item in reversed(journal) if item.get("action") in {"prepare_report", "generate_report"}
         and report_location and item.get("report_path") == report_location
     ), {})
     report_text = ""
@@ -651,7 +656,7 @@ def review_case_deliverables(
     for gap in gap_summary["gaps"]:
         if gap["kind"] == "evidence_integrity_alert":
             continue
-        if not allow_open_tasks:
+        if not allow_open_tasks or gap["kind"] == "payout_reassessment_incomplete":
             _add_issue(
                 errors,
                 "unresolved_gap",
@@ -838,6 +843,11 @@ def review_case_deliverables(
     impact_by_currency = largest_active_impact_by_currency(validated_findings)
 
     if report_text.strip():
+        feedback_section = re.search(r"^## 8\. Local Feedback Log\n.*?(?=^## |\Z)", report_text, re.M | re.S)
+        if (feedback or feedback_section) and (
+            not feedback_section or feedback_section[0].strip() != render_case_feedback_log(feedback).strip()
+        ):
+            _add_issue(errors, "feedback_report_drift", "The Markdown feedback log differs from the current case. Regenerate the report.")
         if len(taskboard) > 1 and render_case_taskboard(taskboard) not in report_text:
             _add_issue(errors, "taskboard_report_drift", "The Markdown taskboard differs from the current case. Regenerate the report.")
         if (OVERVIEW_START in report_text or OVERVIEW_END in report_text
@@ -870,11 +880,15 @@ def review_case_deliverables(
                 )
                 continue
 
+            block = _extract_finding_block(report_text, fid)
+            review_note = render_finding_review_note(vf)
+            if (review_note and review_note not in block) or (not review_note and " | **Management review:** " in block):
+                _add_issue(errors, "feedback_report_drift", f"Finding '{fid}' shows a different review decision. Regenerate the report.",
+                           finding_id=fid)
             if vf.get("financial_impact") is not None and vf.get("currency"):
                 cur = str(vf["currency"]).strip().upper()
                 amt = Decimal(str(vf["financial_impact"]))
                 variants = _format_variants_for_amount(cur, amt)
-                block = _extract_finding_block(report_text, fid)
                 table_rows = _extract_finding_table_rows(report_text, fid)
                 impact_lines = [ln for ln in block.splitlines() if "quantified impact:" in ln.lower()] if block else []
                 if impact_lines:
@@ -913,7 +927,9 @@ def review_case_deliverables(
     resolved_xlsx = None
     xlsx_required = False
     if not markdown_only:
-        if not xlsx_path and receipt.get("xlsx_status") == "failed":
+        if receipt.get("xlsx_status") == "pending":
+            _add_issue(errors, "xlsx_export_incomplete", "The latest paired export did not finish. Regenerate the paired report or review Markdown alone.")
+        elif not xlsx_path and receipt.get("xlsx_status") == "failed":
             _add_issue(errors, "xlsx_export_failed", "The latest paired export failed. Regenerate the workbook or review Markdown alone.")
         else:
             resolved_xlsx, xlsx_required = _resolve_xlsx_path(

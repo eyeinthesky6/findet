@@ -180,6 +180,18 @@ def test_register_unrecorded_sales_and_settled_refund_support(tmp_path: Path) ->
     assert not _check(*args, "--return-evidence", returns)["findings"]
     assert _run("verify_checks.py", *args, "--return-evidence", settlements).returncode == 2
 
+    _csv(books, [{**sale, "amount": "1100"}, refund1, refund2])
+    _csv(settlements, [
+        sale, {**refund1, "amount": "0"}, refund2,
+        {**sale2, "event_id": "", "payout_id": "BATCH-01"},
+    ])
+    partial = _check(*args, "--return-evidence", returns)
+    assert {(f["kind"], f["event_id"]) for f in partial["findings"]} == {
+        ("register_gross_amount_mismatch", "S1"), ("register_sale_missing_from_books", "S2"),
+    }
+    assert any(g["kind"] == "register_unlinked_movement_rows" and g["table"] == "settlements" for g in partial["coverage_limitations"])
+    assert any(g["kind"] == "register_invalid_movement_rows" and g["table"] == "settlements" for g in partial["coverage_limitations"])
+
 
 def test_itc_claim_uses_dated_independent_receipt_in_addition_to_gstr2b(tmp_path: Path) -> None:
     invoice = {"supplier_gstin": "27ABCDE1234F1Z0", "recipient_gstin": "27AAACA1234F1ZA", "invoice_no": "INV-01", "invoice_date": "2026-04-01"}

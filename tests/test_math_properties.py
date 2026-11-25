@@ -6,11 +6,13 @@ from __future__ import annotations
 import ast
 import importlib
 import random
+import re
 import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import patch
@@ -25,10 +27,12 @@ for _p in (SCRIPTS_DIR, TOOLS_DIR):
 import check_circular_imports  # noqa: E402
 import report_code_hotspots  # noqa: E402
 from checks.completeness import check_completeness_and_controls  # noqa: E402
+from checks.controller import check_controller_audit  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
 from checks.duplicates import check_duplicates  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_summary  # noqa: E402
 from checks.forensics import _benford_z_score, check_forensic_red_flags  # noqa: E402
+from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
 from checks.gst_reconcile import _aggregate_multiline_rows, _normalize_gst_row, check_gst_itc_reconciliation  # noqa: E402
 from checks.matching import check_invoice_payment_matching  # noqa: E402
 from finmath import (
@@ -285,7 +289,282 @@ def _with_hypothesis_or_deterministic(
         runner(*args)
 
 
+def _verify_controller_cost_and_flux(
+    case: tuple[int, int, int, int, int, int],
+) -> None:
+    prior_assets, assets, prior_expense, expense, offset, threshold = case
+    net_rows: list[dict[str, Any]] = []
+    prior_net_rows: list[dict[str, Any]] = []
+    split_rows: list[dict[str, Any]] = []
+    prior_split_rows: list[dict[str, Any]] = []
+    embedded_rows: list[dict[str, Any]] = []
+    expected_flux: dict[str, Decimal] = {}
+    for name, account_type, before, after in (
+        ("Computer Equipment", "asset", prior_assets, assets),
+        ("Operating Expense", "expense", prior_expense, expense),
+    ):
+        account = {"account_name": name, "account_type": account_type}
+        reversal = offset if account_type == "asset" else offset // 2
+        net_rows.append({**account, "debit": after})
+        prior_net_rows.append({**account, "debit": before})
+        split_rows.extend([{**account, "credit": reversal}, {**account, "debit": after + reversal}])
+        prior_split_rows.extend([{**account, "debit": before + reversal}, {**account, "credit": reversal}])
+        embedded_rows.extend([
+            {**account, "debit": after + reversal, "opening_debit": before + reversal},
+            {**account, "credit": reversal, "opening_credit": reversal},
+        ])
+        difference = abs(after - before)
+        if difference >= 1 and difference * 100 >= 25 * before:
+            expected_flux[name] = Decimal(difference)
+
+    asset_delta = assets - prior_assets
+    exact_jump = 100 * (
+        Fraction(assets, assets + expense) - Fraction(prior_assets, prior_assets + prior_expense)
+    )
+    expected_cost = [Decimal(asset_delta)] if asset_delta >= 1 and exact_jump >= threshold else []
+    for current, prior in (
+        (net_rows, prior_net_rows),
+        (split_rows, prior_net_rows),
+        (net_rows, prior_split_rows),
+        (split_rows, prior_split_rows),
+        (embedded_rows, None),
+    ):
+        result = check_controller_audit(
+            current, prior_trial_balance=prior, default_currency="INR",
+            capex_jump_pct=Decimal(threshold), flux_pct=Decimal("25"), flux_min_amount=Decimal("1"),
+        )
+        findings = result["findings"]
+        assert [Decimal(f["excess_amount"]) for f in findings if f["kind"] == "capex_opex_ratio_jump"] == expected_cost
+        assert {
+            f["account_name"]: Decimal(f["excess_amount"])
+            for f in findings if f["kind"] == "account_flux_variance_outlier"
+        } == expected_flux
+
+
+def _verify_trial_balance_book_conservation(case: tuple[int, int, int]) -> None:
+    first_error, second_error, tolerance_cents = case
+    differences = {
+        ("company-1", "book-a"): first_error,
+        ("company-1", "book-b"): second_error,
+        ("company-2", "book-a"): -(first_error + second_error),
+    }
+    trial: list[dict[str, Any]] = []
+    expected = {}
+    total_cents = 0
+    for location, ((entity, book), difference) in enumerate(differences.items(), start=1):
+        debit_cents = abs(difference) + 100
+        total_cents += debit_cents
+        trial.append({
+            "entity_id": entity, "book_id": book, "account_name": "Control",
+            "debit": Decimal(debit_cents) / 100, "credit": Decimal(debit_cents - difference) / 100,
+            "_source_file": "trial.csv", "_source_row": location,
+        })
+        if abs(difference) > tolerance_cents:
+            expected[entity, book] = (Decimal(difference) / 100, Decimal(abs(difference)) / 100, location)
+    # An explicit zero closing balance must override a populated fallback amount.
+    trial.append({
+        "entity_id": "company-3", "book_id": "book-a", "account_name": "Zero control",
+        "closing_debit": 0, "closing_credit": 0, "balance": -25000,
+    })
+    for rows in (trial, list(reversed(trial))):
+        result = check_controller_audit(rows, tolerance=Decimal(tolerance_cents) / 100, default_currency="INR")
+        summary = result["input_summary"]
+        assert Decimal(summary["total_debit"]) == Decimal(summary["total_credit"]) == Decimal(total_cents) / 100
+        actual = {
+            (f["entity"], f["book"]): (
+                Decimal(f["balance_difference"]), Decimal(f["excess_amount"]), f["citations"][0]["row"],
+            )
+            for f in result["findings"] if f["kind"] == "trial_balance_out_of_balance"
+        }
+        assert actual == expected
+
+
+def _verify_fpa_price_volume_bridge(case: tuple[int, int, int, int]) -> None:
+    budget_cents, actual_cents, budget_qty, actual_qty = case
+    result = check_fpa_and_marketplace(
+        budget=[{"account_name": "Widgets", "amount": Decimal(budget_cents) / 100, "qty": budget_qty}],
+        actual=[{"account_name": "Widgets", "amount": Decimal(actual_cents) / 100, "qty": actual_qty}],
+        variance_pct=Decimal("0"), min_variance_amount=Decimal("0"), default_currency="INR",
+    )
+    difference = actual_cents - budget_cents
+    if not difference:
+        assert result["findings"] == []
+        return
+    finding, = result["findings"]
+    bridge = re.search(r"\[Volume var: (-?[\d.]+), Price var: (-?[\d.]+)\]", finding["calculation"])
+    assert bridge is not None
+    exact_volume = Fraction(budget_cents * (actual_qty - budget_qty), budget_qty)
+    volume_cents = int(abs(exact_volume) + Fraction(1, 2))
+    if exact_volume < 0:
+        volume_cents = -volume_cents
+    assert tuple(Decimal(value) * 100 for value in bridge.groups()) == (volume_cents, difference - volume_cents)
+    assert Decimal(finding["excess_amount"]) * 100 == abs(difference)
+
+
+def _verify_marketplace_settlement_conservation(case: tuple[int, int, int, int, int, int]) -> None:
+    first_payout, second_net, refund, fee, shortfall, tolerance = (Decimal(cents) / 100 for cents in case)
+    first_net = first_payout + shortfall
+    second_payout = second_net + shortfall
+    part = first_net / 2
+    orders = [
+        {"settlement_batch_id": "B1", "gmv": first_net - part + refund + fee, "returns": refund, "fee": fee,
+         "_source_file": "orders.csv", "_source_row": 1},
+        {"settlement_batch_id": "B1", "gmv": part, "_source_file": "orders.csv", "_source_row": 2},
+        {"settlement_batch_id": "B2", "gmv": second_net, "_source_file": "orders.csv", "_source_row": 3},
+    ]
+    settlements = [
+        {"batch_id": "B1", "payout_id": "P1", "net_settlement": first_payout, "_source_file": "bank.csv", "_source_row": 1},
+        {"batch_id": "B2", "payout_id": "P2", "net_settlement": second_payout, "_source_file": "bank.csv", "_source_row": 2},
+    ]
+    expected = [
+        ("B1", "marketplace_settlement_leakage", first_net, first_payout, shortfall, {("orders.csv", 1), ("orders.csv", 2), ("bank.csv", 1)}),
+        ("B2", "marketplace_settlement_overage", second_net, second_payout, shortfall, {("orders.csv", 3), ("bank.csv", 2)}),
+    ] if shortfall > tolerance else []
+    for ordered, paid in ((orders, settlements), (orders[::-1], settlements[::-1])):
+        result = check_fpa_and_marketplace(
+            marketplace_orders=ordered, marketplace_settlements=paid, tolerance=tolerance, default_currency="INR",
+        )
+        assert not result["coverage_limitations"]
+        assert [
+            (f["batch_id"], f["kind"], Decimal(f["expected_net"]), Decimal(f["actual_settled"]),
+             Decimal(f["excess_amount"]), {(c["file"], c["row"]) for c in f["citations"]})
+            for f in result["findings"]
+        ] == expected
+
+
+def _verify_deferred_revenue_cutoff(case: tuple[int, int, int, int, int]) -> None:
+    days, cutoff_offset, billed_cents, recognized_cents, tolerance_cents = case
+    start = date(2024, 2, 28)
+    cutoff = start + timedelta(days=cutoff_offset)
+    elapsed = sum(start + timedelta(days=offset) <= cutoff for offset in range(days))
+    earned_cents = int(Fraction(billed_cents * elapsed, days) + Fraction(1, 2))
+    difference = recognized_cents - earned_cents
+    result = check_fpa_and_marketplace(
+        contracts=[{
+            "contract_id": "Service", "start_date": start.isoformat(),
+            "end_date": (start + timedelta(days=days - 1)).isoformat(),
+            "billed_amount": Decimal(billed_cents) / 100,
+            "recognized_revenue": Decimal(recognized_cents) / 100,
+        }],
+        as_of_date=cutoff.isoformat(), tolerance=Decimal(tolerance_cents) / 100, default_currency="INR",
+    )
+    assert not result["coverage_limitations"]
+    if difference <= tolerance_cents:
+        assert not result["findings"]
+    else:
+        finding, = result["findings"]
+        assert finding["kind"] == "deferred_revenue_cutoff_violation"
+        assert Decimal(finding["excess_amount"]) * 100 == difference
+        assert f"{elapsed}/{days}d" in finding["calculation"]
+        assert f"recognized {Decimal(recognized_cents) / 100:.2f}" in finding["calculation"]
+        assert f"earned {Decimal(earned_cents) / 100:.2f}" in finding["calculation"]
+
+
 class TestMathPropertiesAndUpgrades(unittest.TestCase):
+    def test_property_purchase_tiers_preserve_quantity_and_value(self) -> None:
+        def verify(case: tuple[int, int, int, int]) -> None:
+            base_qty, shift, first_price, rate_increment = case
+            price_two = first_price + rate_increment
+            ordered = base_qty + shift
+            orders = [
+                {"po_id": "PO", "item_code": "SKU", "po_line_id": line, "unit_price": price, "qty": ordered}
+                for line, price in (("L1", first_price), ("L2", price_two))
+            ]
+            receipts = [
+                {"po_id": "PO", "item_code": "SKU", "po_line_id": line, "received_qty": ordered}
+                for line in ("L1", "L2")
+            ]
+            invoices = [
+                {**order, "invoice_id": "INV", "qty": qty, "line_total": qty * price}
+                for order, qty, price in (
+                    (orders[0], ordered - shift, first_price), (orders[1], ordered + shift, price_two),
+                )
+            ]
+            result = check_amount_qty_rate(
+                invoices, po_lines=orders[::-1], goods_receipts=receipts[::-1],
+                flag_underbilled_delivery=True, default_currency="INR",
+            )
+            assert not result["coverage_limitations"]
+            assert {(f["kind"], f["po_line_id"], Decimal(f["excess_amount"])) for f in result["findings"]} == {
+                ("quantity_overbilling_vs_delivery", "L2", Decimal(shift * price_two)),
+                ("quantity_overbilling_vs_po", "L2", Decimal(shift * price_two)),
+                ("unbilled_delivered_quantity", "L1", Decimal(shift * first_price)),
+            }
+
+        rng = random.Random(20261206)
+        fallback = [(tuple(rng.randint(1, 500) for _ in range(4)),) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(*(st.integers(1, 500) for _ in range(4))),
+            verify, fallback,
+        )
+
+    def test_property_deferred_revenue_cutoff_at_reporting_precision(self) -> None:
+        for edge in (
+            (2, 0, 1, 1, 0), (3, 1, 1, 1, 0),
+            (1, -1, 100, 100, 0), (1, 0, 100, 100, 0), (2, 3, 100, 100, 0),
+            (2, 0, 100, 55, 5), (2, 0, 100, 56, 5),
+        ):
+            _verify_deferred_revenue_cutoff(edge)
+        rng = random.Random(20261205)
+        fallback = [((rng.randint(1, 120), rng.randint(-4, 125), rng.randint(0, 10000),
+                      rng.randint(0, 12000), rng.randint(0, 500)),) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(st.integers(1, 120), st.integers(-4, 125), st.integers(0, 10000),
+                                 st.integers(0, 12000), st.integers(0, 500)),
+            _verify_deferred_revenue_cutoff, fallback,
+        )
+
+    def test_property_fpa_price_and_volume_conserve_the_signed_variance(self) -> None:
+        for edge in ((101, 202, 2, 3), (1, 2, 28, 42), (1, 0, 28, 14)):
+            _verify_fpa_price_volume_bridge(edge)
+        rng = random.Random(20261203)
+        fallback = [((rng.randint(-10000, 10000), rng.randint(-10000, 10000),
+                      rng.randint(1, 100), rng.randint(1, 100)),) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(st.integers(-10000, 10000), st.integers(-10000, 10000),
+                                 st.integers(1, 100), st.integers(1, 100)),
+            _verify_fpa_price_volume_bridge, fallback,
+        )
+
+    def test_property_marketplace_payout_differences_conserve_each_batch(self) -> None:
+        for edge in ((50000, 100000, 2000, 3000, 50000, 100), (100, 100, 0, 0, 1, 1)):
+            _verify_marketplace_settlement_conservation(edge)
+        rng = random.Random(20261204)
+        fallback = [((rng.randint(0, 100000), rng.randint(0, 100000), rng.randint(0, 1000),
+                      rng.randint(0, 1000), rng.randint(0, 10000), rng.randint(0, 1000)),) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(st.integers(0, 100000), st.integers(0, 100000), st.integers(0, 1000),
+                                 st.integers(0, 1000), st.integers(0, 10000), st.integers(0, 1000)),
+            _verify_marketplace_settlement_conservation, fallback,
+        )
+
+    def test_property_controller_cost_and_flux_survive_row_splits(self) -> None:
+        for edge in (
+            (50000, 50000, 100000, 100000, 100000, 10),
+            (50000, 150000, 100000, 100000, 100000, 10),
+            (1, 111, 10, 989, 83, 1),
+        ):
+            _verify_controller_cost_and_flux(edge)
+        rng = random.Random(20261201)
+        fallback = [(
+            (rng.randint(1, 200_000), rng.randint(1, 200_000), rng.randint(1, 200_000),
+             rng.randint(1, 200_000), rng.randint(1, 200_000), rng.randint(0, 75)),
+        ) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(*(st.integers(1, 200_000) for _ in range(5)), st.integers(0, 75)),
+            _verify_controller_cost_and_flux, fallback,
+        )
+
+    def test_property_trial_balance_conserves_signed_differences_by_book(self) -> None:
+        for edge in ((100000, -100000, 100), (100, -100, 100), (0, 0, 0)):
+            _verify_trial_balance_book_conservation(edge)
+        rng = random.Random(20261202)
+        fallback = [((rng.randint(-100000, 100000), rng.randint(-100000, 100000), rng.randint(0, 1000)),) for _ in range(60)]
+        _with_hypothesis_or_deterministic(
+            lambda st: st.tuples(st.integers(-100000, 100000), st.integers(-100000, 100000), st.integers(0, 1000)),
+            _verify_trial_balance_book_conservation, fallback,
+        )
+
     def test_property_decimal_roundtrip_and_indian_formatting(self) -> None:
         rng = random.Random(20261124)
         fallback = [(rng.randint(1, 50_000_000), rng.choice((False, True))) for _ in range(60)]

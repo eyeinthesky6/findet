@@ -36,26 +36,57 @@ def _field(row: dict[str, Any], key: str) -> str:
 def _index_movements(
     rows: list[dict[str, Any]], table: str, kinds: set[str], *,
     as_of: date, default_currency: str | None, date_format: str,
-) -> tuple[dict[tuple[str, str], Movement], set[tuple[str, str]]]:
+    coverage: list[dict[str, Any]],
+) -> tuple[dict[tuple[str, str], Movement], set[tuple[str, str]], bool]:
     indexed: dict[tuple[str, str], Movement] = {}
     ambiguous: set[tuple[str, str]] = set()
+    invalid_keys: set[tuple[str, str]] = set()
+    invalid_rows = []
+    unlinked_rows = []
     for row in rows:
         key = (_field(row, "location_id"), _field(row, "event_id"))
         kind = _field(row, "evidence_type" if table == "return evidence" else "event_type").lower()
-        if not all(key) or kind not in kinds:
-            raise FinDataError(f"{table} rows require location_id, event_id and a supported movement type.")
-        posted = parse_date(row.get("date"), field_name=f"{table}.date", fmt=date_format)
-        if posted > as_of:
+        try:
+            posted = parse_date(row.get("date"), field_name=f"{table}.date", fmt=date_format)
+            if posted > as_of:
+                continue
+            if not all(key):
+                unlinked_rows.append(row)
+                continue
+            amount = parse_decimal(row.get("amount"), field_name=f"{table}.amount")
+            currency = resolve_currency(row, default_currency)
+            if kind not in kinds or (kind == "void" and amount != 0) or (kind != "void" and amount <= 0):
+                raise FinDataError(f"Invalid {table} movement type or amount.")
+        except (FinDataError, TypeError):
+            if all(key):
+                invalid_keys.add(key)
+                invalid_rows.append(row)
+            else:
+                unlinked_rows.append(row)
             continue
-        amount = parse_decimal(row.get("amount"), field_name=f"{table}.amount")
-        if (kind == "void" and amount != 0) or (kind != "void" and amount <= 0):
-            raise FinDataError(f"{table} uses positive gross amounts for movements and zero for voids.")
         if key in indexed:
             ambiguous.add(key)
-        indexed[key] = Movement(row, posted, kind, amount, resolve_currency(row, default_currency))
-    for key in ambiguous:
-        del indexed[key]
-    return indexed, ambiguous
+        indexed[key] = Movement(row, posted, kind, amount, currency)
+    for key in ambiguous | invalid_keys:
+        indexed.pop(key, None)
+    if ambiguous:
+        coverage.append({
+            "kind": "register_ambiguous_event_key", "count": len(ambiguous),
+            "detail": f"{table} contains repeated location and event keys. Resolve them before comparing those events.",
+        })
+    if invalid_rows:
+        coverage.append({
+            "kind": "register_invalid_movement_rows", "table": table, "count": len(invalid_rows),
+            "detail": f"Some {table} movements have an invalid date, amount, currency, or type. Correct those rows before comparing the affected events.",
+            "citations": [make_citation(row) for row in invalid_rows[:5]],
+        })
+    if unlinked_rows:
+        coverage.append({
+            "kind": "register_unlinked_movement_rows", "table": table, "count": len(unlinked_rows),
+            "detail": f"Some {table} rows lack a location or event reference. Supply documented event allocations for grouped amounts.",
+            "citations": [make_citation(row) for row in unlinked_rows[:5]],
+        })
+    return indexed, ambiguous | invalid_keys, bool(unlinked_rows)
 
 
 def _movement_finding(
@@ -97,18 +128,15 @@ def check_register_reconciliation(
     )
     coverage: list[dict[str, Any]] = []
     indexes: dict[str, dict[tuple[str, str], Movement]] = {}
-    duplicates: dict[str, set[tuple[str, str]]] = {}
+    unusable_keys: dict[str, set[tuple[str, str]]] = {}
+    unlinked: dict[str, bool] = {}
     for table, rows, kinds in tables:
-        indexes[table], duplicates[table] = _index_movements(
+        indexes[table], unusable_keys[table], unlinked[table] = _index_movements(
             rows or [], table, kinds, as_of=as_of, default_currency=default_currency, date_format=date_format,
+            coverage=coverage,
         )
         if rows is None:
             coverage.append({"kind": "register_independent_input_missing", "detail": f"Supply independent {table} records for the reviewed scope."})
-        if duplicates[table]:
-            coverage.append({
-                "kind": "register_ambiguous_event_key", "count": len(duplicates[table]),
-                "detail": f"{table} contains repeated location and event keys. Resolve them before comparing those events.",
-            })
     if mature_through < scope_start:
         coverage.append({"kind": "register_no_mature_events_in_scope", "detail": "The reviewed dates are inside the configured posting or settlement lag."})
 
@@ -123,13 +151,13 @@ def check_register_reconciliation(
         in_scope = event.date >= scope_start
         if in_scope:
             for table, supplied in (("books", bookings), ("settlements", settlements)):
-                if supplied is None or key in duplicates[table]:
+                if supplied is None or key in unusable_keys[table]:
                     continue
                 counter = indexes[table].get(key)
                 if counter is not None and _same_source(event, counter):
                     nonindependent_pairs += 1
                     continue
-                if counter is None and event.kind != "void":
+                if counter is None and event.kind != "void" and not unlinked[table]:
                     suffix = "sale_missing_from_books" if table == "books" and event.kind == "sale" else f"movement_missing_from_{table}"
                     findings.append(_movement_finding(
                         key, f"register_{suffix}", "unexplained_anomaly",
@@ -163,9 +191,11 @@ def check_register_reconciliation(
         if (not in_scope or settled is None or settled.kind != "refund" or settled.currency != event.currency
                 or settled.date < event.date or abs(settled.amount - event.amount) > tolerance
                 or _same_source(event, settled)
-                or return_evidence is None or key in duplicates["return evidence"]):
+                or return_evidence is None or key in unusable_keys["return evidence"]):
             continue
         proof = indexes["return evidence"].get(key)
+        if proof is None and unlinked["return evidence"]:
+            continue
         if proof is not None and (_same_source(event, proof) or _same_source(settled, proof)):
             nonindependent_pairs += 1
             continue
@@ -202,8 +232,9 @@ def check_register_reconciliation(
 
     for key, settled in sorted(indexes["settlements"].items()):
         if (settled.kind == "sale" and scope_start <= settled.date <= mature_through
-                and key not in register and key not in duplicates["register"]):
-            books_also_missing = bookings is not None and key not in indexes["books"] and key not in duplicates["books"]
+                and not unlinked["register"] and key not in register and key not in unusable_keys["register"]):
+            books_also_missing = (bookings is not None and not unlinked["books"]
+                                  and key not in indexes["books"] and key not in unusable_keys["books"])
             missing = "register or books event" if books_also_missing else "register event"
             findings.append(_movement_finding(
                 key, "register_settled_sale_missing_from_register", "unexplained_anomaly",

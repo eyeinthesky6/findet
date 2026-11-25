@@ -4958,11 +4958,12 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
-            # dir_lock cleanly removes lock on exit & recovers stale lock atomically
+            # The lock file stays in place while each context releases its OS lock.
             lock_dir = tpath / "lock_test"
             with dir_lock(lock_dir):
                 self.assertTrue((lock_dir / ".findet.lock").exists())
-            self.assertFalse((lock_dir / ".findet.lock").exists())
+            with dir_lock(lock_dir):
+                self.assertEqual((lock_dir / ".findet.lock").stat().st_size, 0)
 
             # profile_manager EX-NNN gap collision & created_at preservation + verify_checks --min-cash-buffer 0 override
             prof_dir = tpath / "prof"

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from finmath import (
@@ -104,6 +106,41 @@ def _normalize_account_type(row: dict[str, Any]) -> str:
     return raw
 
 
+def _add_account_balance(
+    accounts: dict[tuple[str, str, str], dict[str, Any]],
+    row: dict[str, Any], account_type: str, net_debit: Decimal,
+) -> None:
+    key = _account_key(row)
+    account = accounts.get(key)
+    if account is None:
+        account = {"rows": [], "name": _account_name(row), "types": set(), "net_dr": Decimal("0")}
+        accounts[key] = account
+    account["net_dr"] += net_debit
+    account["rows"].append(row)
+    if account_type:
+        account["types"].add(account_type)
+
+
+def _cost_balances(accounts: Iterable[dict[str, Any]]) -> tuple[Decimal, Decimal, list[dict[str, Any]]]:
+    fixed_assets = Decimal("0")
+    expenses = Decimal("0")
+    evidence = []
+    for account in accounts:
+        name, types, net_debit = account["name"], account["types"], account["net_dr"]
+        if types == {"asset"} and _CAPEX_RE.search(name) and not _CONTRA_ASSET_EXCLUSION_RE.search(name):
+            fixed_assets += max(Decimal("0"), net_debit)
+        elif types == {"expense"} and not _COGS_RE.search(name):
+            expenses += max(Decimal("0"), net_debit)
+        else:
+            continue
+        evidence.extend(account["rows"])
+    return fixed_assets, expenses, evidence
+
+
+def _scope_label(entity: str, book: str) -> str:
+    return ", ".join(f"{label} {value}" for label, value in (("entity", entity), ("book", book)) if value)
+
+
 def _parse_dr_cr_pair(
     row: dict[str, Any],
     *,
@@ -198,8 +235,7 @@ def check_controller_audit(
     coverage_limitations: list[dict[str, Any]] = []
 
     currency = require_single_currency(all_rows, default_currency)
-    total_dr = Decimal("0")
-    total_cr = Decimal("0")
+    trial_by_scope: dict[tuple[str, str], dict[str, Any]] = {}
 
     assets_total = Decimal("0")
     liabilities_total = Decimal("0")
@@ -207,8 +243,6 @@ def check_controller_audit(
     revenue_total = Decimal("0")
     expense_total = Decimal("0")
     cogs_total = Decimal("0")
-    capex_current = Decimal("0")
-    opex_current = Decimal("0")
     cash_bank_tb_total = Decimal("0")
     has_cash_bank_account = False
     has_bs_types = False
@@ -220,36 +254,26 @@ def check_controller_audit(
 
     for row in trial_balance:
         dr, cr, net_dr = _parse_current_dr_cr(row)
-        total_dr += dr
-        total_cr += cr
+        scope_key = ledger_scope(row)
+        subtotal = trial_by_scope.get(scope_key)
+        if subtotal is None:
+            subtotal = {"debit": Decimal("0"), "credit": Decimal("0"), "row": row}
+            trial_by_scope[scope_key] = subtotal
+        subtotal["debit"] += dr
+        subtotal["credit"] += cr
         acct_name = _account_name(row)
         acct_type = _normalize_account_type(row)
-        akey = _account_key(row)
         cur = resolve_currency(row, currency)
         if cur != currency:
             raise FinDataError(
                 f"Mixed currencies in Trial Balance ({currency} and {cur}); separate exports by currency before controller audit."
             )
 
-        if akey in current_by_key:
-            current_by_key[akey]["net_dr"] += net_dr
-            current_by_key[akey]["rows"].append(row)
-            if acct_type:
-                current_by_key[akey]["types"].add(acct_type)
-        else:
-            current_by_key[akey] = {
-                "rows": [row],
-                "name": acct_name,
-                "types": {acct_type} if acct_type else set(),
-                "net_dr": net_dr,
-                "currency": cur,
-            }
+        _add_account_balance(current_by_key, row, acct_type, net_dr)
 
         if acct_type == "asset":
             has_bs_types = True
             assets_total += net_dr
-            if _CAPEX_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
-                capex_current += max(Decimal("0"), net_dr)
             if _CASH_BANK_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
                 cash_bank_tb_total += net_dr
                 has_cash_bank_account = True
@@ -274,12 +298,10 @@ def check_controller_audit(
             expense_total += net_dr
             if _COGS_RE.search(acct_name):
                 cogs_total += net_dr
-            else:
-                opex_current += max(Decimal("0"), net_dr)
 
     for (entity, book, _), account in current_by_key.items():
-        acct_name, cur, net_dr = account["name"], account["currency"], account["net_dr"]
-        scope = ", ".join(f"{label} {value}" for label, value in (("entity", entity), ("book", book)) if value)
+        acct_name, cur, net_dr = account["name"], currency, account["net_dr"]
+        scope = _scope_label(entity, book)
         account_label = f"'{acct_name}' ({scope})" if scope else f"'{acct_name}'"
         citations = [make_citation(row) for row in account["rows"]]
 
@@ -438,25 +460,43 @@ def check_controller_audit(
                 })
 
     # 5. Trial Balance Debits == Credits identity
-    tb_diff = total_dr - total_cr
-    if trial_balance and abs(tb_diff) > tolerance:
-        findings.append({
-            "kind": "trial_balance_out_of_balance",
-            "status": "verified_discrepancy",
-            "severity": "high",
-            "currency": currency,
-            "excess_amount": str(quantize_money(abs(tb_diff))),
-            "calculation": (
-                f"Trial Balance Debits ({fmt_money(total_dr)}) != Credits ({fmt_money(total_cr)}); "
-                f"imbalance = {fmt_money(abs(tb_diff))}."
-            ),
-            "innocent_alternatives": [
-                "Partial CSV export missing one or more ledger groups, or unposted one-sided opening entry.",
-            ],
-            "citations": [make_citation(trial_balance[0], f"TB imbalance {fmt_money(abs(tb_diff))}")],
+    scoped_fields = {(bool(entity), bool(book)) for entity, book in trial_by_scope}
+    if len(scoped_fields) > 1:
+        coverage_limitations.append({
+            "kind": "trial_balance_scope_unresolved",
+            "detail": "Some trial balance rows are missing an entity or book used elsewhere in the export. Complete those fields before checking debits against credits.",
         })
+    else:
+        for (entity, book), subtotal in sorted(trial_by_scope.items()):
+            debits, credits = subtotal["debit"], subtotal["credit"]
+            difference = debits - credits
+            if abs(difference) <= tolerance:
+                continue
+            scope = _scope_label(entity, book)
+            title = f"Trial balance for {scope}" if scope else "Trial balance"
+            findings.append({
+                "kind": "trial_balance_out_of_balance",
+                "status": "verified_discrepancy",
+                "severity": "high",
+                "currency": currency,
+                "entity": entity,
+                "book": book,
+                "total_debit": fmt_money(debits),
+                "total_credit": fmt_money(credits),
+                "balance_difference": fmt_money(difference),
+                "excess_amount": fmt_money(abs(difference)),
+                "calculation": (
+                    f"{title} has debits of {fmt_money(debits)} and credits of {fmt_money(credits)}. "
+                    f"The difference is {fmt_money(abs(difference))}."
+                ),
+                "innocent_alternatives": [
+                    "Partial CSV export missing one or more ledger groups, or unposted one-sided opening entry.",
+                ],
+                "citations": [make_citation(subtotal["row"], f"Trial balance for {scope or 'the supplied export'}")],
+            })
 
     # Optional separate P&L rows if provided
+    pnl_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     if pnl_rows and not has_pnl_types:
         for row in pnl_rows:
             _, _, net_dr = _parse_current_dr_cr(row)
@@ -469,8 +509,7 @@ def check_controller_audit(
                 expense_total += net_dr
                 if _COGS_RE.search(_account_name(row)):
                     cogs_total += net_dr
-                else:
-                    opex_current += max(Decimal("0"), net_dr)
+                _add_account_balance(pnl_by_key, row, atype, net_dr)
 
     net_profit = revenue_total - expense_total if has_pnl_types else Decimal("0")
 
@@ -573,27 +612,15 @@ def check_controller_audit(
     # 9. Prior-period flux, Retained Earnings roll-forward & CapEx-vs-OpEx ratio jump
     prior_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     prior_equity_total = Decimal("0")
-    prior_capex = Decimal("0")
-    prior_opex = Decimal("0")
 
     for prow in prior_trial_balance or trial_balance:
         p_net_dr = _parse_current_dr_cr(prow)[2] if prior_trial_balance else _parse_prior_net(prow)
         if p_net_dr is None:
             continue
         ptype = _normalize_account_type(prow)
-        pname = _account_name(prow)
-        pkey = _account_key(prow)
-        if pkey in prior_by_key:
-            prior_by_key[pkey]["net_dr"] += p_net_dr
-            prior_by_key[pkey]["rows"].append(prow)
-        else:
-            prior_by_key[pkey] = {"rows": [prow], "name": pname, "net_dr": p_net_dr}
+        _add_account_balance(prior_by_key, prow, ptype, p_net_dr)
         if ptype == "equity":
             prior_equity_total += -p_net_dr
-        elif ptype == "asset" and _CAPEX_RE.search(pname) and not _CONTRA_ASSET_EXCLUSION_RE.search(pname):
-            prior_capex += max(Decimal("0"), p_net_dr)
-        elif ptype == "expense" and not _COGS_RE.search(pname):
-            prior_opex += max(Decimal("0"), p_net_dr)
 
     if prior_by_key:
         # Retained Earnings / Equity roll-forward check (when equity & P&L exist)
@@ -623,14 +650,19 @@ def check_controller_audit(
                 })
 
         # CapEx vs OpEx ratio jump
-        cur_cap_op_denom = capex_current + opex_current
-        pri_cap_op_denom = prior_capex + prior_opex
-        if cur_cap_op_denom > Decimal("0") and pri_cap_op_denom > Decimal("0"):
-            cur_capex_share = (capex_current / cur_cap_op_denom) * Decimal("100")
-            pri_capex_share = (prior_capex / pri_cap_op_denom) * Decimal("100")
+        capex_current, opex_current, current_cost_rows = _cost_balances(current_by_key.values())
+        if pnl_by_key:
+            _, opex_current, pnl_cost_rows = _cost_balances(pnl_by_key.values())
+            current_cost_rows.extend(pnl_cost_rows)
+        prior_capex, prior_opex, prior_cost_rows = _cost_balances(prior_by_key.values())
+        cur_cap_op_denom = Fraction(capex_current) + Fraction(opex_current)
+        pri_cap_op_denom = Fraction(prior_capex) + Fraction(prior_opex)
+        if cur_cap_op_denom > 0 and pri_cap_op_denom > 0:
+            cur_capex_share = Fraction(capex_current) * 100 / cur_cap_op_denom
+            pri_capex_share = Fraction(prior_capex) * 100 / pri_cap_op_denom
             share_jump = cur_capex_share - pri_capex_share
             capex_delta = capex_current - prior_capex
-            if share_jump >= capex_jump_pct and capex_delta >= flux_min_amount:
+            if share_jump >= Fraction(capex_jump_pct) and capex_delta >= flux_min_amount:
                 findings.append({
                     "kind": "capex_opex_ratio_jump",
                     "status": "unexplained_anomaly",
@@ -638,14 +670,15 @@ def check_controller_audit(
                     "currency": currency,
                     "excess_amount": str(quantize_money(capex_delta)),
                     "calculation": (
-                        f"CapEx share of (CapEx+OpEx) jumped +{quantize_money(share_jump)} pp "
+                        f"Fixed-asset share of the screened asset and operating expense balances rose {quantize_money(share_jump)} pp "
                         f"({quantize_money(pri_capex_share)}% -> {quantize_money(cur_capex_share)}%), "
-                        f"CapEx delta = {fmt_money(capex_delta)}."
+                        f"and the fixed-asset balance increased by {fmt_money(capex_delta)}."
                     ),
                     "innocent_alternatives": [
                         "Planned one-time plant, machinery, or enterprise software purchase.",
                     ],
-                    "citations": [make_citation(trial_balance[0], f"CapEx share jump +{quantize_money(share_jump)} pp")],
+                    "citations": [make_citation(row) for row in current_cost_rows]
+                    + ([make_citation(row) for row in prior_cost_rows] if prior_trial_balance else []),
                 })
 
         # Account flux variance outliers
@@ -659,7 +692,7 @@ def check_controller_audit(
                 continue
             reference_info = current_by_key[akey] if akey in current_by_key else prior_by_key[akey]
             acct_name = reference_info["name"]
-            cur_code = reference_info.get("currency", currency)
+            cur_code = currency
             cited_rows = current_info["rows"] if current_info else []
             if pri_info and (prior_trial_balance or not current_info):
                 cited_rows = [*cited_rows, *pri_info["rows"]]
@@ -719,8 +752,8 @@ def check_controller_audit(
             "prior_trial_balance_rows": len(prior_trial_balance or []),
             "pnl_rows": len(pnl_rows or []),
             "balance_sheet_rows": len(balance_sheet_rows or []),
-            "total_debit": str(quantize_money(total_dr)),
-            "total_credit": str(quantize_money(total_cr)),
+            "total_debit": str(quantize_money(sum((scope["debit"] for scope in trial_by_scope.values()), Decimal("0")))),
+            "total_credit": str(quantize_money(sum((scope["credit"] for scope in trial_by_scope.values()), Decimal("0")))),
             "net_profit": str(quantize_money(net_profit)) if has_pnl_types else None,
         },
         findings=findings,

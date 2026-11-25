@@ -19,7 +19,6 @@ if str(SCRIPTS_DIR) not in sys.path:
 from checks.ar_close import check_ar_close_controls  # noqa: E402
 from checks.controller import check_controller_audit  # noqa: E402
 from checks.delta_watch import check_delta_watchlist  # noqa: E402
-from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
 from checks.statutory_caro import check_statutory_caro_audit  # noqa: E402
 from checks.treasury_inventory import check_treasury_and_inventory  # noqa: E402
 from finmath import FinDataError  # noqa: E402
@@ -27,36 +26,6 @@ from triage import consolidate_check_results  # noqa: E402
 
 
 class TestV16CompleteSuite(unittest.TestCase):
-    def test_fpa_bva_deferred_revenue_and_marketplace(self) -> None:
-        budget = [{"account_name": "Cloud Hosting", "amount": "100000", "qty": "10", "currency": "INR", "_source_file": "b.csv", "_source_row": 2}]
-        actual = [{"account_name": "Cloud Hosting", "amount": "160000", "qty": "12", "currency": "INR", "_source_file": "a.csv", "_source_row": 2}]
-        contracts = [{
-            "contract_id": "SAAS-1",
-            "start_date": "2026-04-01",
-            "end_date": "2027-03-31",
-            "billed_amount": "120000",
-            "recognized_revenue": "120000",
-            "currency": "INR",
-            "_source_file": "c.csv",
-            "_source_row": 2,
-        }]
-        orders = [{"order_id": "O1", "gmv": "50000", "returns": "5000", "commission": "7500", "currency": "INR", "_source_file": "o.csv", "_source_row": 2}]
-        settlements = [{"settlement_id": "S1", "net_settlement": "30000", "currency": "INR", "_source_file": "s.csv", "_source_row": 2}]
-
-        res = check_fpa_and_marketplace(
-            budget=budget,
-            actual=actual,
-            contracts=contracts,
-            marketplace_orders=orders,
-            marketplace_settlements=settlements,
-            as_of_date="2026-06-30",
-            default_currency="INR",
-        )
-        kinds = {f["kind"] for f in res["findings"]}
-        self.assertIn("bva_variance_outlier", kinds)
-        self.assertIn("deferred_revenue_cutoff_violation", kinds)
-        self.assertIn("marketplace_settlement_leakage", kinds)
-
     def test_statutory_caro_rpt_269ss_msme16_and_dp(self) -> None:
         txns = [
             {"item_code": "WIDGET-A", "unit_price": "100", "qty": "10", "is_related_party": "false", "amount": "1000", "currency": "INR", "_source_file": "t.csv", "_source_row": 2},

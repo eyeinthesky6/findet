@@ -96,7 +96,7 @@ python "<SKILL_DIR>/scripts/verify_checks.py" register --pos-events pos.csv --bo
 | Bookings and settlements | Same event identifiers and gross positive sale or refund amounts, with the respective posting or settlement date. Include the pseudonymous `tender_token` on settlement refunds for tender-diversion review. |
 | Return evidence | `location_id`, refund `event_id`, `date`, authorized `amount`, `currency`, `document_ref`, `evidence_type` (`return` or `approved_exception`). An exception includes `approved_by` and requires a different recorded account from the one that entered the refund. |
 
-Use zero movement for a pre-capture void. Supply earlier original sale and partial refund rows when a current refund refers to them. Refunds use positive gross amounts and a separate `refund` type. Aggregate splits, fees, and deposit groups only when the source evidence explicitly allocates the gross movement to the matched event. Keep aggregate-only or net-only settlement exports as follow-up evidence. The same movement can support more than one discrepancy, so avoid adding overlapping amounts.
+Use zero movement for a pre-capture void. Supply earlier original sale and partial refund rows when a current refund refers to them. Refunds use positive gross amounts and a separate `refund` type. Aggregate splits, fees, and deposit groups only when the source evidence explicitly allocates the gross movement to the matched event. Aggregate-only or net-only settlement rows without event links are coverage gaps. Exact links and independent books comparisons still run. The same movement can support more than one discrepancy, so avoid adding overlapping amounts.
 
 ## Input tax credit and evidence of receipt
 

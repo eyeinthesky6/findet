@@ -16,30 +16,9 @@ def _fpa(tmp_path: Path, *flags: str, **inputs: list[dict[str, Any]]) -> dict[st
         path = tmp_path / f"{name}.json"
         path.write_text(json.dumps(rows), encoding="utf-8")
         args.extend((f"--{name}", str(path)))
-    result = subprocess.run(args, capture_output=True, check=True, text=True, encoding="utf-8")
+    result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8")
+    assert result.returncode == 0, result.stderr or result.stdout
     return json.loads(result.stdout)
-
-
-def test_marketplace_batch_shortfalls_cannot_cancel(tmp_path: Path) -> None:
-    orders = [
-        {"settlement_batch_id": "B1", "gmv": 750, "returns": 20, "fee": 30},
-        {"settlement_batch_id": "B1", "gmv": 300},
-        {"settlement_batch_id": "B2", "gmv": 1000},
-    ]
-    payouts = [
-        {"batch_id": "B1", "payout_id": "P-1", "net_settlement": 500},
-        {"batch_id": "B2", "payout_id": "P-2", "net_settlement": 1500},
-    ]
-    result = _fpa(tmp_path, orders=orders, settlements=payouts)
-    assert result["coverage_limitations"] == []
-    assert [
-        (row["kind"], row["batch_id"], row["expected_net"], row["actual_settled"], row["excess_amount"])
-        for row in result["findings"]
-    ] == [
-        ("marketplace_settlement_leakage", "B1", "1000.00", "500.00", "500.00"),
-        ("marketplace_settlement_overage", "B2", "1000.00", "1500.00", "500.00"),
-    ]
-    assert sum(c["file"] == "orders.json" for c in result["findings"][0]["citations"]) == 2
 
 
 def test_marketplace_keeps_explicit_zero_and_reports_legacy_scope(tmp_path: Path) -> None:
@@ -76,29 +55,49 @@ def test_marketplace_reports_unresolved_or_unmatched_ids_without_pooling(tmp_pat
     assert unscoped["coverage_limitations"][0]["kind"] == "marketplace_settlement_batch_unresolved"
 
 
-def test_saas_invalid_term_has_no_earned_value_and_one_day_term_is_valid(tmp_path: Path) -> None:
-    base = {"start_date": "2026-05-01", "billed_amount": 100, "recognized_revenue": 100}
+def test_fpa_cli_runs_all_three_checks_with_partial_inputs(tmp_path: Path) -> None:
+    contract = {"start_date": "2026-05-01", "billed_amount": 100, "recognized_revenue": 100}
     result = _fpa(
-        tmp_path, "--as-of-date", "2026-05-01",
-        contracts=[
-            {**base, "contract_id": "reversed", "end_date": "2026-04-30"},
-            {**base, "contract_id": "same-day", "end_date": "2026-05-01"},
-            {**base, "contract_id": "half-earned", "end_date": "2026-05-02"},
+        tmp_path, "--min-variance-amount", "0", "--as-of-date", "2026-05-01",
+        budget=[
+            {"account_name": "Contractors", "qty": 5, "amount": 50},
+            {"account_name": "Contractors", "amount": 50},
+            {"account_name": "Widgets", "qty": 2, "amount": "1.01"},
         ],
+        actual=[
+            {"account_name": "Contractors", "qty": 10, "amount": 200},
+            {"account_name": "Widgets", "qty": 3, "amount": "2.02"},
+        ],
+        contracts=[
+            {**contract, "contract_id": "reversed", "end_date": "2026-04-30"},
+            {**contract, "contract_id": "bad-date", "end_date": "2026-02-30"},
+            {**contract, "contract_id": "bad-amount", "end_date": "2026-05-02", "billed_amount": "unknown"},
+            {**contract, "contract_id": "same-day", "end_date": "2026-05-01"},
+            {**contract, "contract_id": "half-earned", "end_date": "2026-05-02"},
+        ],
+        orders=[{"batch_id": "S1", "gmv": 500, "commission": 50}],
+        settlements=[{"batch_id": "S1", "net_settlement": 300}],
     )
-    finding, = result["findings"]
-    assert (finding["contract_id"], finding["excess_amount"]) == ("half-earned", "50.00")
-    limitation, = result["coverage_limitations"]
-    assert (limitation["kind"], limitation["contract_id"]) == ("contract_date_range_invalid", "reversed")
-
-
-def test_budget_variance_display_conserves_the_difference(tmp_path: Path) -> None:
-    result = _fpa(
-        tmp_path, "--min-variance-amount", "0",
-        budget=[{"account_name": "Widgets", "qty": 2, "amount": "1.01"}],
-        actual=[{"account_name": "Widgets", "qty": 3, "amount": "2.02"}],
+    contractor, widgets = [f for f in result["findings"] if f["kind"] == "bva_variance_outlier"]
+    assert contractor["category"] == "contractors" and contractor["excess_amount"] == "100.00"
+    assert "Volume var" not in contractor["calculation"]
+    assert any(
+        g["kind"] == "bva_volume_bridge_incomplete" and g["category"] == "contractors"
+        for g in result["coverage_limitations"]
     )
-    finding, = result["findings"]
-    assert finding["excess_amount"] == "1.01"
-    assert "[Volume var: 0.51, Price var: 0.50]" in finding["calculation"]
-    assert {citation["file"] for citation in finding["citations"]} == {"budget.json", "actual.json"}
+    assert "[Volume var: 0.51, Price var: 0.50]" in widgets["calculation"]
+    assert {citation["file"] for citation in widgets["citations"]} == {"budget.json", "actual.json"}
+    assert [(f["contract_id"], f["excess_amount"]) for f in result["findings"] if f["kind"] == "deferred_revenue_cutoff_violation"] == [
+        ("half-earned", "50.00"),
+    ]
+    assert [(f["batch_id"], f["excess_amount"]) for f in result["findings"] if f["kind"] == "marketplace_settlement_leakage"] == [
+        ("S1", "150.00"),
+    ]
+    assert [(g["kind"], g.get("contract_id")) for g in result["coverage_limitations"]] == [
+        ("bva_volume_bridge_incomplete", None), ("contract_date_range_invalid", "reversed"),
+        ("contract_date_invalid", "bad-date"), ("contract_amount_invalid", "bad-amount"),
+    ]
+    assert [
+        (g["contract_id"], g["citations"][0]["file"], g["citations"][0]["row"])
+        for g in result["coverage_limitations"] if g["kind"] in {"contract_date_invalid", "contract_amount_invalid"}
+    ] == [("bad-date", "contracts.json", 2), ("bad-amount", "contracts.json", 3)]

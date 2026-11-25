@@ -87,6 +87,66 @@ def _start(case: Path, tmp_path: Path, *, incorrect_locators: bool = False) -> t
     return ("reassess-payout", "--case-dir", case, "--payment-id", "P1")
 
 
+def test_interrupted_payout_reassessment_blocks_review_until_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _case(tmp_path)
+    args = _start(case, tmp_path)
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import case_manager
+
+    append = case_manager._append_jsonl
+
+    def interrupt(path: Path, record: dict[str, Any]) -> None:
+        if record.get("action") == "verify_payout_reassessment":
+            raise KeyboardInterrupt
+        append(path, record)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "_append_jsonl", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, args)))
+    assert len(list((case / "working").glob("payout-*.json"))) == 1
+    assert json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"] == []
+    gaps = _json("case_manager.py", "check-gaps", "--case-dir", case, "--json")
+    assert any(g["kind"] == "payout_reassessment_incomplete" for g in gaps["gaps"])
+    report_args = ("report", "--case-dir", case)
+    review_args = ("--case-dir", case, "--allow-open-tasks", "--markdown-only")
+    _json("case_manager.py", *report_args)
+    review = _run("review_report.py", *review_args)
+    assert review.returncode == 1 and "payout_reassessment_incomplete" in review.stdout
+
+    retry = _json("case_manager.py", *args)
+    assert retry["active_finding_id"]
+    assert len(json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]) == 1
+    assert _json("case_manager.py", "check-gaps", "--case-dir", case, "--json")["ready_for_checkpoint"]
+    _json("case_manager.py", *report_args)
+    assert _json("review_report.py", *review_args)["passed"]
+
+    _json("case_manager.py", "feedback", "--case-dir", case, "--finding-id", retry["active_finding_id"],
+          "--outcome", "dismissed", "--explanation", "Initial mismatch was expected.",
+          "--verification-basis", "Reviewed initial case records")
+    changes = _write(tmp_path / "self_approved.csv", {**CHANGE, "approved_by": "maker"})
+    _register(case, changes, "internal_accounting", "--role", "vendor_bank_change_log")
+
+    def interrupt_finding(*_args: Any, **_kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(case_manager, "upsert_finding_record", interrupt_finding)
+        with pytest.raises(KeyboardInterrupt):
+            case_manager.main(list(map(str, args)))
+    _json("case_manager.py", *report_args)
+    assert "payout_reassessment_incomplete" in _run("review_report.py", *review_args).stdout
+    changed = _json("case_manager.py", *args)
+    assert changed["active_finding_id"] == retry["active_finding_id"]
+    current = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
+    assert len(current) == 1 and current[0]["check_kind"] == "payout_bank_change_same_actor"
+    assert current[0].get("feedback_outcome") is None
+    _json("case_manager.py", *report_args)
+    assert _json("review_report.py", *review_args)["passed"]
+
+
 def test_case_changes_its_explanation_and_blocks_stale_reports(tmp_path: Path) -> None:
     case = _case(tmp_path)
     args = _start(case, tmp_path, incorrect_locators=True)

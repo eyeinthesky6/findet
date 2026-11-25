@@ -21,7 +21,6 @@ Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet 
   hypotheses.json
   investigation-log.jsonl
   findings.json
-  feedback.jsonl
   working/
   reports/
 
@@ -32,7 +31,11 @@ Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet 
 Case workspace must not default to the Git repository, shared folders or automatically synchronized directories. Original files remain in place; use references and hashes, never edit originals. Hashes establish integrity since capture, not original authenticity. Protect case files with OS access controls; evaluate encryption before sensitive real-world pilots.
 
 ## State ownership
-FinDet's local case files are authoritative. Agent conversation memory is supplemental. Each resume reads case state, confirms accessible paths, and continues from pending work. Single writer for state updates; atomic writes or append-only logs; avoid multiple competing engine databases.
+FinDet's local case files are authoritative. Agent conversation memory is supplemental. Each resume reads case state, confirms accessible paths, and continues from pending work. The operating system releases the case lock when its owner exits. The lock file stays in the case so every session locks the same file. Finish older FinDet sessions on the same case before using the upgraded version.
+
+Case journal updates preserve record order and replace the file atomically. Readers see a complete prior or current journal if a write is interrupted. Evidence registration saves the authorized source folder and evidence record together before recording success in the journal.
+
+Case setup writes the evidence manifest after the other state files are ready. If setup stops early, the same `init` arguments can finish it. A review decision and its history are saved together in `findings.json`. Older cases can still read their existing `feedback.jsonl` history.
 
 The case taskboard uses the existing request ledger and investigation journal. A case-scoped task ID can associate verification, triage and manual analysis with the work it supports. Resume derives what is ready. A reopened or corrected prerequisite returns active and completed dependents to pending, and report review compares the visible taskboard to the current case. A task transition changes case state. The agent executes work during a user-directed session. Any future background investigation requires explicit user opt-in.
 

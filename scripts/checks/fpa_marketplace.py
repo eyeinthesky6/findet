@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from finmath import (
@@ -172,9 +173,15 @@ def check_fpa_and_marketplace(
         a_map: dict[str, dict[str, Any]] = {}
         for source, totals, amount_field in ((budget, b_map, "budget_amount"), (actual, a_map, "actual_amount")):
             for row in source:
-                entry = totals.setdefault(_acct_key(row), {"amt": Decimal("0"), "qty": Decimal("0"), "rows": []})
+                entry = totals.setdefault(_acct_key(row), {
+                    "amt": Decimal("0"), "qty": Decimal("0"), "rows": [], "missing_qty": [],
+                })
                 entry["amt"] += parse_optional_decimal(first_supplied(row, "amount", amount_field), amount_field)
-                entry["qty"] += parse_optional_decimal(first_supplied(row, "qty", "quantity", "units"), "qty")
+                quantity = first_supplied(row, "qty", "quantity", "units")
+                if quantity is None:
+                    entry["missing_qty"].append(row)
+                else:
+                    entry["qty"] += parse_optional_decimal(quantity, "qty")
                 entry["rows"].append(row)
 
         for k in sorted(set(b_map) | set(a_map)):
@@ -188,9 +195,17 @@ def check_fpa_and_marketplace(
             pct = (abs(diff) / abs(b_amt)) * Decimal("100") if b_amt != Decimal("0") else Decimal("100")
             if pct >= variance_pct:
                 bridge_txt = ""
-                if b_qty > Decimal("0") and a_qty > Decimal("0"):
-                    b_price = b_amt / b_qty
-                    vol_var = quantize_money((a_qty - b_qty) * b_price)
+                missing_qty = b_map.get(k, {}).get("missing_qty", []) + a_map.get(k, {}).get("missing_qty", [])
+                if missing_qty and (b_qty or a_qty):
+                    coverage.append({
+                        "kind": "bva_volume_bridge_incomplete",
+                        "category": k,
+                        "detail": "The budget difference is available. Supply comparable quantities for all rows before attributing the difference to price and volume.",
+                        "citations": [make_citation(row, "Missing quantity") for row in missing_qty],
+                    })
+                elif b_qty > 0 and a_qty > 0:
+                    exact_vol = (Fraction(a_qty) - Fraction(b_qty)) * Fraction(b_amt) / Fraction(b_qty)
+                    vol_var = quantize_money(exact_vol)
                     price_var = quantize_money(diff) - vol_var
                     bridge_txt = f" [Volume var: {fmt_money(vol_var)}, Price var: {fmt_money(price_var)}]"
                 findings.append({
@@ -216,14 +231,21 @@ def check_fpa_and_marketplace(
         else:
             cutoff_dt = parse_date(as_of_date, fmt=date_format, field_name="as_of_date")
             for crow in contracts:
-                s_raw = crow.get("start_date")
-                e_raw = crow.get("end_date")
+                s_raw = first_supplied(crow, "start_date")
+                e_raw = first_supplied(crow, "end_date")
                 contract_id = str(crow.get("contract_id") or crow.get("customer_name") or "")
-                if not s_raw or not e_raw:
+                if s_raw is None or e_raw is None:
                     coverage.append({"kind": "contract_dates_missing", "contract_id": contract_id, "detail": "Supply the service start and end dates.", "citations": [make_citation(crow)]})
                     continue
-                s_dt = parse_date(s_raw, fmt=date_format, field_name="start_date")
-                e_dt = parse_date(e_raw, fmt=date_format, field_name="end_date")
+                try:
+                    s_dt = parse_date(s_raw, fmt=date_format, field_name="start_date")
+                    e_dt = parse_date(e_raw, fmt=date_format, field_name="end_date")
+                except FinDataError:
+                    coverage.append({
+                        "kind": "contract_date_invalid", "contract_id": contract_id,
+                        "detail": f"Supply valid service dates in {date_format} format.", "citations": [make_citation(crow)],
+                    })
+                    continue
                 if e_dt < s_dt:
                     coverage.append({"kind": "contract_date_range_invalid", "contract_id": contract_id, "detail": "The service end date precedes the start date. Correct the contract dates before estimating earned revenue.", "citations": [make_citation(crow)]})
                     continue
@@ -234,20 +256,28 @@ def check_fpa_and_marketplace(
                     continue
                 total_days = (e_dt - s_dt).days + 1
                 elapsed_days = max(0, min(total_days, (cutoff_dt - s_dt).days + 1))
-                billed = parse_optional_decimal(raw_billed, "billed_amount")
-                recog = parse_optional_decimal(raw_recognized, "recognized_revenue")
-                earned = (billed * Decimal(elapsed_days)) / Decimal(total_days)
-                if recog > earned + tolerance:
-                    over_rec = recog - earned
+                try:
+                    billed = parse_optional_decimal(raw_billed, "billed_amount")
+                    recog = parse_optional_decimal(raw_recognized, "recognized_revenue")
+                except (FinDataError, TypeError):
+                    coverage.append({
+                        "kind": "contract_amount_invalid", "contract_id": contract_id,
+                        "detail": "Supply valid billed and recognized amounts.", "citations": [make_citation(crow)],
+                    })
+                    continue
+                earned = quantize_money(Fraction(billed) * elapsed_days / total_days)
+                recognized = quantize_money(recog)
+                over_rec = recognized - earned
+                if over_rec > tolerance:
                     findings.append({
                         "kind": "deferred_revenue_cutoff_violation",
                         "status": "verified_discrepancy",
                         "severity": "high",
                         "contract_id": contract_id,
                         "currency": resolve_currency(crow, currency),
-                        "excess_amount": str(quantize_money(over_rec)),
+                        "excess_amount": str(over_rec),
                         "calculation": (
-                            f"Contract recognized {fmt_money(recog)} by {cutoff_dt.isoformat()} vs. pro-rata earned "
+                            f"Contract recognized {fmt_money(recognized)} by {cutoff_dt.isoformat()} vs. pro-rata earned "
                             f"{fmt_money(earned)} ({elapsed_days}/{total_days}d of {fmt_money(billed)}); "
                             f"premature recognition = {fmt_money(over_rec)}."
                         ),

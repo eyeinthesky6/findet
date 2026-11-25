@@ -44,6 +44,7 @@ from finmath import (
     load_json_object,
     parse_date,
     parse_decimal,
+    iter_jsonl_lines,
     read_text_auto,
     sha256_file,
 )
@@ -1003,10 +1004,7 @@ def _read_raw_table(
                 raise FinDataError(f"JSON file '{path}' must contain a list of row objects.")
             enumerated = list(enumerate(loaded, start=1))
         else:
-            enumerated = []
-            for idx, line in enumerate(text.splitlines(), start=1):
-                if line.strip():
-                    enumerated.append((idx, json.loads(line, parse_float=Decimal)))
+            enumerated = [(idx, json.loads(line, parse_float=Decimal)) for idx, line in iter_jsonl_lines(text)]
         if enumerated:
             header_seen: dict[str, None] = {}
             for _, obj in enumerated:

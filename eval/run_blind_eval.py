@@ -183,9 +183,8 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
         ).stdout
     )
 
-    # Session resumption check + report + local feedback
+    # Record feedback before rendering the checkpoint that will be graded.
     resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
-    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)
     if triage_res["findings"]:
         _run_py(
             cm,
@@ -196,6 +195,7 @@ def _investigate_p2p_blind(case_name: str, ev_dir: Path, case_dir: Path) -> dict
             "--explanation", "Verified during blind evaluation check.",
             "--verification-basis", "Source CSV cross-check",
         )
+    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir)).stdout)
 
     post_hashes = {fpath.name: sha256_file(fpath) for fpath in sorted(ev_dir.glob("*.csv"))}
     return {

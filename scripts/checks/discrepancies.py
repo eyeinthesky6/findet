@@ -23,6 +23,36 @@ from finmath import (
 )
 
 
+_QuantityScope = tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]
+
+
+def _quantity_scopes(
+    invoices: list[dict[str, Any]], orders: list[dict[str, Any]], receipts: list[dict[str, Any]],
+) -> list[_QuantityScope]:
+    """Use exact PO line references when every input row can be assigned."""
+    tables = (invoices, orders, receipts)
+    invoice_refs, order_refs, receipt_refs = ({row["line_ref"] for row in rows} for rows in tables)
+    all_refs = invoice_refs | order_refs | receipt_refs
+    if "" in all_refs or (order_refs and not (invoice_refs | receipt_refs) <= order_refs):
+        return [("", invoices, orders, receipts)]
+    groups: dict[str, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] = {
+        ref: ([], [], []) for ref in sorted(all_refs)
+    }
+    for index, rows in enumerate(tables):
+        for row in rows:
+            groups[row["line_ref"]][index].append(row)
+    return [(ref, inv, po, grn) for ref, (inv, po, grn) in groups.items()]
+
+
+def _line_reference(row: dict[str, Any], *aliases: str) -> str:
+    value = first_supplied(row, "po_line_id", "po_line_no", *aliases)
+    return str(value).strip() if value is not None else ""
+
+
+def _quantity_rates(rows: list[dict[str, Any]]) -> set[Decimal]:
+    return {row["unit_price"] for row in rows if row["qty"] > 0}
+
+
 def _select_po_baseline(po_rows: list[dict[str, Any]]) -> dict[str, Any]:
     pos_rows = sorted(
         [pr for pr in po_rows if pr["qty"] > Decimal("0") and pr["unit_price"] > Decimal("0")],
@@ -134,7 +164,7 @@ def check_amount_qty_rate(
                     "qty": parse_decimal(row.get("qty"), field_name="po_line.qty"),
                     "unit_price": parse_decimal(row.get("unit_price"), field_name="po_line.unit_price"),
                     "currency": resolve_currency(row, default_currency),
-                    "line_ref": str(first_supplied(row, "po_line_id", "po_line_no", "line_no") or "").strip(),
+                    "line_ref": _line_reference(row, "line_no"),
                 }
             )
 
@@ -178,6 +208,7 @@ def check_amount_qty_rate(
                     "vendor_key": owner,
                     "currency": resolve_currency(row, default_currency, allow_unspecified=True),
                     "date": grn_dt,
+                    "line_ref": _line_reference(row),
                 }
             )
 
@@ -232,6 +263,7 @@ def check_amount_qty_rate(
             "tax": tax,
             "line_total": line_total,
             "date": line_date,
+            "line_ref": _line_reference(row),
         }
         if inv_norm:
             lines_by_invoice[inv_norm].append(parsed_line)
@@ -273,7 +305,7 @@ def check_amount_qty_rate(
         ref_entry = None
         ref_source = ""
         po_list = po_index.get(owned_item, []) if purchase_item not in ambiguous_orders else []
-        po_line_ref = str(first_supplied(row, "po_line_id", "po_line_no") or "").strip()
+        po_line_ref = parsed_line["line_ref"]
         if po_list and po_line_ref:
             po_list = [entry for entry in po_list if entry["line_ref"] == po_line_ref]
             if not po_list:
@@ -493,6 +525,7 @@ def check_amount_qty_rate(
     # 4. Cumulative quantity check vs Goods Receipts and POs (multi-shipment aware)
     qty_tol = Decimal("0.0001")
     all_po_item_keys = sorted(set(lines_by_po_item.keys()) | set(grn_index.keys()))
+    comparisons: list[tuple[str, bool, _QuantityScope]] = []
     for owned_item in all_po_item_keys:
         po_key, item_key, owner = owned_item
         purchase_item = (po_key, item_key)
@@ -536,13 +569,39 @@ def check_amount_qty_rate(
             )
             continue
 
+        # Missing receipt references must not block comparisons with the ordered quantities.
+        for compare_po, receipts in ((False, grn_rows), (True, [])):
+            if (compare_po and not (po_rows and inv_lines)) or (not compare_po and not receipts):
+                continue
+            scopes = _quantity_scopes(inv_lines, po_rows, receipts)
+            refs = {row["line_ref"] for rows in (inv_lines, po_rows, receipts) for row in rows if row["line_ref"]}
+            rates = _quantity_rates(po_rows or inv_lines)
+            if scopes and not scopes[0][0] and (len(refs) > 1 or len(rates) > 1):
+                coverage.append({
+                    "kind": "purchase_order_quantity_line_scope_unresolved" if compare_po else "purchase_delivery_line_scope_unresolved",
+                    "po_id": po_key, "item_code": item_key,
+                    "detail": "Supply the PO line reference for each row to compare quantities by line and value differences at the agreed rates.",
+                })
+            comparisons.extend((item_key, compare_po, scope) for scope in scopes)
+
+    for item_key, compare_po, (line_ref, inv_lines, po_rows, grn_rows) in comparisons:
         billed_qty = sum((ln["qty"] for ln in inv_lines), Decimal("0"))
         recv_qty = sum((gr["qty"] for gr in grn_rows), Decimal("0"))
         po_qty = sum((pr["qty"] for pr in po_rows), Decimal("0"))
         rep_inv = next((ln for ln in inv_lines if ln["qty"] > Decimal("0")), inv_lines[0]) if inv_lines else None
+        rates = _quantity_rates(po_rows or inv_lines)
+        reference_price = next(iter(rates)) if len(rates) == 1 else None
+        line_label = f" line {line_ref}" if line_ref else ""
 
+        if not compare_po and line_ref and billed_qty > qty_tol and not grn_rows and rep_inv is not None:
+            coverage.append({
+                "kind": "purchase_delivery_receipt_missing_for_line", "po_id": rep_inv["po_raw"],
+                "po_line_id": line_ref, "item_code": rep_inv["item_raw"],
+                "detail": f"No receipt in the supplied export links to billed PO line {line_ref}.",
+                "citations": [make_citation(ln["row"]) for ln in inv_lines],
+            })
         if grn_rows and inv_lines and rep_inv is not None:
-            if abs(billed_qty - recv_qty) <= qty_tol and (len(inv_lines) > 1 or len(grn_rows) > 1):
+            if abs(billed_qty - recv_qty) <= qty_tol and len(rates) <= 1 and (len(inv_lines) > 1 or len(grn_rows) > 1):
                 lookalikes.append(
                     {
                         "kind": "multi_shipment_partial_billing",
@@ -557,11 +616,12 @@ def check_amount_qty_rate(
                 )
             elif billed_qty > recv_qty + qty_tol:
                 excess_qty = billed_qty - recv_qty
-                po_baseline = _select_po_baseline(po_rows) if po_rows else None
-                ref_price = po_baseline["unit_price"] if po_baseline is not None else rep_inv["unit_price"]
-                valuation_rows = po_baseline.get("contributors", [po_baseline]) if po_baseline is not None else []
                 cur = rep_inv["currency"]
-                impact = excess_qty * ref_price
+                impact = excess_qty * reference_price if reference_price is not None else None
+                valuation = (
+                    f" * {cur} {fmt_money(reference_price)} = {fmt_money(impact)}."
+                    if reference_price is not None and impact is not None else ". The monetary amount needs line-level rates and quantities."
+                )
                 finding_seq += 1
                 findings.append(
                     {
@@ -570,19 +630,20 @@ def check_amount_qty_rate(
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
                         "po_id": rep_inv["po_raw"],
+                        "po_line_id": line_ref or None,
                         "item_code": rep_inv["item_raw"],
                         "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "excess_qty": fmt_decimal(excess_qty),
-                        "excess_amount": fmt_money(impact),
+                        "excess_amount": fmt_money(impact) if impact is not None else None,
                         "calculation": (
-                            f"PO {rep_inv['po_raw']} item {rep_inv['item_raw']}: cumulative billed qty "
+                            f"PO {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: cumulative billed qty "
                             f"{fmt_decimal(billed_qty)} exceeds delivered GRN qty {fmt_decimal(recv_qty)} by "
-                            f"{fmt_decimal(excess_qty)} units * {cur} {fmt_money(ref_price)} = {fmt_money(impact)}."
+                            f"{fmt_decimal(excess_qty)} units{valuation}"
                         ),
                         "citations": [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines]
                         + [make_citation(gr["row"], f"received qty={fmt_decimal(gr['qty'])}") for gr in grn_rows]
-                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in valuation_rows],
+                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in po_rows],
                         "alternative_explanations": [
                             "Remaining shipment still in transit or goods receipt posted under a different PO/reference.",
                             "Advance milestone billing permitted under supplier contract.",
@@ -591,9 +652,12 @@ def check_amount_qty_rate(
                 )
             elif flag_underbilled_delivery and recv_qty > billed_qty + qty_tol:
                 unbilled_qty = recv_qty - billed_qty
-                ref_price = rep_inv["unit_price"]
                 cur = rep_inv["currency"]
-                impact = unbilled_qty * ref_price
+                impact = unbilled_qty * reference_price if reference_price is not None else None
+                valuation = (
+                    f" * {cur} {fmt_money(reference_price)} = {fmt_money(impact)}."
+                    if reference_price is not None and impact is not None else ". The monetary amount needs line-level rates and quantities."
+                )
                 finding_seq += 1
                 findings.append(
                     {
@@ -602,18 +666,20 @@ def check_amount_qty_rate(
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
                         "po_id": rep_inv["po_raw"],
+                        "po_line_id": line_ref or None,
                         "item_code": rep_inv["item_raw"],
                         "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "unbilled_qty": fmt_decimal(unbilled_qty),
-                        "excess_amount": fmt_money(impact),
+                        "excess_amount": fmt_money(impact) if impact is not None else None,
                         "calculation": (
-                            f"Order {rep_inv['po_raw']} item {rep_inv['item_raw']}: delivered qty "
+                            f"Order {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: delivered qty "
                             f"{fmt_decimal(recv_qty)} exceeds billed qty {fmt_decimal(billed_qty)} by "
-                            f"{fmt_decimal(unbilled_qty)} units * {cur} {fmt_money(ref_price)} = {fmt_money(impact)}."
+                            f"{fmt_decimal(unbilled_qty)} units{valuation}"
                         ),
                         "citations": [make_citation(gr["row"], f"dispatched qty={fmt_decimal(gr['qty'])}") for gr in grn_rows]
-                        + [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines],
+                        + [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines]
+                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in po_rows],
                         "alternative_explanations": [
                             "Timing cutoff where the final shipment was invoiced in the next billing cycle.",
                             "Free-of-charge warranty replacement or quality-shortage credit.",
@@ -627,7 +693,9 @@ def check_amount_qty_rate(
             rc_list = rate_index.get((vkey, item_key), [])
             grn_date = next((gr.get("date") for gr in grn_rows if gr.get("date") is not None), None)
             rc_entry = _select_rate_card(rc_list, grn_date)
-            po_base = _select_po_baseline(po_rows) if po_rows else None
+            po_base = next((row for row in po_rows if row["qty"] > 0), None) if reference_price is not None else None
+            if po_rows and po_base is None:
+                rc_entry = None
             cur = grn_rows[0]["currency"]
             if cur == "UNSPECIFIED":
                 cur = po_base["currency"] if po_base is not None else (rc_entry["currency"] if rc_entry is not None else "UNSPECIFIED")
@@ -647,13 +715,14 @@ def check_amount_qty_rate(
                     "status": "verified_discrepancy" if ref_price is not None else "corroborated_suspicion",
                     "evidence_confidence": "high",
                     "po_id": po_raw,
+                    "po_line_id": line_ref or None,
                     "item_code": item_raw,
                     "vendor_key": vkey,
                     "currency": cur,
                     "unbilled_qty": fmt_decimal(recv_qty),
                     "excess_amount": fmt_money(impact_val) if impact_val is not None else None,
                     "calculation": (
-                        f"Order {po_raw} item {item_raw}: delivered qty {fmt_decimal(recv_qty)} has zero billed invoice lines"
+                        f"Order {po_raw}{line_label} item {item_raw}: delivered qty {fmt_decimal(recv_qty)} has zero billed invoice lines"
                         + (
                             f" ({fmt_decimal(recv_qty)} * {cur} {fmt_money(ref_price)} = {fmt_money(impact_val)})."
                             if ref_price is not None and impact_val is not None
@@ -669,11 +738,11 @@ def check_amount_qty_rate(
                 }
             )
 
-        if po_rows and inv_lines and rep_inv is not None and billed_qty > po_qty + qty_tol:
+        if compare_po and po_rows and inv_lines and rep_inv is not None and billed_qty > po_qty + qty_tol:
             excess_qty = billed_qty - po_qty
-            ref_price = _select_po_baseline(po_rows)["unit_price"]
             cur = rep_inv["currency"]
-            impact = excess_qty * ref_price
+            impact = excess_qty * reference_price if reference_price is not None else None
+            valuation = f" = {cur} {fmt_money(impact)}." if impact is not None else ". The monetary amount needs line-level rates and quantities."
             finding_seq += 1
             findings.append(
                 {
@@ -682,14 +751,15 @@ def check_amount_qty_rate(
                     "status": "verified_discrepancy",
                     "evidence_confidence": "high",
                     "po_id": rep_inv["po_raw"],
+                    "po_line_id": line_ref or None,
                     "item_code": rep_inv["item_raw"],
                     "vendor_key": rep_inv["vendor_key"],
                     "currency": cur,
                     "excess_qty": fmt_decimal(excess_qty),
-                    "excess_amount": fmt_money(impact),
+                    "excess_amount": fmt_money(impact) if impact is not None else None,
                     "calculation": (
-                        f"PO {rep_inv['po_raw']} item {rep_inv['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
-                        f"> PO qty {fmt_decimal(po_qty)} by {fmt_decimal(excess_qty)} units = {cur} {fmt_money(impact)}."
+                        f"PO {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
+                        f"> PO qty {fmt_decimal(po_qty)} by {fmt_decimal(excess_qty)} units{valuation}"
                     ),
                     "citations": [make_citation(ln["row"]) for ln in inv_lines] + [make_citation(pr["row"]) for pr in po_rows],
                     "alternative_explanations": [

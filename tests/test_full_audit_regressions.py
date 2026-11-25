@@ -104,6 +104,40 @@ def test_purchase_order_rates_follow_the_referenced_line(tmp_path: Path) -> None
     assert any(gap["kind"] == "purchase_order_rate_scope_unresolved" for gap in result["coverage_limitations"])
 
 
+def test_tiered_purchase_quantities_use_the_evidence_available_for_each_comparison(tmp_path: Path) -> None:
+    order = {"po_id": "PO-1", "item_code": "ITEM", "vendor_id": "V"}
+    items = [
+        {**order, "po_line_id": ref, "qty": 10, "unit_price": price}
+        for ref, price in (("L1", 100), ("L2", 200))
+    ]
+    invoices = [
+        {**item, "invoice_id": "INV", "qty": qty, "line_total": qty * price}
+        for item, (qty, price) in zip(items, ((8, 100), (12, 200)))
+    ]
+    receipts = [{**order, "po_line_id": ref, "received_qty": 10} for ref in ("L1", "L2")]
+    result = _check(
+        tmp_path, "discrepancies", extra=("--flag-underbilled-delivery",),
+        invoice_lines=invoices, po_lines=items, goods_receipts=receipts,
+    )
+    assert {(f["kind"], f["po_line_id"], f["excess_amount"]) for f in result["findings"]} == {
+        ("quantity_overbilling_vs_delivery", "L2", "400.00"),
+        ("quantity_overbilling_vs_po", "L2", "400.00"),
+        ("unbilled_delivered_quantity", "L1", "200.00"),
+    }
+    delivery = next(f for f in result["findings"] if f["kind"] == "quantity_overbilling_vs_delivery")
+    assert {(c["file"], c["row"]) for c in delivery["citations"]} == {
+        ("invoice_lines.json", 2), ("goods_receipts.json", 2), ("po_lines.json", 2),
+    }
+    unresolved = _check(
+        tmp_path, "discrepancies",
+        invoice_lines=invoices, po_lines=items, goods_receipts=[{**order, "received_qty": 18}],
+    )
+    assert {(f["kind"], f["excess_amount"]) for f in unresolved["findings"]} == {
+        ("quantity_overbilling_vs_delivery", None), ("quantity_overbilling_vs_po", "400.00"),
+    }
+    assert any(g["kind"] == "purchase_delivery_line_scope_unresolved" for g in unresolved["coverage_limitations"])
+
+
 def test_tds_credit_aggregates_both_sides_per_deductor(tmp_path: Path) -> None:
     tan = {"deductor_tan": "ABCD12345E", "tax_period": "2025-26"}
     result = _check(tmp_path, "tax-crossfile", books_tds=[{**tan, "tds_receivable": 1000}],

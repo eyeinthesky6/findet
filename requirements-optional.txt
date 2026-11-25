@@ -3,6 +3,6 @@
 # Install these ONLY when you have legacy binary `.xls`, Excel `.xlsb`, 50k+ row `.xlsx`, or digital text `.pdf` exports and explicitly approve installation:
 #   python -m pip install -r "<SKILL_DIR>/requirements-optional.txt"
 xlrd>=2.0.1
-pdfplumber>=0.11.0
+pdfplumber>=0.11.11
 python-calamine>=0.2.0
 pillow>=13.0.0

@@ -5365,12 +5365,12 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             self.assertEqual(tel_data["evidence_summary"]["files"][0]["extension"], ".csv")
 
             # Verify no raw PII in output files
-            tel_json_text = (cdir / "maker-feedback.json").read_text(encoding="utf-8")
+            tel_json_text = (cdir / "reports" / "maker-feedback.json").read_text(encoding="utf-8")
             self.assertNotIn("INV-001", tel_json_text)
             self.assertNotIn("Apex Logistics", tel_json_text)
             self.assertNotIn("48000.00", tel_json_text)
 
-            tel_md_text = (cdir / "maker-feedback.md").read_text(encoding="utf-8")
+            tel_md_text = (cdir / "reports" / "maker-feedback.md").read_text(encoding="utf-8")
             self.assertIn("FinDet Maker Telemetry & Capability Debrief", tel_md_text)
             self.assertIn("Noise Ratio: 100.0%", tel_md_text)
             self.assertIn("form_26as_tds_reconciliation", tel_md_text)
@@ -5395,7 +5395,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             self.assertEqual(tel_data2["agent_fixes"][0]["component"], "scripts/map_table.py")
             self.assertEqual(tel_data2["agent_fixes"][0]["id"], "FIX-001")
 
-            tel_md_text2 = (cdir / "maker-feedback.md").read_text(encoding="utf-8")
+            tel_md_text2 = (cdir / "reports" / "maker-feedback.md").read_text(encoding="utf-8")
             self.assertIn("Local Agent Patches & Upgrades", tel_md_text2)
             self.assertIn("Fix `FIX-001`: `scripts/map_table.py`", tel_md_text2)
             self.assertNotIn("+ col = col.strip()", tel_md_text2)

@@ -25,7 +25,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError  # noqa: E402
-from finmath import _os_replace_with_retry, clean_text_cell, protect_inputs, read_text_auto  # noqa: E402
+from finmath import _os_replace_with_retry, clean_text_cell, protect_inputs, read_text_auto, workspace_output_path, workspace_write_path  # noqa: E402
 from security_guard import strip_bidi_controls  # noqa: E402
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|")
@@ -100,6 +100,7 @@ def _sheet_to_xml(rows: list[list[Any]]) -> str:
 
 def write_multi_sheet_xlsx(out_path: Path, sheets: list[tuple[str, list[list[Any]]]]) -> list[str]:
     """Write an atomic multi-sheet OOXML workbook using Python stdlib only."""
+    out_path = workspace_write_path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     used_names: set[str] = set()
     normalized_sheets = [(_safe_sheet_name(name, used_names), rows) for name, rows in sheets]
@@ -517,7 +518,7 @@ def export_case_workbook(
                     )
                 sheets.append(("Detective_Correlations", dc_rows))
 
-    dest = out_path.expanduser().resolve() if out_path else (cdir / "reports" / f"{case_id}-report.xlsx")
+    dest = workspace_output_path(out_path or f"reports/{case_id}-report.xlsx", cdir)
     protect_inputs(dest, (ev["resolved_path"] for ev in manifest.get("evidence", [])))
     check_safe_private_dir(dest.parent, allow_non_private=allow_non_private or bool(case_meta.get("allow_non_private_dir", False)))
     written_sheets = write_multi_sheet_xlsx(dest, sheets)

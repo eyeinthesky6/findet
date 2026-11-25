@@ -64,7 +64,7 @@ from checks.statutory_caro import check_statutory_caro_audit
 from checks.tax_crossfile import check_tax_crossfile_reconciliation
 from checks.treasury_inventory import check_treasury_and_inventory
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_date, parse_decimal, protect_inputs
+from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_date, parse_decimal, protect_inputs, workspace_output_path
 from profile_manager import load_profile
 
 
@@ -774,13 +774,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         task_id = require_case_task(args.case_dir, args.task_id, ready=True)
         input_paths = _collect_input_paths(args)
-        result = _run_command(args)
-        serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-        out_path = None
-        if args.out:
-            out_path = Path(args.out).expanduser().resolve()
+        out_path = workspace_output_path(args.out, args.case_dir) if args.out else None
+        if out_path is not None:
             protect_inputs(out_path, input_paths)
             check_safe_private_dir(out_path.parent, allow_non_private=args.allow_non_private_dir)
+        result = _run_command(args)
+        serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        if out_path is not None:
             atomic_write_text(out_path, serialized)
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
@@ -816,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         compact["findings"] = result["findings"][: args.max_stdout_findings]
         compact["stdout_truncated"] = True
         compact["total_findings"] = len(result["findings"])
-        compact["full_output_file"] = str(Path(args.out).expanduser().resolve()) if args.out else None
+        compact["full_output_file"] = str(out_path) if out_path is not None else None
         print(json.dumps(compact, indent=2, sort_keys=True, ensure_ascii=False) + "\n", end="")
     else:
         print(serialized, end="")

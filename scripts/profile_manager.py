@@ -33,7 +33,7 @@ from case_manager import (
     utc_now,
 )
 from checks.asset_continuity import CONTINUITY_WINDOWS, parse_continuity_window
-from finmath import FinDataError, load_json_object, parse_decimal
+from finmath import FinDataError, load_json_object, parse_decimal, workspace_write_path
 
 VALID_EXCEPTION_KINDS = ("recurring_vendor", "approved_shared_bank", "approved_rate", "other")
 VALID_RULE_TYPES = (
@@ -152,7 +152,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         if (profile_dir / "profile.json").exists():
             raise CaseError(f"Profile already exists at '{profile_dir}'.")
         profile_dir.mkdir(parents=True, exist_ok=True)
-        (profile_dir / "recipes").mkdir(exist_ok=True)
+        workspace_write_path(profile_dir / "recipes").mkdir(exist_ok=True)
 
         payload = {
             "schema_version": SCHEMA_VERSION,

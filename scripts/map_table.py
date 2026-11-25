@@ -36,6 +36,7 @@ from finmath import (
     FinDataError,
     amount_currency,
     atomic_write_text,
+    workspace_output_path,
     protect_inputs,
     read_csv_rows,
     validate_unique_headers,
@@ -1464,7 +1465,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     paths = [Path(p).expanduser().resolve() for p in raw_inputs]
     if len(paths) != len(set(paths)):
         raise FinDataError("The same source was supplied more than once. Include each input file once.")
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, paths)
     col_map = opts["col_map"]
     static_vals = opts["static_vals"]

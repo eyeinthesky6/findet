@@ -27,6 +27,74 @@ def _check(*args: str | Path) -> dict:
     return json.loads(result.stdout)
 
 
+def test_connected_evidence_preserves_approval_scope_and_partial_coverage(tmp_path: Path) -> None:
+    case = tmp_path / "case"
+
+    def cm(action: str, *args: str | Path, exit_code: int = 0) -> dict:
+        result = _run("case_manager.py", action, "--case-dir", case, *args)
+        assert result.returncode == exit_code, result.stderr or result.stdout
+        return json.loads(result.stderr if exit_code else result.stdout)
+
+    cm("init", "--case-id", "discovery", "--title", "Export review", "--concern", "Obtain purchasing records",
+       "--period", "2026-04", "--business", "Synthetic", "--objective", "Trace scoped purchase approvals", "--authorized-root", tmp_path)
+    request = cm("record-input", "--kind", "request", "--text", "Inspect the April purchase report.")
+    cm("upsert-task", "--id", "T-1", "--title", "Inspect April purchase records", "--status", "in_progress", "--request-ref", request["id"])
+    evidence = _csv(tmp_path / "purchases.csv", [{"record_id": "PUR-1", "amount": "12500"}])
+    receipt_file = tmp_path / "retrieval.json"
+    receipt = {
+        "mode": "computer_use", "system": "TallyPrime", "workspace": "Company A", "source_locator": "Purchase Register",
+        "scope": "April 2026, selected warehouse", "retrieved_at": request["timestamp"],
+        "approval_ref": request["id"], "coverage": "partial", "coverage_detail": "One page is unavailable.",
+    }
+
+    def save(change: dict[str, str]) -> None:
+        receipt_file.write_text(json.dumps({**receipt, **change}), encoding="utf-8")
+
+    args = ("--file", evidence, "--source-owner", "Purchasing", "--period", "2026-04", "--independence", "internal_accounting", "--task-id", "T-1")
+    receipt_args = (*args, "--retrieval-json-file", receipt_file)
+    save({})
+    assert "recorded case approval" in cm("add-evidence", *receipt_args, exit_code=2)["error"]
+    approval = cm("record-input", "--kind", "approval", "--text", "I authorize read and export of Company A's April warehouse purchase report.")
+    receipt.update(approval_ref=approval["id"], retrieved_at=approval["timestamp"])
+    save({"retrieved_at": "unknown date"})
+    assert "ISO 8601" in cm("add-evidence", *receipt_args, exit_code=2)["error"]
+    save({"retrieved_at": "2026-04-01T10:00:00+05:30"})
+    assert "precedes the recorded approval" in cm("add-evidence", *receipt_args, exit_code=2)["error"]
+    save({"coverage_detail": ""})
+    assert "requires a coverage_detail" in cm("add-evidence", *receipt_args, exit_code=2)["error"]
+    save({})
+    record = cm("add-evidence", *receipt_args)
+    assert record["retrieval"] == receipt
+    assert "One page is unavailable." in record["coverage_gaps"]
+    assert cm("add-evidence", *args)["retrieval"] == receipt
+    save({"workspace": "Company B"})
+    assert "keep its retrieval record" in cm("add-evidence", *receipt_args, exit_code=2)["error"]
+
+    state = cm("resume", "--json")
+    assert state["evidence_integrity"][0]["retrieval"] == receipt
+    assert any(row.get("task_id") == "T-1" and row.get("retrieval") == receipt for row in state["recent_journal"])
+    cm("log", "--action", "analyze", "--summary", "Compared the available purchase rows.", "--task-id", "T-1", "--inputs-json", json.dumps([str(evidence)]))
+    cm("upsert-task", "--id", "T-1", "--title", "Inspect April purchase records", "--status", "insufficient_evidence",
+       "--outcome", "The available pages were reviewed. One unavailable page limits coverage.")
+    report = case / "reports" / "scope-report.md"
+    cm("report", "--out", report)
+    content = report.read_text(encoding="utf-8")
+    assert "Scoped coverage partial" in content and f"Case approval {approval['id']}" in content
+    review_args = ("--case-dir", case, "--report", report, "--allow-open-tasks")
+    result = _run("review_report.py", *review_args)
+    assert result.returncode == 0, result.stderr or result.stdout
+    report.write_text(content.replace("Scoped coverage partial", "Scoped coverage complete"), encoding="utf-8")
+    result = _run("review_report.py", *review_args)
+    assert result.returncode != 0 and "retrieval_report_drift" in result.stdout
+
+    export = _csv(tmp_path / "delivery.csv", [{"record_id": "GRN-1"}])
+    receipt.pop("approval_ref")
+    save({"mode": "user_export", "source_locator": "Warehouse receipt export", "coverage": "unknown", "coverage_detail": "Export filters were unavailable."})
+    supplied = cm("add-evidence", "--file", export, "--source-owner", "Warehouse", "--period", "2026-04",
+                  "--independence", "independent_operational", "--retrieval-json-file", receipt_file)
+    assert supplied["retrieval"]["mode"] == "user_export" and "approval_ref" not in supplied["retrieval"]
+
+
 def test_indian_tender_shared_portal_and_repeat_rotation(tmp_path: Path) -> None:
     bids = []
     awards = []

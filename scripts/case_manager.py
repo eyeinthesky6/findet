@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import html
 import io
 import json
 import os
@@ -39,12 +40,16 @@ from finmath import (
     VALID_CONFIDENCE,
     VALID_FINDING_STATUS,
     atomic_write_text,
+    configured_workspace,
     load_records,
     parse_decimal,
     protect_inputs,
     quantize_money,
     read_text_auto,
     sha256_file,
+    workspace_output_path,
+    workspace_write_path,
+    workspace_write_scope,
 )
 from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
 from checks.payout_reassessment import assess_payout
@@ -134,11 +139,16 @@ _LOCK_TLS = threading.local()
 @contextmanager
 def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.0) -> Iterator[None]:
     """Cross-process advisory directory lock with thread-local reentrancy."""
+    with workspace_write_scope(target_dir) as resolved, _dir_lock(resolved, timeout_sec, stale_sec):
+        yield
+
+
+@contextmanager
+def _dir_lock(resolved: Path, timeout_sec: float, stale_sec: float) -> Iterator[None]:
     depths: dict[str, int] = getattr(_LOCK_TLS, "depths", None)  # type: ignore[assignment]
     if depths is None:
         depths = {}
         _LOCK_TLS.depths = depths
-    resolved = target_dir.expanduser().resolve()
     key = os.path.normcase(str(resolved)) if os.name == "nt" else str(resolved)
     depth = depths.get(key, 0)
     if depth > 0:
@@ -154,6 +164,8 @@ def dir_lock(target_dir: Path, timeout_sec: float = 10.0, stale_sec: float = 60.
     resolved.mkdir(parents=True, exist_ok=True)
     lock_path = resolved / ".findet.lock"
     evict_lock_path = resolved / ".findet.evict.lock"
+    workspace_write_path(lock_path)
+    workspace_write_path(evict_lock_path)
     open_flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
     lock_token = f"{os.getpid()}:{threading.get_ident()}:{time.time_ns()}".encode("ascii")
     deadline = time.monotonic() + timeout_sec
@@ -240,6 +252,9 @@ _read_json = read_json
 
 
 def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+    path = workspace_write_path(path)
+    if path.exists() and path.stat().st_nlink > 1:
+        raise CaseError(f"Case journal cannot be a hard link: {path}.")
     path.parent.mkdir(parents=True, exist_ok=True)
     entry = dict(record)
     entry.setdefault("timestamp", _utc_now())
@@ -328,6 +343,7 @@ def _locations_summary(
     roots = list(manifest.get("authorized_roots", []))
     reports_dir = str(resolved / "reports")
     info: dict[str, Any] = {
+        "workspace_dir": str(configured_workspace() or resolved),
         "case_dir": str(resolved),
         "authorized_source_roots": roots,
         "evidence_dir_read_only": roots,
@@ -456,7 +472,8 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
 
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     case_id = _validate_case_id(args.case_id)
-    case_dir = Path(args.case_dir).expanduser()
+    workspace = configured_workspace() or Path.cwd().resolve()
+    case_dir = workspace_write_path(args.case_dir) if args.case_dir else workspace_write_path(workspace / "findet-cases" / case_id, within=workspace)
     warnings = check_safe_private_dir(case_dir, allow_non_private=args.allow_non_private_dir)
     if (case_dir / "evidence-manifest.json").exists():
         raise CaseError(
@@ -471,8 +488,8 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 f"Case already exists at '{case_dir}'. Use 'resume' or choose a new case directory."
             )
         case_dir.mkdir(parents=True, exist_ok=True)
-        (case_dir / "working").mkdir(exist_ok=True)
-        (case_dir / "reports").mkdir(exist_ok=True)
+        workspace_write_path(case_dir / "working").mkdir(exist_ok=True)
+        workspace_write_path(case_dir / "reports").mkdir(exist_ok=True)
 
         meta = {
             "schema_version": SCHEMA_VERSION,
@@ -549,6 +566,48 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _load_evidence_retrieval(path: Path, case_dir: Path) -> dict[str, str]:
+    """Validate the local record of an authorized retrieval, without contacting the source."""
+    validate_safe_input_file(path, max_bytes=32768, error_cls=CaseError)
+    raw = _read_json(path)
+    required = {"mode", "system", "workspace", "source_locator", "scope", "retrieved_at", "coverage"}
+    optional = {"approval_ref", "coverage_detail", "source_revision"}
+    if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - optional:
+        raise CaseError("Retrieval metadata requires mode, system, workspace, source_locator, scope, retrieved_at, and coverage. "
+                        "Optional fields are approval_ref, coverage_detail, and source_revision.")
+    if any(not isinstance(value, str) or any(ord(char) < 32 for char in value) or len(value) > 1500 for value in raw.values()):
+        raise CaseError("Retrieval metadata fields must be single-line strings of at most 1500 characters.")
+    receipt = {key: value.strip() for key, value in raw.items() if value.strip()}
+    if required - receipt.keys():
+        raise CaseError("Required retrieval metadata fields cannot be empty.")
+    if receipt["mode"] not in {"host_connector", "host_api", "computer_use", "user_export"}:
+        raise CaseError("Retrieval mode must be host_connector, host_api, computer_use, or user_export.")
+    if receipt["coverage"] not in {"complete", "partial", "unknown"}:
+        raise CaseError("Retrieval coverage must be complete, partial, or unknown.")
+    if receipt["coverage"] != "complete" and not receipt.get("coverage_detail"):
+        raise CaseError("Partial or unknown retrieval coverage requires a coverage_detail.")
+
+    def timestamp(value: str) -> datetime:
+        try:
+            parsed = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        except ValueError as exc:
+            raise CaseError("Retrieval and approval timestamps must use ISO 8601 with a timezone.") from exc
+        if parsed.tzinfo is None:
+            raise CaseError("Retrieval and approval timestamps must use ISO 8601 with a timezone.")
+        return parsed
+
+    retrieved = timestamp(receipt["retrieved_at"])
+    if receipt.get("approval_ref") or receipt["mode"] != "user_export":
+        approval = next((entry for entry in _read_jsonl(case_dir / "user-inputs.jsonl")
+                         if entry.get("id") == receipt.get("approval_ref") and entry.get("kind") == "approval"), None)
+        if approval is None:
+            raise CaseError("A connected retrieval must reference a recorded case approval with approval_ref.")
+        if retrieved < timestamp(approval["timestamp"]):
+            raise CaseError("Retrieval timestamp precedes the recorded approval.")
+    receipt["retrieved_at"] = retrieved.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return receipt
+
+
 def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
@@ -562,6 +621,9 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
 
     with dir_lock(case_dir):
         manifest = _read_json(case_dir / "evidence-manifest.json")
+        task_id = require_case_task(case_dir, getattr(args, "task_id", ""))
+        retrieval_file = getattr(args, "retrieval_json_file", "")
+        retrieval = _load_evidence_retrieval(Path(retrieval_file).expanduser(), case_dir) if retrieval_file else None
         roots: list[str] = manifest.get("authorized_roots", [])
         if not _is_within_roots(resolved, roots):
             if not args.authorize_root:
@@ -600,6 +662,10 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
                 raise CaseError("An existing evidence file must keep its original evidence ID.")
             if existing.get("role") and role != existing["role"]:
                 raise CaseError("An existing evidence file must keep its assigned role.")
+            if existing.get("retrieval"):
+                if retrieval is not None and retrieval != existing["retrieval"]:
+                    raise CaseError("Existing evidence must keep its retrieval record. Register a new snapshot for a new retrieval.")
+                retrieval = existing["retrieval"]
         existing_ids = {str(e.get("evidence_id") or "").strip() for e in evidence_list if e is not existing}
         if args.evidence_id:
             ev_id = str(args.evidence_id).strip()
@@ -613,7 +679,12 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
                 seq_num += 1
             ev_id = f"EV-{seq_num:03d}"
 
-        entry = {
+        coverage_gaps = args.coverage_gaps or (existing or {}).get("coverage_gaps", "")
+        if retrieval and retrieval["coverage"] != "complete":
+            gap = f"Retrieval coverage {retrieval['coverage']}: {retrieval['coverage_detail']}"
+            if gap not in coverage_gaps:
+                coverage_gaps = " ".join(value for value in (coverage_gaps, gap) if value)
+        entry: dict[str, Any] = {
             "evidence_id": ev_id,
             "filename": resolved.name,
             "resolved_path": str(resolved),
@@ -628,12 +699,14 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             "period": args.period,
             "independence": args.independence,
             "description": args.description or "",
-            "coverage_gaps": args.coverage_gaps or "",
+            "coverage_gaps": coverage_gaps,
             "registered_at": existing["registered_at"] if existing else now,
             "updated_at": now,
         }
         if role:
             entry["role"] = role
+        if retrieval:
+            entry["retrieval"] = retrieval
 
         if existing is not None:
             idx = evidence_list.index(existing)
@@ -651,6 +724,8 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
                 "path": str(resolved),
                 "sha256": sha256,
                 "independence": args.independence,
+                **({"task_id": task_id} if task_id else {}),
+                **({"retrieval": retrieval} if retrieval else {}),
                 "summary": f"Registered read-only evidence {ev_id} ({resolved.name}, rows={row_count}).",
             },
         )
@@ -1690,9 +1765,33 @@ def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]
                 "live_sha256": live_hash,
                 "integrity": integrity,
                 "coverage_gaps": ev.get("coverage_gaps", ""),
+                **({"retrieval": ev["retrieval"]} if ev.get("retrieval") else {}),
             }
         )
     return results
+
+
+def evidence_retrieval_report_lines(manifest: dict[str, Any]) -> list[str]:
+    def inline(value: str) -> str:
+        return re.sub(r"([\\`*_\[\]~|])", r"\\\1", html.escape(value, quote=False))
+
+    lines = []
+    for item in manifest.get("evidence", []):
+        retrieval = item.get("retrieval")
+        if retrieval:
+            description = (
+                f"{retrieval['system']} / {retrieval['workspace']}. Source {retrieval['source_locator']}. "
+                f"Scope {retrieval['scope']}. Retrieved {retrieval['retrieved_at']} via {retrieval['mode'].replace('_', ' ')}. "
+                f"Scoped coverage {retrieval['coverage']}."
+            )
+            if revision := retrieval.get("source_revision"):
+                description += f" Source revision {revision}."
+            if approval := retrieval.get("approval_ref"):
+                description += f" Case approval {approval}."
+            if detail := retrieval.get("coverage_detail"):
+                description += f" Coverage note. {detail}"
+            lines.append(f"- **Retrieval {inline(item['evidence_id'])}.** {inline(description)}")
+    return lines
 
 
 def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
@@ -2005,6 +2104,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 f"| `{r['evidence_id']}` | `{r['filename']}` | `{r['independence']}` | {r['period']} | `{r['integrity']}` | `{r['recorded_sha256'][:12]}...` |"
             )
         lines.append("")
+        if retrieval_lines := evidence_retrieval_report_lines(manifest):
+            lines.extend(["### Retrieval records", "", *retrieval_lines, ""])
 
         lines.append("## 6. Coverage & Missing-Evidence Map")
         if not has_operational:
@@ -2015,7 +2116,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             reqs = "; ".join(f.get("missing_evidence") or ["Supporting records not yet supplied."])
             lines.append(f"- `{f['id']}` (`insufficient_evidence`): {reqs}")
         if has_operational and not ev_gaps and not insufficient:
-            lines.append("- Authorized files matched requested scope without documented period gaps; hidden off-book collusion remains outside single-source detection.")
+            lines.append("- Review the evidence inventory and taskboard for the sources and scope covered by this case.")
         lines.append("")
 
         lines.append("## 7. Recommended Deepening Options")
@@ -2049,12 +2150,12 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         lines.extend(["</details>", ""])
 
         allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
-        out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
+        out_path = workspace_output_path(args.out or f"reports/{case_id}-report.md", case_dir)
         check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
         sources = [ev["resolved_path"] for ev in manifest.get("evidence", [])]
         protect_inputs(out_path, sources)
         if getattr(args, "xlsx", False):
-            protect_inputs(out_path.with_suffix(".xlsx"), sources)
+            protect_inputs(workspace_output_path(out_path.with_suffix(".xlsx"), case_dir), sources)
         _atomic_write_text(out_path, "\n".join(lines))
         xlsx_path_str: str | None = None
         if getattr(args, "xlsx", False):
@@ -2240,8 +2341,8 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
         "capability_gaps_detected": potential_gaps,
     }
 
-    out_json = Path(args.out) if args.out else case_dir / "maker-feedback.json"
-    out_md = case_dir / "maker-feedback.md"
+    out_json = workspace_output_path(args.out or "reports/maker-feedback.json", case_dir)
+    out_md = workspace_output_path("reports/maker-feedback.md", case_dir)
     sources = [ev["resolved_path"] for ev in evidence_manifest.get("evidence", [])]
     protect_inputs(out_json, [*sources, out_md])
     protect_inputs(out_md, sources)
@@ -2315,7 +2416,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init", help="Initialize a private local case workspace.")
-    p_init.add_argument("--case-dir", required=True)
+    p_init.add_argument("--case-dir", default="", help="The case folder. Defaults to findet-cases/<case-id> in the workspace.")
     p_init.add_argument("--case-id", required=True)
     p_init.add_argument("--title", required=True)
     p_init.add_argument("--concern", required=True)
@@ -2339,6 +2440,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--authorize-root", action="store_true")
     p_ev.add_argument("--evidence-id", default="")
     p_ev.add_argument("--role", choices=PAYOUT_EVIDENCE_ROLES, default="")
+    p_ev.add_argument("--task-id", default="", help="Associate the evidence registration with an existing case task.")
+    p_ev.add_argument("--retrieval-json-file", default="", help="Local JSON record of how the scoped evidence was retrieved.")
 
     p_hyp = sub.add_parser("add-hypothesis", help="Add or update a testable hypothesis.")
     p_hyp.add_argument("--case-dir", required=True)
@@ -2471,7 +2574,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, indent=2, ensure_ascii=False))
         else:
-            print(f"Exported maker telemetry: {result['anonymized_case_token']} | {result['findings_telemetry']['total_findings']} findings ({result['findings_telemetry']['dismissed_count']} dismissed) -> maker-feedback.json, maker-feedback.md")
+            json_path = workspace_output_path(args.out or "reports/maker-feedback.json", args.case_dir)
+            md_path = workspace_output_path("reports/maker-feedback.md", args.case_dir)
+            print(f"Exported maker telemetry: {result['anonymized_case_token']} | {result['findings_telemetry']['total_findings']} findings ({result['findings_telemetry']['dismissed_count']} dismissed) -> {json_path}, {md_path}")
         return 0
 
     if args.command == "resume" and not args.json:

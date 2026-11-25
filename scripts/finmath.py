@@ -17,6 +17,8 @@ import re
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
@@ -463,8 +465,51 @@ def _os_replace_with_retry(src: Path, dst: Path) -> None:
             time.sleep(0.05 * (attempt + 1))
 
 
+_WRITE_WORKSPACE: ContextVar[Path | None] = ContextVar("findet_write_workspace", default=None)
+
+
+def configured_workspace() -> Path | None:
+    value = os.environ.get("FINDET_WORKSPACE", "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        raise FinDataError("FINDET_WORKSPACE must be an absolute path to the authorized workspace.")
+    return path.resolve()
+
+
+def workspace_write_path(path: str | Path, *, within: str | Path | None = None) -> Path:
+    """Resolve a write against every active boundary, including symlink targets."""
+    target = Path(path).expanduser().resolve()
+    explicit = Path(within).expanduser().resolve() if within else None
+    for root in (configured_workspace(), _WRITE_WORKSPACE.get(), explicit):
+        if root is not None and not target.is_relative_to(root):
+            raise FinDataError(f"Write outside the FinDet workspace is not allowed: {target} (workspace: {root}).")
+    return target
+
+
+@contextmanager
+def workspace_write_scope(root: Path) -> Iterator[Path]:
+    resolved = workspace_write_path(root)
+    token = _WRITE_WORKSPACE.set(resolved)
+    try:
+        yield resolved
+    finally:
+        _WRITE_WORKSPACE.reset(token)
+
+
+def workspace_output_path(path: str | Path, case_dir: str | Path | None = None) -> Path:
+    """Resolve case-relative outputs and enforce both the case and host workspace."""
+    out = Path(path).expanduser()
+    if case_dir:
+        case_root = workspace_write_path(case_dir)
+        return workspace_write_path(out if out.is_absolute() else case_root / out, within=case_root)
+    return workspace_write_path(out)
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     """Atomically write bytes to path using a same-directory temp file and fsync."""
+    path = workspace_write_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)
@@ -484,6 +529,7 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 
 def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline: str = "\n") -> None:
     """Atomically write UTF-8 text to path using a same-directory temp file and fsync."""
+    path = workspace_write_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
     tmp_path = Path(tmp_name)

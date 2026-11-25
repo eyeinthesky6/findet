@@ -35,6 +35,7 @@ from case_manager import (  # noqa: E402
     _validate_finding_payload,
     _verify_evidence_integrity,
     append_journal_entry,
+    evidence_retrieval_report_lines,
     case_taskboard_rows,
     dir_lock,
     largest_active_impact_by_currency,
@@ -607,6 +608,9 @@ def review_case_deliverables(
         report_text, _ = read_text_auto(resolved_report)
         if not report_text.strip():
             _add_issue(errors, "missing_report", f"Report Markdown '{resolved_report}' is empty.")
+        actual_retrievals = [line for line in report_text.splitlines() if line.startswith("- **Retrieval ")]
+        if actual_retrievals != evidence_retrieval_report_lines(manifest):
+            _add_issue(errors, "retrieval_report_drift", "The Markdown retrieval records differ from the case. Regenerate the report.")
 
     summary_text = ""
     resolved_summary: Path | None = None

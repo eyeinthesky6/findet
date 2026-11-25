@@ -22,7 +22,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, read_case_correlations, require_case_task, save_triage_findings
 from checks.operational_review import RULES as OPERATIONAL_REVIEW_RULES
-from finmath import FinDataError, atomic_write_text, fmt_money, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto
+from finmath import FinDataError, atomic_write_text, fmt_money, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto, workspace_output_path
 from founder_report import recorded_connections
 from incidents import bind_incident_links, decision_reference, incident_reference, operational_review_key
 from profile_manager import load_profile
@@ -1159,8 +1159,10 @@ def main(argv: list[str] | None = None) -> int:
         task_id = require_case_task(args.case_dir, args.task_id, ready=True)
         profile = load_profile(Path(args.profile_dir)) if args.profile_dir else None
         inputs = [*args.input, *([args.incident_links] if args.incident_links else [])]
-        if args.out:
-            protect_inputs(Path(args.out), inputs)
+        out_p = workspace_output_path(args.out, args.case_dir) if args.out else None
+        if out_p is not None:
+            protect_inputs(out_p, inputs)
+            check_safe_private_dir(out_p.parent, allow_non_private=args.allow_non_private_dir)
         loaded: list[dict[str, Any]] = []
         for raw_path in args.input:
             p = Path(raw_path).expanduser()
@@ -1179,7 +1181,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
-            working_dir = case_dir / "working"
+            working_dir = workspace_output_path("working", case_dir)
+            workspace_output_path("working/correlations.json", case_dir)
             protect_inputs(working_dir / "correlations.json", inputs)
             correlations = triaged["detective_correlations"]
             with dir_lock(case_dir):
@@ -1228,9 +1231,7 @@ def main(argv: list[str] | None = None) -> int:
             )
 
         serialized = json.dumps(triaged, indent=2, ensure_ascii=False, default=str) + "\n"
-        if args.out:
-            out_p = Path(args.out).expanduser()
-            check_safe_private_dir(out_p.parent, allow_non_private=args.allow_non_private_dir)
+        if out_p is not None:
             atomic_write_text(out_p, serialized)
     except (FinDataError, CaseError, FileNotFoundError, OSError, TypeError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

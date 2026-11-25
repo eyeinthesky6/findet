@@ -27,7 +27,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
-from finmath import FinDataError, atomic_write_text, clean_text_cell, protect_inputs, sha256_file  # noqa: E402
+from finmath import FinDataError, atomic_write_text, clean_text_cell, configured_workspace, protect_inputs, sha256_file, workspace_output_path  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 from security_guard import (  # noqa: E402
     DEFAULT_MAX_DUCKDB_FILE_BYTES,
@@ -131,7 +131,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     else:
         ws = wb.sheet_by_index(0)
 
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     buf = io.StringIO()
@@ -193,7 +193,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     src = Path(args.input).expanduser().resolve()
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
@@ -312,7 +312,7 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             return 2, _missing_pkg_error("python-calamine", "Excel binary (.xlsb) / high-speed Excel workbooks")
         return 2, {"error": msg}
 
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     buf = io.StringIO()
@@ -352,7 +352,7 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     src = Path(args.input).expanduser().resolve()
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
@@ -428,12 +428,16 @@ _FORBIDDEN_SQL_KW_RE = re.compile(
 )
 
 
-def _harden_duckdb_pre_load(con: Any) -> None:
+def _harden_duckdb_pre_load(con: Any, case_dir: str = "") -> None:
     """Disable DuckDB network/community extension autoloading before reading local tables."""
     con.execute("SET allow_community_extensions = false")
     con.execute("SET allow_unsigned_extensions = false")
     con.execute("SET autoinstall_known_extensions = false")
     con.execute("SET autoload_known_extensions = false")
+    if workspace := (case_dir or configured_workspace()):
+        scratch = workspace_output_path("working/duckdb-scratch", workspace)
+        scratch.mkdir(parents=True, exist_ok=True)
+        con.execute("SET temp_directory = ?", [str(scratch)])
 
 
 def _seal_duckdb_sandbox(con: Any) -> None:
@@ -523,13 +527,13 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     out_path: Path | None = None
     if args.out:
-        out_path = Path(args.out).expanduser().resolve()
+        out_path = workspace_output_path(args.out, args.case_dir)
         protect_inputs(out_path, paths)
         check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
     con = duckdb.connect(":memory:")
     try:
-        _harden_duckdb_pre_load(con)
+        _harden_duckdb_pre_load(con, args.case_dir)
         # All identifiers escaped via _quote_ident against schema allowlist before DuckDB sandbox lock
         union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p, csv_as_text=True)}" for p in paths)  # nosec B608
         con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")  # nosec B608
@@ -694,13 +698,13 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         )
         tables.append((alias, src))
 
-    out_path = Path(args.out).expanduser().resolve()
+    out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, (path for _, path in tables))
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
     con = duckdb.connect(":memory:")
     try:
-        _harden_duckdb_pre_load(con)
+        _harden_duckdb_pre_load(con, args.case_dir)
         for alias, src in tables:
             tbl_sql = f"CREATE TEMP TABLE {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}"  # nosec B608
             con.execute(tbl_sql)

@@ -20,6 +20,8 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from finmath import FinDataError, configured_workspace
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_FILES = (
     "SKILL.md",
@@ -273,6 +275,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        workspace = configured_workspace()
+        if workspace is not None and not args.dry_run:
+            raise RuntimeError("Install FinDet and its dependencies outside the workspace-bound investigation session.")
         _verify_runtime_source()
         doc_install: dict[str, Any] | None = None
         ocr_install: dict[str, Any] | None = None
@@ -292,20 +297,21 @@ def main(argv: list[str] | None = None) -> int:
             # Attempt symlink unless --copy is passed or OS permissions fall back to staged copy
             mode = _install_link_or_copy(dest, force_copy=args.copy)
             installed.append({"harness": harness, "path": str(dest), "mode": mode, "self_check": "ok"})
-    except (RuntimeError, OSError) as exc:
+    except (FinDataError, RuntimeError, OSError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
-    home = Path.home()
+    workspace = workspace or Path.cwd().resolve()
     output = {
         "status": "dry_run" if args.dry_run else "installed",
         "source": str(REPO_ROOT),
         "targets": installed,
         "document_format_readiness": _doc_readiness(),
         "default_save_locations": {
-            "recommended_cases_dir": str(home / "findet-cases"),
-            "recommended_profiles_dir": str(home / "findet-profiles"),
-            "note": "Always keep cases and profiles in a private local folder outside Git and cloud sync (OneDrive/Dropbox/Drive).",
+            "workspace_dir": str(workspace),
+            "recommended_cases_dir": str(workspace / "findet-cases"),
+            "recommended_profiles_dir": str(workspace / "findet-profiles"),
+            "note": "Use a host-authorized private workspace. Case artifacts stay within that workspace, which should be outside Git and cloud sync.",
         },
         "example_prompts": [
             "Quick finance check: Check C:\\exports\\invoices.csv and C:\\exports\\payments.csv for duplicate bills or unmatched payments.",

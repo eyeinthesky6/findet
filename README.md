@@ -20,7 +20,7 @@ python scripts/install_skill.py --with-scale-libs # optional SMB high-volume SQL
 # Optional experimental local CPU OCR for simple scanned PDFs (ask user permission first):
 # python scripts/install_skill.py --with-ocr-trial
 ```
-Installs FinDet into Claude Code (`~/.claude/skills/findet`) and/or OpenAI Codex (`~/.agents/skills/findet`), reports `document_format_readiness` and `default_save_locations` (`~/findet-cases` and `~/findet-profiles`), and verifies all tools.
+Installs FinDet into Claude Code (`~/.claude/skills/findet`) and/or OpenAI Codex (`~/.agents/skills/findet`) and checks tool readiness. The installer also shows suggested case and profile folders under the workspace. Installation is separate from investigation work.
 
 ### 2. Just talk to your agent in plain English
 In Codex, type `$findet` and select FinDet from the skill picker. The CLI and IDE extension also support `/skills`. If an installed skill does not appear, restart Codex and reopen the project. A copy install uses its own scripts and instructions. Run the installer again to update an existing copy.
@@ -55,6 +55,19 @@ FinDet remembers your company setup across months (`profile_manager.py`), tracks
 | **Scanned PDFs without opt-in OCR** | **Limited** | Rejects scanned PDFs by default (`SCANNED_PDF_UNSUPPORTED`) until native CSV/XLSX is exported, `--with-ocr-trial` is explicitly authorized (`[TRIAL_OCR]`), or an external OCR-VLM is approved (`references/ocr-and-document-extraction.md`). |
 
 ---
+
+## Where case files live
+
+Use the user's chosen private workspace if the host grants write access. Otherwise use the host's private writable workspace. For CLI runs, set `FINDET_WORKSPACE` to its absolute path. The default case folder is `<workspace>/findet-cases/<case-id>`. A user-selected `--case-dir` inside the workspace takes precedence. With no setting, `init` uses the current directory as the base for its default case path, subject to the private-directory check.
+
+| Files | Location |
+| --- | --- |
+| Case manifest, hypotheses, journal and taskboard | Case folder |
+| Working exports, snapshots, drafts, and check output | `<case-dir>/working/` |
+| Markdown, Excel, and requested diagnostics | `<case-dir>/reports/` |
+| Reusable company profiles | `<workspace>/findet-profiles/` |
+
+Case-relative `--out` paths resolve from the case folder, and all case outputs must stay inside it. Original sources may be in other read-authorized locations. Run `python -B` in workspace-bound agent sessions to keep Python import caches out of the installation directory.
 
 ## Direct CLI Reference (Optional)
 

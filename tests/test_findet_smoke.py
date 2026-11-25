@@ -2004,8 +2004,8 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         ]
         gstr2b = [dict(r, doc_type="Credit Note" if r.get("doc_type") == "Credit Note" else "Invoice") for r in books]
         payments = [
-            # 108,000 paid vs 118,000 gross (10% TDS deducted u/s 194J -> >= 88% covered)
-            {"record_id": "P1", "supplier_gstin": "29AAJKL8899J1ZV", "vendor_name": "SupC", "invoice_no": "INV-TDS", "date": "2026-02-01", "amount": "108000.00"},
+            # 108,000 paid and 10,000 documented TDS settle 118,000 gross.
+            {"record_id": "P1", "supplier_gstin": "29AAJKL8899J1ZV", "vendor_name": "SupC", "invoice_no": "INV-TDS", "date": "2026-02-01", "amount": "108000.00", "tds_amount": "10000.00"},
             # Unlinked on-account settlement within 180d for INV-ONACCT
             {"record_id": "P2", "supplier_gstin": "27AADCB2233F1Z5", "vendor_name": "SupD", "date": "2026-02-15", "amount": "60000.00"},
         ]
@@ -2487,11 +2487,11 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                     if up.startswith("SELECT COUNT(*) FROM _SRC WHERE"):
                         return _FakeCursor([(0,)])
                     if "MIN(" in up and "MAX(" in up:
-                        return _FakeCursor([(dt.date(2026, 4, 1), dt.date(2026, 5, 31))])
+                        return _FakeCursor([(dt.date(2026, 4, 1), dt.date(2026, 5, 31), 0)])
                     if "AS YM," in up:
-                        return _FakeCursor([("2026-04", 20000, Decimal("5000000.00")), ("2026-05", 30000, Decimal("7500000.00"))])
+                        return _FakeCursor([("2026-04", None, 20000, Decimal("5000000.00")), ("2026-05", None, 30000, Decimal("7500000.00"))])
                     if "AS VENDOR," in up and "ORDER BY" in up:
-                        return _FakeCursor([("Acme", 30000, Decimal("7500000.00"))])
+                        return _FakeCursor([("Acme", None, 30000, Decimal("7500000.00"))])
                     return _FakeCursor(
                         [("Acme", Decimal("7500000.00")), ("Beta", Decimal("5000000.00"))],
                         desc=[("vendor",), ("total",)],
@@ -2839,7 +2839,7 @@ class TestPrePresentationReviewGate(unittest.TestCase):
                 "--case-dir", str(case_dir),
                 "--action", "map_table",
                 "--summary", f"Mapped {ev_path.name}",
-                "--outputs-json", json.dumps([str(ev_path.resolve())]),
+                "--inputs-json", json.dumps([str(ev_path.resolve())]),
             )
             self.assertEqual(r_log.returncode, 0, r_log.stderr)
 
@@ -4007,7 +4007,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             ec["distinct_check_kinds"],
             ["missing_independent_delivery_proof", "pass_through_layering_siphoning", "vendor_bank_account_ping_pong"],
         )
-        self.assertEqual(ec["combined_exposure_by_currency"], {"INR": "315000.00"})
+        self.assertEqual(ec["largest_flagged_amount_by_currency"], {"INR": "145000.00"})
         self.assertEqual(len(corrs["actor_control_bypass_patterns"]), 1)
         ac = corrs["actor_control_bypass_patterns"][0]
         self.assertEqual(ac["actor"], "ravi.sharma")
@@ -4039,8 +4039,15 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
                 (auth_dir / "journals.csv", "internal_accounting"),
                 (auth_dir / "grn.csv", "independent_operational"),
             ]
+            source_rows = {
+                "vendor_changes.csv": "CHG-1,145000.00\n",
+                "invoices.csv": "INV-900,80000.00\nINV-901,12000.00\nINV-902,15000.00\n",
+                "payments.csv": "PAY-900,90000.00\n",
+                "journals.csv": "JE-903,20000.00\n",
+                "grn.csv": "GRN-1,100.00\n",
+            }
             for fpath, _ in ev_files:
-                fpath.write_text("id,amount\nR-1,100.00\n", encoding="utf-8")
+                fpath.write_text("id,amount\n" + source_rows[fpath.name], encoding="utf-8")
 
             r_init = self._run_script(
                 "case_manager.py",
@@ -4077,7 +4084,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
                         "--case-dir", str(case_dir),
                         "--action", "map_table",
                         "--summary", f"Mapped {fpath.name}",
-                        "--outputs-json", json.dumps([str(fpath.resolve())]),
+                        "--inputs-json", json.dumps([str(fpath.resolve())]),
                     ).returncode,
                     0,
                 )
@@ -4127,7 +4134,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
 
             summary_path = tmp_path / "exec_summary.md"
             summary_path.write_text(
-                "Cross-signal review identified INR 315,000.00 combined non-additive exposure across checks on "
+                "The largest individual flag was INR 145,000.00 across checks on "
                 "Nimbus Advisory LLP alongside recurring SoD bypass events by ravi.sharma; independent UTR and "
                 "delivery proofs are recommended under ICAI FAIS 510.\n",
                 encoding="utf-8",
@@ -4701,6 +4708,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             cash_balance="10000",
             as_of_date="2026-06-01",
             min_cash_buffer="20000",
+            default_currency="INR",
         )
         self.assertFalse(any(f.get("currency") == "AED" for f in cfo_res["findings"]))
         self.assertIn("INR", cfo_res["input_summary"]["rolling_13_week_forecast"])
@@ -4785,11 +4793,10 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
         self.assertFalse(review_report._contains_any_variant("total inr 125,000.00 verified", ["inr 125", "125"]))
         self.assertFalse(review_report._contains_any_variant("exposure inr 125 lakh today", ["inr 125.00", "inr 125"]))
         self.assertTrue(review_report._contains_any_variant("exposure inr 125.00, verified", ["inr 125.00"]))
-        self.assertFalse(
-            review_report._is_tracked_file(
+        self.assertIsNone(
+            review_report._resolve_citation(
                 "/tmp/rogue/working/triage.json",
-                {"c:/case/working/triage.json", "working/triage.json"},
-                {"triage.json"},
+                {"working/triage.json": {Path("C:/case/working/triage.json")}},
             )
         )
 
@@ -5057,13 +5064,14 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
 
     def test_e2e_xlsx_sheet_provenance_and_gst_head_swap_guard(self) -> None:
         from checks.gst_reconcile import check_gst_itc_reconciliation
+        from export_excel import write_multi_sheet_xlsx
 
         with tempfile.TemporaryDirectory() as td:
             tpath = Path(td)
             auth = tpath / "auth"
             auth.mkdir()
             wb = auth / "book.xlsx"
-            wb.write_text("placeholder", encoding="utf-8")
+            write_multi_sheet_xlsx(wb, [("Sheet1", [["Invoice", "Amount"], ["I-1", Decimal("9000")]])])
             cdir = tpath / "case_xlsx"
             self._run_script(
                 "case_manager.py",
@@ -5364,7 +5372,8 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             tel_md_text2 = (cdir / "maker-feedback.md").read_text(encoding="utf-8")
             self.assertIn("Local Agent Patches & Upgrades", tel_md_text2)
             self.assertIn("Fix `FIX-001`: `scripts/map_table.py`", tel_md_text2)
-            self.assertIn("+ col = col.strip()", tel_md_text2)
+            self.assertNotIn("+ col = col.strip()", tel_md_text2)
+            self.assertNotIn("CSV header whitespace caused unrecognized column", json.dumps(tel_data2))
 
     def test_full_app_integration_and_detective_correlation_flow(self) -> None:
         def _run_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -5538,7 +5547,8 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             # Verify multi_signal_entity_convergence finding promoted
             f_conv = next(f for f in find_doc["findings"] if f["check_kind"] == "multi_signal_entity_convergence")
             self.assertIn("Acme Global", f_conv["title"])
-            self.assertEqual(f_conv["rank"], 1)
+            self.assertEqual(f_conv["status"], "unexplained_anomaly")
+            self.assertEqual(f_conv["evidence_confidence"], "medium")
 
             # 5. Record feedback on one finding
             f_spike = next(f for f in find_doc["findings"] if f["check_kind"] == "vendor_spend_spike")

@@ -27,7 +27,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
-from finmath import FinDataError, atomic_write_text, clean_text_cell, sha256_file  # noqa: E402
+from finmath import FinDataError, atomic_write_text, clean_text_cell, protect_inputs, sha256_file  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 from security_guard import (  # noqa: E402
     DEFAULT_MAX_DUCKDB_FILE_BYTES,
@@ -132,6 +132,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         ws = wb.sheet_by_index(0)
 
     out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -193,6 +194,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
     records: list[dict[str, Any]] = []
@@ -311,6 +313,7 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 2, {"error": msg}
 
     out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     buf = io.StringIO()
     writer = csv.writer(buf, lineterminator="\n")
@@ -350,6 +353,7 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
     try:
@@ -485,14 +489,15 @@ def _validate_readonly_duckdb_sql(sql: str) -> str:
     return cleaned
 
 
-def _duckdb_read_expr(path: Path) -> str:
+def _duckdb_read_expr(path: Path, *, csv_as_text: bool = False) -> str:
     esc = str(path).replace("'", "''")
     suf = path.suffix.lower()
     if suf == ".parquet":
         return f"read_parquet('{esc}')"
     if suf in {".json", ".jsonl", ".ndjson"}:
         return f"read_json_auto('{esc}')"
-    return f"read_csv_auto('{esc}', header=true, normalize_names=false)"
+    all_varchar = ", all_varchar=true" if csv_as_text else ""
+    return f"read_csv_auto('{esc}', header=true, normalize_names=false{all_varchar})"
 
 
 def _duckdb_parsed_amount_expr(acol_quoted: str) -> str:
@@ -501,7 +506,11 @@ def _duckdb_parsed_amount_expr(acol_quoted: str) -> str:
     s1 = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(CAST({acol_quoted} AS VARCHAR)), '{cur_re}', '\\1'), '/-$', ''))"
     inner = f"TRIM(REGEXP_REPLACE(REGEXP_REPLACE(TRIM(SUBSTR({s1}, 2, LENGTH({s1}) - 2)), '{cur_re}', '\\1'), '/-$', ''))"
     paren_norm = f"CASE WHEN LEFT({s1}, 1) = '(' AND RIGHT({s1}, 1) = ')' THEN '-' || {inner} ELSE {s1} END"
-    return f"TRY_CAST(REPLACE(REPLACE({paren_norm}, ',', ''), ' ', '') AS DECIMAL(18, 2))"
+    grouped = r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.[0-9]+)?"
+    return (
+        f"CASE WHEN NOT CONTAINS({paren_norm}, ',') OR REGEXP_FULL_MATCH({paren_norm}, '{grouped}') "
+        f"THEN TRY_CAST(REPLACE({paren_norm}, ',', '') AS DECIMAL(18, 2)) END"
+    )
 
 
 def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -515,13 +524,14 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     out_path: Path | None = None
     if args.out:
         out_path = Path(args.out).expanduser().resolve()
+        protect_inputs(out_path, paths)
         check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
     con = duckdb.connect(":memory:")
     try:
         _harden_duckdb_pre_load(con)
         # All identifiers escaped via _quote_ident against schema allowlist before DuckDB sandbox lock
-        union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p)}" for p in paths)  # nosec B608
+        union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p, csv_as_text=True)}" for p in paths)  # nosec B608
         con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")  # nosec B608
         _seal_duckdb_sandbox(con)
 
@@ -539,6 +549,13 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 raise FinDataError(f"Column '{col_val}' passed to {flag} not found. Available: {sorted(col_names)}")
 
         row_count = int(_fetchone_required(con.execute("SELECT COUNT(*) FROM _src"), "row_count")[0])
+        currency_col = next((name for name in sorted(col_names) if name.casefold() == "currency"), "")
+        currency_expr = (
+            f"NULLIF(UPPER(TRIM(CAST({_quote_ident(currency_col)} AS VARCHAR))), '')"
+            if currency_col else "NULL"
+        )
+        money_filter = f" AND {currency_expr} IS NOT NULL" if currency_col else ""
+        currency_scope = "by_currency" if currency_col else "currency_column_unavailable"
         unparseable_amount_rows: int | None = None
         if args.amount_col:
             acol_q = _quote_ident(args.amount_col)
@@ -548,24 +565,28 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 _fetchone_required(con.execute(unparse_sql), "unparseable_amount_rows")[0]
             )
         date_range: dict[str, Any] | None = None
+        unparseable_date_rows: int | None = None
         monthly_summary: list[dict[str, Any]] = []
         if args.date_col:
             dcol = _quote_ident(args.date_col)
-            mm_sql = f"SELECT MIN({dcol}), MAX({dcol}) FROM _src"  # nosec B608
+            date_expr = f"TRY_CAST({dcol} AS DATE)"
+            mm_sql = f"SELECT MIN({date_expr}), MAX({date_expr}), COUNT(*) FILTER (WHERE {dcol} IS NOT NULL AND {date_expr} IS NULL) FROM _src"  # nosec B608
             mm_row = _fetchone_required(con.execute(mm_sql), "date_range")
             date_range = {"min": _json_safe(mm_row[0]), "max": _json_safe(mm_row[1])}
-            month_expr = f"SUBSTR(CAST({dcol} AS VARCHAR), 1, 7)"
+            unparseable_date_rows = int(mm_row[2])
+            month_expr = f"STRFTIME({date_expr}, '%Y-%m')"
+            valid_date = f"{date_expr} IS NOT NULL"
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
-                amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
-                m_sql = f"SELECT {month_expr} AS ym, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src GROUP BY 1 ORDER BY 1"  # nosec B608
+                amt_expr = _duckdb_parsed_amount_expr(acol)
+                m_sql = f"SELECT {month_expr} AS ym, {currency_expr} AS currency, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src WHERE {valid_date}{money_filter} GROUP BY 1, 2 ORDER BY 1, 2"  # nosec B608
                 mrows = con.execute(m_sql).fetchall()
                 monthly_summary = [
-                    {"month": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
+                    {"month": _json_safe(r[0]), "currency": _json_safe(r[1]), "count": int(r[2]), "total_amount": _json_safe(r[3])}
                     for r in mrows
                 ]
             else:
-                m_sql = f"SELECT {month_expr} AS ym, COUNT(*) AS cnt FROM _src GROUP BY 1 ORDER BY 1"  # nosec B608
+                m_sql = f"SELECT {month_expr} AS ym, COUNT(*) AS cnt FROM _src WHERE {valid_date} GROUP BY 1 ORDER BY 1"  # nosec B608
                 mrows = con.execute(m_sql).fetchall()
                 monthly_summary = [{"month": _json_safe(r[0]), "count": int(r[1])} for r in mrows]
 
@@ -579,11 +600,17 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             )
             if args.amount_col:
                 acol = _quote_ident(args.amount_col)
-                amt_expr = f"COALESCE({_duckdb_parsed_amount_expr(acol)}, CAST(0 AS DECIMAL(18, 2)))"
-                tv_sql = f"SELECT {vcol} AS vendor, COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src GROUP BY 1 ORDER BY ABS(SUM({amt_expr})) DESC, COUNT(*) DESC LIMIT 10"  # nosec B608
+                amt_expr = _duckdb_parsed_amount_expr(acol)
+                tv_sql = (
+                    f"WITH totals AS (SELECT {vcol} AS vendor, {currency_expr} AS currency, "  # nosec B608
+                    f"COUNT(*) AS cnt, SUM({amt_expr}) AS total_amt FROM _src WHERE TRUE{money_filter} GROUP BY 1, 2) "  # nosec B608
+                    "SELECT vendor, currency, cnt, total_amt FROM totals QUALIFY "
+                    "ROW_NUMBER() OVER (PARTITION BY currency ORDER BY ABS(total_amt) DESC NULLS LAST, cnt DESC, vendor) <= 10 "
+                    "ORDER BY currency, ABS(total_amt) DESC NULLS LAST, vendor"
+                )
                 vrows = con.execute(tv_sql).fetchall()
                 top_vendors = [
-                    {"vendor": _json_safe(r[0]), "count": int(r[1]), "total_amount": _json_safe(r[2])}
+                    {"vendor": _json_safe(r[0]), "currency": _json_safe(r[1]), "count": int(r[2]), "total_amount": _json_safe(r[3])}
                     for r in vrows
                 ]
             else:
@@ -598,9 +625,9 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             acol = _quote_ident(args.amount_col)
             dup_sql = (
                 "SELECT COUNT(*) FROM ("  # nosec B608
-                f"SELECT {vcol}, {icol}, {acol} FROM _src "
-                f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> '' "
-                "GROUP BY 1, 2, 3 HAVING COUNT(*) > 1"
+                f"SELECT {vcol}, {icol}, {acol}, {currency_expr} FROM _src "
+                f"WHERE {icol} IS NOT NULL AND CAST({icol} AS VARCHAR) <> ''{money_filter} "
+                "GROUP BY 1, 2, 3, 4 HAVING COUNT(*) > 1"
                 ") t"
             )
             exact_dup_groups = int(_fetchone_required(con.execute(dup_sql), "exact_dup_groups")[0])
@@ -612,6 +639,8 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "inputs": [{"file": str(p), "sha256": sha256_file(p)} for p in paths],
         "row_count": row_count,
         "unparseable_amount_rows": unparseable_amount_rows,
+        "unparseable_date_rows": unparseable_date_rows,
+        "currency_scope": currency_scope,
         "columns": columns,
         "date_range": date_range,
         "monthly_summary": monthly_summary,
@@ -666,6 +695,7 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         tables.append((alias, src))
 
     out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, (path for _, path in tables))
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
     con = duckdb.connect(":memory:")

@@ -34,6 +34,7 @@ def _select_po_baseline(po_rows: list[dict[str, Any]]) -> dict[str, Any]:
             "row": pos_rows[0]["row"],
             "unit_price": weighted_price,
             "currency": pos_rows[0]["currency"],
+            "contributors": pos_rows,
         }
     pos_price = sorted(
         [pr for pr in po_rows if pr["unit_price"] > Decimal("0")],
@@ -103,12 +104,30 @@ def check_amount_qty_rate(
             untrusted_text_warnings=warnings,
         )
 
-    po_index: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    owners_by_item: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for table in (invoice_lines, po_lines or [], goods_receipts or []):
+        for row in table:
+            po_key = normalize_id(row.get("po_id") or "")
+            owner = vendor_key(row)
+            if po_key and owner != "UNKNOWN":
+                owners_by_item[(po_key, normalize_id(row.get("item_code") or ""))].add(owner)
+    shared_items = {key for key, owners in owners_by_item.items() if len(owners) > 1}
+
+    # Ownerless exports can still join by PO and item when that pair has at most one known owner.
+    def scoped_item(po_key: str, item_key: str, owner: str) -> tuple[str, str, str]:
+        return (po_key, item_key, owner if (po_key, item_key) in shared_items else "UNKNOWN")
+
+    ambiguous_orders: set[tuple[str, str]] = set()
+    po_index: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in po_lines or []:
         po_key = normalize_id(row.get("po_id") or "")
         item_key = normalize_id(row.get("item_code") or "")
         if po_key:
-            po_index[(po_key, item_key)].append(
+            owner = vendor_key(row)
+            if owner == "UNKNOWN" and (po_key, item_key) in shared_items:
+                ambiguous_orders.add((po_key, item_key))
+                continue
+            po_index[scoped_item(po_key, item_key, owner)].append(
                 {
                     "row": row,
                     "qty": parse_decimal(row.get("qty"), field_name="po_line.qty"),
@@ -136,20 +155,25 @@ def check_amount_qty_rate(
                 }
             )
 
-    grn_index: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    ambiguous_receipts: set[tuple[str, str]] = set()
+    grn_index: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in goods_receipts or []:
         po_key = normalize_id(row.get("po_id") or "")
         item_key = normalize_id(row.get("item_code") or "")
         if po_key:
+            owner = vendor_key(row)
+            if owner == "UNKNOWN" and (po_key, item_key) in shared_items:
+                ambiguous_receipts.add((po_key, item_key))
+                continue
             qty_raw = row.get("received_qty") if row.get("received_qty") not in (None, "") else row.get("qty")
             grn_dt = parse_date(row["date"], field_name="grn.date", fmt=date_format) if str(row.get("date") or "").strip() else None
-            grn_index[(po_key, item_key)].append(
+            grn_index[scoped_item(po_key, item_key, owner)].append(
                 {
                     "row": row,
                     "qty": parse_decimal(qty_raw, field_name="grn.received_qty"),
                     "po_raw": str(row.get("po_id") or "").strip(),
                     "item_raw": str(row.get("item_code") or "").strip(),
-                    "vendor_key": vendor_key(row),
+                    "vendor_key": owner,
                     "currency": resolve_currency(row, default_currency, allow_unspecified=True),
                     "date": grn_dt,
                 }
@@ -157,8 +181,9 @@ def check_amount_qty_rate(
 
     # Parse invoice lines and run Check 1 (line arithmetic) + Check 3 (rate variance)
     lines_by_invoice: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    lines_by_po_item: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    po_currency_mismatch_emitted: set[tuple[str, str]] = set()
+    lines_by_po_item: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    po_currency_mismatch_emitted: set[tuple[str, str, str]] = set()
+    ambiguous_invoices: set[tuple[str, str]] = set()
     discounts_observed = 0
     derived_unit_price_count = 0
 
@@ -168,6 +193,9 @@ def check_amount_qty_rate(
         po_norm = normalize_id(row.get("po_id") or "")
         item_norm = normalize_id(row.get("item_code") or "")
         vkey = vendor_key(row)
+        purchase_item = (po_norm, item_norm)
+        owned_item = scoped_item(po_norm, item_norm, vkey)
+        ambiguous_owner = vkey == "UNKNOWN" and purchase_item in shared_items
         cur = resolve_currency(row, default_currency)
         qty = parse_decimal(row.get("qty"), field_name="line.qty")
         tax = parse_optional_decimal(row.get("tax_amount"), field_name="line.tax_amount")
@@ -205,7 +233,10 @@ def check_amount_qty_rate(
         if inv_norm:
             lines_by_invoice[inv_norm].append(parsed_line)
         if po_norm and qty != Decimal("0"):
-            lines_by_po_item[(po_norm, item_norm)].append(parsed_line)
+            if ambiguous_owner:
+                ambiguous_invoices.add(purchase_item)
+            else:
+                lines_by_po_item[owned_item].append(parsed_line)
 
         # 1. Line arithmetic check (skipped when unit_price was derived algebraically from line_total)
         expected_total = qty * unit_price + tax
@@ -238,12 +269,12 @@ def check_amount_qty_rate(
             continue
         ref_entry = None
         ref_source = ""
-        if po_norm and (po_norm, item_norm) in po_index:
-            po_list = po_index[(po_norm, item_norm)]
+        po_list = po_index.get(owned_item, []) if purchase_item not in ambiguous_orders else []
+        if po_list:
             po_curs = sorted({pr["currency"] for pr in po_list if pr.get("currency")})
             if len(po_curs) > 1:
-                if (po_norm, item_norm) not in po_currency_mismatch_emitted:
-                    po_currency_mismatch_emitted.add((po_norm, item_norm))
+                if owned_item not in po_currency_mismatch_emitted:
+                    po_currency_mismatch_emitted.add(owned_item)
                     cur_list = ", ".join(po_curs)
                     sorted_po = sorted(po_list, key=lambda pr: (pr["currency"], pr["unit_price"], pr["qty"]))
                     finding_seq += 1
@@ -255,6 +286,7 @@ def check_amount_qty_rate(
                             "evidence_confidence": "high",
                             "po_id": parsed_line["po_raw"] or po_norm,
                             "item_code": parsed_line["item_raw"] or item_norm,
+                            "vendor_key": vkey,
                             "currency": po_curs[0],
                             "calculation": (
                                 f"PO lines for ({po_norm}, {item_norm}) mix multiple currencies ({cur_list}); "
@@ -306,6 +338,10 @@ def check_amount_qty_rate(
             contracted_price = ref_entry["unit_price"]
             rate_diff = unit_price - contracted_price
             line_impact = qty * rate_diff
+            rate_sources = [
+                make_citation(entry["row"], f"{ref_source} rate {fmt_money(entry['unit_price'])}")
+                for entry in ref_entry.get("contributors", [ref_entry])
+            ] if line_impact > amount_tolerance or (flag_underpricing and line_impact < -amount_tolerance) else []
             if line_impact > amount_tolerance:
                 overbill = line_impact
                 finding_seq += 1
@@ -326,10 +362,7 @@ def check_amount_qty_rate(
                             f"for {fmt_decimal(qty)} units of {parsed_line['item_raw']}: "
                             f"{fmt_decimal(qty)} * ({fmt_money(unit_price)} - {fmt_money(contracted_price)}) = {fmt_money(overbill)}."
                         ),
-                        "citations": [
-                            make_citation(row, f"billed rate {fmt_money(unit_price)}"),
-                            make_citation(ref_entry["row"], f"{ref_source} rate {fmt_money(contracted_price)}"),
-                        ],
+                        "citations": [make_citation(row, f"billed rate {fmt_money(unit_price)}")] + rate_sources,
                         "alternative_explanations": [
                             "Approved price revision, emergency expedite fee, or specification upgrade not yet updated in PO/rate card.",
                         ],
@@ -356,10 +389,7 @@ def check_amount_qty_rate(
                                 f"for {fmt_decimal(qty)} units: revenue variance = "
                                 f"{fmt_decimal(qty)} * ({fmt_money(contracted_price)} - {fmt_money(unit_price)}) = {fmt_money(underbill)}."
                             ),
-                            "citations": [
-                                make_citation(row, f"billed rate {fmt_money(unit_price)}"),
-                                make_citation(ref_entry["row"], f"{ref_source} rate {fmt_money(contracted_price)}"),
-                            ],
+                            "citations": [make_citation(row, f"billed rate {fmt_money(unit_price)}")] + rate_sources,
                             "alternative_explanations": [
                                 "Approved promotional discount, volume tier rebate, or management-authorized price concession.",
                             ],
@@ -368,6 +398,13 @@ def check_amount_qty_rate(
 
     # 2. Invoice header footing check
     if invoices is not None:
+        header_vendors: dict[str, set[str]] = defaultdict(set)
+        for header in invoices:
+            key = vendor_key(header)
+            if key != "UNKNOWN":
+                for field in ("invoice_id", "invoice_no"):
+                    header_vendors[normalize_id(header.get(field) or "")].add(key)
+        ambiguous_headers = 0
         for inv_row in invoices:
             raw_inv_id = str(inv_row.get("invoice_id") or inv_row.get("invoice_no") or "").strip()
             inv_norm = normalize_id(raw_inv_id)
@@ -377,7 +414,15 @@ def check_amount_qty_rate(
             if not inv_norm:
                 continue
             inv_id = raw_inv_id or str(inv_row.get("invoice_no") or "").strip()
-            inv_line_list = lines_by_invoice[inv_norm]
+            candidates = lines_by_invoice[inv_norm]
+            owner = vendor_key(inv_row)
+            known_owners = {line["vendor_key"] for line in candidates if line["vendor_key"] != "UNKNOWN"} | header_vendors[inv_norm]
+            inv_line_list = candidates if len(known_owners) <= 1 else [
+                line for line in candidates if owner != "UNKNOWN" and line["vendor_key"] == owner
+            ]
+            if not inv_line_list or (len(known_owners) > 1 and any(line["vendor_key"] == "UNKNOWN" for line in candidates)):
+                ambiguous_headers += 1
+                continue
             header_total = parse_decimal(inv_row.get("amount"), field_name="invoice.amount")
             cur = resolve_currency(inv_row, default_currency)
             mismatched_cur_lines = [ln for ln in inv_line_list if ln["currency"] != cur]
@@ -428,16 +473,26 @@ def check_amount_qty_rate(
                     }
                 )
 
+        if ambiguous_headers:
+            coverage.append({
+                "kind": "ambiguous_invoice_line_ownership",
+                "detail": f"Could not uniquely assign line rows for {ambiguous_headers} invoice header(s).",
+            })
+
     # 4. Cumulative quantity check vs Goods Receipts and POs (multi-shipment aware)
     qty_tol = Decimal("0.0001")
     all_po_item_keys = sorted(set(lines_by_po_item.keys()) | set(grn_index.keys()))
-    for po_key, item_key in all_po_item_keys:
-        inv_lines = lines_by_po_item.get((po_key, item_key), [])
-        grn_rows = grn_index.get((po_key, item_key), [])
-        po_rows = po_index.get((po_key, item_key), [])
+    for owned_item in all_po_item_keys:
+        po_key, item_key, owner = owned_item
+        purchase_item = (po_key, item_key)
+        if purchase_item in ambiguous_invoices:
+            continue
+        inv_lines = lines_by_po_item.get(owned_item, [])
+        grn_rows = grn_index.get(owned_item, []) if purchase_item not in ambiguous_receipts else []
+        po_rows = po_index.get(owned_item, []) if purchase_item not in ambiguous_orders else []
 
         # Currency consistency check across matched PO/GRN/invoice records
-        if (po_key, item_key) in po_currency_mismatch_emitted:
+        if owned_item in po_currency_mismatch_emitted:
             continue
         seen_curs = {
             r["currency"]
@@ -457,6 +512,7 @@ def check_amount_qty_rate(
                     "evidence_confidence": "high",
                     "po_id": rep_any.get("po_raw") or po_key,
                     "item_code": rep_any.get("item_raw") or item_key,
+                    "vendor_key": owner if purchase_item in shared_items else rep_any.get("vendor_key", "UNKNOWN"),
                     "currency": next(iter(sorted(seen_curs))),
                     "calculation": (
                         f"PO/GRN/invoice records for ({po_key}, {item_key}) mix multiple currencies: {cur_list}."
@@ -490,7 +546,9 @@ def check_amount_qty_rate(
                 )
             elif billed_qty > recv_qty + qty_tol:
                 excess_qty = billed_qty - recv_qty
-                ref_price = _select_po_baseline(po_rows)["unit_price"] if po_rows else rep_inv["unit_price"]
+                po_baseline = _select_po_baseline(po_rows) if po_rows else None
+                ref_price = po_baseline["unit_price"] if po_baseline is not None else rep_inv["unit_price"]
+                valuation_rows = po_baseline.get("contributors", [po_baseline]) if po_baseline is not None else []
                 cur = rep_inv["currency"]
                 impact = excess_qty * ref_price
                 finding_seq += 1
@@ -512,7 +570,8 @@ def check_amount_qty_rate(
                             f"{fmt_decimal(excess_qty)} units * {cur} {fmt_money(ref_price)} = {fmt_money(impact)}."
                         ),
                         "citations": [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines]
-                        + [make_citation(gr["row"], f"received qty={fmt_decimal(gr['qty'])}") for gr in grn_rows],
+                        + [make_citation(gr["row"], f"received qty={fmt_decimal(gr['qty'])}") for gr in grn_rows]
+                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in valuation_rows],
                         "alternative_explanations": [
                             "Remaining shipment still in transit or goods receipt posted under a different PO/reference.",
                             "Advance milestone billing permitted under supplier contract.",
@@ -561,7 +620,13 @@ def check_amount_qty_rate(
             cur = grn_rows[0]["currency"]
             if cur == "UNSPECIFIED":
                 cur = po_base["currency"] if po_base is not None else (rc_entry["currency"] if rc_entry is not None else "UNSPECIFIED")
-            ref_price = po_base["unit_price"] if po_base is not None else (rc_entry["unit_price"] if rc_entry is not None else None)
+            rate_source = next((entry for entry in (po_base, rc_entry) if entry is not None and entry["currency"] == cur), None)
+            ref_price = (
+                rate_source["unit_price"]
+                if rate_source is not None and cur != "UNSPECIFIED"
+                and all(gr["currency"] in {cur, "UNSPECIFIED"} for gr in grn_rows)
+                else None
+            )
             impact_val = recv_qty * ref_price if ref_price is not None else None
             finding_seq += 1
             findings.append(
@@ -584,7 +649,8 @@ def check_amount_qty_rate(
                             else "."
                         )
                     ),
-                    "citations": [make_citation(gr["row"], f"dispatched qty={fmt_decimal(gr['qty'])}, unbilled") for gr in grn_rows],
+                    "citations": [make_citation(gr["row"], f"dispatched qty={fmt_decimal(gr['qty'])}, unbilled") for gr in grn_rows]
+                    + ([make_citation(rate_source["row"], "same-currency valuation baseline")] if ref_price is not None and rate_source is not None else []),
                     "alternative_explanations": [
                         "Timing cutoff where the delivery was invoiced in the subsequent accounting period.",
                         "Free-of-charge warranty replacement, sample, or internal transfer.",
@@ -606,7 +672,9 @@ def check_amount_qty_rate(
                     "evidence_confidence": "high",
                     "po_id": rep_inv["po_raw"],
                     "item_code": rep_inv["item_raw"],
+                    "vendor_key": rep_inv["vendor_key"],
                     "currency": cur,
+                    "excess_qty": fmt_decimal(excess_qty),
                     "excess_amount": fmt_money(impact),
                     "calculation": (
                         f"PO {rep_inv['po_raw']} item {rep_inv['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
@@ -619,6 +687,19 @@ def check_amount_qty_rate(
                 }
             )
 
+    ambiguous_items = ambiguous_invoices | ambiguous_orders | ambiguous_receipts
+    if ambiguous_items:
+        coverage.append({
+            "kind": "ambiguous_purchase_item_ownership",
+            "count": len(ambiguous_items),
+            "detail": (
+                "A PO and item pair has multiple known vendors and some rows omit vendor identity. "
+                "Affected comparisons were skipped until those rows can be assigned to a vendor."
+            ),
+            "invoice_items": len(ambiguous_invoices),
+            "purchase_order_items": len(ambiguous_orders),
+            "goods_receipt_items": len(ambiguous_receipts),
+        })
     if goods_receipts is None:
         coverage.append(
             {

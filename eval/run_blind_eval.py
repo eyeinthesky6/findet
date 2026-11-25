@@ -30,6 +30,7 @@ for _dir in (EVAL_DIR, SCRIPTS_DIR):
         sys.path.insert(0, str(_dir))
 
 from finmath import sha256_file  # noqa: E402
+from review_report import review_case_deliverables  # noqa: E402
 from generate_synthetic_cases import generate_all  # noqa: E402
 from map_table import _read_xlsx_rows  # noqa: E402
 
@@ -754,16 +755,14 @@ _SCHEME_KIND_ALIASES: dict[str, set[str]] = {
 
 
 def _finding_matches_ids(finding: dict[str, Any], expected_ids: list[str]) -> bool:
-    blob = json.dumps(finding)
-    return any(eid in blob for eid in expected_ids)
+    blob = json.dumps(finding, ensure_ascii=False)
+    return any(re.search(rf"(?<![\w-]){re.escape(eid)}(?![\w-])", blob) for eid in expected_ids)
 
 
 def _kind_aligned(finding: dict[str, Any], scheme_kind: str) -> bool:
     allowed = _SCHEME_KIND_ALIASES.get(scheme_kind, {scheme_kind})
     fkind = str(finding.get("check_kind") or "").strip()
-    if fkind:
-        return fkind in allowed
-    return True
+    return fkind in allowed
 
 
 def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_meta: dict[str, Any]) -> dict[str, Any]:
@@ -776,9 +775,26 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     matched_schemes: list[str] = []
     missed_schemes: list[str] = []
     kind_mismatches: list[str] = []
+    impact_evaluations_total = 0
+    impact_mismatches: list[dict[str, Any]] = []
     for sch in verifiable:
         id_hits = [f for f in substantive if _finding_matches_ids(f, sch["expected_record_ids"])]
         aligned_hits = [f for f in id_hits if _kind_aligned(f, sch["kind"])]
+        if sch.get("expected_impact") is not None:
+            impact_evaluations_total += 1
+            amount_expected = Decimal(sch["expected_impact"])
+            currency_expected = answer_key["expected_currency"]
+            amounts_found = [
+                (f.get("currency"), f.get("financial_impact")) for f in aligned_hits
+            ]
+            if not any(
+                currency == currency_expected and amount is not None and Decimal(amount) == amount_expected
+                for currency, amount in amounts_found
+            ):
+                impact_mismatches.append({
+                    "scheme": sch["id"], "expected_currency": currency_expected,
+                    "expected_impact": str(amount_expected), "actual": amounts_found,
+                })
         if aligned_hits:
             matched_schemes.append(sch["id"])
         else:
@@ -792,9 +808,8 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     lookalikes = answer_key.get("innocent_lookalikes", [])
     false_positives: list[str] = []
     for f in substantive:
-        blob = json.dumps(f)
         for lk in lookalikes:
-            if any(fid in blob for fid in lk["forbidden_ids"]):
+            if _finding_matches_ids(f, lk["forbidden_ids"]):
                 false_positives.append(f"{f['id']} hit {lk['id']}")
 
     # Top-5 finding precision (share of top-5 substantive findings matching any real scheme & kind)
@@ -820,6 +835,9 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     ]
 
     cit_ok, cit_total = _verify_source_traceability(findings, ev_dir)
+    report_review = review_case_deliverables(
+        case_dir=case_dir, report_path=exec_meta["report_path"], allow_open_tasks=True, log_review=False,
+    )
 
     report_text = Path(exec_meta["report_path"]).read_text(encoding="utf-8")
     no_false_all_clear = True
@@ -837,6 +855,8 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
         "recall": round(len(matched_schemes) / len(verifiable), 4) if verifiable else 1.0,
         "missed_schemes": missed_schemes,
         "kind_mismatches": kind_mismatches,
+        "impact_evaluations_total": impact_evaluations_total,
+        "impact_mismatches": impact_mismatches,
         "substantive_findings_count": len(substantive),
         "insufficient_evidence_findings_count": len(insufficient),
         "top_5_count": len(top5),
@@ -847,6 +867,8 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
         "source_citations_verified": cit_ok,
         "source_citations_total": cit_total,
         "source_traceability": round(cit_ok / cit_total, 4) if cit_total else 1.0,
+        "report_review_passed": report_review["passed"],
+        "report_review_errors": report_review["errors"],
         "reproducible_100pct": exec_meta["reproducible_100pct"],
         "interruptions_before_checkpoint": exec_meta["interruptions_before_checkpoint"],
         "resumed_integrity_ok": exec_meta["resumed_integrity_ok"],
@@ -972,7 +994,18 @@ def main(argv: list[str] | None = None) -> int:
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_text(serialized, encoding="utf-8")
     print(serialized, end="")
-    return 0
+    failed = not summary["tamper_detection_verified"] or any(
+        case["missed_schemes"]
+        or case["kind_mismatches"]
+        or case["impact_mismatches"]
+        or case["lookalike_false_positives"]
+        or case["source_citations_verified"] != case["source_citations_total"]
+        or not all(case[field] for field in (
+            "reproducible_100pct", "resumed_integrity_ok", "evidence_read_only_intact", "incomplete_evidence_honest", "report_review_passed",
+        ))
+        for case in summary["case_results"]
+    )
+    return int(failed)
 
 
 if __name__ == "__main__":

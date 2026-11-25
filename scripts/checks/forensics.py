@@ -386,6 +386,21 @@ def _fallback_cur(default_currency: str | None) -> str:
     return default_currency.strip().upper() if (default_currency and default_currency.strip()) else "UNSPECIFIED"
 
 
+_FNF_SETTLEMENT_RE = re.compile(
+    r"\b(?:f\s*&\s*f|fnf|full\s*(?:and|&)\s*final|final\s+settlement|gratuity|leave\s+encashment|severance|notice\s+pay|arrears|reimbursement)\b",
+    re.IGNORECASE,
+)
+_EXITED_STATUS_TOKENS = frozenset({"resigned", "terminated", "exited", "inactive", "separated", "left", "relieved"})
+
+
+def _employee_identity_fields(row: dict[str, Any]) -> tuple[str, str, str, str]:
+    emp_id = str(row.get("employee_id") or row.get("emp_id") or "").strip().upper()
+    emp_name = str(row.get("employee_name") or row.get("name") or row.get("full_name") or "").strip()
+    norm_name = normalize_name(emp_name)
+    bank_acc = normalize_account(row.get("bank_account") or row.get("salary_account") or "")
+    return emp_id, emp_name, norm_name, bank_acc
+
+
 def _employee_pay_amount(row: dict[str, Any]) -> Decimal:
     for field in ("salary", "gross_pay", "net_pay", "amount", "monthly_pay"):
         raw = row.get(field)
@@ -773,6 +788,92 @@ def check_forensic_red_flags(
                     ],
                 }
             )
+
+        # 2b. Post-termination / resigned employee payroll payments
+        if parsed_payments:
+            exited_missing_date = 0
+            for erow in emp_rows:
+                emp_id, emp_name, emp_norm, emp_bank = _employee_identity_fields(erow)
+                exit_dt = None
+                for dfld in ("exit_date", "termination_date", "resignation_date", "last_working_day", "lwd", "relieving_date"):
+                    exit_dt = _safe_parse_optional_date(erow.get(dfld), field_name=f"employee.{dfld}", fmt=date_format)
+                    if exit_dt is not None:
+                        break
+                status_tok = str(erow.get("status") or erow.get("employment_status") or "").strip().lower()
+                if exit_dt is None:
+                    if status_tok in _EXITED_STATUS_TOKENS:
+                        exited_missing_date += 1
+                    continue
+                post_hits: list[dict[str, Any]] = []
+                for p in parsed_payments:
+                    if p["date"] <= exit_dt:
+                        continue
+                    p_emp_id = str(p["row"].get("employee_id") or p["row"].get("emp_id") or "").strip().upper()
+                    matched_by = ""
+                    if emp_id and p_emp_id and p_emp_id == emp_id:
+                        matched_by = "employee_id"
+                    elif emp_bank and p["bank_account"] and p["bank_account"] == emp_bank:
+                        matched_by = "bank_account"
+                    elif emp_norm and p["norm_name"] and p["norm_name"] == emp_norm:
+                        matched_by = "employee_name"
+                    if not matched_by:
+                        continue
+                    days_after = (p["date"] - exit_dt).days
+                    pay_type_txt = " ".join(
+                        str(x) for x in (p["memo"], p["category"], p["row"].get("payment_type") or "") if x
+                    )
+                    if days_after <= 45 and _FNF_SETTLEMENT_RE.search(pay_type_txt):
+                        lookalikes.append(
+                            {
+                                "kind": "post_termination_payroll_payment",
+                                "employee_id": emp_id or emp_name,
+                                "reason": f"Legitimate Full & Final (F&F) / exit settlement {days_after}d after exit_date ({exit_dt.isoformat()}).",
+                                "citations": [make_citation(erow, "exit_date"), make_citation(p["row"], "F&F settlement")],
+                            }
+                        )
+                        continue
+                    post_hits.append({"p": p, "days_after": days_after, "matched_by": matched_by})
+
+                if post_hits:
+                    total_post_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+                    for h in post_hits:
+                        total_post_by_cur[h["p"]["currency"]] += h["p"]["amount"]
+                    primary_cur = next(iter(sorted(total_post_by_cur.keys())), fb_cur)
+                    total_post = total_post_by_cur.get(primary_cur, Decimal("0"))
+                    max_days = max(h["days_after"] for h in post_hits)
+                    finding_seq += 1
+                    findings.append(
+                        {
+                            "id": f"FRD-{finding_seq:03d}",
+                            "kind": "post_termination_payroll_payment",
+                            "status": "verified_discrepancy" if max_days > 45 else "corroborated_suspicion",
+                            "evidence_confidence": "high",
+                            "employee_id": emp_id or emp_name,
+                            "employee_name": emp_name,
+                            "exit_date": exit_dt.isoformat(),
+                            "days_after_exit": max_days,
+                            "currency": primary_cur,
+                            "excess_amount": fmt_money(total_post),
+                            "calculation": (
+                                f"{len(post_hits)} payment(s) totaling {primary_cur} {fmt_money(total_post)} "
+                                f"paid up to {max_days}d after exit_date {exit_dt.isoformat()} "
+                                f"(matched on {post_hits[0]['matched_by']})."
+                            ),
+                            "citations": [make_citation(erow, f"exit_date {exit_dt.isoformat()}")]
+                            + [make_citation(h["p"]["row"], f"+{h['days_after']}d post-exit") for h in post_hits[:5]],
+                            "alternative_explanations": [
+                                "Delayed Full & Final (F&F) settlement, leave encashment, or gratuity payout.",
+                                "Employee was re-hired or converted to an external consultant without updating HR exit_date.",
+                            ],
+                        }
+                    )
+            if exited_missing_date > 0:
+                coverage.append(
+                    {
+                        "kind": "exited_employee_missing_exit_date",
+                        "detail": f"{exited_missing_date} employee record(s) have resigned/terminated status without an exit_date; post-exit payroll check skipped for those rows.",
+                    }
+                )
     else:
         coverage.append(
             {
@@ -1648,7 +1749,7 @@ def check_forensic_red_flags(
 
     # 8. GL / Manual Journal Entry forensics: unbalanced entries, period-end spikes, keywords, reversals, SoD, weekends
     if journal_rows:
-        je_groups: dict[tuple[str, str], dict[str, Any]] = {}
+        je_groups: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
         manual_month_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
         manual_month_entries: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         all_manual_jes: list[dict[str, Any]] = []
@@ -1690,7 +1791,9 @@ def check_forensic_red_flags(
             maker_tok = str(row.get("created_by") or row.get("entered_by") or row.get("prepared_by") or row.get("user_id") or "").strip()
             checker_tok = str(row.get("approved_by") or row.get("posted_by") or row.get("authorized_by") or row.get("reviewer") or "").strip()
 
-            gkey = (jid, cur) if jid else (f"__UNKEYED_ROW_{idx_j}", cur)
+            entity = normalize_name(str(row.get("entity_id") or row.get("legal_entity") or row.get("company") or ""))
+            book = normalize_name(str(row.get("ledger_id") or row.get("book_id") or ""))
+            gkey = (jid or f"__UNKEYED_ROW_{idx_j}", cur, jdate.isoformat() if jdate else "", entity, book)
             je_grp = je_groups.get(gkey)
             if je_grp is None:
                 je_grp = {
@@ -1702,8 +1805,9 @@ def check_forensic_red_flags(
                     "date": jdate,
                     "is_auto": is_auto,
                     "narrations": [],
-                    "dr_accounts": set(),
-                    "cr_accounts": set(),
+                    "account_movements": defaultdict(Decimal),
+                    "entity": entity,
+                    "book": book,
                     "makers": set(),
                     "checkers": set(),
                     "rows": [],
@@ -1716,11 +1820,8 @@ def check_forensic_red_flags(
                 je_grp["date"] = jdate
             if narr_txt:
                 je_grp["narrations"].append(narr_txt)
-            if acct_tok:
-                if dr > Decimal("0") or cr < Decimal("0"):
-                    je_grp["dr_accounts"].add(acct_tok)
-                if cr > Decimal("0") or dr < Decimal("0"):
-                    je_grp["cr_accounts"].add(acct_tok)
+            if dr != cr:
+                je_grp["account_movements"][acct_tok] += dr - cr
             if maker_tok:
                 je_grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
             if checker_tok:
@@ -1763,8 +1864,9 @@ def check_forensic_red_flags(
                         "date": je_grp["date"],
                         "amount": eff_val,
                         "narrations": je_grp["narrations"],
-                        "dr_accounts": je_grp["dr_accounts"],
-                        "cr_accounts": je_grp["cr_accounts"],
+                        "account_movements": {a: n for a, n in je_grp["account_movements"].items() if n},
+                        "entity": je_grp["entity"],
+                        "book": je_grp["book"],
                         "makers": je_grp["makers"],
                         "checkers": je_grp["checkers"],
                         "rows": je_grp["rows"],
@@ -1863,7 +1965,9 @@ def check_forensic_red_flags(
             last_dom_o = calendar.monthrange(odt.year, odt.month)[1]
             if odt.day < last_dom_o - 4:
                 continue
-            orig_all = orig["dr_accounts"] | orig["cr_accounts"]
+            orig_accounts = orig["account_movements"]
+            if not orig_accounts or "" in orig_accounts or sum(orig_accounts.values(), Decimal("0")):
+                continue
             for ri in range(oi + 1, len(dated_manual)):
                 if ri in used_rev_indices:
                     continue
@@ -1874,27 +1978,12 @@ def check_forensic_red_flags(
                     break
                 if day_delta < 1 or rdt.day > 7 or rdt.month == odt.month:
                     continue
-                if rev["currency"] != orig["currency"]:
+                if (rev["currency"], rev["entity"], rev["book"]) != (orig["currency"], orig["entity"], orig["book"]):
                     continue
                 if abs(rev["amount"] - orig["amount"]) > Decimal("0.01"):
                     continue
-                rev_all = rev["dr_accounts"] | rev["cr_accounts"]
-                if orig_all and rev_all:
-                    orig_both = bool(orig["dr_accounts"] and orig["cr_accounts"])
-                    rev_both = bool(rev["dr_accounts"] and rev["cr_accounts"])
-                    if orig_both and rev_both:
-                        swapped = bool(
-                            (orig["dr_accounts"] & rev["cr_accounts"])
-                            or (orig["cr_accounts"] & rev["dr_accounts"])
-                        )
-                    else:
-                        swapped = bool(
-                            (orig["dr_accounts"] & rev["cr_accounts"])
-                            or (orig["cr_accounts"] & rev["dr_accounts"])
-                            or (orig_all & rev_all)
-                        )
-                    if not swapped:
-                        continue
+                if rev["account_movements"] != {account: -amount for account, amount in orig_accounts.items()}:
+                    continue
                 used_rev_indices.add(oi)
                 used_rev_indices.add(ri)
                 finding_seq += 1
@@ -1914,9 +2003,8 @@ def check_forensic_red_flags(
                             f"on {rdt.isoformat()} (+{day_delta}d) at opening of the new period."
                         ),
                         "citations": [
-                            make_citation(orig["rows"][0], f"period-end {orig['journal_id']} {odt.isoformat()}"),
-                            make_citation(rev["rows"][0], f"opening reversal {rev['journal_id']} {rdt.isoformat()}"),
-                        ],
+                            make_citation(r, f"period-end {orig['journal_id']} {odt.isoformat()}") for r in orig["rows"]
+                        ] + [make_citation(r, f"opening reversal {rev['journal_id']} {rdt.isoformat()}") for r in rev["rows"]],
                         "alternative_explanations": [
                             "Standard month-end accrual (e.g., unbilled vendor expense or payroll accrual) reversed on Day 1 upon formal invoice posting.",
                         ],

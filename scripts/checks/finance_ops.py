@@ -135,21 +135,25 @@ def check_finance_ops_summary(
         is_rev = is_credit_or_reversal(row, amt)
         signed_amt = -abs(amt) if is_rev else amt
         ym = dt.strftime("%Y-%m")
-        seen_months.add(ym)
         vkey = vendor_key(row)
         vname = str(row.get("vendor_name") or vkey).strip()
-        monthly_totals[cur][ym] += signed_amt
-        vendor_totals[(cur, vname)] += signed_amt
-        vendor_monthly[(cur, vkey)][ym].append({"row": row, "amount": signed_amt, "date": dt, "vendor_name": vname})
+        direction = str(
+            row.get("direction") or row.get("cashflow_type") or row.get("txn_type")
+            or row.get("dc") or row.get("dr_cr") or row.get("ledger_side") or row.get("type") or ""
+        ).strip().upper()
+        is_inflow_receipt = direction in {
+            "IN", "INFLOW", "RECEIPT", "CUSTOMER_PAYMENT", "SALES_RECEIPT",
+            "COLLECTION", "CR", "CREDIT", "DEPOSIT", "AR", "AR_RECEIPT",
+        } or bool(not direction and row.get("customer_name") and not row.get("vendor_name"))
+        if not is_inflow_receipt:
+            seen_months.add(ym)
+            monthly_totals[cur][ym] += signed_amt
+            vendor_totals[(cur, vname)] += signed_amt
+            vendor_monthly[(cur, vkey)][ym].append({"row": row, "amount": signed_amt, "date": dt, "vendor_name": vname})
 
         pmode = str(row.get("payment_mode") or "").strip().lower()
-        is_cash_mode = ("cash" in pmode) or (
+        is_cash_mode = bool(re.search(r"\bcash\b", pmode)) or (
             not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
-        )
-        is_inflow_receipt = (
-            str(row.get("direction") or row.get("txn_type") or row.get("type") or "").strip().upper()
-            in ("IN", "INFLOW", "RECEIPT", "CUSTOMER_PAYMENT", "SALES_RECEIPT")
-            or bool(str(row.get("customer_name") or "").strip() and not str(row.get("vendor_name") or "").strip())
         )
         if not is_rev and amt > Decimal("0") and is_cash_mode:
             if is_inflow_receipt:
@@ -272,7 +276,7 @@ def check_finance_ops_summary(
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             if day_sum > limit:
                 vname = items[0]["vendor_name"]
-                is_gta_group = any(i["is_gta"] for i in items)
+                is_gta_group = all(i["is_gta"] for i in items)
                 if cur == "INR" and is_gta_group and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
                     lookalikes.append(
                         {
@@ -328,7 +332,7 @@ def check_finance_ops_summary(
             if not vkey:
                 continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
-            is_gta_group = any(i["is_gta"] for i in items)
+            is_gta_group = all(i["is_gta"] for i in items)
             eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
             band_floor = eff_limit * Decimal("0.75")
             if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
@@ -398,10 +402,12 @@ def check_finance_ops_summary(
     eff_receipt_limit = (
         cash_receipt_daily_limit
         if cash_receipt_daily_limit is not None
-        else (Decimal("200000") if (default_currency == "INR" or any(cur == "INR" for _, _, cur in cash_receipts_by_day)) else None)
+        else Decimal("200000")
     )
     if eff_receipt_limit is not None:
         for (ckey, dt, cur), items in sorted(cash_receipts_by_day.items()):
+            if cur != "INR" and cash_receipt_daily_limit is None:
+                continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             cur_limit = (
                 Decimal("200000")
@@ -414,7 +420,7 @@ def check_finance_ops_summary(
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
-                        "kind": "sec_269st_cash_receipt_limit_exceeded",
+                        "kind": "sec_269st_cash_receipt_limit_exceeded" if cur == "INR" and cur_limit == Decimal("200000") else "cash_receipt_policy_limit_exceeded",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
                         "customer_key": ckey,
@@ -424,8 +430,9 @@ def check_finance_ops_summary(
                         "excess_amount": fmt_money(day_sum),
                         "calculation": (
                             f"{len(items)} cash receipt(s) from '{cname}' on {dt.isoformat()} total "
-                            f"{cur} {fmt_money(day_sum)}, reaching or exceeding Income Tax Sec 269ST threshold "
-                            f"{cur} {fmt_money(cur_limit)} (penalty under Section 271DA is 100% of the sum received)."
+                            f"{cur} {fmt_money(day_sum)}, reaching or exceeding the "
+                            f"{'Section 269ST' if cur == 'INR' and cur_limit == Decimal('200000') else 'configured daily cash receipt'} "
+                            f"threshold of {cur} {fmt_money(cur_limit)}."
                         ),
                         "citations": [make_citation(i["row"], f"cash receipt {fmt_money(i['amount'])}") for i in items],
                         "alternative_explanations": [
@@ -1099,6 +1106,28 @@ def check_cfo_cashflow_forecast(
     coverage: list[dict[str, Any]] = []
     finding_seq = 0
 
+    def parse_anchor(value: str, field: str) -> date:
+        try:
+            return parse_date(value, field, fmt=date_format)
+        except (FinDataError, ValueError):
+            return parse_date(value, field, fmt="%Y-%m-%d")
+
+    balance_date = parse_anchor(cash_balance_date, "cash_balance_date") if cash_balance_date else None
+    cutoff = parse_anchor(as_of_date, "as_of_date") if as_of_date else balance_date
+    if cash_balance not in (None, "") and balance_date is not None and cutoff != balance_date:
+        raise FinDataError("Opening cash must be dated on the forecast as-of date. Supply the closing balance for that date.")
+    dated_transactions = [
+        (parse_date(row.get("date"), field_name="date", fmt=date_format), row)
+        for row in transactions
+    ]
+    eligible_transactions = [(dt, row) for dt, row in dated_transactions if cutoff is None or dt <= cutoff]
+    future_transaction_count = len(dated_transactions) - len(eligible_transactions)
+    if future_transaction_count:
+        coverage.append({
+            "kind": "post_cutoff_transactions_excluded",
+            "detail": f"Excluded {future_transaction_count} bank transaction(s) dated after the forecast as-of date.",
+        })
+
     explicit_direction_or_negative = any(
         (
             str(
@@ -1123,9 +1152,9 @@ def check_cfo_cashflow_forecast(
             )
             or parse_optional_decimal(r.get("amount"), "amount") < Decimal("0")
         )
-        for r in transactions
+        for _, r in eligible_transactions
     )
-    default_all_outflows = bool(transactions) and not explicit_direction_or_negative
+    default_all_outflows = bool(eligible_transactions) and not explicit_direction_or_negative
     if default_all_outflows:
         coverage.append(
             {
@@ -1139,21 +1168,22 @@ def check_cfo_cashflow_forecast(
 
     parsed_txns: list[dict[str, Any]] = []
     max_seen_dt: date | None = None
-    min_seen_dt: date | None = None
-    for row in transactions:
-        dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
+    for dt, row in eligible_transactions:
         signed_amt = _infer_cashflow_signed_amount(row, default_all_outflows)
         cur = resolve_currency(row, default_currency)
         max_seen_dt = dt if max_seen_dt is None else max(max_seen_dt, dt)
-        min_seen_dt = dt if min_seen_dt is None else min(min_seen_dt, dt)
         parsed_txns.append({"row": row, "date": dt, "ym": dt.strftime("%Y-%m"), "signed_amt": signed_amt, "currency": cur})
 
     parsed_open: list[dict[str, Any]] = []
     cf_inferred_side = 0
     cf_assumed_due = 0
+    future_open_count = 0
     for row in open_invoices or []:
-        amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
         inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
+        if cutoff is not None and inv_dt > cutoff:
+            future_open_count += 1
+            continue
+        amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
         due_raw = str(row.get("due_date") or "").strip()
         if due_raw:
             due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format)
@@ -1178,6 +1208,11 @@ def check_cfo_cashflow_forecast(
                 "is_credit": amt <= Decimal("0") or is_credit_or_reversal(row, amt),
             }
         )
+    if future_open_count:
+        coverage.append({
+            "kind": "post_cutoff_open_items_excluded",
+            "detail": f"Excluded {future_open_count} open invoice(s) issued after the forecast as-of date.",
+        })
     if cf_inferred_side:
         coverage.append(
             {
@@ -1193,12 +1228,8 @@ def check_cfo_cashflow_forecast(
             }
         )
 
-    anchor_raw = as_of_date or cash_balance_date
-    if anchor_raw:
-        try:
-            ref_date = parse_date(anchor_raw, "as_of_date", fmt=date_format)
-        except (FinDataError, ValueError):
-            ref_date = parse_date(anchor_raw, "as_of_date", fmt="%Y-%m-%d")
+    if cutoff is not None:
+        ref_date = cutoff
     else:
         ref_date = max_seen_dt or date.today()
         coverage.append(
@@ -1228,6 +1259,10 @@ def check_cfo_cashflow_forecast(
         if cash_balance not in (None, "")
         else None
     )
+    if opening_cash is not None and len(currencies) > 1:
+        if def_cur_up not in currencies:
+            raise FinDataError("The opening cash balance needs an explicit currency. Set --default-currency to its currency for a mixed-currency forecast.")
+        primary_cur = def_cur_up
     if opening_cash is None:
         coverage.append(
             {

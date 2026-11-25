@@ -525,6 +525,7 @@ def check_invoice_payment_matching(
             )
             continue
         p_cands: list[tuple[int, int, int, str, str, int]] = []
+        same_reference: list[int] = []
         for pidx, pos in enumerate(pos_pays):
             if pidx in cancelled_pay_ids or pos["amount"] <= Decimal("0"):
                 continue
@@ -535,6 +536,8 @@ def check_invoice_payment_matching(
                 continue
             if pos["date"] > rev["date"]:
                 continue
+            if ref_match:
+                same_reference.append(pidx)
             if abs(pos["amount"] - abs_rev) <= amount_tolerance or pos["amount"] > abs_rev + amount_tolerance:
                 exact_rank = 0 if abs(pos["amount"] - abs_rev) <= amount_tolerance else 1
                 p_cands.append((0 if ref_match else 1, exact_rank, -pos["date"].toordinal(), pos["norm_ref"], pos["id"], pidx))
@@ -559,9 +562,35 @@ def check_invoice_payment_matching(
                     "citations": [make_citation(pos["row"]), make_citation(rev["row"])],
                 }
             )
+        elif same_reference:
+            remaining = abs_rev
+            applied: list[dict[str, Any]] = []
+            for pidx in sorted(same_reference, key=lambda i: (pos_pays[i]["date"], pos_pays[i]["id"]), reverse=True):
+                pos = pos_pays[pidx]
+                allocation = min(pos["amount"], remaining)
+                pos["amount"] -= allocation
+                remaining -= allocation
+                applied.append(pos)
+                if pos["amount"] == Decimal("0"):
+                    cancelled_pay_ids.add(pidx)
+                if remaining == Decimal("0"):
+                    break
+            lookalikes.append({
+                "kind": "payment_reversal_netted", "reversal_id": rev["id"],
+                "amount": fmt_money(abs_rev - remaining), "currency": rev["currency"],
+                "reason": "Reversal netted against earlier payments linked to the same invoice.",
+                "citations": [make_citation(p["row"]) for p in applied] + [make_citation(rev["row"])],
+            })
+            if remaining > Decimal("0"):
+                unapplied_reversals_count += 1
         else:
             unapplied_reversals_count += 1
 
+    if unapplied_reversals_count:
+        coverage.append({
+            "kind": "unapplied_payment_reversals",
+            "detail": f"{unapplied_reversals_count} payment reversal(s) could not be fully allocated from the supplied records.",
+        })
     parsed_pays = [p for idx, p in enumerate(pos_pays) if idx not in cancelled_pay_ids]
 
     matched_inv_idxs: set[int] = set()

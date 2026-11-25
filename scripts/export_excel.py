@@ -25,7 +25,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError  # noqa: E402
-from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto  # noqa: E402
+from finmath import _os_replace_with_retry, clean_text_cell, protect_inputs, read_text_auto  # noqa: E402
 from security_guard import strip_bidi_controls  # noqa: E402
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|")
@@ -256,7 +256,10 @@ def export_case_workbook(
         _compute_case_gaps,
         _read_jsonl,
         _verify_evidence_integrity,
+        case_taskboard_rows,
         check_safe_private_dir,
+        largest_active_impact_by_currency,
+        payout_assessment_rows,
     )
 
     integrity_rows = _verify_evidence_integrity(manifest)
@@ -267,14 +270,10 @@ def export_case_workbook(
         tasks_doc=tasks_doc,
         journal=journal,
         integrity_rows=integrity_rows,
+        user_inputs=_read_jsonl(cdir / "user-inputs.jsonl"),
     )
 
-    impact_by_currency: dict[str, Decimal] = {}
-    for f in findings:
-        imp = _parse_decimal_or_none(f.get("financial_impact"))
-        cur = str(f.get("currency") or "").strip().upper()
-        if imp is not None and cur:
-            impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + imp
+    impact_by_currency = largest_active_impact_by_currency(findings)
 
     totals_str = ", ".join(f"{c} {format(v, 'f')}" for c, v in sorted(impact_by_currency.items())) or "None"
     summary_rows: list[list[Any]] = [
@@ -285,7 +284,7 @@ def export_case_workbook(
         ["Period in Scope", period_val],
         ["Concern", concern_val],
         ["Total Findings", len(findings)],
-        ["Quantified Exposure (non-additive across overlapping checks)", totals_str],
+        ["Largest Active Flagged Amount by Currency", totals_str],
         ["Registered Evidence Files", len(integrity_rows)],
         ["Open Anti-Gap Count", gap_summary["gap_count"]],
         ["Ready For Checkpoint", "YES" if gap_summary["ready_for_checkpoint"] else "NO"],
@@ -311,10 +310,14 @@ def export_case_workbook(
             "Missing Evidence",
             "Review Outcome",
             "Review Explanation",
+            "Operational Resolution Date",
+            "Operational Resolution Outcome",
+            "Operational Resolution Sources",
         ]
     ]
     for f in findings:
         imp = _parse_decimal_or_none(f.get("financial_impact"))
+        resolution = f.get("resolution", {})
         cit_strs = []
         for cit in f.get("citations") or []:
             c_txt = f"{cit.get('file', '?')}:{cit.get('row', '?')}"
@@ -334,9 +337,12 @@ def export_case_workbook(
                 "; ".join(cit_strs),
                 "; ".join(str(x) for x in (f.get("calculations") or [])),
                 "; ".join(str(x) for x in (f.get("alternative_explanations") or [])),
-                "; ".join(str(x) for x in (f.get("missing_evidence") or [])),
+                "" if resolution else "; ".join(str(x) for x in (f.get("missing_evidence") or [])),
                 f.get("feedback_outcome", ""),
                 f.get("feedback_explanation", ""),
+                resolution.get("decision", {}).get("as_of", ""),
+                ("Outside the current lookahead" if resolution.get("reason") == "outside_lookahead" else "Resolved from supporting records") if resolution else "",
+                "; ".join(f"{c['file']}:{c['row']}" for c in resolution.get("citations", [])),
             ]
         )
 
@@ -370,20 +376,7 @@ def export_case_workbook(
             ]
         )
 
-    task_rows: list[list[Any]] = [
-        ["Task ID", "Status", "Title", "Linked IDs", "Blocker", "Updated At"],
-    ]
-    for t in tasks:
-        task_rows.append(
-            [
-                t.get("id", ""),
-                t.get("status", ""),
-                t.get("title", ""),
-                ", ".join(str(x) for x in (t.get("linked_ids") or [])),
-                t.get("blocker", ""),
-                t.get("updated_at", ""),
-            ]
-        )
+    task_rows = case_taskboard_rows(tasks, gap_summary["unmet_task_dependencies"])
 
     sheets: list[tuple[str, list[list[Any]]]] = [
         ("Summary", summary_rows),
@@ -391,6 +384,12 @@ def export_case_workbook(
         ("Coverage_Gaps", coverage_rows),
         ("Task_Ledger", task_rows),
     ]
+    payout_rows = payout_assessment_rows(hyp_doc.get("hypotheses", []))
+    if payout_rows:
+        sheets.append(("Payout_Review", [
+            ["Hypothesis ID", "Status", "Outcome", "Alternative Status", "Explanation", "Next Evidence", "Source Rows"],
+            *payout_rows,
+        ]))
 
     # Collect Vendor_Followup and RCM schedule from gst_itc working JSONs (newest first, deduplicated)
     followup_rows: list[list[Any]] = []
@@ -485,11 +484,11 @@ def export_case_workbook(
                         "Check Kinds",
                         "Check Families",
                         "Linked Findings",
-                        "Combined Exposure / Notes",
+                        "Largest Individual Flag / Notes",
                     ]
                 ]
                 for ec in ent_corrs:
-                    exp_map = ec.get("combined_exposure_by_currency") or {}
+                    exp_map = ec.get("largest_flagged_amount_by_currency") or {}
                     exp_str = ", ".join(f"{c} {a}" for c, a in sorted(exp_map.items())) or "N/A"
                     dc_rows.append(
                         [
@@ -519,6 +518,7 @@ def export_case_workbook(
                 sheets.append(("Detective_Correlations", dc_rows))
 
     dest = out_path.expanduser().resolve() if out_path else (cdir / "reports" / f"{case_id}-report.xlsx")
+    protect_inputs(dest, (ev["resolved_path"] for ev in manifest.get("evidence", [])))
     check_safe_private_dir(dest.parent, allow_non_private=allow_non_private or bool(case_meta.get("allow_non_private_dir", False)))
     written_sheets = write_multi_sheet_xlsx(dest, sheets)
     return {

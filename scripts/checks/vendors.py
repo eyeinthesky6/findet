@@ -26,6 +26,7 @@ from finmath import (
     normalize_phone,
     parse_date,
     parse_decimal,
+    parse_optional_date,
     record_id_of,
     resolve_currency,
 )
@@ -33,6 +34,20 @@ from finmath import (
 _norm_phone = normalize_phone
 _norm_email = normalize_email
 _norm_address = normalize_address
+
+
+def bank_change_approval_date(
+    row: dict[str, Any], change_date: date, date_format: str, *, require_explicit: bool = False,
+) -> date | None:
+    status = str(row.get("approval_status") or "").strip().casefold()
+    if not str(row.get("approved_by") or "").strip() or (status and status != "approved"):
+        return None
+    approved = parse_optional_date(row.get("approval_date"), field_name="bank_change.approval_date", fmt=date_format)
+    if require_explicit and (not status or approved is None):
+        return None
+    return max(change_date, approved) if approved is not None else change_date
+
+
 def _norm_vendor_actor(raw: Any) -> str:
     return normalize_actor(raw)
 
@@ -144,6 +159,7 @@ def check_vendor_beneficiaries(
             if field not in {"bank_account", "beneficiary_account", "iban", "account"}:
                 continue
             cdate = parse_date(row.get("change_date"), field_name="vendor_changes.change_date", fmt=date_format)
+            approval_date = bank_change_approval_date(row, cdate, date_format)
             raw_old = str(row.get("old_value") or "").strip()
             raw_new = str(row.get("new_value") or "").strip()
             changed_by = str(
@@ -162,6 +178,7 @@ def check_vendor_beneficiaries(
                 "effective_vendor_id": eff_ch_vid,
                 "vendor_name": v_lookup["vendor_name"] if v_lookup else str(row.get("vendor_name") or "").strip(),
                 "change_date": cdate,
+                "effective_date": approval_date,
                 "old_val": normalize_account(raw_old),
                 "new_val": normalize_account(raw_new),
                 "raw_old": raw_old,
@@ -170,10 +187,10 @@ def check_vendor_beneficiaries(
                 "approved_by": approved_by,
             }
             all_bank_changes[eff_ch_vid].append(ch_item)
-            if approved_by:
+            if approval_date is not None:
                 approved_changes[vid].append(ch_item)
         for vid in approved_changes:
-            approved_changes[vid].sort(key=lambda c: (c["change_date"], c["idx"]))
+            approved_changes[vid].sort(key=lambda c: (c["effective_date"], c["idx"]))
         for eff_ch_vid in all_bank_changes:
             all_bank_changes[eff_ch_vid].sort(key=lambda c: (c["change_date"], c["idx"]))
 
@@ -224,7 +241,11 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        v_entry = by_id.get(vid) if (vid and vid in by_id) else by_name.get(normalize_name(vname))
+        v_entry = by_id.get(vid)
+        if v_entry is None:
+            name_match = by_name.get(normalize_name(vname))
+            if name_match and (not vid or not name_match["vendor_id"]):
+                v_entry = name_match
         effective_vid = v_entry["effective_vendor_id"] if v_entry else (vid or normalize_name(vname))
         vendor_spend[(effective_vid, cur)] += amt
         spend_by_vendor[effective_vid][cur] += amt
@@ -253,7 +274,6 @@ def check_vendor_beneficiaries(
         )
         if not master_banks:
             paid_vendors_missing_bank.add(effective_vid)
-            continue
         if not ben:
             continue
 
@@ -261,7 +281,7 @@ def check_vendor_beneficiaries(
         changes = approved_changes.get(v_entry["vendor_id"]) or approved_changes.get(vid) or approved_changes.get(effective_vid) or []
         approved_match = None
         if changes:
-            prior_changes = [ch for ch in changes if ch["change_date"] <= pdate]
+            prior_changes = [ch for ch in changes if ch["effective_date"] <= pdate]
             if prior_changes:
                 latest_ch = prior_changes[-1]
                 if latest_ch["new_val"] and ben == latest_ch["new_val"]:
@@ -318,7 +338,7 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        if ben in master_banks:
+        if not master_banks or ben in master_banks:
             continue
 
         mismatch_groups[(effective_vid, cur, ben)].append(

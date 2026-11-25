@@ -1,0 +1,27 @@
+# Financial Controller Audit Playbook (Trial Balance, P&L & Balance Sheet)
+
+## Trigger
+Use when a founder, controller, or CA asks for a month-end / pre-audit review of:
+- Trial Balance (`Debits = Credits`) and Balance Sheet (`Assets = Liabilities + Equity`) tie-outs
+- Retained Earnings roll-forward continuity (`Prior Equity + Net Profit - Drawings/Dividends = Closing Equity`)
+- Persistent suspense, clearing, round-off, or uncleared intercompany balances
+- Abnormal contra-natural balances (negative cash, negative inventory, credit fixed assets, debit revenue)
+- CapEx-vs-OpEx capitalization shifts and MoM/YoY account flux variance outliers
+
+## Workflow
+1. **Map Trial Balance / Financial Statement exports:** Run `map_table.py inspect` -> `map_table.py map` (or pass native CSV/XLSX/JSON directly if already normalized to `account_name`, `account_type`, `debit`/`credit` or `balance`/`dr_cr`).
+2. **Run deterministic controller checks:**
+   ```powershell
+   python "<SKILL_DIR>/scripts/verify_checks.py" controller `
+     --trial-balance "<working/trial_balance.csv>" `
+     [--prior-trial-balance "<working/prior_tb.csv>"] `
+     [--bank-closing-cash "1250000"] `
+     --flux-pct 25 --flux-min-amount 50000 --capex-jump-pct 30 `
+     --default-currency INR `
+     --out "<working/controller.json>" `
+     --case-dir "<case-dir>"
+   ```
+3. **Challenge innocent alternatives before reporting:**
+   - Contra-assets (`Accumulated Depreciation`, `Bank Overdraft`), input tax credits (`Input GST`), and `Sales Return` accounts are automatically filtered into `lookalikes_filtered`.
+   - Confirm whether flux outliers reflect seasonal volume, annual renewals, or unclosed current-year profit.
+4. **Consolidate & validate:** Pass `--input "<working/controller.json>"` into `triage.py`, generate deliverables (`case_manager.py report --xlsx`), and run `review_report.py` before presenting numbers.

@@ -50,6 +50,8 @@ The investigator subprocess receives **only `blind_evidence/`**, persists state 
 
 ## 3. Measured Results (`seed=20261123`)
 
+The current runner checks the exact amount and currency for planted scenarios with a quantified answer. It also runs the report reviewer on each generated case and exits nonzero when a benchmark gate fails. The CLI steps remain scripted.
+
 | Metric | `case_complete_p2p` | `case_incomplete_evidence` | `case_revenue_leakage` | `case_india_smb_monthly` | `case_messy_indian_pilot` | `case_forensic_fraud_suite` |
 | --- | --- | --- | --- | --- | --- | --- |
 | **Scheme Recall (verifiable, kind-aligned)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** | **8 / 8 (100%)** |
@@ -88,11 +90,16 @@ Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-
    - **High-volume SMB scaling (`25,000–500,000+` rows):** Pure stdlib checks handle thousands of rows directly; for multi-month D2C/Razorpay/Tally ledgers `>= 25,000` rows, `map_table.py inspect` emits `scale_advisory` recommending opt-in `--with-scale-libs` (`duckdb` read-only `duckdb-profile`/`duckdb-query` + automatic `rapidfuzz` fuzzy matching inside `finmath`). Latent multivariate statistical outliers remain outside core scope.
    - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
 
----
+## 5. Adversarial payout reassessment
 
-## 5. Reproduction Commands
+`tests/test_adversarial_payout.py` tests the saved case through normal CLI entry points. The scenario starts with a bank payout and vendor baseline. The first run requests workflow evidence. A dated approval by a separate recorded account clears the lead. A later-supplied record with an earlier effective date reverses that conclusion and restores the finding under the original identity. The suite also exercises rejected or late approvals, a same-account maker and approver, an unrelated change record, unknown ordering, a broken account chain, altered evidence, stale reports, and replay of a superseded single-payout finding.
+
+These tests measure a bounded authorization investigation from registered exports, including report review after the conclusion changes. The six-case benchmark still uses scripted routes. Coverage of general evidence selection and open-ended investigations requires separate evaluation.
+
+## 6. Reproduction Commands
 
 ```powershell
 python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
+python -m pytest -q tests/test_adversarial_payout.py
 ```

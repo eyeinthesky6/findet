@@ -7,11 +7,22 @@ Subcommands:
   vendors        - beneficiary mismatches, approved changes, shared bank/tax/PAN IDs
   completeness   - sequence gaps, calendar gaps, missing GRNs, split approvals
   discrepancies  - line math, footing, unit-rate and quantity-vs-delivery checks
+  procurement    - shared bid submission identities and repeated award rotation
+  register       - POS, books, settlement, and refund evidence checks
   gst-itc        - GSTR-2B (JSON/XLSX/CSV) vs purchase register ITC reconciliation (+ Sec 17(5) & Rule 37)
   spend-summary  - monthly burn/spend spikes, AR/AP ageing (43B(h)), cash limits
   cfo-cashflow   - historical burn/runway metrics and 13-week rolling CFO cash forecast
   custom-rules   - deterministic execution of saved declarative JSON recipes
   forensics      - 2024-2026 forensic fraud patterns, SoD/GL journal & 2-digit Benford checks
+  controller     - Trial Balance, P&L & Balance Sheet audit, contra-natural & flux checks
+  invoice-forensics - AI/PDF/image document metadata tampering & tabular invoice forensics
+  payroll        - HR payroll vs bank, MoM variance, EPF/ESIC/PT/TDS challans & F&F recovery
+  tax-crossfile  - GSTR-1/3B vs Sales, e-invoice IRN, 26AS/AIS vs Books TDS & Sec 201(1A)
+  ar-close       - AR receipt lapping, credit-memo SoD, depreciation & accrual cutoffs
+  fpa-audit      - BVA Price/Volume/Mix, SaaS deferred revenue cutoff & marketplace tie-out
+  statutory-audit - RPT arm's-length, Sec 269SS/269T, MSMED Sec 16 interest & Drawing Power
+  treasury-audit - BRS stale items, FX revaluation, slow/NRV inventory & T&E double-dip
+  check-delta    - month-over-month master & sensitive field change watchlist
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
 structured run entry to <case-dir>/investigation-log.jsonl.
@@ -20,6 +31,7 @@ structured run entry to <case-dir>/investigation-log.jsonl.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -30,22 +42,36 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, check_safe_private_dir
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, require_case_task
+from checks.ar_close import check_ar_close_controls
 from checks.completeness import check_completeness_and_controls
+from checks.controller import check_controller_audit
+from checks.delta_watch import check_delta_watchlist
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
+from checks.asset_continuity import CONTINUITY_WINDOWS, check_asset_continuity, parse_continuity_window
 from checks.finance_ops import check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary
 from checks.forensics import check_forensic_red_flags
+from checks.fpa_marketplace import check_fpa_and_marketplace
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
+from checks.invoice_forensics import check_invoice_forensics
 from checks.matching import check_invoice_payment_matching
+from checks.payroll import check_payroll_reconciliation
+from checks.operational_review import check_operational_review
+from checks.procurement import check_procurement_bids
+from checks.register import check_register_reconciliation
+from checks.statutory_caro import check_statutory_caro_audit
+from checks.tax_crossfile import check_tax_crossfile_reconciliation
+from checks.treasury_inventory import check_treasury_and_inventory
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_decimal
+from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_date, parse_decimal, protect_inputs
 from profile_manager import load_profile
 
 
 def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--out", default="", help="Optional path to write deterministic JSON output.")
     p.add_argument("--case-dir", default="", help="Optional FinDet case dir to log tool run.")
+    p.add_argument("--task-id", default="", help="Associate the run with an existing task in --case-dir.")
     p.add_argument("--profile-dir", default="", help="Optional company profile dir to inherit currency/limits/recipes.")
     p.add_argument("--default-currency", default="", help="Fallback ISO currency when rows omit currency.")
     p.add_argument("--date-format", default="%Y-%m-%d", help="Expected strptime date format (default: %%Y-%%m-%%d).")
@@ -117,11 +143,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_dsc.add_argument("--flag-underbilled-delivery", action="store_true")
     _add_common_flags(p_dsc)
 
+    p_proc = sub.add_parser("procurement", help="Check bid submission overlap and competitive award rotation.")
+    p_proc.add_argument("--bids", required=True)
+    p_proc.add_argument("--awards", default="")
+    _add_common_flags(p_proc)
+
+    p_oper = sub.add_parser("operational-review", help="Verify commitments, operational use and payout eligibility.")
+    p_oper.add_argument("--reviews", required=True)
+    p_oper.add_argument("--operational-proof", default="")
+    p_oper.add_argument("--as-of-date", required=True)
+    _add_common_flags(p_oper)
+
+    p_cont = sub.add_parser("asset-continuity", help="Check paid asset registration, asset usage and critical payables.")
+    p_cont.add_argument("--asset-purchases", default="")
+    p_cont.add_argument("--asset-register", default="")
+    p_cont.add_argument("--asset-usage", default="")
+    p_cont.add_argument("--open-payables", default="")
+    p_cont.add_argument("--operating-dependencies", default="")
+    p_cont.add_argument("--as-of-date", required=True)
+    p_cont.add_argument("--idle-days", type=int, help="Override the profile's asset idle window (default 90).")
+    p_cont.add_argument("--horizon-days", type=int, help="Override the profile's critical payable lookahead (default 14).")
+    _add_common_flags(p_cont)
+
+    p_reg = sub.add_parser("register", help="Compare POS events to books, settlements, and return evidence.")
+    p_reg.add_argument("--pos-events", required=True)
+    p_reg.add_argument("--bookings", default="")
+    p_reg.add_argument("--settlements", default="")
+    p_reg.add_argument("--return-evidence", default="")
+    p_reg.add_argument("--scope-start", required=True)
+    p_reg.add_argument("--as-of-date", required=True)
+    p_reg.add_argument("--lag-days", type=int, default=3)
+    p_reg.add_argument("--tolerance", default="0.01")
+    _add_common_flags(p_reg)
+
     p_gst = sub.add_parser("gst-itc", help="Reconcile purchase register against GSTR-2B (CSV/JSON).")
     p_gst.add_argument("--books", required=True)
     p_gst.add_argument("--gstr2b", required=True)
     p_gst.add_argument("--tolerance", default="1.00")
     p_gst.add_argument("--payments", default="", help="Optional vendor payments CSV/JSON for CGST Rule 37 180-day unpaid ITC check.")
+    p_gst.add_argument("--receipt-evidence", default="", help="Independent invoice receipt status for documented ITC claims.")
     p_gst.add_argument("--as-of-date", default="", help="Reference date (YYYY-MM-DD) for CGST Rule 37 180-day ITC checks.")
     p_gst.add_argument("--skip-gstin-checksum", action="store_true", help="Disable GSTN Mod-36 check-digit verification (regex syntax only).")
     p_gst.add_argument("--no-blocked-credit-screen", action="store_true", help="Disable CGST Sec 17(5) blocked-credit keyword screening.")
@@ -186,6 +246,107 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--rsf-threshold", default=None, help="Nigrini Relative Size Factor (RSF) threshold (default 10.0).")
     _add_common_flags(p_frd)
 
+    p_ctl = sub.add_parser(
+        "controller",
+        help="Run V1.6-A Financial Controller audit on Trial Balance, P&L, and Balance Sheet.",
+    )
+    p_ctl.add_argument("--trial-balance", default="", help="Current-period Trial Balance CSV/XLSX/JSON.")
+    p_ctl.add_argument("--prior-trial-balance", default="", help="Optional prior-period Trial Balance for flux & equity roll-forward.")
+    p_ctl.add_argument("--pnl", default="", help="Optional separate P&L statement CSV/XLSX/JSON.")
+    p_ctl.add_argument("--balance-sheet", default="", help="Optional separate Balance Sheet CSV/XLSX/JSON.")
+    p_ctl.add_argument("--bank-closing-cash", default="", help="Optional bank statement closing cash balance for tie-out.")
+    p_ctl.add_argument("--tolerance", default="1.00", help="Rounding tolerance for TB/BS/cash tie-outs (default 1.00).")
+    p_ctl.add_argument("--flux-pct", default="25", help="MoM/YoY account flux variance threshold %% (default 25).")
+    p_ctl.add_argument("--flux-min-amount", default="50000", help="Minimum monetary delta for flux & CapEx jump alerts (default 50000).")
+    p_ctl.add_argument("--capex-jump-pct", default="30", help="CapEx-vs-OpEx share jump threshold in percentage points (default 30).")
+    p_ctl.add_argument("--suspense-min-amount", default="1.00", help="Minimum balance to flag suspense/clearing accounts (default 1.00).")
+    _add_common_flags(p_ctl)
+
+    p_invf = sub.add_parser(
+        "invoice-forensics",
+        help="Inspect PDF/image invoice metadata for AI/editor tampering and tabular invoice fraud.",
+    )
+    p_invf.add_argument("--invoices", default="", help="Optional tabular invoices CSV/XLSX/JSON.")
+    p_invf.add_argument("--doc-files", nargs="*", default=[], help="Optional PDF/PNG/JPG invoice files to fingerprint.")
+    p_invf.add_argument("--doc-dir", default="", help="Optional directory of PDF/PNG/JPG invoice files to scan.")
+    p_invf.add_argument("--tolerance", default="1.00")
+    p_invf.add_argument("--mod-delay-days", type=int, default=7)
+    _add_common_flags(p_invf)
+
+    p_pay = sub.add_parser("payroll", help="Reconcile HR payroll register vs bank, MoM variance, statutory challans, and F&F.")
+    p_pay.add_argument("--payroll-register", default="")
+    p_pay.add_argument("--bank-payments", default="")
+    p_pay.add_argument("--prior-payroll", default="")
+    p_pay.add_argument("--challans", default="")
+    p_pay.add_argument("--fnf", default="")
+    p_pay.add_argument("--tolerance", default="1.00")
+    p_pay.add_argument("--mom-spike-pct", default="25")
+    p_pay.add_argument("--mom-min-amount", default="5000")
+    _add_common_flags(p_pay)
+
+    p_tax = sub.add_parser("tax-crossfile", help="Cross-reconcile GSTR-1/3B vs Sales, IRN gaps, 26AS vs Books TDS, and 201(1A).")
+    p_tax.add_argument("--sales-register", default="")
+    p_tax.add_argument("--gstr1", default="")
+    p_tax.add_argument("--gstr3b", default="")
+    p_tax.add_argument("--books-tds", default="")
+    p_tax.add_argument("--portal-26as", default="")
+    p_tax.add_argument("--tds-challans", default="")
+    p_tax.add_argument("--no-einvoice", action="store_true")
+    p_tax.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_tax)
+
+    p_arc = sub.add_parser("ar-close", help="Check AR receipt lapping, credit-memo SoD, depreciation, and accrual cutoffs.")
+    p_arc.add_argument("--ar-receipts", default="")
+    p_arc.add_argument("--ar-credit-notes", default="")
+    p_arc.add_argument("--ar-invoices", default="")
+    p_arc.add_argument("--journals", default="")
+    p_arc.add_argument("--fixed-assets", default="")
+    p_arc.add_argument("--approval-threshold", default="")
+    p_arc.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_arc)
+
+    p_fpa = sub.add_parser("fpa-audit", help="Run BVA Price/Volume/Mix, deferred revenue cutoff, and marketplace tie-out.")
+    p_fpa.add_argument("--budget", default="")
+    p_fpa.add_argument("--actual", default="")
+    p_fpa.add_argument("--contracts", default="")
+    p_fpa.add_argument("--orders", default="")
+    p_fpa.add_argument("--settlements", default="")
+    p_fpa.add_argument("--as-of-date", default="")
+    p_fpa.add_argument("--variance-pct", default="15")
+    p_fpa.add_argument("--min-variance-amount", default="25000")
+    p_fpa.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_fpa)
+
+    p_stat = sub.add_parser("statutory-audit", help="Run RPT arm's-length, Sec 269SS/269T, MSMED Sec 16, and DP checks.")
+    p_stat.add_argument("--transactions", default="")
+    p_stat.add_argument("--relationship-register", default="")
+    p_stat.add_argument("--rpt-approvals", default="")
+    p_stat.add_argument("--msme-payables", default="")
+    p_stat.add_argument("--dp-inputs", default="")
+    p_stat.add_argument("--as-of-date", default="")
+    p_stat.add_argument("--rpt-rate-dev-pct", default="15")
+    p_stat.add_argument("--rbi-bank-rate-pct", default="6.5")
+    p_stat.add_argument("--dp-margin-pct", default="25")
+    p_stat.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_stat)
+
+    p_trs = sub.add_parser("treasury-audit", help="Run BRS stale items, FX revaluation, slow/NRV inventory, and T&E double-dip.")
+    p_trs.add_argument("--brs-items", default="")
+    p_trs.add_argument("--fx-open-items", default="")
+    p_trs.add_argument("--inventory", default="")
+    p_trs.add_argument("--card-txns", default="")
+    p_trs.add_argument("--reimbursements", default="")
+    p_trs.add_argument("--as-of-date", default="")
+    p_trs.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_trs)
+
+    p_dlt = sub.add_parser("check-delta", help="Diff current vs prior month master exports for new/changed risk fields.")
+    p_dlt.add_argument("--current", required=True)
+    p_dlt.add_argument("--prior", required=True)
+    p_dlt.add_argument("--key-col", default="")
+    p_dlt.add_argument("--watch-cols", default="")
+    _add_common_flags(p_dlt)
+
     return parser
 
 
@@ -209,6 +370,44 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         or None
     )
     date_fmt = args.date_format
+    if args.command == "procurement":
+        _require_distinct_inputs(args.bids, args.awards)
+        return check_procurement_bids(
+            load_records(args.bids), awards=load_records(args.awards) if args.awards else None, date_format=date_fmt,
+        )
+    if args.command == "operational-review":
+        _require_distinct_inputs(args.reviews, args.operational_proof)
+        return check_operational_review(
+            load_records(args.reviews),
+            load_records(args.operational_proof) if args.operational_proof else [],
+            as_of=parse_date(args.as_of_date, fmt=date_fmt), date_format=date_fmt,
+        )
+    if args.command == "asset-continuity":
+        paths = (args.asset_purchases, args.asset_register, args.asset_usage, args.open_payables, args.operating_dependencies)
+        _require_distinct_inputs(*paths)
+        purchases, assets, usage, payables, dependencies = [load_records(p) if p else [] for p in paths]
+        thresholds = (profile or {}).get("investigation_thresholds") or {}
+        idle_key, horizon_key = "asset_idle_days", "critical_payable_horizon_days"
+        idle = args.idle_days if args.idle_days is not None else thresholds.get(idle_key, CONTINUITY_WINDOWS[idle_key][0])
+        horizon = args.horizon_days if args.horizon_days is not None else thresholds.get(horizon_key, CONTINUITY_WINDOWS[horizon_key][0])
+        return check_asset_continuity(
+            purchases=purchases, assets=assets, usage=usage, payables=payables, dependencies=dependencies,
+            as_of=parse_date(args.as_of_date, fmt=date_fmt),
+            idle_days=parse_continuity_window(idle, idle_key), horizon_days=parse_continuity_window(horizon, horizon_key),
+            date_format=date_fmt,
+        )
+    if args.command == "register":
+        _require_distinct_inputs(args.pos_events, args.bookings, args.settlements, args.return_evidence)
+        return check_register_reconciliation(
+            load_records(args.pos_events),
+            bookings=load_records(args.bookings) if args.bookings else None,
+            settlements=load_records(args.settlements) if args.settlements else None,
+            return_evidence=load_records(args.return_evidence) if args.return_evidence else None,
+            scope_start=parse_date(args.scope_start, "scope_start", fmt=date_fmt),
+            as_of=parse_date(args.as_of_date, "as_of_date", fmt=date_fmt),
+            lag_days=args.lag_days, tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur, date_format=date_fmt,
+        )
     if args.command == "duplicates":
         records = load_records(args.input)
         return check_duplicates(
@@ -285,12 +484,15 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "gst-itc":
+        if args.receipt_evidence:
+            _require_distinct_inputs(args.books, args.gstr2b, args.receipt_evidence)
         return check_gst_itc_reconciliation(
             load_records(args.books),
             load_gstr2b_records(args.gstr2b),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur or "INR",
             payments=load_records(args.payments) if args.payments else None,
+            receipt_evidence=load_records(args.receipt_evidence) if args.receipt_evidence else None,
             as_of_date=args.as_of_date or None,
             date_format=date_fmt,
             verify_gstin_checksum=not args.skip_gstin_checksum,
@@ -399,7 +601,141 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur,
             date_format=date_fmt,
         )
+    if args.command == "controller":
+        if not any((args.trial_balance, args.pnl, args.balance_sheet)):
+            raise FinDataError(
+                "Supply at least one input (--trial-balance, --pnl, or --balance-sheet) for controller check."
+            )
+        return check_controller_audit(
+            load_records(args.trial_balance) if args.trial_balance else [],
+            prior_trial_balance=load_records(args.prior_trial_balance) if args.prior_trial_balance else None,
+            pnl_rows=load_records(args.pnl) if args.pnl else None,
+            balance_sheet_rows=load_records(args.balance_sheet) if args.balance_sheet else None,
+            bank_closing_cash=parse_decimal(args.bank_closing_cash, "bank_closing_cash") if args.bank_closing_cash else None,
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            flux_pct=parse_decimal(args.flux_pct, "flux_pct"),
+            flux_min_amount=parse_decimal(args.flux_min_amount, "flux_min_amount"),
+            capex_jump_pct=parse_decimal(args.capex_jump_pct, "capex_jump_pct"),
+            suspense_min_amount=parse_decimal(args.suspense_min_amount, "suspense_min_amount"),
+            default_currency=default_cur,
+        )
+    if args.command == "invoice-forensics":
+        return check_invoice_forensics(
+            invoices=load_records(args.invoices) if args.invoices else None,
+            doc_paths=_invoice_doc_paths(args),
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            mod_delay_days=args.mod_delay_days,
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "payroll":
+        return check_payroll_reconciliation(
+            load_records(args.payroll_register) if args.payroll_register else [],
+            bank_payments=load_records(args.bank_payments) if args.bank_payments else None,
+            prior_payroll=load_records(args.prior_payroll) if args.prior_payroll else None,
+            statutory_challans=load_records(args.challans) if args.challans else None,
+            fnf_settlements=load_records(args.fnf) if args.fnf else None,
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            mom_spike_pct=parse_decimal(args.mom_spike_pct, "mom_spike_pct"),
+            mom_min_amount=parse_decimal(args.mom_min_amount, "mom_min_amount"),
+            default_currency=default_cur,
+        )
+    if args.command == "tax-crossfile":
+        return check_tax_crossfile_reconciliation(
+            sales_register=load_records(args.sales_register) if args.sales_register else None,
+            gstr1_rows=load_records(args.gstr1) if args.gstr1 else None,
+            gstr3b_rows=load_records(args.gstr3b) if args.gstr3b else None,
+            books_tds=load_records(args.books_tds) if args.books_tds else None,
+            portal_26as_rows=load_records(args.portal_26as) if args.portal_26as else None,
+            tds_challans=load_records(args.tds_challans) if args.tds_challans else None,
+            einvoice_applicable=not args.no_einvoice,
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "ar-close":
+        return check_ar_close_controls(
+            ar_receipts=load_records(args.ar_receipts) if args.ar_receipts else None,
+            ar_credit_notes=load_records(args.ar_credit_notes) if args.ar_credit_notes else None,
+            ar_invoices=load_records(args.ar_invoices) if args.ar_invoices else None,
+            journals=load_records(args.journals) if args.journals else None,
+            fixed_assets=load_records(args.fixed_assets) if args.fixed_assets else None,
+            approval_threshold=parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None,
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "fpa-audit":
+        return check_fpa_and_marketplace(
+            budget=load_records(args.budget) if args.budget else None,
+            actual=load_records(args.actual) if args.actual else None,
+            contracts=load_records(args.contracts) if args.contracts else None,
+            marketplace_orders=load_records(args.orders) if args.orders else None,
+            marketplace_settlements=load_records(args.settlements) if args.settlements else None,
+            as_of_date=args.as_of_date or None,
+            variance_pct=parse_decimal(args.variance_pct, "variance_pct"),
+            min_variance_amount=parse_decimal(args.min_variance_amount, "min_variance_amount"),
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "statutory-audit":
+        _require_distinct_inputs(args.transactions, args.relationship_register, args.rpt_approvals)
+        return check_statutory_caro_audit(
+            transactions=load_records(args.transactions) if args.transactions else None,
+            relationships=load_records(args.relationship_register) if args.relationship_register else None,
+            rpt_approvals=load_records(args.rpt_approvals) if args.rpt_approvals else None,
+            msme_payables=load_records(args.msme_payables) if args.msme_payables else None,
+            dp_inputs=load_records(args.dp_inputs) if args.dp_inputs else None,
+            as_of_date=args.as_of_date or None,
+            rpt_rate_dev_pct=parse_decimal(args.rpt_rate_dev_pct, "rpt_rate_dev_pct"),
+            rbi_bank_rate_pct=parse_decimal(args.rbi_bank_rate_pct, "rbi_bank_rate_pct"),
+            dp_margin_pct=parse_decimal(args.dp_margin_pct, "dp_margin_pct"),
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            default_currency=default_cur,
+            date_format=date_fmt,
+        )
+    if args.command == "treasury-audit":
+        return check_treasury_and_inventory(
+            brs_items=load_records(args.brs_items) if args.brs_items else None,
+            fx_open_items=load_records(args.fx_open_items) if args.fx_open_items else None,
+            inventory_items=load_records(args.inventory) if args.inventory else None,
+            card_txns=load_records(args.card_txns) if args.card_txns else None,
+            reimbursements=load_records(args.reimbursements) if args.reimbursements else None,
+            as_of_date=args.as_of_date or None,
+            home_currency=default_cur or "INR",
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+            date_format=date_fmt,
+        )
+    if args.command == "check-delta":
+        wcols = [c.strip() for c in args.watch_cols.split(",") if c.strip()] if args.watch_cols else None
+        return check_delta_watchlist(
+            load_records(args.current),
+            load_records(args.prior),
+            key_col=args.key_col,
+            watch_cols=wcols,
+        )
     raise ValueError(f"Unsupported command: {args.command}")
+
+
+def _invoice_doc_paths(args: argparse.Namespace) -> list[str | Path]:
+    paths: list[str | Path] = [Path(p).expanduser().resolve() for p in (args.doc_files or [])]
+    if args.doc_dir:
+        directory = Path(args.doc_dir).expanduser().resolve()
+        if not directory.is_dir():
+            raise FinDataError(f"--doc-dir is not a directory: {directory}")
+        paths.extend(sorted(path.resolve() for path in directory.iterdir() if path.is_file()))
+    return list(dict.fromkeys(paths))
+
+
+def _require_distinct_inputs(*inputs: str) -> None:
+    prior: list[Path] = []
+    for value in inputs:
+        if value:
+            path = Path(value).expanduser().resolve()
+            if any(path == other or (path.exists() and other.exists() and path.samefile(other)) for other in prior):
+                raise FinDataError("Provide a separate input file for each evidence source.")
+            prior.append(path)
 
 
 def _collect_input_paths(args: argparse.Namespace) -> list[str]:
@@ -407,6 +743,16 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
         "inflows", "journals", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
         "rate_cards", "books", "gstr2b", "open_invoices",
+        "bids", "awards", "pos_events", "bookings", "return_evidence", "receipt_evidence",
+        "trial_balance", "prior_trial_balance", "pnl", "balance_sheet",
+        "payroll_register", "bank_payments", "prior_payroll", "challans", "fnf",
+        "sales_register", "gstr1", "gstr3b", "books_tds", "portal_26as", "tds_challans",
+        "ar_receipts", "ar_credit_notes", "ar_invoices", "fixed_assets",
+        "budget", "actual", "contracts", "orders", "settlements",
+        "transactions", "relationship_register", "rpt_approvals", "msme_payables", "dp_inputs",
+        "brs_items", "fx_open_items", "inventory", "card_txns", "reimbursements",
+        "current", "prior", "reviews", "operational_proof",
+        "asset_purchases", "asset_register", "asset_usage", "open_payables", "operating_dependencies",
     )
     resolved: list[str] = []
     for attr in path_attrs:
@@ -417,6 +763,8 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     if recipe_val:
         resolved_recipe = _resolve_recipe_path(recipe_val, getattr(args, "profile_dir", ""))
         resolved.append(str(Path(resolved_recipe).expanduser().resolve()))
+    if args.command == "invoice-forensics":
+        resolved.extend(map(str, _invoice_doc_paths(args)))
     return resolved
 
 
@@ -424,10 +772,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        task_id = require_case_task(args.case_dir, args.task_id, ready=True)
+        input_paths = _collect_input_paths(args)
         result = _run_command(args)
         serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        out_path = None
         if args.out:
-            out_path = Path(args.out).expanduser()
+            out_path = Path(args.out).expanduser().resolve()
+            protect_inputs(out_path, input_paths)
             check_safe_private_dir(out_path.parent, allow_non_private=args.allow_non_private_dir)
             atomic_write_text(out_path, serialized)
         if args.case_dir:
@@ -436,15 +788,17 @@ def main(argv: list[str] | None = None) -> int:
                 case_dir,
                 {
                     "action": f"verify_{args.command}",
+                    **({"task_id": task_id} if task_id else {}),
                     "tool": f"verify_checks.py {args.command}",
-                    "inputs": _collect_input_paths(args),
+                    "inputs": input_paths,
                     "parameters": result.get("parameters", {}),
                     "outputs": {
                         "findings_count": len(result.get("findings", [])),
                         "lookalikes_filtered_count": len(result.get("lookalikes_filtered", [])),
                         "coverage_limitations_count": len(result.get("coverage_limitations", [])),
                         "untrusted_text_warnings_count": len(result.get("untrusted_text_warnings", [])),
-                        "out_file": args.out or None,
+                        "out_file": str(out_path) if out_path is not None else None,
+                        "out_sha256": hashlib.sha256(serialized.encode("utf-8")).hexdigest() if out_path is not None else None,
                     },
                     "summary": (
                         f"Ran verify_checks.py {args.command}: "

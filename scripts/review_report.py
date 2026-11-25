@@ -10,6 +10,8 @@ using Python 3.9+ standard library only.
 from __future__ import annotations
 
 import argparse
+import csv
+import hashlib
 import json
 import re
 import sys
@@ -17,6 +19,7 @@ from contextlib import suppress
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
+from zipfile import BadZipFile
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -32,15 +35,29 @@ from case_manager import (  # noqa: E402
     _validate_finding_payload,
     _verify_evidence_integrity,
     append_journal_entry,
+    case_taskboard_rows,
+    dir_lock,
+    largest_active_impact_by_currency,
+    payout_assessment_rows,
+    payout_evidence_scope,
+    read_case_correlations,
     read_json,
+    render_case_taskboard,
+    render_payout_assessment,
+    superseded_payout_findings,
     utc_now,
 )
+from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
+from export_excel import sanitize_excel_text  # noqa: E402
 from finmath import (  # noqa: E402
     ENGINE_TAG,
     FinDataError,
     parse_decimal,
+    read_csv_rows,
     read_text_auto,
 )
+from founder_report import DEFAULT_QUEUE_LIMIT, OVERVIEW_END, OVERVIEW_START, render_founder_overview  # noqa: E402
+from incidents import active_finding, has_independent_operational_sources  # noqa: E402
 from map_table import _read_xlsx_rows  # noqa: E402
 
 _REQUIRED_XLSX_SHEETS = ("Summary", "Findings", "Coverage_Gaps", "Task_Ledger")
@@ -99,7 +116,7 @@ _SCALE_FACTORS: dict[str, Decimal] = {
 }
 
 _CURRENCY_PREFIX_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9_])(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD|Rs\.?)\s*|(?<!\w)[₹$€£]\s*)"
+    r"(?:(?<![A-Za-z0-9_])(?P<code>INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY|Rs\.?)\s*|(?<!\w)(?P<symbol>[₹$€£])\s*)"
     r"([+-]?\d[\d,]*(?:\.\d+)?)"
     r"(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?|k\b))?",
     re.IGNORECASE,
@@ -108,16 +125,18 @@ _CURRENCY_PREFIX_RE = re.compile(
 _CURRENCY_SUFFIX_RE = re.compile(
     r"([+-]?\d[\d,]*(?:\.\d+)?)"
     r"(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?|k\b))?"
-    r"\s+(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD)\b",
+    r"\s+(?P<code>INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY)\b",
     re.IGNORECASE,
 )
 
+_CITATION_EXT = r"\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|json|jsonl|ndjson)"
+_ROW_LOCATOR = r"\d+\b|[a-z]+\[\d+\]\.[a-z]+\[\d+\]"
 _CITATION_IN_TEXT_RE = re.compile(
-    r"\b([A-Za-z0-9_.-]+\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|json|jsonl)(?:#[^:\s,;\)\]`\"']+)?):(\d+)\b",
+    rf"`(?P<quoted_file>[^`\r\n]+{_CITATION_EXT}(?:#[^`\r\n]+)?):(?P<quoted_row>{_ROW_LOCATOR})`"
+    rf"|\b(?P<file>[A-Za-z0-9_.-]+{_CITATION_EXT}(?:#[^:\s,;\)\]`\"']+)?):(?P<row>{_ROW_LOCATOR})",
     re.IGNORECASE,
 )
 
-_PLAIN_NUM_IN_EXPR_RE = re.compile(r"(?<![A-Za-z0-9_.-])([+-]?\d[\d,]*(?:\.\d+)?)")
 _PURE_NUM_STR_RE = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?$")
 
 
@@ -133,7 +152,7 @@ def _add_issue(
 
 
 def _norm_path_token(raw: str) -> str:
-    return raw.strip().replace("\\", "/").split("#", 1)[0].lower()
+    return raw.strip().replace("\\", "/").lower()
 
 
 def _format_indian_number(amount: Decimal) -> str:
@@ -241,11 +260,11 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
     mentions: list[dict[str, Any]] = []
     seen_spans: set[tuple[int, int]] = set()
 
-    def _record(start: int, end: int, raw_text: str, num_str: str, scale_tok: str | None) -> None:
-        clean_num = num_str.replace(",", "")
+    def _record(match: re.Match[str], num_str: str, scale_tok: str | None, currency: str) -> None:
         try:
-            base = Decimal(clean_num)
-        except InvalidOperation:
+            base = parse_decimal(num_str, "summary amount")
+        except FinDataError:
+            mentions.append({"span": match.span(), "raw": match.group(0).strip(), "currency": currency, "value": None})
             return
         if not base.is_finite():
             return
@@ -254,14 +273,14 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
         val = base * factor
         tolerance = Decimal("0")
         if scale_key:
-            # Allow display rounding at the stated decimal precision (e.g., 1.25 lakh ~= 124,800..125,200)
-            frac_digits = len(clean_num.partition(".")[2])
+            frac_digits = len(num_str.partition(".")[2])
             step = Decimal("1").scaleb(-frac_digits) * factor
             tolerance = step / Decimal("2")
         mentions.append(
             {
-                "span": (start, end),
-                "raw": raw_text.strip(),
+                "span": match.span(),
+                "raw": match.group(0).strip(),
+                "currency": currency,
                 "value": val,
                 "scaled": bool(scale_key),
                 "tolerance": tolerance,
@@ -270,13 +289,15 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
 
     for m in _CURRENCY_PREFIX_RE.finditer(text):
         seen_spans.add((m.start(), m.end()))
-        _record(m.start(), m.end(), m.group(0), m.group(1), m.group(2))
+        token = (m["code"] or m["symbol"]).upper()
+        currency = {"₹": "INR", "RS.": "INR", "RS": "INR", "$": "USD", "€": "EUR", "£": "GBP"}.get(token, token)
+        _record(m, m.group(3), m.group(4), currency)
 
     for m in _CURRENCY_SUFFIX_RE.finditer(text):
         if any(not (m.end() <= s or m.start() >= e) for s, e in seen_spans):
             continue
         seen_spans.add((m.start(), m.end()))
-        _record(m.start(), m.end(), m.group(0), m.group(1), m.group(2))
+        _record(m, m.group(1), m.group(2), m["code"].upper())
 
     return mentions
 
@@ -285,86 +306,191 @@ def _add_grounded_decimal(grounded: set[Decimal], val: Decimal) -> None:
     if not val.is_finite():
         return
     grounded.add(val)
-    grounded.add(abs(val))
     try:
         q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         grounded.add(q)
-        grounded.add(abs(q))
     except InvalidOperation:
         pass
 
 
-def _collect_grounded_decimals(obj: Any, grounded: set[Decimal], *, parse_calc_exprs: bool = False) -> None:
-    if isinstance(obj, bool) or obj is None:
-        return
-    if isinstance(obj, Decimal):
-        _add_grounded_decimal(grounded, obj)
-        return
-    if isinstance(obj, int):
-        _add_grounded_decimal(grounded, Decimal(obj))
-        return
-    if isinstance(obj, float):
-        with suppress(InvalidOperation):
-            _add_grounded_decimal(grounded, Decimal(str(obj)))
-        return
-    if isinstance(obj, str):
-        stripped = obj.strip()
-        if not stripped:
-            return
-        if _PURE_NUM_STR_RE.match(stripped):
-            with suppress(ValueError, InvalidOperation):
-                _add_grounded_decimal(grounded, Decimal(stripped.replace(",", "")))
-            return
-        for mention in _extract_monetary_mentions(stripped):
-            _add_grounded_decimal(grounded, mention["value"])
-        if parse_calc_exprs:
-            for nm in _PLAIN_NUM_IN_EXPR_RE.finditer(stripped):
-                with suppress(InvalidOperation):
-                    _add_grounded_decimal(grounded, Decimal(nm.group(1).replace(",", "")))
-        return
+def _collect_grounded_decimals(
+    obj: Any, grounded: dict[str, set[Decimal]], currency: str = "", *, money_field: bool = False,
+) -> None:
     if isinstance(obj, list):
         for item in obj:
-            _collect_grounded_decimals(item, grounded, parse_calc_exprs=parse_calc_exprs)
-        return
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            use_expr = parse_calc_exprs or str(k) in {"calculations", "summary", "detail", "formula"}
-            _collect_grounded_decimals(v, grounded, parse_calc_exprs=use_expr)
+            _collect_grounded_decimals(item, grounded, currency, money_field=money_field)
+    elif isinstance(obj, dict):
+        currency = str(obj.get("currency") or currency).upper()
+        for field, value in obj.items():
+            field = str(field)
+            if re.fullmatch(r"[A-Z]{3}", field):
+                _collect_grounded_decimals(value, grounded, field, money_field=True)
+            else:
+                amount_field = bool(re.search(r"(?:amount|balance|burn|cash|inflow|outflow|impact|itc|tax|spend|total)", field))
+                amount_field = amount_field and not re.search(r"(?:count|rows|pct|rate|weeks|days|ratio|_by_)", field)
+                _collect_grounded_decimals(value, grounded, currency, money_field=amount_field)
+    elif currency and money_field and _PURE_NUM_STR_RE.fullmatch(str(obj).strip()):
+        with suppress(InvalidOperation):
+            _add_grounded_decimal(grounded.setdefault(currency, set()), Decimal(str(obj).replace(",", "")))
 
 
 def _is_amount_grounded(mention: dict[str, Any], grounded: set[Decimal]) -> bool:
-    val: Decimal = mention["value"]
-    if val in grounded or abs(val) in grounded:
+    val: Decimal | None = mention["value"]
+    if val is None:
+        return False
+    if val in grounded:
         return True
-    try:
-        val_q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if val_q in grounded or abs(val_q) in grounded:
-            return True
-    except InvalidOperation:
-        pass
     if mention["scaled"] and mention["tolerance"] > Decimal("0"):
-        tol: Decimal = mention["tolerance"]
-        abs_val = abs(val)
+        step: Decimal = mention["tolerance"] * 2
         for g in grounded:
-            if abs(g - val) <= tol or abs(abs(g) - abs_val) <= tol:
+            if (g / step).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * step == val:
                 return True
     return False
 
 
 def _is_tracked_file(file_ref: str, tracked_paths: set[str], tracked_names: set[str]) -> bool:
+    ref = file_ref.strip().replace("\\", "/").lower()
+    return ref in tracked_paths or Path(ref).name in tracked_names
+
+
+def _resolve_citation(file_ref: str, tracked: dict[str, set[Path]]) -> tuple[Path, str] | None:
     norm = _norm_path_token(file_ref)
-    if not norm:
-        return False
-    if norm in tracked_paths:
-        return True
-    if "/" not in norm and norm in tracked_names:
-        return True
-    is_abs = bool(re.match(r"^(?:[a-z]:/|/)", norm))
-    if not is_abs:
-        for tp in tracked_paths:
-            if tp.endswith("/" + norm):
-                return True
-    return False
+    parts = file_ref.strip().split("#")
+    for end in range(len(parts), 0, -1):
+        key = norm if end == len(parts) else _norm_path_token("#".join(parts[:end]))
+        if key in tracked:
+            paths = tracked[key]
+            return (next(iter(paths)), "#".join(parts[end:])) if len(paths) == 1 else None
+    return None
+
+
+def _read_citable_rows(path: Path, section: str) -> dict[str, set[str]] | None:
+    suffix = path.suffix.lower()
+    rows: list[tuple[str | int, Any]]
+    if suffix in {".csv", ".tsv"}:
+        text, _ = read_text_auto(path)
+        rows = list(read_csv_rows(text, delimiter="\t" if suffix == ".tsv" else ","))
+    elif suffix in {".jsonl", ".ndjson"}:
+        text, _ = read_text_auto(path)
+        rows = [(i, json.loads(line)) for i, line in enumerate(text.splitlines(), 1) if line.strip()]
+    elif suffix == ".json":
+        text, _ = read_text_auto(path)
+        doc = json.loads(text)
+        if isinstance(doc, list):
+            rows = list(enumerate(doc, 1))
+        elif isinstance(doc, dict):
+            rows = [(record["_source_row"], record) for record in load_gstr2b_records(path)]
+        else:
+            return {}
+    elif suffix in {".xlsx", ".xlsm"}:
+        sheets, _, sheet_rows = _read_xlsx_rows(path, sheet_name=section)
+        if not section and len(sheets) > 1:
+            return {}
+        rows = list(sheet_rows)
+    else:
+        return None
+    result = {}
+    for index, record in rows:
+        if isinstance(record, dict):
+            fields = [value for field, value in record.items() if not field.startswith("_source")]
+        elif isinstance(record, list):
+            fields = record
+        else:
+            continue
+        cells = {str(value).strip().casefold() for value in fields if value is not None and str(value).strip()}
+        if cells:
+            result[str(index)] = cells
+    return result
+
+
+def _check_citation_row(
+    reference: tuple[Path, str], row: str, record_id: str, cache: dict[tuple[Path, str], dict[str, set[str]] | None],
+) -> str:
+    if row.isascii() and row.isdigit():
+        if len(row) > 12 or int(row) < 1:
+            return "invalid_citation_row"
+        row = str(int(row))
+    if reference not in cache:
+        try:
+            cache[reference] = _read_citable_rows(*reference)
+        except (FinDataError, ValueError, OSError, BadZipFile, csv.Error):
+            cache[reference] = {}
+    available = cache[reference]
+    if available is None:
+        return "citation_locator_unverified" if row.isascii() and row.isdigit() else "invalid_citation_row"
+    if row not in available:
+        return "invalid_citation_row"
+    if record_id and record_id != f"row-{row}" and record_id.casefold() not in available[row]:
+        return "citation_record_mismatch"
+    return ""
+
+
+def _journaled_verified_amounts(
+    checks: list[dict[str, Any]], tracked: dict[str, set[Path]],
+) -> dict[tuple[str, str, Decimal], list[set[tuple[Path, str, str]]]]:
+    amounts: dict[tuple[str, str, Decimal], list[set[tuple[Path, str, str]]]] = {}
+    for check in checks:
+        for candidate in check.get("findings", []):
+            amount = candidate.get("excess_amount")
+            if candidate.get("status") != "verified_discrepancy" or amount is None:
+                continue
+            try:
+                key = (str(candidate["kind"]), str(candidate["currency"]).upper(), parse_decimal(amount))
+            except (KeyError, TypeError, FinDataError):
+                continue
+            locations = {
+                (*ref, str(citation["row"]).strip())
+                for citation in candidate.get("citations", [])
+                if citation.get("row") is not None
+                and (ref := _resolve_citation(str(citation.get("file") or ""), tracked)) is not None
+            }
+            if locations:
+                amounts.setdefault(key, []).append(locations)
+    return amounts
+
+
+def _review_payout_assessments(
+    hypotheses: list[dict[str, Any]], findings: list[dict[str, Any]],
+    manifest: dict[str, Any], journal: list[dict[str, Any]], checks: list[dict[str, Any]],
+    report_text: str, errors: list[dict[str, Any]],
+) -> list[list[str]]:
+    latest = {entry["hypothesis_id"]: entry for entry in journal if entry.get("action") == "verify_payout_reassessment"}
+    stored = {hypothesis["id"]: hypothesis for hypothesis in hypotheses if hypothesis.get("assessment")}
+    verified = {doc["assessment"]["hypothesis_id"]: doc["assessment"] for doc in checks if doc.get("check") == "payout_reassessment" and doc.get("assessment")}
+    evidence = payout_evidence_scope(manifest)
+    live_findings = {finding["id"]: finding for finding in findings}
+    for hypothesis_id in sorted(set(latest) | set(stored)):
+        hypothesis = stored.get(hypothesis_id, {})
+        assessment = hypothesis.get("assessment")
+        if not assessment or hypothesis_id not in latest or assessment != verified.get(hypothesis_id):
+            _add_issue(errors, "unverified_payout_assessment", f"Payout assessment '{hypothesis_id}' does not match a journaled check output.")
+            continue
+        if assessment["evidence_scope"] != evidence:
+            _add_issue(errors, "stale_payout_assessment", f"Relevant case evidence changed for '{hypothesis_id}'. Run reassess-payout again.")
+        if hypothesis["status"] != assessment["hypothesis_status"]:
+            _add_issue(errors, "payout_hypothesis_drift", f"The hypothesis outcome for '{hypothesis_id}' differs from the verified assessment.")
+        finding = live_findings.get(hypothesis_id.removeprefix("H-"))
+        amount = assessment["amount"] if assessment["finding_status"] == "verified_discrepancy" else None
+        currency = assessment["currency"] if amount is not None else None
+        finding_matches = finding and (
+            finding.get("check_kind"), finding.get("status"), finding.get("summary"), finding.get("citations"),
+            finding.get("financial_impact"), finding.get("currency"), finding.get("hypothesis_ids"), finding.get("missing_evidence"),
+            finding.get("evidence_confidence"),
+        ) == (
+            assessment["finding_kind"], assessment["finding_status"], assessment["summary"], assessment["citations"],
+            amount, currency, [hypothesis_id], [assessment["next_evidence"]] if assessment["next_evidence"] else [],
+            "high" if amount is not None else "low",
+        )
+        if (assessment["finding_kind"] is None and finding is not None) or (assessment["finding_kind"] and not finding_matches):
+            _add_issue(errors, "payout_finding_drift", f"The active finding for '{hypothesis_id}' differs from the verified assessment.")
+        if (assessment["hypothesis_status"] in {"supported", "refuted"}
+                and superseded_payout_findings(assessment, findings, manifest)):
+            _add_issue(errors, "superseded_bulk_payout_finding", f"An earlier single-payout finding remains active for '{hypothesis_id}'. Run reassess-payout again.")
+    rows = payout_assessment_rows(list(stored.values()))
+    actual_lines = [line for line in report_text.splitlines() if line.startswith("- **Payout reassessment `")]
+    if actual_lines != [render_payout_assessment(row) for row in rows]:
+        _add_issue(errors, "payout_report_drift", "Markdown payout reassessments differ from the case. Regenerate the report.")
+    return rows
 
 
 def _resolve_report_path(case_dir: Path, case_id: str, explicit_report: str | None) -> Path | None:
@@ -427,7 +553,7 @@ def _extract_aggregate_total_line(report_text: str) -> str:
     """Return Executive Checkpoint aggregate total line when present."""
     for line in report_text.splitlines():
         s = line.strip()
-        if "quantified discrepancy/exposure" in s.lower():
+        if "largest active flagged amount by currency" in s.lower():
             return s
     return ""
 
@@ -439,6 +565,7 @@ def review_case_deliverables(
     xlsx_path: str | None = None,
     summary_file: str | None = None,
     allow_open_tasks: bool = False,
+    strict_evidence: bool = False,
     log_review: bool = True,
 ) -> dict[str, Any]:
     """Run all deterministic pre-presentation checks against a FinDet case."""
@@ -448,12 +575,14 @@ def review_case_deliverables(
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
 
-    manifest = read_json(resolved_case_dir / "evidence-manifest.json")
-    hyp_doc = read_json(resolved_case_dir / "hypotheses.json")
-    find_doc = read_json(resolved_case_dir / "findings.json")
-    case_id = str(manifest["case_id"])
-    tasks_doc = _load_tasks_doc(resolved_case_dir, case_id)
-    journal = _read_jsonl(resolved_case_dir / "investigation-log.jsonl")
+    with dir_lock(resolved_case_dir):
+        manifest = read_json(resolved_case_dir / "evidence-manifest.json")
+        hyp_doc = read_json(resolved_case_dir / "hypotheses.json")
+        find_doc = read_json(resolved_case_dir / "findings.json")
+        case_id = str(manifest["case_id"])
+        tasks_doc = _load_tasks_doc(resolved_case_dir, case_id)
+        journal = _read_jsonl(resolved_case_dir / "investigation-log.jsonl")
+        user_inputs = _read_jsonl(resolved_case_dir / "user-inputs.jsonl")
     integrity_rows = _verify_evidence_integrity(manifest)
 
     gap_summary = _compute_case_gaps(
@@ -462,7 +591,9 @@ def review_case_deliverables(
         tasks_doc=tasks_doc,
         journal=journal,
         integrity_rows=integrity_rows,
+        user_inputs=user_inputs,
     )
+    taskboard = case_taskboard_rows(tasks_doc.get("tasks", []), gap_summary["unmet_task_dependencies"])
 
     resolved_report = _resolve_report_path(resolved_case_dir, case_id, report_path)
     report_text = ""
@@ -548,34 +679,44 @@ def review_case_deliverables(
                 )
 
     # Build tracked evidence & working file sets
-    tracked_paths: set[str] = set()
-    tracked_names: set[str] = set()
+    tracked: dict[str, set[Path]] = {}
+    registered_sources: dict[Path, tuple[str, str]] = {}
     for ev in manifest.get("evidence", []):
         fname = str(ev.get("filename") or "").strip()
         rpath = str(ev.get("resolved_path") or "").strip()
-        if fname:
-            tracked_names.add(_norm_path_token(fname))
         if rpath:
-            np = _norm_path_token(rpath)
-            tracked_paths.add(np)
-            tracked_names.add(Path(np).name)
+            path = Path(rpath)
+            registered_sources[path] = (str(ev.get("source_owner") or "").strip().casefold(), str(ev.get("independence") or ""))
+            for alias in (rpath, fname or path.name, f"{path.parent.name}/{path.name}"):
+                tracked.setdefault(_norm_path_token(alias), set()).add(path)
 
     working_dir = resolved_case_dir / "working"
     working_json_docs: list[dict[str, Any]] = []
+    journaled_checks: list[dict[str, Any]] = []
+    output_hashes: dict[Path, str] = {}
+    for entry in journal:
+        if strict_evidence or entry.get("action") == "verify_payout_reassessment":
+            outputs = entry.get("outputs") or {}
+            if (
+                str(entry.get("action")).startswith("verify_") and isinstance(outputs, dict)
+                and outputs.get("out_file") and outputs.get("out_sha256")
+            ):
+                output_hashes[Path(outputs["out_file"])] = outputs["out_sha256"]
     if working_dir.is_dir():
         for wpath in sorted(working_dir.rglob("*")):
             if not wpath.is_file():
                 continue
-            rel = _norm_path_token(str(wpath.relative_to(resolved_case_dir)))
-            tracked_paths.add(rel)
-            tracked_paths.add(_norm_path_token(str(wpath)))
-            tracked_names.add(_norm_path_token(wpath.name))
+            for alias in (str(wpath.relative_to(resolved_case_dir)), str(wpath), wpath.name):
+                tracked.setdefault(_norm_path_token(alias), set()).add(wpath)
             if wpath.suffix.lower() == ".json":
                 try:
-                    doc = read_json(wpath)
+                    content = wpath.read_bytes() if wpath in output_hashes else None
+                    doc = json.loads(content, parse_float=Decimal) if content is not None else read_json(wpath)
                     if isinstance(doc, dict):
                         working_json_docs.append(doc)
-                except (CaseError, json.JSONDecodeError, OSError) as exc:
+                        if content is not None and hashlib.sha256(content).hexdigest() == output_hashes[wpath]:
+                            journaled_checks.append(doc)
+                except (CaseError, json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
                     _add_issue(
                         warnings,
                         "corrupt_working_json",
@@ -585,7 +726,11 @@ def review_case_deliverables(
 
     # 3. Validate findings.json schema & source citations + non-accusation
     raw_findings = find_doc.get("findings", [])
+    payout_rows = _review_payout_assessments(hyp_doc.get("hypotheses", []), raw_findings, manifest, journal, journaled_checks, report_text, errors)
     validated_findings: list[dict[str, Any]] = []
+    hypothesis_ids = {str(h["id"]) for h in hyp_doc.get("hypotheses", [])}
+    citation_rows: dict[tuple[Path, str], dict[str, set[str]] | None] = {}
+    journaled_amounts = _journaled_verified_amounts(journaled_checks, tracked)
     for idx, rf in enumerate(raw_findings):
         try:
             vf = _validate_finding_payload(rf)
@@ -600,9 +745,20 @@ def review_case_deliverables(
             continue
 
         fid = vf["id"]
-        for cidx, cit in enumerate(vf.get("citations") or []):
+        substantive = vf["status"] != "insufficient_evidence"
+        if strict_evidence and substantive and not vf["hypothesis_ids"]:
+            _add_issue(errors, "missing_hypothesis_link", f"Finding '{fid}' needs a linked case hypothesis.", finding_id=fid)
+        for hid in vf["hypothesis_ids"]:
+            if hid not in hypothesis_ids:
+                _add_issue(errors, "unknown_hypothesis", f"Finding '{fid}' references missing hypothesis '{hid}'.", finding_id=fid)
+        located_citations = set()
+        primary_citations = vf.get("citations") or []
+        resolution_citations = vf.get("resolution", {}).get("citations", [])
+        resolution_locations = set()
+        for cidx, cit in enumerate([*primary_citations, *resolution_citations]):
             cit_file = str(cit.get("file") or "").strip()
-            if not _is_tracked_file(cit_file, tracked_paths, tracked_names):
+            reference = _resolve_citation(cit_file, tracked)
+            if reference is None:
                 _add_issue(
                     errors,
                     "untracked_citation_file",
@@ -610,26 +766,81 @@ def review_case_deliverables(
                     finding_id=fid,
                     file=cit_file,
                 )
+                continue
             row_val = cit.get("row")
             if row_val is not None:
                 row_str = str(row_val).strip()
-                if row_str.lstrip("+-").isdigit() and int(row_str) < 1:
+                issue = _check_citation_row(reference, row_str, str(cit.get("record_id") or "").strip(), citation_rows)
+                if issue:
                     _add_issue(
-                        errors,
-                        "invalid_citation_row",
-                        f"Finding '{fid}' citation[{cidx}] has invalid row number {row_val!r} (must be >= 1).",
+                        warnings if issue == "citation_locator_unverified" else errors,
+                        issue,
+                        f"Finding '{fid}' citation[{cidx}] could not be verified at {cit_file}:{row_val}.",
                         finding_id=fid,
                         file=cit_file,
                     )
+                    continue
+                if cidx < len(primary_citations):
+                    located_citations.add((*reference, row_str))
+                else:
+                    resolution_locations.add((*reference, row_str))
+        if vf.get("decision"):
+            resolved = bool(vf.get("resolution"))
+            decision_locations = resolution_locations if resolved else located_citations
+            if resolved or vf["status"] != "insufficient_evidence" or vf["decision"].get("continuity_impact"):
+                sources = {registered_sources.get(path, ("", "")) for path, _, _ in decision_locations}
+                if not has_independent_operational_sources(sources):
+                    _add_issue(errors, "operational_evidence_not_independent",
+                               f"Decision '{fid}' requires cited records from distinct registered source owners, including independent operational proof.",
+                               finding_id=fid)
+        if strict_evidence and vf["status"] == "verified_discrepancy":
+            if not located_citations:
+                _add_issue(errors, "missing_located_evidence", f"Finding '{fid}' needs a verified source location.", finding_id=fid)
+            elif vf["financial_impact"] is not None:
+                amount_key = (str(vf.get("check_kind") or ""), vf["currency"], Decimal(vf["financial_impact"]))
+                if not any(locations <= located_citations for locations in journaled_amounts.get(amount_key, [])):
+                    _add_issue(
+                        errors, "unverified_finding_amount",
+                        f"Finding '{fid}' needs a journaled check output with the same source rows, amount and currency.",
+                        finding_id=fid,
+                    )
+        if strict_evidence and vf["status"] == "corroborated_suspicion":
+            resolved_sources = {path for path, _, _ in located_citations}
+            owners = {
+                owner for path in resolved_sources
+                for owner, label in [registered_sources.get(path, ("", ""))]
+                if owner and label in {"internal_accounting", "independent_financial", "independent_operational"}
+            }
+            has_independent = any(
+                registered_sources.get(path, ("", ""))[1] in {"independent_financial", "independent_operational"}
+                for path in resolved_sources
+            )
+            if len(owners) < 2 or not has_independent:
+                _add_issue(
+                    errors, "corroboration_not_independent",
+                    f"Finding '{fid}' needs located evidence from different source owners, including an independent source.",
+                    finding_id=fid,
+                )
 
     # 4. Report Markdown parity + non-accusation + totals check
-    impact_by_currency: dict[str, Decimal] = {}
-    for vf in validated_findings:
-        if vf.get("financial_impact") is not None and vf.get("currency"):
-            cur = str(vf["currency"]).strip().upper()
-            impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + Decimal(str(vf["financial_impact"]))
+    impact_by_currency = largest_active_impact_by_currency(validated_findings)
 
     if report_text.strip():
+        if len(taskboard) > 1 and render_case_taskboard(taskboard) not in report_text:
+            _add_issue(errors, "taskboard_report_drift", "The Markdown taskboard differs from the current case. Regenerate the report.")
+        if (OVERVIEW_START in report_text or OVERVIEW_END in report_text
+                or any(f.get("decision") or f.get("incident") for f in validated_findings)):
+            receipt = next((
+                item for item in reversed(journal) if item.get("action") == "generate_report"
+                and resolved_report and item.get("report_path") == str(resolved_report.resolve())
+            ), {})
+            queue = receipt.get("founder_queue") or {}
+            overview = render_founder_overview(
+                validated_findings, read_case_correlations(resolved_case_dir),
+                limit=queue.get("limit", DEFAULT_QUEUE_LIMIT), focus_finding=queue.get("focus_finding", ""),
+            )
+            if overview not in report_text or report_text.count(OVERVIEW_START) != 1:
+                _add_issue(errors, "founder_overview_drift", "The founder queue or connection map differs from the current case. Regenerate the report.")
         acc_hit = _ACCUSATORY_RE.search(report_text)
         if acc_hit:
             _add_issue(
@@ -639,7 +850,6 @@ def review_case_deliverables(
                 term=acc_hit.group(0),
             )
 
-        report_lower = report_text.lower()
         for vf in validated_findings:
             fid = vf["id"]
             fid_re = re.compile(rf"(?<![A-Za-z0-9_-]){re.escape(fid)}(?![A-Za-z0-9_-])")
@@ -679,14 +889,14 @@ def review_case_deliverables(
                     )
 
         agg_line = _extract_aggregate_total_line(report_text)
-        agg_target = agg_line.lower() if agg_line else report_lower
+        agg_target = agg_line.lower()
         for cur, total in sorted(impact_by_currency.items()):
             tot_variants = _format_variants_for_amount(cur, total)
             if not _contains_any_variant(agg_target, tot_variants):
                 _add_issue(
                     errors,
                     "report_total_mismatch",
-                    f"Report is missing exact aggregate {cur} finding total {tot_variants[0]}.",
+                    f"Report is missing the largest active {cur} flagged amount {tot_variants[0]}.",
                     currency=cur,
                     expected=tot_variants[0],
                 )
@@ -702,6 +912,21 @@ def review_case_deliverables(
     elif resolved_xlsx is not None and resolved_xlsx.is_file():
         try:
             all_sheets, _, xlsx_rows = _read_xlsx_rows(resolved_xlsx, sheet_name="Findings")
+            if "Task_Ledger" in all_sheets:
+                _, _, actual_tasks = _read_xlsx_rows(resolved_xlsx, sheet_name="Task_Ledger")
+                expected_rows = [[sanitize_excel_text(cell) for cell in row] for row in taskboard]
+                actual_rows = [cells for _, cells in actual_tasks]
+                if (len(expected_rows) > 1 and actual_rows != expected_rows) or (
+                    len(expected_rows) == 1 and len(actual_rows) > 1
+                ):
+                    _add_issue(errors, "taskboard_xlsx_drift", "The workbook taskboard differs from the current case. Regenerate the workbook.")
+            if payout_rows:
+                actual_payout_rows = []
+                if "Payout_Review" in all_sheets:
+                    _, _, payout_sheet = _read_xlsx_rows(resolved_xlsx, sheet_name="Payout_Review")
+                    actual_payout_rows = [cells for _, cells in payout_sheet[1:]]
+                if actual_payout_rows != payout_rows:
+                    _add_issue(errors, "payout_xlsx_drift", "Workbook payout reassessments differ from the case. Regenerate the workbook.")
             missing_sheets = [s for s in _REQUIRED_XLSX_SHEETS if s not in all_sheets]
             if missing_sheets:
                 _add_issue(
@@ -737,12 +962,14 @@ def review_case_deliverables(
                                 finding_id=fid_cell,
                             )
                             continue
+                        resolution_col = col_idx.get("Operational Resolution Date", len(cells))
                         sheet_map[fid_cell] = {
                             "status": cells[col_idx["Status"]].strip() if col_idx["Status"] < len(cells) else "",
                             "currency": cells[col_idx["Currency"]].strip().upper() if col_idx["Currency"] < len(cells) else "",
                             "impact": cells[col_idx["Quantified Impact"]].strip()
                             if col_idx["Quantified Impact"] < len(cells)
                             else "",
+                            "resolution_date": cells[resolution_col].strip() if resolution_col < len(cells) else "",
                         }
 
                     expected_ids = {vf["id"] for vf in validated_findings}
@@ -774,6 +1001,11 @@ def review_case_deliverables(
                                 f"Workbook '{fid}' status '{row_data['status']}' != findings.json '{vf['status']}'.",
                                 finding_id=fid,
                             )
+                        resolved_on = vf.get("resolution", {}).get("decision", {}).get("as_of", "")
+                        if row_data["resolution_date"] != resolved_on:
+                            _add_issue(errors, "xlsx_parity_mismatch",
+                                       f"Workbook operational resolution for '{fid}' differs from findings.json.",
+                                       finding_id=fid)
                         exp_cur = str(vf.get("currency") or "").strip().upper()
                         if row_data["currency"] != exp_cur:
                             _add_issue(
@@ -818,7 +1050,10 @@ def review_case_deliverables(
 
     # 6. Coverage honesty check (prevent false 'all clear' claims when limits exist)
     has_operational = any(r.get("independence") == "independent_operational" for r in integrity_rows)
-    has_insufficient = any(vf["status"] == "insufficient_evidence" or bool(vf.get("missing_evidence")) for vf in validated_findings)
+    has_insufficient = any(
+        active_finding(vf) and (vf["status"] == "insufficient_evidence" or bool(vf.get("missing_evidence")))
+        for vf in validated_findings
+    )
     has_ev_gaps = any(bool(r.get("coverage_gaps")) for r in integrity_rows)
     has_working_lims = any(
         isinstance(doc.get("coverage_limitations"), (list, str)) and bool(doc.get("coverage_limitations"))
@@ -853,24 +1088,36 @@ def review_case_deliverables(
                 term=acc_sum.group(0),
             )
 
-        grounded_decimals: set[Decimal] = set()
-        _collect_grounded_decimals(find_doc, grounded_decimals)
-        for cur_total in impact_by_currency.values():
-            _add_grounded_decimal(grounded_decimals, cur_total)
+        grounded_decimals: dict[str, set[Decimal]] = {}
+        _collect_grounded_decimals(validated_findings, grounded_decimals)
+        for cur, total in impact_by_currency.items():
+            _add_grounded_decimal(grounded_decimals.setdefault(cur, set()), total)
         for wdoc in working_json_docs:
             _collect_grounded_decimals(wdoc, grounded_decimals)
-        if report_text.strip():
-            for rep_m in _extract_monetary_mentions(report_text):
-                _add_grounded_decimal(grounded_decimals, rep_m["value"])
+        amounts_by_finding: dict[str, dict[str, set[Decimal]]] = {}
+        for finding in validated_findings:
+            amounts: dict[str, set[Decimal]] = {}
+            _collect_grounded_decimals(finding, amounts)
+            amounts_by_finding[finding["id"]] = amounts
 
         mentions = _extract_monetary_mentions(summary_text)
         summary_amounts_checked = len(mentions)
         for mention in mentions:
-            if not _is_amount_grounded(mention, grounded_decimals):
+            start, end = mention["span"]
+            line_end = summary_text.find("\n", end)
+            line = summary_text[summary_text.rfind("\n", 0, start) + 1 : line_end if line_end >= 0 else len(summary_text)]
+            ids = re.findall(r"(?<![\w-])F-\d+(?![\w-])", line)
+            currency = mention["currency"]
+            candidates = (
+                set().union(*(amounts_by_finding.get(fid, {}).get(currency, set()) for fid in ids))
+                if ids else grounded_decimals.get(currency, set())
+            )
+            if not _is_amount_grounded(mention, candidates):
                 _add_issue(
                     errors,
                     "ungrounded_summary_amount",
-                    f"Draft summary cites ungrounded monetary value '{mention['raw']}' ({mention['value']}), which does not match findings.json, working/*.json, or the verified report.",
+                    f"Draft summary cites monetary value '{mention['raw']}' without a matching amount in the same currency."
+                    + (f" Check referenced findings {', '.join(ids)}." if ids else ""),
                     raw=mention["raw"],
                     parsed_value=str(mention["value"]),
                 )
@@ -878,9 +1125,10 @@ def review_case_deliverables(
         cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         summary_citations_checked = len(cit_matches)
         for cm in cit_matches:
-            fname = cm.group(1)
-            row_num = int(cm.group(2))
-            if not _is_tracked_file(fname, tracked_paths, tracked_names):
+            fname = cm["quoted_file"] or cm["file"]
+            row_num = cm["quoted_row"] or cm["row"]
+            reference = _resolve_citation(fname, tracked)
+            if reference is None:
                 _add_issue(
                     errors,
                     "ungrounded_summary_citation",
@@ -888,11 +1136,14 @@ def review_case_deliverables(
                     file=fname,
                     row=row_num,
                 )
-            elif row_num < 1:
+            else:
+                issue = _check_citation_row(reference, row_num, "", citation_rows)
+                if not issue:
+                    continue
                 _add_issue(
-                    errors,
-                    "ungrounded_summary_citation",
-                    f"Draft summary cites invalid row number '{fname}:{row_num}'.",
+                    warnings if issue == "citation_locator_unverified" else errors,
+                    issue if issue == "citation_locator_unverified" else "ungrounded_summary_citation",
+                    f"Draft summary citation '{fname}:{row_num}' could not be located.",
                     file=fname,
                     row=row_num,
                 )
@@ -961,6 +1212,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Downgrade open tasks/hypotheses/uninspected evidence from blocking errors to warnings if explicitly disclosed.",
     )
     parser.add_argument("--no-log", action="store_true", help="Do not append review_report entry to investigation-log.jsonl.")
+    parser.add_argument("--strict-evidence", action="store_true", help="Require linked hypotheses and independent corroboration for deep investigations.")
     parser.add_argument("--json", action="store_true", help="Output structured JSON (default).")
     return parser
 
@@ -975,6 +1227,7 @@ def main(argv: list[str] | None = None) -> int:
             xlsx_path=args.xlsx,
             summary_file=args.summary_file,
             allow_open_tasks=bool(args.allow_open_tasks),
+            strict_evidence=args.strict_evidence,
             log_review=not bool(args.no_log),
         )
         print(json.dumps(res, indent=2, sort_keys=True))

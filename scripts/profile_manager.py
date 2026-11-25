@@ -32,6 +32,7 @@ from case_manager import (
     read_json,
     utc_now,
 )
+from checks.asset_continuity import CONTINUITY_WINDOWS, parse_continuity_window
 from finmath import FinDataError, load_json_object, parse_decimal
 
 VALID_EXCEPTION_KINDS = ("recurring_vendor", "approved_shared_bank", "approved_rate", "other")
@@ -334,6 +335,8 @@ def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
             if d < Decimal("0"):
                 raise CaseError(f"Threshold '{k}' cannot be negative.")
             validated[k] = format(d, "f")
+        elif k in CONTINUITY_WINDOWS:
+            validated[k] = parse_continuity_window(v, k)
         elif k in ("overdue_alert_days", "benford_min_sample_size", "round_trip_window_days"):
             try:
                 iv = int(v)
@@ -346,7 +349,7 @@ def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
             raise CaseError(
                 f"Unsupported threshold key '{k}'. Supported keys: spend_spike_pct, min_spike_amount, "
                 "cash_daily_limit, cash_receipt_daily_limit, concentration_alert_pct, overdue_alert_days, "
-                "benford_min_sample_size, round_trip_window_days."
+                "benford_min_sample_size, round_trip_window_days, asset_idle_days, critical_payable_horizon_days."
             )
 
     with dir_lock(profile_dir):

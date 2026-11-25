@@ -1,10 +1,82 @@
 {
   "schema_version": "1.0",
   "engine_version": "1.5.0",
-  "last_verified": "2026-11-23",
+  "last_verified": "2026-11-25",
   "title": "ACFE Occupational Fraud Taxonomy Mapped to FinDet Checks & Lookalike Guards",
   "disclaimer": "Taxonomy mapping derived from the ACFE Occupational Fraud and Abuse Classification System (Fraud Tree) for investigative triage only. A mathematical anomaly never proves fraud on its own.",
   "schemes": [
+    {
+      "acfe_category": "Corruption",
+      "sub_scheme": "Lease authority, lessor conflicts, and above-benchmark lease prices",
+      "findet_commands": ["verify_checks.py operational-review --reviews <reviews.csv> --operational-proof <proof.csv> --as-of-date YYYY-MM-DD"],
+      "findet_check_kinds": ["lease_authority", "lease_conflict_review", "lease_price"],
+      "built_in_lookalike_guards": ["An independently supported approval clears an authority or conflict review. A higher comparable price remains an anomaly."],
+      "required_corroboration": ["Owner authority, actual payee, independent conflicts approval, and genuinely comparable all-in lease terms."],
+      "innocent_alternatives": ["Authorized subletting, disclosed conflicts with independent approval, or valuable fit-out or services."]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Equipment, repair, and service billing against contract and acceptance",
+      "findet_commands": ["verify_checks.py operational-review --reviews <reviews.csv> --operational-proof <proof.csv> --as-of-date YYYY-MM-DD"],
+      "findet_check_kinds": ["equipment_cost", "equipment_acceptance", "repair_rate", "repair_completion", "campaign_delivery"],
+      "built_in_lookalike_guards": ["Use same-basis rates or costs and exact scoped acceptance references. Missing or ambiguous proof remains open."],
+      "required_corroboration": ["Approved rates or quotes, costs over a common term, and independently verified serials, job completion or campaign delivery."],
+      "innocent_alternatives": ["Approved equipment substitution, maintenance coverage, an emergency-rate approval, or an alternative placement."]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Use of company fuel, electricity, or stock for an unauthorized purpose",
+      "findet_commands": ["verify_checks.py operational-review --reviews <reviews.csv> --operational-proof <proof.csv> --as-of-date YYYY-MM-DD"],
+      "findet_check_kinds": ["fuel_vehicle", "charging_vehicle", "stock_movement"],
+      "built_in_lookalike_guards": ["Compare exact scoped event identifiers and recognize documented approved substitutions in the supplied baseline."],
+      "required_corroboration": ["Fuel or charging session logs, vehicle authorization and dispatch, or warehouse movements with independent physical or recipient evidence."],
+      "innocent_alternatives": ["A temporary substitute vehicle, approved shared charging, or a stock transfer recorded on a different date."]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Pay, hours, and commissions claimed without documented entitlement",
+      "findet_commands": ["verify_checks.py operational-review --reviews <reviews.csv> --operational-proof <proof.csv> --as-of-date YYYY-MM-DD"],
+      "findet_check_kinds": ["payroll_eligibility", "payroll_hours", "payroll_rate", "sales_commission"],
+      "built_in_lookalike_guards": ["Compare the same payout occurrence and unit to independently supported eligibility or earned limits."],
+      "required_corroboration": ["Dated HR and payroll approvals, earned hours, and commission rules reconciled to qualifying sales, returns and collections."],
+      "innocent_alternatives": ["An approved final settlement, arrears, overtime adjustment, or commission guarantee."]
+    },
+    {
+      "acfe_category": "Corruption",
+      "sub_scheme": "Competitive bidding — shared submission infrastructure and repeated winner rotation",
+      "findet_commands": ["verify_checks.py procurement --bids <bids.csv> --awards <awards.csv>"],
+      "findet_check_kinds": ["procurement_shared_submission_account", "procurement_shared_submission_ip", "procurement_repeated_award_rotation"],
+      "built_in_lookalike_guards": ["Documented common submission agents and approved rotation arrangements are filtered."],
+      "required_corroboration": ["Complete buyer-side bidding and award logs, bid documents, and evidence of any coordination."],
+      "innocent_alternatives": ["Shared network or service desk, capacity constraints, or separately authorized rotation."]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Cash receipts and register disbursements — omitted sales, false voids, and unsupported refunds",
+      "findet_commands": ["verify_checks.py register --pos-events <pos.csv> --bookings <bookings.csv> --settlements <settlements.csv> --return-evidence <returns.csv> --scope-start YYYY-MM-DD --as-of-date YYYY-MM-DD"],
+      "findet_check_kinds": ["register_sale_missing_from_books", "register_settled_sale_missing_from_register", "register_void_with_financial_movement", "register_settled_refund_support_gap", "register_cumulative_refund_exceeds_sale"],
+      "built_in_lookalike_guards": ["Configurable settlement lag, properly allocated partial refunds, and documented independent tender-change approvals."],
+      "required_corroboration": ["Transaction-level POS, sales book, payment or allocated deposit and return records for the reviewed locations and dates."],
+      "innocent_alternatives": ["Posting or settlement delays, allocated aggregate deposits, or legitimate partial returns."]
+    },
+    {
+      "acfe_category": "Asset Misappropriation",
+      "sub_scheme": "Billing schemes — invoiced goods or services with disputed receipt and availed GST credit",
+      "findet_commands": ["verify_checks.py gst-itc --books <books.csv> --gstr2b <gstr2b.json> --receipt-evidence <receiving.csv>"],
+      "findet_check_kinds": ["gst_itc_claim_receipt_exception"],
+      "built_in_lookalike_guards": ["Compares receipt status at the documented claim date and recognizes separately documented nominated-recipient receipt."],
+      "required_corroboration": ["Filed credit claim history and independent receipt, acceptance, or delivery records for the invoiced supply."],
+      "innocent_alternatives": ["Delivery to another authorized recipient, a timing difference, or a corrected credit claim."]
+    },
+    {
+      "acfe_category": "Corruption",
+      "sub_scheme": "Related-party conflicts — outbound funding without matching approval or classification",
+      "findet_commands": ["verify_checks.py statutory-audit --transactions <transfers.csv> --relationship-register <relationships.csv> --rpt-approvals <approvals.csv>"],
+      "findet_check_kinds": ["rpt_funding_governance_exception"],
+      "built_in_lookalike_guards": ["Scopes each transfer and approval to both parties and checks the approval status and amount in effect on the funding date."],
+      "required_corroboration": ["Bank and ledger records at the disbursing entity, independent effective relationships and approval or revocation history."],
+      "innocent_alternatives": ["Board or committee approval held in a separate authorized register, or a mapping error in the books."]
+    },
     {
       "acfe_category": "Asset Misappropriation",
       "sub_scheme": "Billing Schemes — Shell Companies & Rapid/Dormant Vendor Spikes",

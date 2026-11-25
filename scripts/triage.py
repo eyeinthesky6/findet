@@ -20,8 +20,11 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, check_safe_private_dir, upsert_finding_record
-from finmath import FinDataError, atomic_write_text, fmt_money, normalize_account, normalize_id, normalize_name, parse_decimal, read_text_auto
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, read_case_correlations, require_case_task, save_triage_findings
+from checks.operational_review import RULES as OPERATIONAL_REVIEW_RULES
+from finmath import FinDataError, atomic_write_text, fmt_money, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto
+from founder_report import recorded_connections
+from incidents import bind_incident_links, decision_reference, incident_reference, operational_review_key
 from profile_manager import load_profile
 
 _STATUS_ORDER = {
@@ -30,6 +33,7 @@ _STATUS_ORDER = {
     "unexplained_anomaly": 2,
     "insufficient_evidence": 3,
 }
+_DECISION_CHECKS = {"operational-review", "asset-continuity"}
 
 PATTERN_TIER_CONCEALMENT = "active_concealment_or_siphoning_indicator"
 PATTERN_TIER_NEGLIGENCE = "systemic_control_negligence_indicator"
@@ -85,6 +89,7 @@ _CONTROL_BYPASS_KINDS = {
     "backdated_entry_anomaly",
     "weekend_manual_journal_entries",
     "period_end_reversing_journal",
+    "ar_credit_memo_sod_or_threshold",
 }
 
 _GENERIC_ENTITY_NAMES = {
@@ -130,6 +135,10 @@ def _infer_check_family(check_name: str, kind: str) -> str:
     if cname:
         return cname
     k = str(kind or "").strip().lower()
+    if k.startswith("procurement_"):
+        return "procurement"
+    if k.startswith("register_"):
+        return "register"
     if k.startswith("gst") or "gstr2b" in k or "itc" in k:
         return "gst_itc"
     if "journal" in k or "benford" in k or k in {
@@ -156,6 +165,42 @@ def _infer_check_family(check_name: str, kind: str) -> str:
         return "match"
     if "sod" in k or "backdated" in k or "delivery_proof" in k or "splitting" in k or "sequence" in k:
         return "completeness"
+    if (
+        "trial_balance" in k
+        or "balance_sheet" in k
+        or "retained_earnings" in k
+        or "suspense" in k
+        or "intercompany" in k
+        or "contra_natural" in k
+        or "negative_inventory" in k
+        or "cogs_margin" in k
+        or "capex_opex" in k
+        or "flux_variance" in k
+        or "cash_balance_tieout" in k
+    ):
+        return "controller"
+    if (
+        "invoice_document_" in k
+        or "invoice_flattened_" in k
+        or "invoice_tax_slab" in k
+        or "invoice_number_date_inversion" in k
+        or "cross_vendor_identical_invoice_template" in k
+    ):
+        return "invoice_forensics"
+    if "payroll_" in k or "fnf_recovery" in k:
+        return "payroll"
+    if "gst_outward" in k or "einvoice_irn" in k or "gst_rcm_3b" in k or "tds_short" in k or "tds_late" in k or "tds_26as" in k:
+        return "tax_crossfile"
+    if "customer_receipt_lapping" in k or "ar_credit_memo" in k or "missing_depreciation" in k or "unreversed_prior_month_accrual" in k:
+        return "ar_close"
+    if "bva_" in k or "deferred_revenue" in k or "marketplace_settlement" in k:
+        return "fpa_audit"
+    if "rpt_" in k or "269ss" in k or "msmed_sec16" in k or "drawing_power" in k:
+        return "statutory_audit"
+    if "brs_" in k or "fx_revaluation" in k or "slow_moving" in k or "duplicate_card_and_cash" in k:
+        return "treasury_audit"
+    if "delta_" in k:
+        return "check_delta"
     return "other"
 
 
@@ -189,6 +234,10 @@ def _merge_citations(existing: list[dict[str, Any]], incoming: list[dict[str, An
 
 def _build_title(raw: dict[str, Any], fid: str) -> str:
     kind = str(raw.get("kind") or "unknown")
+    if kind in OPERATIONAL_REVIEW_RULES:
+        return OPERATIONAL_REVIEW_RULES[kind].title
+    if raw.get("decision") and raw.get("title"):
+        return str(raw["title"])
     if kind == "exact_duplicate_invoice_or_payment":
         refs = [x for x in raw.get("invoice_numbers", []) if x] or raw.get("record_ids", [])
         return f"Duplicate payment/invoice on {', '.join(refs)}"
@@ -237,6 +286,30 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Sequence gap in {raw.get('table')} ({', '.join(raw.get('missing_ids', []))})"
     if kind == "gst_value_or_tax_mismatch":
         return f"GSTR-2B vs books mismatch on {raw.get('invoice_no')} ({raw.get('gstin')})"
+    if kind == "gst_itc_claim_receipt_exception":
+        return f"ITC claim and receipt evidence disagree on {raw.get('invoice_no') or fid}"
+    if kind == "rpt_funding_governance_exception":
+        return f"Related-party funding approval or classification exception on {raw.get('transaction_id') or fid}"
+    if kind == "procurement_repeated_award_rotation":
+        return f"Repeated award rotation in {raw.get('category_id') or fid}"
+    if kind == "procurement_shared_submission_account":
+        return f"Bidders share a submission account on tender {raw.get('tender_id') or fid}"
+    if kind == "procurement_shared_submission_ip":
+        return f"Bidders share a submission IP on tender {raw.get('tender_id') or fid}"
+    if kind.startswith("register_"):
+        names = {
+            "register_sale_missing_from_books": "Register sale missing from books",
+            "register_settled_sale_missing_from_register": "Settled sale missing from register",
+            "register_void_with_financial_movement": "Void with a linked financial movement",
+            "register_settled_refund_support_gap": "Settled refund with missing support",
+            "register_cumulative_refund_exceeds_sale": "Cumulative refunds exceed the original sale",
+            "register_movement_missing_from_books": "Register movement missing from books",
+            "register_movement_missing_from_settlements": "Register movement missing from settlements",
+            "register_movement_link_conflict": "Register event conflicts with linked movement",
+            "register_gross_amount_mismatch": "Register gross amount differs from linked movement",
+        }
+        if title := names.get(kind):
+            return f"{title} ({raw.get('event_id') or fid})"
     if kind == "underclaimed_itc":
         return f"Potential underclaimed ITC on {raw.get('invoice_no')} ({raw.get('vendor_name') or raw.get('gstin')})"
     if kind == "in_books_missing_in_gstr2b":
@@ -372,9 +445,11 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
         "citations": list(raw.get("citations", [])),
         "calculations": [summary],
         "alternative_explanations": list(raw.get("alternative_explanations") or ["Requires operational verification."]),
-        "missing_evidence": list(raw.get("missing_evidence") or []),
+        "missing_evidence": list(raw.get("missing_evidence") or raw.get("recommended_corroboration") or []),
         "hypothesis_ids": [],
         "playbook": playbook,
+        **({"incident": incident_reference(raw["incident"])} if raw.get("incident") else {}),
+        **({"decision": decision_reference(raw["decision"])} if raw.get("decision") else {}),
     }
 
 
@@ -510,12 +585,14 @@ def _extract_entity_candidates(
     disp_fallback = str(
         raw.get("outflow_vendor_name")
         or raw.get("vendor_name")
+        or raw.get("employee_name")
+        or raw.get("customer_name")
         or raw.get("party")
         or raw.get("counterparty")
         or ""
     ).strip()
 
-    for id_fld in ("vendor_id", "outflow_vendor_id"):
+    for id_fld in ("vendor_id", "outflow_vendor_id", "employee_id", "customer_id", "deductor_tan"):
         val = str(raw.get(id_fld) or "").strip()
         if val and val.lower() not in _GENERIC_ENTITY_NAMES:
             key = f"ID:{val.upper()}"
@@ -523,14 +600,15 @@ def _extract_entity_candidates(
                 seen_keys.add(key)
                 results.append((key, disp_fallback or val))
 
-    vkey = str(raw.get("vendor_key") or "").strip()
-    if vkey.upper().startswith("ID:"):
-        raw_id = vkey[3:].strip()
-        if raw_id and raw_id.lower() not in _GENERIC_ENTITY_NAMES:
-            key = f"ID:{raw_id.upper()}"
-            if key not in seen_keys:
-                seen_keys.add(key)
-                results.append((key, disp_fallback or raw_id))
+    for key_fld in ("vendor_key", "employee_key"):
+        vkey = str(raw.get(key_fld) or "").strip()
+        if vkey.upper().startswith("ID:"):
+            raw_id = vkey[3:].strip()
+            if raw_id and raw_id.lower() not in _GENERIC_ENTITY_NAMES:
+                key = f"ID:{raw_id.upper()}"
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    results.append((key, disp_fallback or raw_id))
 
     v_ids = [str(x or "").strip() for x in (raw.get("vendor_ids") or [])]
     v_names = [str(x or "").strip() for x in (raw.get("vendor_names") or [])]
@@ -547,7 +625,10 @@ def _extract_entity_candidates(
         cand_names: list[str] = []
         if vkey.upper().startswith("NAME:"):
             cand_names.append(vkey[5:].strip())
-        for n_fld in ("outflow_vendor_name", "vendor_name", "party", "counterparty"):
+        ekey_raw = str(raw.get("employee_key") or "").strip()
+        if ekey_raw.upper().startswith("NAME:"):
+            cand_names.append(ekey_raw[5:].strip())
+        for n_fld in ("outflow_vendor_name", "vendor_name", "employee_name", "employee", "customer_name", "party", "counterparty"):
             nv = str(raw.get(n_fld) or "").strip()
             if nv:
                 cand_names.append(nv)
@@ -662,7 +743,8 @@ def _compute_detective_correlations(
             merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
             if cf.get("financial_impact") is not None and cf.get("currency"):
                 cur = str(cf["currency"]).strip().upper()
-                exp_by_cur[cur] += parse_decimal(cf["financial_impact"], "financial_impact")
+                amount = parse_decimal(cf["financial_impact"], "financial_impact")
+                exp_by_cur[cur] = max(exp_by_cur[cur], amount)
 
         exp_formatted = {c: fmt_money(a) for c, a in sorted(exp_by_cur.items())}
         exp_prose = ", ".join(f"{c} {v}" for c, v in exp_formatted.items()) or "unquantified"
@@ -674,13 +756,13 @@ def _compute_detective_correlations(
                 "distinct_check_families": distinct_fams,
                 "finding_ids": fids,
                 "finding_count": len(fids),
-                "combined_exposure_by_currency": exp_formatted,
-                "pattern_tier": PATTERN_TIER_CONCEALMENT,
+                "largest_flagged_amount_by_currency": exp_formatted,
+                "pattern_tier": PATTERN_TIER_NEGLIGENCE,
                 "citations": merged_cits,
                 "summary": (
                     f"Entity '{disp}' triggered {len(distinct_kinds)} distinct verification checks "
-                    f"({', '.join(distinct_kinds)}) spanning {len(distinct_fams)} independent check families "
-                    f"({', '.join(distinct_fams)}; combined non-additive exposure {exp_prose})."
+                    f"({', '.join(distinct_kinds)}) across {len(distinct_fams)} check families "
+                    f"({', '.join(distinct_fams)}). Largest individual flagged amount per currency: {exp_prose}."
                 ),
                 "alternative_explanations": [
                     "Systemic master-data migration defect or onboarding backlog affecting multiple checks for one active supplier.",
@@ -770,6 +852,7 @@ def consolidate_check_results(
     playbook: str = "",
     profile: dict[str, Any] | None = None,
     emit_correlation_findings: bool = False,
+    incident_links: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
     dup_by_sig: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
@@ -780,6 +863,7 @@ def consolidate_check_results(
     prompt_warnings: list[dict[str, Any]] = []
     family_by_obj: dict[int, str] = {}
     lookalikes_count = 0
+    review_results: dict[tuple[str, str, str, str], tuple[dict[str, Any], bool]] = {}
 
     for res in results:
         check_name = res.get("check", "")
@@ -794,7 +878,9 @@ def consolidate_check_results(
         for f in res.get("findings", []):
             kind = str(f.get("kind") or "")
             fam = _infer_check_family(check_name, kind)
-            if check_name == "duplicates":
+            if check_name in _DECISION_CHECKS:
+                _select_review_result(review_results, {**f, "check_kind": kind}, cleared=False)
+            elif check_name == "duplicates":
                 vkey = str(f.get("vendor_key") or "").strip().upper()
                 cur = str(f.get("currency") or "").strip().upper()
                 inv_nums = tuple(sorted(normalize_id(x) for x in f.get("invoice_numbers", []) if x))
@@ -815,6 +901,17 @@ def consolidate_check_results(
             else:
                 family_by_obj[id(f)] = fam
                 consolidated_raw.append(f)
+        if check_name in _DECISION_CHECKS:
+            for cleared in res.get("cleared_reviews", []):
+                _select_review_result(review_results, cleared, cleared=True)
+
+    cleared_reviews = []
+    for record, cleared_flag in review_results.values():
+        if cleared_flag:
+            cleared_reviews.append(record)
+        else:
+            family_by_obj[id(record)] = "operational-review"
+            consolidated_raw.append(record)
 
     profile_exceptions = list((profile or {}).get("benign_exceptions") or [])
     active_raw: list[dict[str, Any]] = []
@@ -895,7 +992,9 @@ def consolidate_check_results(
     for seq, item in enumerate(active_raw, start=1):
         tmp_fid = f"F-{seq:03d}"
         obj_id_by_tmp_fid[tmp_fid] = id(item)
-        substantive_findings.append(_to_case_finding(item, seq, tmp_fid, playbook))
+        finding = _to_case_finding(item, seq, tmp_fid, playbook)
+        finding["check_family"] = family_by_obj[id(item)]
+        substantive_findings.append(finding)
 
     detective_correlations = _compute_detective_correlations(active_raw, substantive_findings, family_by_obj)
 
@@ -904,30 +1003,30 @@ def consolidate_check_results(
     ):
         promoted_raw: list[dict[str, Any]] = []
         for ec in detective_correlations["entity_convergence"]:
-            exp_map = ec.get("combined_exposure_by_currency") or {}
             p_raw = {
                 "kind": "multi_signal_entity_convergence",
-                "status": "corroborated_suspicion",
-                "evidence_confidence": "high",
+                "status": "unexplained_anomaly",
+                "evidence_confidence": "medium",
                 "entity_key": ec["entity_key"],
                 "display_name": ec["display_name"],
                 "vendor_name": ec["display_name"],
                 "distinct_check_kinds": ec["distinct_check_kinds"],
                 "distinct_check_families": ec["distinct_check_families"],
-                "non_additive_exposure_by_currency": exp_map,
+                "largest_flagged_amount_by_currency": ec["largest_flagged_amount_by_currency"],
                 "currency": None,
                 "excess_amount": None,
                 "calculation": ec["summary"],
                 "citations": ec["citations"],
                 "alternative_explanations": ec["alternative_explanations"],
+                "recommended_corroboration": ec["recommended_corroboration"],
             }
             family_by_obj[id(p_raw)] = "triage_correlation"
             promoted_raw.append(p_raw)
         for ac in detective_correlations["actor_control_bypass_patterns"]:
             a_raw = {
                 "kind": "repeat_actor_control_bypass",
-                "status": "corroborated_suspicion",
-                "evidence_confidence": "high",
+                "status": "unexplained_anomaly",
+                "evidence_confidence": "medium",
                 "actor": ac["actor"],
                 "bypass_event_count": ac["bypass_event_count"],
                 "distinct_check_kinds": ac["distinct_check_kinds"],
@@ -937,6 +1036,7 @@ def consolidate_check_results(
                 "calculation": ac["summary"],
                 "citations": ac["citations"],
                 "alternative_explanations": ac["alternative_explanations"],
+                "recommended_corroboration": ac["recommended_corroboration"],
             }
             family_by_obj[id(a_raw)] = "triage_correlation"
             promoted_raw.append(a_raw)
@@ -994,29 +1094,49 @@ def consolidate_check_results(
                 "missing_evidence": [cdetail],
                 "hypothesis_ids": [],
                 "playbook": playbook,
+                "coverage_gap": True,
             }
         )
 
+    if incident_links:
+        bind_incident_links(substantive_findings, incident_links)
     all_findings = substantive_findings + insufficient_findings
     return {
         "playbook": playbook,
-        "substantive_count": len(substantive_findings),
-        "insufficient_evidence_count": len(insufficient_findings),
+        "substantive_count": sum(f["status"] != "insufficient_evidence" for f in all_findings),
+        "insufficient_evidence_count": sum(f["status"] == "insufficient_evidence" for f in all_findings),
         "lookalikes_filtered_count": lookalikes_count,
         "profile_exceptions_applied_count": len(exceptions_applied),
         "profile_exceptions_applied": exceptions_applied,
         "untrusted_text_warnings_count": len(prompt_warnings),
         "untrusted_text_warnings": prompt_warnings,
         "detective_correlations": detective_correlations,
+        "cleared_reviews": cleared_reviews,
         "findings": all_findings,
     }
+
+
+def _select_review_result(
+    results: dict[tuple[str, str, str, str], tuple[dict[str, Any], bool]],
+    raw: dict[str, Any], *, cleared: bool,
+) -> None:
+    record = {**raw, "incident": incident_reference(raw["incident"]), "decision": decision_reference(raw["decision"])}
+    key = operational_review_key(record)
+    previous = results.get(key)
+    as_of = record["decision"]["as_of"]
+    if previous is None or as_of > previous[0]["decision"]["as_of"]:
+        results[key] = (record, cleared)
+    elif as_of == previous[0]["decision"]["as_of"] and (record, cleared) != previous:
+        raise FinDataError("Conflicting operational review results on the same date. Use the verified snapshot.")
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Consolidate FinDet check JSON outputs into ranked findings.")
     parser.add_argument("--input", action="append", required=True, help="Path to JSON output from verify_checks.py.")
+    parser.add_argument("--incident-links", default="", help="Optional source-row index mapping detector findings to scoped incidents.")
     parser.add_argument("--playbook", default="", help="Playbook name to attach to findings.")
     parser.add_argument("--case-dir", default="", help="Optional case directory to persist findings and log triage.")
+    parser.add_argument("--task-id", default="", help="Associate triage with an existing task in --case-dir.")
     parser.add_argument("--profile-dir", default="", help="Optional company profile directory to apply benign exceptions.")
     parser.add_argument("--out", default="", help="Optional path to write consolidated triage JSON.")
     parser.add_argument(
@@ -1036,7 +1156,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        task_id = require_case_task(args.case_dir, args.task_id, ready=True)
         profile = load_profile(Path(args.profile_dir)) if args.profile_dir else None
+        inputs = [*args.input, *([args.incident_links] if args.incident_links else [])]
+        if args.out:
+            protect_inputs(Path(args.out), inputs)
         loaded: list[dict[str, Any]] = []
         for raw_path in args.input:
             p = Path(raw_path).expanduser()
@@ -1050,28 +1174,38 @@ def main(argv: list[str] | None = None) -> int:
             playbook=args.playbook,
             profile=profile,
             emit_correlation_findings=args.emit_correlation_findings,
+            incident_links=load_records(args.incident_links) if args.incident_links else None,
         )
 
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
-            for finding in triaged["findings"]:
-                upsert_finding_record(case_dir, finding)
             working_dir = case_dir / "working"
-            working_dir.mkdir(parents=True, exist_ok=True)
-            corr_serialized = json.dumps(
-                triaged["detective_correlations"],
-                indent=2,
-                ensure_ascii=False,
-                default=str,
-            ) + "\n"
-            atomic_write_text(working_dir / "correlations.json", corr_serialized)
+            protect_inputs(working_dir / "correlations.json", inputs)
+            correlations = triaged["detective_correlations"]
+            with dir_lock(case_dir):
+                remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"])
+                for group in ("entity_convergence", "actor_control_bypass_patterns"):
+                    for cluster in correlations[group]:
+                        cluster["finding_ids"] = list(dict.fromkeys(remapped[fid] for fid in cluster["finding_ids"] if fid in remapped))
+                correlations["finding_pattern_profiles"] = {
+                    remapped[fid]: item for fid, item in correlations["finding_pattern_profiles"].items() if fid in remapped
+                }
+                previous = recorded_connections(read_case_correlations(case_dir)) - recorded_connections(correlations)
+                if previous:
+                    correlations["previous_connections"] = [
+                        {"kind": kind, "finding_ids": list(ids)} for kind, ids in sorted(previous)
+                    ]
+                working_dir.mkdir(parents=True, exist_ok=True)
+                corr_serialized = json.dumps(correlations, indent=2, ensure_ascii=False, default=str) + "\n"
+                atomic_write_text(working_dir / "correlations.json", corr_serialized)
             append_journal_entry(
                 case_dir,
                 {
                     "action": "triage",
+                    **({"task_id": task_id} if task_id else {}),
                     "tool": "triage.py",
                     "playbook": args.playbook,
-                    "inputs": args.input,
+                    "inputs": inputs,
                     "outputs": {
                         "substantive_count": triaged["substantive_count"],
                         "insufficient_evidence_count": triaged["insufficient_evidence_count"],

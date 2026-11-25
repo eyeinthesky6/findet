@@ -485,6 +485,7 @@ def _generate_complete_p2p(base_dir: Path, rng: random.Random) -> dict[str, Any]
 
     answer_key = {
         "case_name": "case_complete_p2p",
+        "expected_currency": "USD",
         "period": "2026-01-01..2026-06-30",
         "approval_threshold": "10000.00",
         "verifiable_schemes": [
@@ -607,6 +608,7 @@ def _generate_revenue_case(base_dir: Path) -> dict[str, Any]:
 
     answer_key = {
         "case_name": "case_revenue_leakage",
+        "expected_currency": "USD",
         "period": "2026-03-01..2026-03-31",
         "verifiable_schemes": [
             {"id": "REV-01", "kind": "unbilled_delivered_quantity", "expected_record_ids": ["ORD-1002", "SINV-1002"], "expected_impact": "6000.00", "verifiable": True},
@@ -739,6 +741,7 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
 
     answer_key = {
         "case_name": "case_india_smb_monthly",
+        "expected_currency": "INR",
         "period": "2026-03-01..2026-05-31",
         "verifiable_schemes": [
             {"id": "IND-01", "kind": "gst_value_or_tax_mismatch", "expected_record_ids": ["INV-902"], "expected_impact": "9000.00", "verifiable": True},
@@ -948,6 +951,7 @@ def _generate_messy_indian_pilot_case(case_dir: Path) -> dict[str, Any]:
 
     answer_key = {
         "case_name": "case_messy_indian_pilot",
+        "expected_currency": "INR",
         "period": "2026-05-01..2026-05-31",
         "verifiable_schemes": [
             {"id": "PILOT-01", "kind": "gstr2b_itc_ineligible", "expected_record_ids": ["INV-205"], "expected_impact": "5400.00", "verifiable": True},

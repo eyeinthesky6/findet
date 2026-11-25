@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -572,8 +573,12 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
             self.assertEqual(syn_res["cycle_count"], 1)
             self.assertEqual(syn_res["cycles"], [["mod_a", "mod_b", "mod_a"]])
 
-        hot = report_code_hotspots.build_report(REPO_ROOT, days=90, limit=5)
+        sample_paths = ["finmath.py", "triage.py", "case_manager.py", "verify_checks.py", "review_report.py", "map_table.py"]
+        history = ["commit:example"] + [f"{i}\t1\tscripts/{name}" for i, name in enumerate(sample_paths, 1)]
+        with patch.object(report_code_hotspots, "_run_git_log", return_value=history):
+            hot = report_code_hotspots.build_report(REPO_ROOT, days=90, limit=5)
         self.assertEqual(len(hot["hotspots"]), 5)
+        self.assertEqual(hot["total_files"], 6)
         self.assertGreater(hot["hotspots"][0]["score"], 0)
 
     def test_gst_rule37_currency_isolation_and_half_up_rounding(self) -> None:
@@ -1055,7 +1060,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertNotIn("Cust Delta", names)
         alpha_f = next(f for f in findings if f["customer_name"] == "Cust Alpha")
         self.assertEqual(alpha_f["excess_amount"], "250000.00")
-        self.assertIn("Sec 269ST threshold INR 200000.00", alpha_f["calculation"])
+        self.assertIn("Section 269ST threshold of INR 200000.00", alpha_f["calculation"])
         beta_f = next(f for f in findings if f["customer_name"] == "Cust Beta")
         self.assertEqual(beta_f["excess_amount"], "220000.00")
         self.assertIn("2 cash receipt(s)", beta_f["calculation"])

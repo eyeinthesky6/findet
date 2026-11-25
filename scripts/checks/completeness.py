@@ -270,8 +270,8 @@ def check_completeness_and_controls(
             }
         )
     elif invoices is not None:
-        grn_po_ids: set[str] = set()
-        grn_inv_ids: set[str] = set()
+        grn_po_ids: dict[str, set[str]] = defaultdict(set)
+        grn_inv_ids: dict[str, set[str]] = defaultdict(set)
         for r in goods_receipts:
             qty_raw = r.get("received_qty") if r.get("received_qty") not in (None, "") else r.get("qty")
             if (
@@ -283,9 +283,25 @@ def check_completeness_and_controls(
             p_id = normalize_id(r.get("po_id") or "")
             i_id = normalize_id(r.get("invoice_id") or "")
             if p_id:
-                grn_po_ids.add(p_id)
+                grn_po_ids[p_id].add(vendor_key(r))
             if i_id:
-                grn_inv_ids.add(i_id)
+                grn_inv_ids[i_id].add(vendor_key(r))
+        invoice_po_vendors: dict[str, set[str]] = defaultdict(set)
+        invoice_ref_vendors: dict[str, set[str]] = defaultdict(set)
+        for invoice in invoices:
+            vkey = vendor_key(invoice)
+            if vkey != "UNKNOWN":
+                invoice_po_vendors[normalize_id(invoice.get("po_id") or "")].add(vkey)
+                invoice_ref_vendors[normalize_id(invoice.get("invoice_id") or invoice.get("invoice_no") or "")].add(vkey)
+
+        def matches_delivery(ref: str, vkey: str, receipts: dict[str, set[str]], invoice_vendors: dict[str, set[str]]) -> bool:
+            owners = receipts.get(ref, set())
+            if vkey != "UNKNOWN" and vkey in owners:
+                return True
+            known = (owners - {"UNKNOWN"}) | invoice_vendors.get(ref, set())
+            return bool(owners) and len(known) <= 1 and (
+                vkey == "UNKNOWN" or ("UNKNOWN" in owners and known <= {vkey})
+            )
         for row in invoices:
             amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
             rtype = str(row.get("record_type") or "").strip().lower()
@@ -299,7 +315,8 @@ def check_completeness_and_controls(
             requires_delivery = bool(po_norm) or cat == "goods"
             if not requires_delivery:
                 continue
-            if (po_norm and po_norm in grn_po_ids) or (inv_norm and inv_norm in grn_inv_ids):
+            vkey = vendor_key(row)
+            if matches_delivery(po_norm, vkey, grn_po_ids, invoice_po_vendors) or matches_delivery(inv_norm, vkey, grn_inv_ids, invoice_ref_vendors):
                 continue
             finding_seq += 1
             cur = resolve_currency(row, default_currency)

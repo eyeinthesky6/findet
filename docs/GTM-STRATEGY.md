@@ -72,7 +72,7 @@ flowchart LR
 | What FinDet IS | What FinDet IS NOT |
 | :--- | :--- |
 | **An Adversarial Detective Co-Pilot:** Proactively looks for broken rules, siphoning, and statutory traps. | **Not an Accounting ERP:** It does not record debits/credits or replace TallyPrime / Zoho Books. |
-| **100% Privacy-Preserving & Local:** Raw customer ledgers and bank statements never leave the host machine. | **Not a Cloud SaaS Database:** No central database storing client financials. |
+| **Local case files:** FinDet stores case files and runs its financial checks on the host machine. A cloud-hosted agent can receive excerpts it reads. | **No FinDet-hosted database:** Users choose where case files live and whether to share diagnostics. |
 | **A Pre-Audit Validation Gate:** Catch errors before signing CAs, tax inspectors, or investors see them. | **Not a Certified Tax Filing Agent:** Does not file returns on GSTN or TRACES; generates evidence for review. |
 | **Civil & Objective:** Grounded in audit terminology with innocent commercial counter-explanations. | **Not an Employee Surveillance Tool:** Does not spy on staff or assert criminal *mens rea*. |
 

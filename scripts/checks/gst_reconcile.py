@@ -733,6 +733,99 @@ def _record_followup(
         entry["itc_at_risk"] = Decimal("0")
 
 
+def _receipt_invoice_key(row: dict[str, Any], date_format: str) -> tuple[str, str, str, date] | None:
+    recipient = str(row.get("recipient_gstin") or "").strip().upper()
+    supplier = str(row.get("supplier_gstin") or row.get("gstin") or "").strip().upper()
+    invoice = str(row.get("invoice_no") or "").strip().upper()
+    issued = _try_parse_gst_date(row.get("invoice_date") or row.get("date"), date_format)
+    if recipient and supplier and invoice and issued is not None:
+        return recipient, supplier, invoice, issued
+    return None
+
+
+def _check_itc_receipt_evidence(
+    books: list[dict[str, Any]], receipts: list[dict[str, Any]], date_format: str, default_currency: str | None,
+    as_of_date: str | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    as_of = _try_parse_gst_date(as_of_date, date_format)
+    evidence: dict[tuple[str, str, str, date], list[tuple[date, str, dict[str, Any]]]] = defaultdict(list)
+    statuses = {"received", "deemed_received", "not_received", "partially_received", "rejected"}
+    unresolved_receipts = 0
+    for row in receipts:
+        key = _receipt_invoice_key(row, date_format)
+        observed = _try_parse_gst_date(row.get("evidence_date"), date_format)
+        status = str(row.get("receipt_status") or "").strip().lower()
+        if key is None or observed is None or status not in statuses or not str(row.get("document_ref") or "").strip():
+            unresolved_receipts += 1
+        else:
+            evidence[key].append((observed, status, row))
+
+    claims: dict[tuple[str, str, str, date], list[tuple[date, Decimal, dict[str, Any]]]] = defaultdict(list)
+    unresolved_claims = 0
+    positive_claims = 0
+    for row in books:
+        amount = parse_optional_decimal(row.get("itc_availed_amount"), "itc_availed_amount")
+        if amount <= 0:
+            continue
+        key = _receipt_invoice_key(row, date_format)
+        claim_date = _try_parse_gst_date(row.get("itc_claim_date"), date_format)
+        if as_of is not None and claim_date is not None and claim_date > as_of:
+            continue
+        positive_claims += 1
+        if key is None or claim_date is None or claim_date < key[3]:
+            unresolved_claims += 1
+        else:
+            claims[key].append((claim_date, amount, row))
+
+    findings: list[dict[str, Any]] = []
+    for key, claim_rows in sorted(claims.items()):
+        if len(claim_rows) != 1:
+            unresolved_claims += len(claim_rows)
+            continue
+        claim_date, amount, book_row = claim_rows[0]
+        observations = [observation for observation in evidence[key] if observation[0] <= claim_date]
+        if not observations:
+            unresolved_claims += 1
+            continue
+        last_date = max(observed for observed, _, _ in observations)
+        latest = [(status, row) for observed, status, row in observations if observed == last_date]
+        book_citation = make_citation(book_row, "Explicit ITC availed amount and claim date")
+        latest_statuses = {status for status, _ in latest}
+        book_source = book_row.get("_source_file")
+        if len(latest_statuses) != 1 or (book_source and any(row.get("_source_file") == book_source for _, row in latest)):
+            unresolved_claims += 1
+            continue
+        status = next(iter(latest_statuses))
+        if status in {"received", "deemed_received"}:
+            continue
+        recipient, supplier, invoice, _ = key
+        currency = resolve_currency(book_row, default_currency)
+        findings.append({
+            "kind": "gst_itc_claim_receipt_exception", "status": "unexplained_anomaly", "evidence_confidence": "medium",
+            "gstin": supplier, "recipient_gstin": recipient, "invoice_no": invoice, "currency": currency,
+            "excess_amount": fmt_money(amount),
+            "calculation": (
+                f"Books record {currency} {fmt_money(amount)} ITC availed for {invoice} on {claim_date.isoformat()}. "
+                f"The latest linked receiving evidence on or before that date ({last_date.isoformat()}) says {status.replace('_', ' ')}. "
+                "The amount is the claim under review."
+            ),
+            "citations": [book_citation] + [make_citation(row, f"Independent receipt status: {status}") for _, row in latest],
+            "alternative_explanations": [
+                "A later or separately recorded receipt, delivery to a nominated party, or a corrected claim may explain the exception.",
+            ],
+        })
+
+    coverage: list[dict[str, Any]] = []
+    if not positive_claims:
+        coverage.append({"kind": "gst_itc_explicit_claims_missing", "detail": "Supply explicit ITC availed amounts and claim dates. Invoice tax or GSTR-2B availability alone cannot establish a claim."})
+    if unresolved_claims or unresolved_receipts:
+        coverage.append({
+            "kind": "gst_itc_receipt_evidence_unresolved", "claims": unresolved_claims, "evidence_rows": unresolved_receipts,
+            "detail": "Supply uniquely scoped claims and dated independent evidence for the receipt status at each claim date.",
+        })
+    return findings, coverage
+
+
 def check_gst_itc_reconciliation(
     books: list[dict[str, Any]],
     gstr2b: list[dict[str, Any]],
@@ -740,6 +833,7 @@ def check_gst_itc_reconciliation(
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = "INR",
     payments: list[dict[str, Any]] | None = None,
+    receipt_evidence: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
     date_format: str = "%Y-%m-%d",
     verify_gstin_checksum: bool = True,
@@ -750,6 +844,7 @@ def check_gst_itc_reconciliation(
         detect_prompt_injection_markers(books)
         + detect_prompt_injection_markers(gstr2b)
         + detect_prompt_injection_markers(payments or [])
+        + detect_prompt_injection_markers(receipt_evidence or [])
     )
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
@@ -1524,8 +1619,8 @@ def check_gst_itc_reconciliation(
                 {
                     "id": f"GST-{finding_seq:03d}",
                     "kind": "gst_rule37a_supplier_3b_unfiled_risk",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
                     "gstin": g_item["gstin"],
                     "vendor_name": g_item["vendor_name"],
                     "invoice_no": g_item["invoice_no"],
@@ -1535,7 +1630,8 @@ def check_gst_itc_reconciliation(
                     "calculation": (
                         f"Supplier {g_item['vendor_name'] or g_item['gstin']} reported invoice {g_item['invoice_no']} in GSTR-1/2B "
                         f"({g_item['currency']} {fmt_money(g_item['abs_total_tax'])}) but supplier GSTR-3B status is '{g_item['supplier_3b_status']}'. "
-                        "Under CGST Rule 37A, buyer must reverse un-deposited credit in GSTR-3B Table 4(B)(2) by Nov 30 (re-avail once filed)."
+                        "For Rule 37A, verify the financial year the buyer availed the credit and whether the supplier filed "
+                        "by 30 September following that year before determining any 30 November reversal."
                     ),
                     "citations": [
                         make_citation(r, f"supplier_3b_status={g_item['supplier_3b_status']}")
@@ -1564,6 +1660,10 @@ def check_gst_itc_reconciliation(
         rev_pays_37: list[dict[str, Any]] = []
         cross_border_pays: dict[str, Decimal] = defaultdict(Decimal)
         cross_border_count = 0
+        undated_payment_count = 0
+        explicit_ref_date = _try_parse_gst_date(as_of_date, date_format) if as_of_date else None
+        if as_of_date and explicit_ref_date is None:
+            raise ValueError("Invalid GST as-of date. Use YYYY-MM-DD or the selected date format.")
         max_seen_dt: date | None = None
         for item in b_rows:
             dt = _try_parse_gst_date(item.get("raw_date"), date_format)
@@ -1575,11 +1675,21 @@ def check_gst_itc_reconciliation(
                 continue
             p_cur = resolve_currency(prow, default_currency)
             p_dt = _try_parse_gst_date(prow.get("date") or prow.get("payment_date"), date_format)
+            if p_dt is None:
+                if p_amt:
+                    undated_payment_count += 1
+                continue
+            if explicit_ref_date is not None and p_dt > explicit_ref_date:
+                continue
             if p_dt is not None:
                 max_seen_dt = p_dt if max_seen_dt is None else max(max_seen_dt, p_dt)
             p_inv = str(prow.get("invoice_ref") or prow.get("invoice_no") or prow.get("invoice_id") or prow.get("ref_no") or "").strip()
             p_gstin = str(prow.get("supplier_gstin") or prow.get("gstin") or prow.get("ctin") or "").strip().upper()
             p_vnorm = normalize_name(str(prow.get("vendor_name") or ""))
+            tds = parse_optional_decimal(prow.get("tds_amount"), "payment.tds_amount") if p_inv else Decimal("0")
+            if tds < Decimal("0"):
+                raise ValueError("Rule 37 payment.tds_amount must be nonnegative.")
+            settlement = abs(p_amt) + tds
             if (
                 p_cur != "INR"
                 and p_amt > Decimal("0")
@@ -1590,17 +1700,16 @@ def check_gst_itc_reconciliation(
                 cross_border_count += 1
             p_entry: dict[str, Any] = {
                 "row": prow,
-                "amount": abs(p_amt),
-                "rem": abs(p_amt),
+                "amount": settlement,
+                "rem": settlement,
                 "currency": p_cur,
                 "date": p_dt,
                 "gstin": p_gstin,
                 "vendor_norm": p_vnorm,
                 "vendor_key": vendor_key(prow),
                 "norm_inv": normalize_id(p_inv),
-                "tail_inv": _inv_numeric_tail(p_inv),
             }
-            if p_amt <= Decimal("0") or is_credit_or_reversal(prow, p_amt):
+            if p_amt < Decimal("0") or is_credit_or_reversal(prow, p_amt):
                 if p_entry["amount"] > Decimal("0"):
                     rev_pays_37.append(p_entry)
             else:
@@ -1618,8 +1727,8 @@ def check_gst_itc_reconciliation(
                 if pos["currency"] != rev["currency"]:
                     continue
                 same_sup = bool(
-                    (rev["gstin"] and pos["gstin"] == rev["gstin"])
-                    or (rev["vendor_norm"] and pos["vendor_norm"] == rev["vendor_norm"])
+                    pos["gstin"] == rev["gstin"] if rev["gstin"] and pos["gstin"]
+                    else rev["vendor_norm"] and pos["vendor_norm"] == rev["vendor_norm"]
                 )
                 if not same_sup:
                     continue
@@ -1648,13 +1757,18 @@ def check_gst_itc_reconciliation(
             )
 
         parsed_pays = [
-            {**p, "amount": p["rem"], "rem_unlinked": p["rem"]}
+            {**p, "amount": p["rem"]}
             for p in pos_pays_37
             if p["rem"] > Decimal("0")
         ]
         parsed_pays.sort(key=lambda p: (p["date"] or date.min, p["norm_inv"], p["amount"]))
 
-        ref_dt = _try_parse_gst_date(as_of_date, date_format) if as_of_date else None
+        if undated_payment_count:
+            coverage.append({
+                "kind": "rule37_undated_payments_excluded",
+                "detail": f"Excluded {undated_payment_count} undated payment row(s) from the 180-day settlement calculation.",
+            })
+        ref_dt = explicit_ref_date
         if ref_dt is None:
             ref_dt = max_seen_dt or date.today()
             coverage.append(
@@ -1703,44 +1817,36 @@ def check_gst_itc_reconciliation(
                 p for p in parsed_pays
                 if p["currency"] == item["currency"]
                 and (
-                    (item["gstin"] and p["gstin"] == item["gstin"])
-                    or (b_vnorm and p["vendor_norm"] and (p["vendor_norm"] == b_vnorm or p["vendor_norm"] in b_vnorm or b_vnorm in p["vendor_norm"]))
+                    p["gstin"] == item["gstin"] if p["gstin"] and item["gstin"]
+                    else bool(b_vnorm and p["vendor_norm"] == b_vnorm)
                 )
             ]
             linked_pays = [
                 p for p in supplier_pays
-                if p["norm_inv"]
-                and (
-                    p["norm_inv"] == item["norm_inv"]
-                    or (item["tail_inv"] and p["tail_inv"] == item["tail_inv"])
-                )
+                if p["norm_inv"] and p["norm_inv"] == item["norm_inv"]
             ]
-            # 0.88 gross coverage tolerance accommodates statutory TDS u/s 194C/194J deductions (1%-10%)
-            covered_threshold = inv_gross * Decimal("0.88")
-            paid_within = sum(
-                (p["amount"] for p in linked_pays if p["date"] is None or advance_floor_dt <= p["date"] <= cutoff_dt),
-                Decimal("0"),
-            )
-            paid_late = sum(
-                (p["amount"] for p in linked_pays if p["date"] is not None and p["date"] > cutoff_dt),
-                Decimal("0"),
-            )
+            paid_within = Decimal("0")
+            for p in linked_pays:
+                if advance_floor_dt <= p["date"] <= cutoff_dt:
+                    allocated = min(p["rem"], inv_gross - paid_within)
+                    p["rem"] -= allocated
+                    paid_within += allocated
             unlinked_used: list[tuple[dict[str, Any], Decimal]] = []
             if paid_within < inv_gross:
                 for p in supplier_pays:
-                    if p["norm_inv"] or p["rem_unlinked"] <= Decimal("0"):
+                    if p["norm_inv"] or p["rem"] <= Decimal("0"):
                         continue
                     if p["date"] is not None and not (advance_floor_dt <= p["date"] <= cutoff_dt):
                         continue
                     need = inv_gross - paid_within
                     if need <= Decimal("0"):
                         break
-                    alloc = min(p["rem_unlinked"], need)
-                    p["rem_unlinked"] -= alloc
+                    alloc = min(p["rem"], need)
+                    p["rem"] -= alloc
                     paid_within += alloc
                     unlinked_used.append((p, alloc))
 
-            if unlinked_used and paid_within >= covered_threshold and inv_gross > Decimal("0"):
+            if unlinked_used and paid_within >= inv_gross and inv_gross > Decimal("0"):
                 on_acct_sum = sum((amt for _, amt in unlinked_used), Decimal("0"))
                 lookalikes.append(
                     {
@@ -1754,7 +1860,13 @@ def check_gst_itc_reconciliation(
                 )
                 continue
 
-            if inv_gross > Decimal("0") and paid_within < covered_threshold:
+            if inv_gross > Decimal("0") and paid_within < inv_gross:
+                paid_late = Decimal("0")
+                for p in linked_pays:
+                    if p["date"] > cutoff_dt:
+                        allocated = min(p["rem"], inv_gross - paid_within - paid_late)
+                        p["rem"] -= allocated
+                        paid_late += allocated
                 unpaid_ratio = ((inv_gross - paid_within) / inv_gross) if paid_within > Decimal("0") else Decimal("1")
                 if unpaid_ratio > Decimal("1"):
                     unpaid_ratio = Decimal("1")
@@ -1766,8 +1878,10 @@ def check_gst_itc_reconciliation(
                     {
                         "id": f"GST-{finding_seq:03d}",
                         "kind": "gst_rule37_unpaid_180d_itc_risk",
-                        "status": "corroborated_suspicion" if paid_late > Decimal("0") else "verified_discrepancy",
-                        "evidence_confidence": "high",
+                        "status": "unexplained_anomaly" if undated_payment_count else (
+                            "corroborated_suspicion" if paid_late > Decimal("0") else "verified_discrepancy"
+                        ),
+                        "evidence_confidence": "medium" if undated_payment_count else "high",
                         "gstin": item["gstin"],
                         "vendor_name": item["vendor_name"],
                         "invoice_no": item["invoice_no"],
@@ -1803,6 +1917,13 @@ def check_gst_itc_reconciliation(
                     "detail": f"{missing_date_rows} purchase register row(s) lacked parseable invoice dates and were skipped from CGST Rule 37 180-day checks.",
                 }
             )
+
+    if receipt_evidence is not None:
+        receipt_findings, receipt_coverage = _check_itc_receipt_evidence(books, receipt_evidence, date_format, default_currency, as_of_date)
+        for finding in receipt_findings:
+            finding_seq += 1
+            findings.append({"id": f"GST-{finding_seq:03d}", **finding})
+        coverage.extend(receipt_coverage)
 
     followup_list = [
         {
@@ -1843,6 +1964,7 @@ def check_gst_itc_reconciliation(
             "verify_gstin_checksum": verify_gstin_checksum,
             "screen_blocked_credits": screen_blocked_credits,
             "rule37_payments_checked": payments is not None,
+            "receipt_evidence_checked": receipt_evidence is not None,
         },
         input_summary={
             "books_rows": len(books),

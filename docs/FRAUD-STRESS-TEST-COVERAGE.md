@@ -1,0 +1,48 @@
+# Fraud stress-test coverage
+
+Use the ACFE Fraud Tree as the starting checklist for employee and management fraud. Use published cases to design realistic variations and identify which records would settle a question. FinDet’s [existing ACFE mapping](../references/acfe-fraud-tree.json) describes selected checks. The [blind evaluation](EVALUATION-RESULTS.md) measures the scenarios planted in its six synthetic cases.
+
+- **ACFE Fraud Tree.** Figure 3 and the glossary group schemes under corruption, asset misappropriation, and financial statement fraud. [ACFE Report to the Nations](https://www.acfe.com/en-us/-/media/files/acfe/pdfs/rttn/2026/2026-report-to-the-nations.pdf)
+- **ICAI SA 240.** Use the appendices for fraud risk factors, example audit procedures, and conditions that warrant investigation in an Indian audit context. [ICAI SA 240](https://kb.icai.org/pdfs/PDFFile5b3b4e86220198.62789266.pdf)
+- **Enforcement records.** Use procurement collusion indicators and published accounting cases for variations that a ledger-only fixture can miss. Record whether each source reports allegations, findings, or a judgment. [DOJ collusion indicators](https://www.justice.gov/atr/red-flags-collusion), [SEC Accounting and Auditing Enforcement Releases](https://www.sec.gov/enforcement-litigation/accounting-auditing-enforcement-releases)
+- **Procurement indicators.** Open Contracting Partnership documents 73 public procurement indicators. Use the catalogue to select falsifiable scenarios. Where standardized OCDS tender data is available, evaluate Cardinal against FinDet's current procurement check and verify which fields each candidate indicator requires. [Red-flags guide](https://www.open-contracting.org/resources/red-flags-in-public-procurement-a-guide-to-using-data-to-detect-and-mitigate-risks/), [Cardinal](https://github.com/open-contracting/cardinal-rs)
+
+## Starting inventory
+
+An existing check covers the specific signal listed. A proposed test identifies an unverified variant or an additional evidence source. Add coverage by variant and record which inputs were present before interpreting a clear result.
+
+| Scheme area | Existing FinDet signal | Next stress case and evidence needed |
+| --- | --- | --- |
+| Purchasing conflicts and shell suppliers | `vendors` finds shared employee and vendor identifiers. `completeness` checks delivery evidence. | Give a related supplier a different bank account and address. Compare dated ownership and conflict declarations against actual purchase awards. Use a disclosed and independently approved supplier as the clean case. |
+| Commitments, usage, and payout entitlement | `operational-review` compares exact cases for leases, equipment, fleet use, repairs, payroll, sales commission, campaign delivery and stock movement. The [machine-readable mapping](../references/acfe-fraud-tree.json) lists each check. | Use company-specific workflows and independent source records. Exercise a discrepancy, approved exception, and missing proof before adding a reusable scenario. |
+| Sales conflicts and personal benefit | Vendor checks and policy rules can surface some related identities or policy exceptions. | Compare documented customer relationships and approval logs against discounts or concessions. Test approved tier pricing as the clean case. |
+| Bid rigging and invoice kickbacks | `procurement` checks shared portal accounts and IPs and repeated rotation across qualified bids. The regression includes a documented shared agent and approved rotation. | Compare bid values, changing bidder pools, and subcontract awards across genuinely comparable tenders. Evidence of a kickback can require communications or recipient-side records. |
+| Improper gifts and coercion | Check-specific finance anomalies may help prioritize transactions. | Compare reimbursements and gift declarations with approval records. Off-book gifts or coercion can require a witness, communications, or another independent source. |
+| Theft before recording and cash removed after recording | `register` compares POS events with books and independent tender records on exact scoped keys. The regression includes an unrecorded sale, an unbooked sale, and a recent movement still inside the settlement lag. | Extend the match to independently documented group deposits. An omitted event requires a source that recorded it. |
+| Receipt diversion, lapping, and write-offs | `ar-close` flags some receipt allocations across customers and credit-memo or write-off approval exceptions. | Reused invoice references are tested in both row orders. Next, compare unique bank receipt IDs, customer confirmations, and allocation changes. Test a documented payment on behalf of a related customer as the clean case. |
+| Vendor overbilling, duplicate and personal purchases | `duplicates`, `match`, and `discrepancies` compare billing, payment, rates, and delivery. | The same PO and item number across two vendors is now tested, including a fully supported trade and a receipt with missing ownership. Next, test approved amendments, tiered rates, and whether separate discrepancies share the same exposure. Personal use requires evidence about the beneficiary or use of the purchase. |
+| Ghost workers, inflated wages, and commission abuse | `forensics` checks employee identity overlap and certain payments after termination. `payroll` checks duplicate allowances and register-to-bank discrepancies. | Compare hours and earned commissions with approved time records, HR status, and underlying sales. Test an approved final settlement and genuinely shared household details. |
+| False, inflated, misclassified, or repeated expense claims | `duplicates` and the card-versus-cash claim check cover selected repeats. | Try a repeat across card, cash, and payroll reimbursements with edited descriptions. Compare receipt, merchant charge, policy and business-purpose approval. Include a legitimate shared or split expense. |
+| Payment diversion, impersonation, and forged authorization | `vendors` checks beneficiary mismatches and same-account maker/checker changes. | Compare vendor master history, bank approval logs and independent beneficiary confirmation. Swap the approver or beneficiary one at a time. Identifying a recorded login and identifying the human who operated it require different evidence. |
+| False register refunds and voids | `register` flags unsupported settled refunds, financial movements linked to voids, and excess cumulative refunds. The regression includes legitimate partial refunds and an approved tender change. | Exercise split tender, terminal-level IDs, and offline replays using real export structures. |
+| GST claims without underlying supply | `gst-itc --receipt-evidence` compares explicit availed credit and claim date with a dated independent receipt status. The regression includes a clean GSTR-2B tie-out alongside a receipt exception. | Exercise partial receipts backed by actual quantity data, transport documents, and corrections to filed claims. |
+| Related-party funding and missing approvals | `statutory-audit` can join transfers to independent dated relationships and check approval date, amount, and revocation history. | Verify subsidiary-level completeness, group-wide approval policies, and funding routed through intermediaries. |
+| Inventory theft and noncash misuse | `completeness` checks delivery proof and `discrepancies` compares billed and received quantities. | Reconcile a witnessed count with both ends of warehouse transfers, stock adjustments, and dispatches. Test counting errors, timing, and approved internal use. |
+| Timing, fictitious revenue, and concealed expenses | `forensics` checks certain period-end and reversing journals. `ar-close` checks certain accruals. | Test early recognition with genuine invoices, later acceptance and an approved cutoff. Add obligations evident only in vendor statements, subsequent disbursements or receiving logs. |
+| Valuation, intentional understatement, and omitted disclosures | Controller, journal, and inventory checks can surface selected inconsistencies. | Compare management estimates, market or contract data, source-ledger detail, and disclosure versions. Test a supported change in assumptions. A valid balance-sheet equation alone provides no corroboration for these claims. |
+
+## What each stress case must prove
+
+1. Run the planted case through the normal command. Assert the finding type, affected transaction and actor or account when observable, currency and amount where measurable, and exact source rows.
+2. Change one fact that would support a legitimate explanation. Use the same amounts and identifiers where possible so the test exercises the reasoning behind the finding.
+3. Withhold or corrupt one critical independent record. Expect a specific evidence gap or a weaker conclusion. Preserve findings supported by the remaining records.
+4. Test a variant with reused identifiers, split records, or a period boundary where it could change the result. Record each scenario's outcome and avoid counting overlapping financial impacts twice.
+
+Run the focused purchasing and receipts regressions and the existing blinded baseline from the repository root.
+
+```powershell
+python -m pytest -q tests/test_financial_integrity_regressions.py -k "scope_reused_po or reused_invoice_number"
+python eval/run_blind_eval.py --seed 20261123
+```
+
+The [operational fraud playbook](../playbooks/operational-fraud.md) links the Indian cases, source schemas, and follow-up evidence. Run `python -m pytest -q tests/test_operational_fraud_checks.py` for the related command-level regressions. The benchmark denominator is the set of independently specified and verifiable variants actually exercised.

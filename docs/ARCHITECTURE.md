@@ -34,6 +34,12 @@ Case workspace must not default to the Git repository, shared folders or automat
 ## State ownership
 FinDet's local case files are authoritative. Agent conversation memory is supplemental. Each resume reads case state, confirms accessible paths, and continues from pending work. Single writer for state updates; atomic writes or append-only logs; avoid multiple competing engine databases.
 
+The case taskboard uses the existing request ledger and investigation journal. A case-scoped task ID can associate verification, triage and manual analysis with the work it supports. Resume derives what is ready. A reopened or corrected prerequisite returns active and completed dependents to pending, and report review compares the visible taskboard to the current case. A task transition changes case state. The agent executes work during a user-directed session. Any future background investigation requires explicit user opt-in.
+
+The Founder Queue and connection map in the case report are views of `findings.json` and recorded correlations. Triage retains each signal and its evidence. When checks share a verified company-scoped incident reference, the report renders one row for the underlying event and keeps the signals in the same report's case evidence. Connections between different incidents appear as anonymous relationships. Dated operational reassessments retain findings, citations and resolutions in the same case state.
+
+The agent chooses the next investigation step from the case objective, evidence, consequences and authorization. The scripts own repeatable comparisons, provenance, report ordering and review. Business windows are taken from a case override, the approved company profile, or the check defaults. Report presentation preferences are recorded with the report generation so review can reproduce the same view.
+
 ## Data privacy
 No automatic outbound telemetry or uploads. Local files may be sent to cloud-model providers as part of normal agent operation; disclose this clearly. Minimize/redact extracts where possible. No network tool use without appropriate authorization. Treat PDF/CSV/document text as prompt-injection capable.
 
@@ -42,6 +48,8 @@ Default autonomous analysis until a meaningful checkpoint. Interrupt only for ne
 
 ## Integration philosophy
 Start with direct local CLI invocation and structured outputs; add MCP only if it materially reduces integration cost. Do not require external login, hosted database, custom UI, OAuth or connectors in V0.
+
+For case-specific intake, the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md) uses the host agent's already available app, MCP, API, or computer-use tools with scoped authorization. Native exports and bounded snapshots enter the same evidence manifest, mapping, verification and reporting workflow. FinDet's local CLI performs the checks on those inputs.
 
 ## Future options (deferred)
 Local UI, browser demo, SaaS, OAuth gateway/accounting integrations, encrypted storage, offline local-model inference, organization workflows. (High-volume SMB analytics above 25,000 rows are already supported via opt-in `requirements-scale.txt` `duckdb` + `rapidfuzz`.)

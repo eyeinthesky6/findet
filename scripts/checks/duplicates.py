@@ -178,6 +178,8 @@ def check_duplicates(
             continue
         # Only cancel an entry if there are >=2 positive counterparts or exact normalized invoice reference match
         same_ref = [i for i in candidates if cred_ref and parsed[i]["norm_inv"] and parsed[i]["norm_inv"] == cred_ref]
+        if str(cred["row"].get("invoice_ref") or "").strip() and not same_ref:
+            continue
         target_pool = same_ref if same_ref else candidates
         if len(candidates) >= 2 or same_ref:
             chosen_idx = min(

@@ -15,7 +15,7 @@ import os
 import re
 import tempfile
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
@@ -58,7 +58,7 @@ _CASH_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 _CURRENCY_PREFIX_RE = re.compile(
-    r"^([+-]?)(?:[$€£₹]\s*|Rs\.?\s*|(?:INR|USD|EUR|GBP)(?:\s+|(?=[+-]?\d|\()))(.+)$",
+    r"^([+-]?)([$€£₹]|Rs\.?|(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY)(?=\s|[+-]?\d|\())\s*(.+)$",
     re.IGNORECASE,
 )
 _CORP_SUFFIX_RE = re.compile(
@@ -128,7 +128,7 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
 
     cur_match = _CURRENCY_PREFIX_RE.match(raw)
     if cur_match:
-        sign, rest = cur_match.groups()
+        sign, _, rest = cur_match.groups()
         raw = f"{sign}{rest}".strip()
         if raw.startswith("(") and raw.endswith(")"):
             negative = True
@@ -143,6 +143,10 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
         negative = True
         raw = raw[:-1].strip()
 
+    if "," in raw and not re.fullmatch(
+        r"[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.[0-9]+)?", raw
+    ):
+        raise FinDataError(f"Invalid digit grouping for '{field_name}': {value!r}")
     raw = raw.replace(",", "")
     try:
         dec = Decimal(raw)
@@ -485,7 +489,34 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", newline
         raise
 
 
-def load_records(path: str | Path) -> list[dict[str, Any]]:
+def read_csv_rows(text: str, delimiter: str = ",") -> Iterator[tuple[int, list[str]]]:
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
+    while True:
+        first_line = reader.line_num + 1
+        row = next(reader, None)
+        if row is None:
+            break
+        yield first_line, row
+
+
+def validate_unique_headers(headers: Iterable[str], source: str) -> None:
+    seen: set[str] = set()
+    for header in headers:
+        key = clean_text_cell(header).casefold()
+        if key and key in seen:
+            raise FinDataError(f"Duplicate column '{header}' in '{source}'. Choose a header with unique column names.")
+        seen.add(key)
+
+
+def protect_inputs(output: Path, inputs: Iterable[str | Path]) -> None:
+    destination = output.expanduser().resolve()
+    for item in inputs:
+        source = Path(item).expanduser().resolve()
+        if source == destination or (destination.exists() and source.exists() and destination.samefile(source)):
+            raise FinDataError("Output is also an input file. Choose a separate output path to preserve the original.")
+
+
+def load_records(path: str | Path, *, use_mapped_provenance: bool = True) -> list[dict[str, Any]]:
     """Load CSV, JSONL, or JSON array while attaching original source provenance."""
     src_path = Path(path)
     if not src_path.exists():
@@ -496,9 +527,16 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
 
     if suffix == ".csv":
         text, _ = read_text_auto(src_path)
-        reader = csv.DictReader(io.StringIO(text, newline=""))
-        for idx, row in enumerate(reader, start=2):
-            raw_rows.append((idx, dict(row)))
+        rows = read_csv_rows(text)
+        _, headers = next(rows, (0, []))
+        validate_unique_headers(headers, src_path.name)
+        for idx, values in rows:
+            if not values:
+                continue
+            row: dict[str, Any] = dict(zip(headers, values))
+            if len(values) > len(headers):
+                row["_extra_columns"] = values[len(headers):]
+            raw_rows.append((idx, row))
     elif suffix in {".jsonl", ".ndjson"}:
         text, _ = read_text_auto(src_path)
         for idx, line in enumerate(text.splitlines(), start=1):
@@ -515,6 +553,7 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
     else:
         raise FinDataError(f"Unsupported file format '{suffix}' for '{src_path}'. Use CSV, JSONL, or JSON.")
 
+    source_default = src_path.name if use_mapped_provenance else str(src_path.resolve())
     enriched: list[dict[str, Any]] = []
     for default_row_num, row in raw_rows:
         cleaned: dict[str, Any] = {}
@@ -528,8 +567,8 @@ def load_records(path: str | Path) -> list[dict[str, Any]]:
             ck = k.replace("\xa0", " ").strip() if isinstance(k, str) else str(k)
             cv = v.replace("\xa0", " ") if isinstance(v, str) else v
             cleaned[ck] = cv
-        sf = str(cleaned.get("source_file") or "").strip() or src_path.name
-        sr_raw = cleaned.get("source_row")
+        sf = (str(cleaned.get("source_file") or "").strip() or source_default) if use_mapped_provenance else source_default
+        sr_raw = cleaned.get("source_row") if use_mapped_provenance else None
         if sr_raw is not None and str(sr_raw).strip() != "":
             try:
                 sr: int | str = int(str(sr_raw).strip())
@@ -619,6 +658,16 @@ def is_credit_or_reversal(row: dict[str, Any], amount: Decimal) -> bool:
     return amount < Decimal("0") or rtype in {"credit_note", "credit", "cn", "reversal", "refund"}
 
 
+def amount_currency(value: Any) -> str:
+    """Read an unambiguous currency tag embedded in a monetary value."""
+    amount_text = str(value or "").strip().lstrip("(").strip()
+    prefix = _CURRENCY_PREFIX_RE.match(amount_text)
+    if not prefix:
+        return ""
+    token = prefix.group(2).upper()
+    return {"₹": "INR", "RS": "INR", "RS.": "INR", "€": "EUR", "£": "GBP", "$": ""}.get(token, token)
+
+
 def resolve_currency(
     row: dict[str, Any],
     default_currency: str | None = None,
@@ -627,6 +676,11 @@ def resolve_currency(
 ) -> str:
     """Resolve row currency strictly without silently inventing USD."""
     raw = str(row.get("currency") or "").strip().upper()
+    tagged = amount_currency(row.get("amount"))
+    if raw and tagged and raw != tagged:
+        raise FinDataError(f"Amount currency '{tagged}' conflicts with row currency '{raw}'.")
+    if tagged:
+        return tagged
     if raw:
         return raw
     if default_currency and str(default_currency).strip():
@@ -636,6 +690,14 @@ def resolve_currency(
     raise FinDataError(
         "Missing 'currency' value and no --default-currency supplied. Verify currency before running checks."
     )
+
+
+def require_single_currency(rows: Iterable[dict[str, Any]], default_currency: str | None = None) -> str:
+    currencies = {resolve_currency(row, default_currency, allow_unspecified=True) for row in rows}
+    currencies.discard("UNSPECIFIED")
+    if len(currencies) > 1:
+        raise FinDataError("This check requires one reporting currency. Supply separate exports per currency or converted records.")
+    return next(iter(currencies)) if currencies else resolve_currency({}, default_currency)
 
 
 def make_check_result(

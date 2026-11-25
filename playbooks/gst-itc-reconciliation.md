@@ -15,8 +15,9 @@ FinDet automates deterministic matching, formatting normalization (`INV/001` vs 
    - Map your Purchase Register (`supplier_gstin`, `vendor_name`, `doc_type`, `invoice_no`, `date`, `taxable_value`, `igst`, `cgst`, `sgst`, `cess`, `currency`) via `"<SKILL_DIR>/scripts/map_table.py"` (or a saved `--preset`) into `<case-dir>/working/`. Use `Credit Note` / negative values for supplier credit notes so they reconcile cleanly against `cdnr[]`.
 2. **Run deterministic check:**
    `python "<SKILL_DIR>/scripts/verify_checks.py" gst-itc --books "<working/books.csv>" --gstr2b "<gstr2b.json|xlsx|csv>" --tolerance 1.00 --default-currency INR --case-dir "<case-dir>"`
+   When receipt is disputed, add `--receipt-evidence` and include explicit amounts and dates for the ITC actually claimed. Use dated independent receiving evidence as described in [operational-fraud.md](operational-fraud.md).
 3. **Review Section 16(2)(aa) / Rule 36(4) buckets & CDNR/eligibility checks:**
-   - **Matched (within ₹1 tolerance):** Safe ITC basis (invoices and booked credit notes) to confirm with CA.
+   - **Matched (within ₹1 tolerance):** The purchase register and GSTR-2B agree on the mapped amounts. Use receiving records and other eligibility evidence for the CA's review.
    - **`gst_value_or_tax_mismatch`:** Taxable value or IGST/CGST/SGST differs beyond tolerance; flag excess ITC at risk.
    - **`gst_probable_invoice_typo_match`:** Strict 1-to-1 unmatched pair sharing GSTIN, taxable value, and tax within `<= 15` days (`id_similarity >= 0.78`) — surface probable typo instead of false dual missing alerts.
    - **`in_books_missing_in_gstr2b`:** Supplier has not filed or uploaded after cutoff (or QRMP quarterly filer), while excluding book Reverse Charge (`rcm="Y"`) self-invoices (`rcm_self_invoice_excluded_from_2b_match`); surface `vendor_followup_summary` to chase vendors.

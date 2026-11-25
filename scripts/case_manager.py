@@ -21,11 +21,11 @@ import re
 import sys
 import threading
 import time
-from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -39,10 +39,24 @@ from finmath import (
     VALID_CONFIDENCE,
     VALID_FINDING_STATUS,
     atomic_write_text,
+    load_records,
     parse_decimal,
+    protect_inputs,
     quantize_money,
     read_text_auto,
     sha256_file,
+)
+from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
+from checks.payout_reassessment import assess_payout
+from founder_report import DEFAULT_QUEUE_LIMIT, incident_numbers, render_founder_overview
+from incidents import (
+    active_finding,
+    connection_reference,
+    decision_reference,
+    evidence_source_index,
+    has_independent_operational_sources,
+    incident_reference,
+    operational_review_key,
 )
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 
@@ -53,6 +67,7 @@ VALID_INDEPENDENCE = (
     "internal_accounting",
     "unverified",
 )
+PAYOUT_EVIDENCE_ROLES = ("vendor_payment", "vendor_master_baseline", "vendor_bank_change_log")
 VALID_HYPOTHESIS_STATUS = (
     "open",
     "supported",
@@ -61,7 +76,7 @@ VALID_HYPOTHESIS_STATUS = (
     "insufficient_evidence",
 )
 VALID_FEEDBACK_OUTCOMES = ("confirmed", "dismissed", "unresolved", "unknown")
-VALID_INPUT_KINDS = ("concern", "clarification", "constraint", "approval", "follow_up")
+VALID_INPUT_KINDS = ("concern", "clarification", "constraint", "approval", "follow_up", "request")
 VALID_TASK_STATUS = ("pending", "in_progress", "done", "blocked", "insufficient_evidence")
 
 _SYNCED_DIR_NAMES = {
@@ -357,6 +372,16 @@ def _parse_impact(value: Any) -> Decimal | None:
         raise CaseError(str(exc)) from exc
 
 
+def largest_active_impact_by_currency(findings: list[dict[str, Any]]) -> dict[str, Decimal]:
+    largest: dict[str, Decimal] = {}
+    for finding in findings:
+        currency = str(finding.get("currency") or "").strip().upper()
+        amount = _parse_impact(finding.get("financial_impact"))
+        if currency and amount is not None and active_finding(finding):
+            largest[currency] = max(largest.get(currency, amount), amount, key=lambda n: (abs(n), n))
+    return largest
+
+
 def _render_case_md(meta: dict[str, Any]) -> str:
     roots_md = "\n".join(f"- `{r}`" for r in meta["authorized_roots"])
     questions = meta.get("open_questions") or ["Confirm additional operational records if initial leads require deepening."]
@@ -567,6 +592,14 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             (e for e in evidence_list if os.path.normcase(str(e.get("resolved_path") or "")) == norm_resolved),
             None,
         )
+        role = getattr(args, "role", "") or (existing or {}).get("role", "")
+        if existing is not None:
+            if existing["sha256"] != sha256:
+                raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
+            if args.evidence_id and args.evidence_id != existing["evidence_id"]:
+                raise CaseError("An existing evidence file must keep its original evidence ID.")
+            if existing.get("role") and role != existing["role"]:
+                raise CaseError("An existing evidence file must keep its assigned role.")
         existing_ids = {str(e.get("evidence_id") or "").strip() for e in evidence_list if e is not existing}
         if args.evidence_id:
             ev_id = str(args.evidence_id).strip()
@@ -599,6 +632,8 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             "registered_at": existing["registered_at"] if existing else now,
             "updated_at": now,
         }
+        if role:
+            entry["role"] = role
 
         if existing is not None:
             idx = evidence_list.index(existing)
@@ -622,7 +657,7 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
         return entry
 
 
-def cmd_add_hypothesis(args: argparse.Namespace) -> dict[str, Any]:
+def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] | None = None) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
     _check_non_accusatory(args.statement, "hypothesis statement")
@@ -636,6 +671,8 @@ def cmd_add_hypothesis(args: argparse.Namespace) -> dict[str, Any]:
 
         now = _utc_now()
         existing = next((h for h in hypotheses if h.get("id") == args.id), None)
+        if assessment is None and (args.id.startswith("H-PAYOUT-") or (existing and existing.get("assessment"))):
+            raise CaseError("Use reassess-payout to update a payout assessment hypothesis.")
         entry = {
             "id": args.id,
             "statement": args.statement,
@@ -647,6 +684,8 @@ def cmd_add_hypothesis(args: argparse.Namespace) -> dict[str, Any]:
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        if assessment is not None:
+            entry["assessment"] = assessment
         if existing is not None:
             hypotheses[hypotheses.index(existing)] = entry
             action = "update_hypothesis"
@@ -682,8 +721,9 @@ def cmd_log(args: argparse.Namespace) -> dict[str, Any]:
         record["inputs"] = json.loads(args.inputs_json, parse_float=Decimal)
     if args.outputs_json:
         record["outputs"] = json.loads(args.outputs_json, parse_float=Decimal)
-    with dir_lock(case_dir):
-        _append_jsonl(case_dir / "investigation-log.jsonl", record)
+    if task_id := require_case_task(case_dir, getattr(args, "task_id", "")):
+        record["task_id"] = task_id
+    append_journal_entry(case_dir, record)
     return record
 
 
@@ -748,7 +788,7 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise CaseError(f"Invalid rank: {rank_raw!r}") from exc
 
-    out = {
+    out: dict[str, Any] = {
         "id": fid,
         "rank": rank,
         "title": title,
@@ -767,13 +807,56 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
     check_kind = str(raw.get("check_kind") or "").strip()
     if check_kind:
         out["check_kind"] = check_kind
+    if raw.get("check_family"):
+        out["check_family"] = str(raw["check_family"])
+    if raw.get("coverage_gap") is True and status == "insufficient_evidence":
+        out["coverage_gap"] = True
+    try:
+        if raw.get("incident"):
+            out["incident"] = incident_reference(raw["incident"])
+        if "connections" in raw:
+            if not out.get("incident") or not isinstance(raw["connections"], list):
+                raise FinDataError("Connections require a scoped incident and an array of evidence references.")
+            out["connections"] = [connection_reference(item) for item in raw["connections"]]
+        if raw.get("decision"):
+            if not out.get("incident") or not check_kind:
+                raise FinDataError("A decision requires a scoped incident and check kind.")
+            out["decision"] = decision_reference(raw["decision"])
+            _check_non_accusatory(out["decision"]["owner_role"], "decision reviewer role")
+        if raw.get("resolution"):
+            resolution = raw["resolution"]
+            if not out.get("decision") or not isinstance(resolution, dict):
+                raise FinDataError("A resolution requires a decision and supporting records.")
+            resolution_decision = decision_reference(resolution["decision"])
+            resolution_citations = resolution.get("citations")
+            if (resolution_decision["as_of"] < out["decision"]["as_of"]
+                    or not isinstance(resolution_citations, list) or len(resolution_citations) < 2
+                    or any(not isinstance(c, dict) or not c.get("file") or not c.get("row") for c in resolution_citations)
+                    or len({c["file"] for c in resolution_citations}) < 2):
+                raise FinDataError("A resolution requires at least two distinct source files and a current review date.")
+            out["resolution"] = {"decision": resolution_decision, "citations": resolution_citations}
+            if resolution.get("reason") == "outside_lookahead":
+                out["resolution"]["reason"] = "outside_lookahead"
+    except (FinDataError, AttributeError, KeyError) as exc:
+        raise CaseError(str(exc)) from exc
     for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
         if fb_field in raw and raw[fb_field] is not None:
             out[fb_field] = raw[fb_field]
     return out
 
 
-def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[str, Any]:
+def _preserve_finding_review(validated: dict[str, Any], existing: dict[str, Any] | None, now: str) -> None:
+    validated["created_at"] = existing["created_at"] if existing else now
+    validated["updated_at"] = now
+    if existing:
+        for field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
+            if field in existing and field not in validated:
+                validated[field] = existing[field]
+
+
+def upsert_finding_record(
+    case_dir: Path, raw_payload: dict[str, Any], *, preserve_review: bool = True,
+) -> dict[str, Any]:
     """Validate and atomically persist a single finding into findings.json and the journal."""
     _ensure_case_exists(case_dir)
     validated = _validate_finding_payload(raw_payload)
@@ -783,12 +866,7 @@ def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[s
 
         now = _utc_now()
         existing = next((f for f in findings if f.get("id") == validated["id"]), None)
-        validated["created_at"] = existing["created_at"] if existing else now
-        validated["updated_at"] = now
-        if existing is not None:
-            for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
-                if fb_field in existing and fb_field not in validated:
-                    validated[fb_field] = existing[fb_field]
+        _preserve_finding_review(validated, existing if preserve_review else None, now)
 
         if existing is not None:
             findings[findings.index(existing)] = validated
@@ -809,6 +887,294 @@ def upsert_finding_record(case_dir: Path, raw_payload: dict[str, Any]) -> dict[s
             },
         )
         return validated
+
+
+def cmd_reassess_payout(args: argparse.Namespace) -> dict[str, Any]:
+    case_dir = Path(args.case_dir).expanduser().resolve()
+    _ensure_case_exists(case_dir)
+    payment_id = args.payment_id.strip()
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,95}", payment_id):
+        raise CaseError("Supply a stable payment ID made up of letters, digits, or reference punctuation.")
+    token = hashlib.sha256(payment_id.encode()).hexdigest()[:20]
+    hypothesis_id = f"H-PAYOUT-{token}"
+    finding_id = f"PAYOUT-{token}"
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        sources = [item for item in manifest.get("evidence", []) if item.get("role") in PAYOUT_EVIDENCE_ROLES]
+        rows_by_role: dict[str, list[dict[str, Any]]] = {role: [] for role in PAYOUT_EVIDENCE_ROLES}
+        paths: list[str] = []
+        roles_by_hash: dict[str, str] = {}
+        usable_history = False
+        incomplete_history = False
+        for entry in sorted(sources, key=lambda item: item["evidence_id"]):
+            role = entry["role"]
+            path = Path(entry["resolved_path"])
+            if not _is_within_roots(path, manifest.get("authorized_roots", [])):
+                raise CaseError(f"Evidence {entry['evidence_id']} is outside the case's authorized roots.")
+            validate_safe_input_file(path, max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=CaseError)
+            digest = entry["sha256"]
+            if sha256_file(path) != digest:
+                raise CaseError(f"Evidence {entry['evidence_id']} has changed since registration. Restore the registered version before reassessing.")
+            if roles_by_hash.setdefault(digest, role) != role:
+                raise CaseError("Different payout roles must come from separate evidence sources.")
+            if role == "vendor_payment" and entry["independence"] != "independent_financial":
+                raise CaseError("Use an independent bank or processor record for the vendor_payment role.")
+            if role == "vendor_master_baseline" and entry["independence"] == "unverified":
+                raise CaseError("Use a source-verified master baseline for the vendor_master_baseline role.")
+            rows = load_records(path, use_mapped_provenance=False)
+            if sha256_file(path) != digest:
+                raise CaseError(f"Evidence {entry['evidence_id']} changed while it was being read.")
+            paths.append(str(path))
+            if role == "vendor_bank_change_log":
+                if entry["independence"] == "unverified" or entry.get("coverage_gaps"):
+                    incomplete_history = True
+                    continue
+                usable_history = True
+            rows_by_role[role].extend(rows)
+
+        decision = assess_payout(
+            payment_id, rows_by_role["vendor_payment"], rows_by_role["vendor_master_baseline"],
+            rows_by_role["vendor_bank_change_log"] if usable_history else None, args.date_format,
+        )
+        if incomplete_history and decision["state"] == "awaiting_change_log":
+            decision["next_evidence"] = "Supply source-verified change history that covers the period through the payout date. The supplied history has a declared gap or is unverified."
+        assessment = {"hypothesis_id": hypothesis_id, "payment_id": payment_id, "evidence_scope": payout_evidence_scope(manifest), **decision}
+        hypotheses = _read_json(case_dir / "hypotheses.json").get("hypotheses", [])
+        previous = next((item.get("assessment") for item in hypotheses if item["id"] == hypothesis_id), None)
+        findings_path = case_dir / "findings.json"
+        find_doc = _read_json(findings_path)
+        existing = next((finding for finding in find_doc.get("findings", []) if finding["id"] == finding_id), None)
+        active = decision["finding_kind"] is not None
+        quantified = decision["finding_status"] == "verified_discrepancy"
+        finding = {
+            "id": finding_id, "check_kind": decision["finding_kind"], "title": f"Vendor payout authorization {payment_id}",
+            "summary": decision["summary"], "status": decision["finding_status"],
+            "evidence_confidence": "high" if quantified else "low", "citations": decision["citations"],
+            "hypothesis_ids": [hypothesis_id], "alternative_explanations": [PAYOUT_ALTERNATIVE],
+            "financial_impact": decision["amount"] if quantified else None, "currency": decision["currency"] if quantified else None,
+            "missing_evidence": [decision["next_evidence"]] if decision["next_evidence"] else [], "playbook": "vendor-payments",
+        }
+        if active:
+            _validate_finding_payload(finding)
+        _check_non_accusatory(decision["summary"], "payout assessment")
+        output = case_dir / "working" / f"payout-{token}.json"
+        protect_inputs(output, [item["resolved_path"] for item in manifest.get("evidence", [])])
+        _atomic_write_json(output, {"check": "payout_reassessment", "assessment": assessment, "findings": [{
+            "kind": decision["finding_kind"], "status": decision["finding_status"], "currency": finding["currency"],
+            "excess_amount": finding["financial_impact"], "citations": decision["citations"],
+        }] if active else []})
+        _append_jsonl(case_dir / "investigation-log.jsonl", {
+            "action": "verify_payout_reassessment", "hypothesis_id": hypothesis_id, "inputs": paths,
+            "previous_state": previous.get("state") if previous else None, "state": decision["state"],
+            "alternative_status": decision["alternative_status"], "citations": decision["citations"],
+            "outputs": {"out_file": str(output), "out_sha256": sha256_file(output)}, "summary": decision["summary"],
+        })
+        cmd_add_hypothesis(argparse.Namespace(
+            case_dir=str(case_dir), id=hypothesis_id,
+            statement=f"Payout {payment_id} differed from its effective recorded account or used a change without separate recorded approval.",
+            alternative=[PAYOUT_ALTERNATIVE], required_evidence=finding["missing_evidence"],
+            playbook="vendor-payments", notes=decision["summary"], status=decision["hypothesis_status"],
+        ), assessment=assessment)
+        withdrawn = [existing] if existing and not active else []
+        if decision["hypothesis_status"] in {"supported", "refuted"}:
+            withdrawn.extend(superseded_payout_findings(assessment, find_doc.get("findings", []), manifest))
+        if withdrawn:
+            withdrawn_ids = {item["id"] for item in withdrawn}
+            find_doc["findings"] = [item for item in find_doc["findings"] if item["id"] not in withdrawn_ids]
+            _atomic_write_json(findings_path, find_doc)
+            for item in withdrawn:
+                _append_jsonl(case_dir / "investigation-log.jsonl", {
+                    "action": "withdraw_payout_finding", "finding_id": item["id"],
+                    "reason": decision["summary"], "previous_finding": item,
+                })
+        if active:
+            upsert_finding_record(case_dir, finding, preserve_review=previous == assessment)
+        return {"assessment": assessment, "active_finding_id": finding_id if active else None, "out_file": str(output)}
+
+
+def superseded_payout_findings(
+    assessment: dict[str, Any], findings: list[dict[str, Any]], manifest: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Identify a bulk vendor finding that covers only this exact bank row."""
+    payment = assessment["citations"][0]
+    bank_path = _normalize_path_for_prefix(Path(payment["file"]))
+    same_name = [item for item in manifest.get("evidence", []) if Path(item["resolved_path"]).name.casefold() == bank_path.name.casefold()]
+    aliases = {str(bank_path).replace("\\", "/").casefold()}
+    if len(same_name) == 1:
+        aliases.add(bank_path.name.casefold())
+    matched = []
+    for finding in findings:
+        if finding.get("check_kind") not in {"beneficiary_account_mismatch", "self_approved_bank_change_payout"}:
+            continue
+        payouts = [citation for citation in finding.get("citations", []) if str(citation.get("note") or "").startswith("paid to ")]
+        if len(payouts) == 1:
+            candidate = payouts[0]
+            if (str(candidate.get("file") or "").replace("\\", "/").casefold() in aliases
+                    and str(candidate.get("row")) == str(payment["row"]) and candidate.get("record_id") == payment["record_id"]):
+                matched.append(finding)
+    return matched
+
+
+def payout_evidence_scope(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    fields = ("sha256", "resolved_path", "role", "independence", "source_owner", "period", "coverage_gaps")
+    return {
+        item["evidence_id"]: {field: item.get(field) for field in fields}
+        for item in manifest.get("evidence", []) if item.get("role") in PAYOUT_EVIDENCE_ROLES
+    }
+
+
+def payout_assessment_rows(hypotheses: list[dict[str, Any]]) -> list[list[str]]:
+    rows = []
+    for hypothesis in hypotheses:
+        if assessment := hypothesis.get("assessment"):
+            sources = ", ".join(f"{citation['file']}:{citation['row']}" for citation in assessment["citations"])
+            rows.append([
+                hypothesis["id"], hypothesis["status"], assessment["state"], assessment["alternative_status"],
+                assessment["summary"], assessment["next_evidence"], sources,
+            ])
+    return rows
+
+
+def render_payout_assessment(row: list[str]) -> str:
+    hypothesis_id, status, state, alternative, summary, next_evidence, sources = row
+    text = f"- **Payout reassessment `{hypothesis_id}` [{status}, {state}].** {summary} Alternative status is `{alternative}`. Sources {sources}."
+    if next_evidence:
+        text += f" Next evidence. {next_evidence}"
+    return text
+
+
+def _require_registered_operational_proof(case_dir: Path, records: list[dict[str, Any]]) -> None:
+    if not records:
+        return
+    evidence = _read_json(case_dir / "evidence-manifest.json").get("evidence", [])
+    aliases = evidence_source_index(evidence)
+    owners_by_path = {
+        Path(item["resolved_path"]): (item.get("source_owner", ""), item.get("independence", "unverified"))
+        for item in evidence
+    }
+    for record in records:
+        sources = set()
+        for citation in record["citations"]:
+            token = str(citation["file"]).replace("\\", "/").strip().casefold()
+            paths = aliases.get(token, set())
+            if len(paths) == 1 and citation.get("row"):
+                sources.add(owners_by_path[next(iter(paths))])
+        if not has_independent_operational_sources(sources):
+            raise CaseError(
+                "Register the cited business record and independent operational proof under distinct source owners "
+                f"before applying the result for {record['check_kind']}."
+            )
+
+
+def _accept_operational_snapshot(
+    snapshots: dict[str, Any], record: dict[str, Any], *, status: str,
+) -> bool:
+    key = json.dumps(operational_review_key(record), ensure_ascii=False)
+    as_of = record["decision"]["as_of"]
+    previous = snapshots.get(key)
+    if previous and as_of < previous["as_of"]:
+        return False
+    payload = [status, record["decision"], record["citations"]]
+    if record.get("resolution_reason"):
+        payload.append(record["resolution_reason"])
+    version = hashlib.sha256(json.dumps(payload, sort_keys=True, default=_json_default).encode("utf-8")).hexdigest()
+    versions = previous["versions"] if previous and previous["as_of"] == as_of else []
+    if version in versions and version != versions[-1]:
+        return False
+    if version not in versions:
+        versions.append(version)
+    snapshots[key] = {"as_of": as_of, "versions": versions}
+    return True
+
+
+def save_triage_findings(
+    case_dir: Path, findings: list[dict[str, Any]], *, cleared_reviews: list[dict[str, Any]] | None = None,
+) -> dict[str, str]:
+    """Keep case finding IDs stable when detector results change rank."""
+    def identity(finding: dict[str, Any]) -> tuple[Any, ...]:
+        if finding.get("decision"):
+            return ("operational-review", *operational_review_key(finding))
+        sources = tuple(sorted({
+            (str(c.get("file") or ""), str(c.get("row") or ""), str(c.get("record_id") or ""))
+            for c in finding.get("citations", [])
+        }))
+        return (
+            finding.get("check_kind"), finding.get("currency"), sources, finding.get("summary"),
+            _parse_impact(finding.get("financial_impact")), finding.get("status"),
+        )
+
+    _ensure_case_exists(case_dir)
+    remapped: dict[str, str] = {}
+    with dir_lock(case_dir):
+        _require_registered_operational_proof(case_dir, [
+            *(f for f in findings if f.get("decision") and (
+                f["status"] != "insufficient_evidence" or f["decision"].get("continuity_impact")
+            )),
+            *(cleared_reviews or []),
+        ])
+        findings_path = case_dir / "findings.json"
+        document = _read_json(findings_path)
+        existing_by_id = {f["id"]: f for f in document.get("findings", [])}
+        snapshots = document.setdefault("operational_review_snapshots", {})
+        ids_by_identity: dict[tuple[Any, ...], str] = {}
+        for finding in existing_by_id.values():
+            if finding.get("check_kind"):
+                ids_by_identity.setdefault(identity(finding), finding["id"])
+
+        serial = max((int(fid[2:]) for fid in existing_by_id if re.fullmatch(r"F-\d+", fid)), default=0)
+        now = _utc_now()
+        for finding in findings:
+            temporary_id = finding["id"]
+            key = identity(finding)
+            case_id = ids_by_identity.get(key)
+            if finding.get("decision") and not _accept_operational_snapshot(snapshots, finding, status=finding["status"]):
+                if case_id is not None:
+                    remapped[temporary_id] = case_id
+                continue
+            if case_id is None:
+                serial += 1
+                case_id = f"F-{serial:03d}"
+                ids_by_identity[key] = case_id
+            finding["id"] = case_id
+            remapped[temporary_id] = case_id
+            validated = _validate_finding_payload(finding)
+            previous = existing_by_id.get(case_id)
+            if previous and not validated.get("incident") and previous.get("incident"):
+                validated["incident"] = previous["incident"]
+            if previous and previous.get("connections") and validated.get("incident") == previous.get("incident"):
+                validated.setdefault("connections", previous["connections"])
+            if previous and previous.get("check_family"):
+                validated.setdefault("check_family", previous["check_family"])
+            previous_review = previous
+            if previous and validated.get("decision") and any(
+                previous.get(field) != validated.get(field) for field in ("status", "citations")
+            ):
+                previous_review = {"created_at": previous["created_at"]}
+            _preserve_finding_review(validated, previous_review, now)
+            if previous and not validated["hypothesis_ids"]:
+                validated["hypothesis_ids"] = previous.get("hypothesis_ids", [])
+            existing_by_id[case_id] = validated
+        for cleared in cleared_reviews or []:
+            decision = decision_reference(cleared["decision"])
+            key = operational_review_key(cleared)
+            if not _accept_operational_snapshot(snapshots, cleared, status="cleared"):
+                continue
+            cleared_id = ids_by_identity.get(("operational-review", *key))
+            if cleared_id:
+                previous = existing_by_id[cleared_id]
+                resolution = {
+                    "decision": decision, "citations": cleared["citations"], "reason": cleared.get("resolution_reason"),
+                }
+                validated = _validate_finding_payload({**previous, "resolution": resolution})
+                _preserve_finding_review(validated, previous, now)
+                existing_by_id[cleared_id] = validated
+        document["findings"] = sorted(existing_by_id.values(), key=lambda f: (f.get("rank", 999), f["id"]))
+        _atomic_write_json(findings_path, document)
+        _append_jsonl(case_dir / "investigation-log.jsonl", {
+            "action": "upsert_triage_findings", "finding_ids": list(dict.fromkeys(remapped.values())),
+            "summary": f"Saved {len(remapped)} ranked detector finding(s).",
+        })
+    return remapped
 
 
 def cmd_upsert_finding(args: argparse.Namespace) -> dict[str, Any]:
@@ -957,15 +1323,97 @@ def _load_tasks_doc(case_dir: Path, case_id: str) -> dict[str, Any]:
     return _read_json(tasks_path)
 
 
+def case_taskboard_rows(tasks: list[dict[str, Any]], waiting: dict[str, list[str]]) -> list[list[str]]:
+    return [
+        ["Task ID", "Status", "Task", "Request", "Depends on", "Unmet dependencies", "Blocker", "Outcome", "Linked IDs", "Updated at"],
+        *[
+            [
+                task["id"], task["status"], task["title"], task.get("request_ref", ""),
+                ", ".join(task.get("depends_on", [])), ", ".join(waiting.get(task["id"], [])),
+                task.get("blocker", ""), task.get("outcome", ""), ", ".join(task.get("linked_ids", [])),
+                task.get("updated_at", ""),
+            ]
+            for task in tasks
+        ],
+    ]
+
+
+def render_case_taskboard(rows: list[list[str]]) -> str:
+    if len(rows) == 1:
+        return "_No explicit task ledger items recorded._"
+    table = ["| " + " | ".join(rows[0]) + " |", "| " + " | ".join("---" for _ in rows[0]) + " |"]
+    for row in rows[1:]:
+        cells = [(cell or "-").replace("|", r"\|").replace("\r", "").replace("\n", " ") for cell in row]
+        table.append("| " + " | ".join(cells) + " |")
+    return "\n".join(table)
+
+
+def require_case_task(case_dir: str | Path | None, task_id: str, *, ready: bool = False) -> str:
+    tid = task_id.strip()
+    if not tid:
+        return ""
+    if not case_dir:
+        raise CaseError("--task-id requires --case-dir.")
+    path = Path(case_dir).expanduser()
+    _ensure_case_exists(path)
+    with dir_lock(path):
+        manifest = _read_json(path / "evidence-manifest.json")
+        tasks = _load_tasks_doc(path, manifest["case_id"]).get("tasks", [])
+        task = next((task for task in tasks if task["id"] == tid), None)
+        if task is None:
+            raise CaseError(f"Unknown task ID '{tid}' in this case.")
+        if ready:
+            waiting = unmet_task_dependencies(tasks)[tid]
+            if waiting:
+                raise CaseError(f"Task {tid} is waiting for: {', '.join(waiting)}.")
+            if task["status"] not in {"pending", "in_progress"}:
+                raise CaseError(f"Task {tid} is '{task['status']}'. Resume it before running a check.")
+    return tid
+
+
+def unmet_task_dependencies(tasks: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """Return work still needed before each task can use its prerequisites."""
+    by_id = {task["id"]: task for task in tasks}
+    graph = {task["id"]: task.get("depends_on", []) for task in tasks}
+    for deps in graph.values():
+        unknown = sorted(set(deps) - by_id.keys())
+        if unknown:
+            raise CaseError(f"Unknown prerequisite task(s): {', '.join(unknown)}.")
+    waiting: dict[str, list[str]] = {}
+    try:
+        for tid in TopologicalSorter(graph).static_order():
+            waiting[tid] = [dep for dep in graph[tid] if by_id[dep]["status"] != "done" or waiting[dep]]
+    except CycleError as exc:
+        raise CaseError("Task prerequisites must not form a cycle.") from exc
+    return waiting
+
+
+def _dependent_task_ids(tasks: list[dict[str, Any]], task_id: str) -> set[str]:
+    children: dict[str, list[str]] = {}
+    for task in tasks:
+        for parent in task.get("depends_on", []):
+            children.setdefault(parent, []).append(task["id"])
+    dependents: set[str] = set()
+    remaining = list(children.get(task_id, []))
+    while remaining:
+        child = remaining.pop()
+        if child not in dependents:
+            dependents.add(child)
+            remaining.extend(children.get(child, []))
+    return dependents
+
+
 def upsert_task_record(
     case_dir: Path,
     *,
     task_id: str,
     title: str,
     status: str,
-    request_ref: str = "",
+    request_ref: str | None = None,
     linked_ids: list[str] | None = None,
-    blocker: str = "",
+    blocker: str | None = None,
+    depends_on: list[str] | None = None,
+    outcome: str | None = None,
 ) -> dict[str, Any]:
     """Track user requests and checklist tasks deterministically in tasks.json."""
     _ensure_case_exists(case_dir)
@@ -978,20 +1426,36 @@ def upsert_task_record(
         raise CaseError("Task requires non-empty id and title.")
     _check_non_accusatory(clean_title, "task title")
     _check_non_accusatory(clean_blocker, "task blocker")
+    if outcome:
+        _check_non_accusatory(outcome, "task outcome")
 
     with dir_lock(case_dir):
         manifest = _read_json(case_dir / "evidence-manifest.json")
         tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
         tasks: list[dict[str, Any]] = tasks_doc.get("tasks", [])
+        previous_waiting = unmet_task_dependencies(tasks)
         now = _utc_now()
         existing = next((t for t in tasks if t.get("id") == tid), None)
+        previous = existing or {}
+        if request_ref and request_ref.strip() not in {
+            item["id"] for item in _read_jsonl(case_dir / "user-inputs.jsonl")
+        }:
+            raise CaseError("Task request reference must identify a recorded user input.")
+        if blocker is None and status == "blocked":
+            clean_blocker = previous.get("blocker", "")
+        if status == "blocked" and not clean_blocker:
+            raise CaseError("A blocked task requires --blocker with the evidence or decision needed to resume.")
         entry = {
             "id": tid,
             "title": clean_title,
             "status": status,
-            "request_ref": str(request_ref or "").strip(),
-            "linked_ids": [str(x) for x in (linked_ids or [])],
+            "request_ref": request_ref.strip() if request_ref is not None else previous.get("request_ref", ""),
+            "linked_ids": [str(x) for x in linked_ids] if linked_ids is not None else previous.get("linked_ids", []),
             "blocker": clean_blocker,
+            "depends_on": list(dict.fromkeys(str(x).strip() for x in depends_on)) if depends_on is not None else previous.get("depends_on", []),
+            "outcome": outcome.strip() if outcome is not None else (
+                previous.get("outcome", "") if previous.get("status") == status else ""
+            ),
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
@@ -999,6 +1463,32 @@ def upsert_task_record(
             tasks[tasks.index(existing)] = entry
         else:
             tasks.append(entry)
+
+        waiting = unmet_task_dependencies(tasks)
+        if waiting[tid] and status in {"in_progress", "done"}:
+            raise CaseError(f"Task {tid} is waiting for: {', '.join(waiting[tid])}.")
+        revised = previous.get("status") == status == "done" and (
+            previous.get("outcome", "") != entry["outcome"]
+            or any(set(previous.get(key, [])) != set(entry[key]) for key in ("linked_ids", "depends_on"))
+        )
+        affected = {task for task, deps in waiting.items() if deps}
+        if revised:
+            affected.update(_dependent_task_ids(tasks, tid))
+        requeued = []
+        for task in tasks:
+            if task["id"] in affected and task["status"] in {"in_progress", "done"}:
+                requeued.append({
+                    "id": task["id"], "previous_status": task["status"], "previous_outcome": task.get("outcome", ""),
+                })
+                task.update(status="pending", outcome="", updated_at=now)
+        requeued_ids = {task["id"] for task in requeued}
+        if requeued:
+            waiting = unmet_task_dependencies(tasks)
+        newly_ready = [
+            task["id"] for task in tasks
+            if task["status"] == "pending" and not waiting[task["id"]]
+            and (previous_waiting.get(task["id"]) or task["id"] in requeued_ids)
+        ]
 
         tasks_doc["tasks"] = tasks
         _atomic_write_json(case_dir / "tasks.json", tasks_doc)
@@ -1008,10 +1498,17 @@ def upsert_task_record(
                 "action": "upsert_task",
                 "task_id": tid,
                 "status": status,
+                "depends_on": entry["depends_on"],
+                "blocker": clean_blocker,
+                "outcome": entry["outcome"],
+                "newly_ready_task_ids": newly_ready,
+                "requeued_tasks": requeued,
                 "summary": f"Task {tid} [{status}]: {clean_title}",
             },
         )
-        return entry
+        return {
+            **entry, "newly_ready_task_ids": newly_ready, "requeued_task_ids": [task["id"] for task in requeued],
+        }
 
 
 def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
@@ -1023,6 +1520,8 @@ def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
         request_ref=args.request_ref,
         linked_ids=args.linked_id,
         blocker=args.blocker,
+        depends_on=[] if args.clear_dependencies else args.depends_on,
+        outcome=args.outcome,
     )
 
 
@@ -1046,11 +1545,22 @@ def _compute_case_gaps(
     tasks_doc: dict[str, Any],
     journal: list[dict[str, Any]],
     integrity_rows: list[dict[str, Any]],
+    user_inputs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Detect pending tasks, open hypotheses, uninspected evidence, and integrity alerts."""
     gaps: list[dict[str, Any]] = []
     tasks = tasks_doc.get("tasks", [])
+    request_refs = {str(t.get("request_ref") or "").strip() for t in tasks}
+    for entry in user_inputs or []:
+        if entry.get("kind") in {"request", "follow_up"} and entry["id"] not in request_refs:
+            follow_up = entry["kind"] == "follow_up"
+            gaps.append({
+                "kind": "untracked_follow_up" if follow_up else "untracked_request",
+                "id": entry["id"],
+                "detail": f"{'Follow-up' if follow_up else 'Request'} {entry['id']} has no linked task. Record it with --request-ref {entry['id']}.",
+            })
     tasks_by_status: dict[str, int] = {}
+    waiting = unmet_task_dependencies(tasks)
     for t in tasks:
         tasks_by_status[t["status"]] = tasks_by_status.get(t["status"], 0) + 1
         if t["status"] in {"pending", "in_progress"}:
@@ -1062,6 +1572,16 @@ def _compute_case_gaps(
                     "detail": f"Task {t['id']} ('{t['title']}') is still '{t['status']}'.",
                 }
             )
+        elif t["status"] == "blocked":
+            gaps.append({
+                "kind": "blocked_task", "id": t["id"], "status": t["status"],
+                "detail": f"Task {t['id']} ('{t['title']}') is blocked. {t.get('blocker') or 'Record what is needed to resume.'}",
+            })
+        elif t["status"] == "done" and waiting[t["id"]]:
+            gaps.append({
+                "kind": "task_needs_recheck", "id": t["id"], "status": t["status"],
+                "detail": f"Task {t['id']} ('{t['title']}') needs rechecking after {', '.join(waiting[t['id']])}.",
+            })
 
     for h in hyp_doc.get("hypotheses", []):
         if h["status"] == "open":
@@ -1084,34 +1604,31 @@ def _compute_case_gaps(
             )
 
     # Check if every registered evidence file appeared in at least one analysis/mapping journal step
-    _analysis_actions = {"map_table", "map", "extract_xls", "extract_pdf", "triage", "analyze", "analysis", "custom_check"}
-    touched_strings: list[str] = []
+    _analysis_actions = {
+        "map_table", "map", "extract_xls", "extract_xlsb", "extract_pdf", "ocr_pdf_trial",
+        "duckdb_profile", "duckdb_query", "analyze", "analysis", "custom_check", "triage",
+    }
+    touched_paths: set[Path] = set()
     for entry in journal:
         act = str(entry.get("action") or "").strip().lower()
         if not (act.startswith("verify_") or act in _analysis_actions):
             continue
-        for s in _collect_strings(entry):
-            clean_s = s.strip().replace("\\", "/").lower()
-            if clean_s:
-                touched_strings.append(clean_s.split("#", 1)[0])
+        analysis_inputs = entry.get("inputs")
+        if isinstance(analysis_inputs, dict):
+            keys = ("tables",) if act == "duckdb_query" else ("input_file", "input_files", "files", "file", "path")
+            analysis_inputs = [analysis_inputs.get(key) for key in keys]
+        for value in _collect_strings(analysis_inputs):
+            path = Path(value.strip()).expanduser()
+            if path.is_absolute():
+                try:
+                    touched_paths.add(path.resolve())
+                except (OSError, ValueError, RuntimeError):
+                    continue
 
     evidence_list = manifest.get("evidence", [])
-    fname_counts = Counter(
-        str(ev.get("filename") or "").strip().lower()
-        for ev in evidence_list
-        if str(ev.get("filename") or "").strip()
-    )
     uninspected: list[dict[str, Any]] = []
     for ev in evidence_list:
-        fname = str(ev.get("filename") or "").strip().lower()
-        rpath_fwd = str(ev.get("resolved_path") or "").strip().replace("\\", "/").lower()
-        unique_name = bool(fname) and fname_counts[fname] == 1
-        touched = any(
-            (rpath_fwd and s == rpath_fwd)
-            or (unique_name and (s == fname or s.endswith("/" + fname)))
-            for s in touched_strings
-        )
-        if not touched:
+        if Path(ev["resolved_path"]) not in touched_paths:
             uninspected.append({"evidence_id": ev["evidence_id"], "filename": ev["filename"]})
             gaps.append(
                 {
@@ -1127,6 +1644,7 @@ def _compute_case_gaps(
         "gap_count": len(gaps),
         "gaps": gaps,
         "tasks_by_status": tasks_by_status,
+        "unmet_task_dependencies": {tid: deps for tid, deps in waiting.items() if deps},
         "uninspected_evidence": uninspected,
     }
 
@@ -1134,10 +1652,12 @@ def _compute_case_gaps(
 def cmd_check_gaps(args: argparse.Namespace) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-    hyp_doc = _read_json(case_dir / "hypotheses.json")
-    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
-    journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        hyp_doc = _read_json(case_dir / "hypotheses.json")
+        tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+        journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+        user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
     integrity_rows = _verify_evidence_integrity(manifest)
     return _compute_case_gaps(
         manifest=manifest,
@@ -1145,6 +1665,7 @@ def cmd_check_gaps(args: argparse.Namespace) -> dict[str, Any]:
         tasks_doc=tasks_doc,
         journal=journal,
         integrity_rows=integrity_rows,
+        user_inputs=user_inputs,
     )
 
 
@@ -1180,13 +1701,14 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     if not (case_dir / "CASE.md").exists():
         raise CaseError(f"Missing CASE.md in '{case_dir}'.")
 
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-    hyp_doc = _read_json(case_dir / "hypotheses.json")
-    find_doc = _read_json(case_dir / "findings.json")
-    tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
-    user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
-    journal = _read_jsonl(case_dir / "investigation-log.jsonl")
-    feedback = _read_jsonl(case_dir / "feedback.jsonl")
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        hyp_doc = _read_json(case_dir / "hypotheses.json")
+        find_doc = _read_json(case_dir / "findings.json")
+        tasks_doc = _load_tasks_doc(case_dir, manifest["case_id"])
+        user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
+        journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+        feedback = _read_jsonl(case_dir / "feedback.jsonl")
 
     integrity_rows = _verify_evidence_integrity(manifest)
     alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
@@ -1196,6 +1718,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         tasks_doc=tasks_doc,
         journal=journal,
         integrity_rows=integrity_rows,
+        user_inputs=user_inputs,
     )
 
     hypotheses = hyp_doc.get("hypotheses", [])
@@ -1214,6 +1737,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         for inp in user_inputs
         if inp.get("kind") in {"constraint", "clarification", "approval"}
     ]
+    waiting = gap_summary["unmet_task_dependencies"]
 
     payload = {
         "case_id": manifest["case_id"],
@@ -1232,6 +1756,11 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "tasks_by_status": gap_summary["tasks_by_status"],
         "pending_tasks": [t for t in tasks if t["status"] in {"pending", "in_progress"}],
         "blocked_tasks": [t for t in tasks if t["status"] in {"blocked", "insufficient_evidence"}],
+        "ready_tasks": [t for t in tasks if t["status"] in {"pending", "in_progress"} and t["id"] not in waiting],
+        "waiting_on_tasks": [
+            {**t, "unmet_dependencies": waiting[t["id"]]}
+            for t in tasks if t["id"] in waiting and t["status"] != "insufficient_evidence"
+        ],
         "gap_summary": gap_summary,
         "hypotheses_total": len(hypotheses),
         "hypotheses_by_status": hyp_counts,
@@ -1249,6 +1778,17 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "feedback_confirmed_count": sum(1 for fb in feedback if fb.get("outcome") == "confirmed"),
     }
     return payload
+
+
+def read_case_correlations(case_dir: Path) -> dict[str, Any]:
+    path = case_dir / "working" / "correlations.json"
+    if not path.is_file():
+        return {}
+    try:
+        document = _read_json(path)
+    except (CaseError, json.JSONDecodeError, OSError):
+        return {}
+    return document if isinstance(document, dict) else {}
 
 
 def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
@@ -1270,6 +1810,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             tasks_doc=tasks_doc,
             journal=journal,
             integrity_rows=integrity_rows,
+            user_inputs=user_inputs,
         )
 
         meta = manifest.get("case_meta", {})
@@ -1277,21 +1818,21 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         findings = sorted(find_doc.get("findings", []), key=lambda f: (f.get("rank", 999), f.get("id", "")))
         hypotheses = hyp_doc.get("hypotheses", [])
 
-        impact_by_currency: dict[str, Decimal] = {}
-        for f in findings:
-            if f.get("financial_impact") is not None and f.get("currency"):
-                cur = str(f["currency"]).strip().upper()
-                impact_by_currency[cur] = impact_by_currency.get(cur, Decimal("0")) + Decimal(
-                    str(f["financial_impact"])
-                )
+        impact_by_currency = largest_active_impact_by_currency(findings)
 
         dismissed_findings = [f for f in findings if f.get("feedback_outcome") == "dismissed"]
-        active_findings = [f for f in findings if f.get("feedback_outcome") != "dismissed"]
-
         alerts = [r for r in integrity_rows if r["integrity"] != "ok"]
-        insufficient = [f for f in findings if f["status"] == "insufficient_evidence"]
+        insufficient = [f for f in findings if f["status"] == "insufficient_evidence" and active_finding(f)]
         ev_gaps = [r for r in integrity_rows if r["coverage_gaps"]]
         has_operational = any(r["independence"] == "independent_operational" for r in integrity_rows)
+        corr_doc = read_case_correlations(case_dir)
+        queue_limit = getattr(args, "queue_limit", DEFAULT_QUEUE_LIMIT)
+        focus_finding = getattr(args, "focus_finding", "")
+        if queue_limit < 1:
+            raise CaseError("--queue-limit must be at least 1.")
+        issue_by_finding = incident_numbers(findings, focus_finding=focus_finding)
+        if focus_finding and focus_finding not in issue_by_finding:
+            raise CaseError("--focus-finding must identify an open incident finding in the case.")
 
         lines: list[str] = [
             f"# FinDet Investigation Report — {meta.get('title', case_id)} (`{case_id}`)",
@@ -1304,20 +1845,32 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "- **Privacy Disclosure:** Local evidence was inspected read-only with zero FinDet telemetry; "
             "cloud-hosted model sessions may transmit inspected excerpts to the user's model provider.",
             "",
+        ]
+        if alerts:
+            lines.append(f"**Source integrity alert.** {len(alerts)} source file(s) changed or are missing since intake.")
+        if insufficient or ev_gaps or not has_operational:
+            lines.append("**Coverage gap.** Some decisions lack evidence or independent operational proof.")
+        if impact_by_currency:
+            totals_str = ", ".join(f"{cur} {quantize_money(amt):,.2f}" for cur, amt in sorted(impact_by_currency.items()))
+            lines.append(f"- **Largest active flagged amount by currency:** {totals_str}")
+        lines.extend([
+            "",
+            render_founder_overview(findings, corr_doc, limit=queue_limit, focus_finding=focus_finding),
+            "",
+            "<details>",
+            "<summary>Case evidence, coverage, and investigation history</summary>",
+            "",
             "## 1. Case Brief & Objective",
             f"- **Stated concern:** {meta.get('concern', '')}",
             f"- **Objective:** {meta.get('objective', '')}",
             "",
             "## 2. Executive Checkpoint Summary",
             f"- **Total findings recorded:** {len(findings)}",
-        ]
+        ])
         if dismissed_findings:
             lines.append(
                 f"- **Management reviewed & dismissed:** {len(dismissed_findings)} finding(s) previously reviewed and dismissed by management."
             )
-        if impact_by_currency:
-            totals_str = ", ".join(f"{cur} {quantize_money(amt):,.2f}" for cur, amt in sorted(impact_by_currency.items()))
-            lines.append(f"- **Quantified discrepancy/exposure across leads (non-additive across overlapping schemes):** {totals_str}")
         if insufficient or ev_gaps or not has_operational:
             lines.append(
                 "- **Coverage warning:** Evidence gaps or missing independent operational proof exist (see Section 6). "
@@ -1327,83 +1880,63 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             lines.append(f"- **INTEGRITY ALERT:** {len(alerts)} source file(s) changed or missing since initial intake!")
         lines.append("")
 
-        top_five = active_findings[:5]
-        lines.append("### Top Ranked Leads (Checkpoint Selection)")
-        if not top_five:
+        if not issue_by_finding:
             if dismissed_findings:
                 lines.append("_All recorded findings have been reviewed and dismissed by management._")
-            else:
+            elif not findings:
                 lines.append("_No findings recorded._")
-        else:
-            lines.append("| Rank | ID | Status | Evidence Confidence | Quantified Impact | Title |")
-            lines.append("| --- | --- | --- | --- | --- | --- |")
-            for f in top_five:
-                imp = (
-                    f"{str(f['currency']).strip().upper()} {quantize_money(Decimal(str(f['financial_impact']))):,.2f}"
-                    if f.get("financial_impact") is not None
-                    else "N/A"
-                )
-                lines.append(
-                    f"| {f.get('rank')} | `{f['id']}` | `{f['status']}` | `{f['evidence_confidence']}` | {imp} | {f['title']} |"
-                )
         lines.append("")
 
-        corr_path = case_dir / "working" / "correlations.json"
-        if corr_path.is_file():
-            try:
-                corr_doc = _read_json(corr_path)
-            except (CaseError, json.JSONDecodeError, OSError):
-                corr_doc = {}
-            if isinstance(corr_doc, dict) and corr_doc:
-                tiers = corr_doc.get("tier_counts") or {}
-                ent_corrs = corr_doc.get("entity_convergence") or []
-                actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
-                lines.extend(
-                    [
-                        "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
-                        "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
-                        f"- **Signal distribution:** "
-                        f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
-                        f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
-                        f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
-                    ]
-                )
-                if ent_corrs:
-                    lines.append("")
-                    lines.append("### Multi-Signal Counterparty Convergence")
-                    lines.append("| Entity | Distinct Check Kinds | Check Families | Linked Findings | Combined Exposure (Non-Additive) |")
-                    lines.append("| --- | --- | --- | --- | --- |")
-                    for ec in ent_corrs:
-                        exp_map = ec.get("combined_exposure_by_currency") or {}
-                        exp_str = ", ".join(
-                            f"{str(c).strip().upper()} {quantize_money(Decimal(str(a))):,.2f}"
-                            for c, a in sorted(exp_map.items())
-                        ) or "N/A"
-                        lines.append(
-                            f"| {ec.get('display_name') or ec.get('entity_key')} "
-                            f"| {', '.join(ec.get('distinct_check_kinds') or [])} "
-                            f"| {', '.join(ec.get('distinct_check_families') or [])} "
-                            f"| {', '.join(ec.get('finding_ids') or [])} "
-                            f"| {exp_str} |"
-                        )
-                if actor_corrs:
-                    lines.append("")
-                    lines.append("### Repeated Actor Control-Bypass Patterns")
-                    lines.append("| Actor | Bypass Events | Check Kinds | Linked Findings |")
-                    lines.append("| --- | --- | --- | --- |")
-                    for ac in actor_corrs:
-                        lines.append(
-                            f"| {ac.get('actor')} "
-                            f"| {ac.get('bypass_event_count', 0)} "
-                            f"| {', '.join(ac.get('distinct_check_kinds') or [])} "
-                            f"| {', '.join(ac.get('finding_ids') or [])} |"
-                        )
+        if corr_doc:
+            tiers = corr_doc.get("tier_counts") or {}
+            ent_corrs = corr_doc.get("entity_convergence") or []
+            actor_corrs = corr_doc.get("actor_control_bypass_patterns") or []
+            lines.extend(
+                [
+                    "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
+                    "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
+                    f"- **Signal distribution:** "
+                    f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
+                    f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
+                    f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
+                ]
+            )
+            if ent_corrs:
                 lines.append("")
+                lines.append("### Multi-Signal Counterparty Convergence")
+                lines.append("| Entity | Distinct Check Kinds | Check Families | Linked Findings | Largest Individual Flag by Currency |")
+                lines.append("| --- | --- | --- | --- | --- |")
+                for ec in ent_corrs:
+                    exp_map = ec.get("largest_flagged_amount_by_currency") or {}
+                    exp_str = ", ".join(
+                        f"{str(c).strip().upper()} {quantize_money(Decimal(str(a))):,.2f}"
+                        for c, a in sorted(exp_map.items())
+                    ) or "N/A"
+                    lines.append(
+                        f"| {ec.get('display_name') or ec.get('entity_key')} "
+                        f"| {', '.join(ec.get('distinct_check_kinds') or [])} "
+                        f"| {', '.join(ec.get('distinct_check_families') or [])} "
+                        f"| {', '.join(ec.get('finding_ids') or [])} "
+                        f"| {exp_str} |"
+                    )
+            if actor_corrs:
+                lines.append("")
+                lines.append("### Repeated Actor Control-Bypass Patterns")
+                lines.append("| Actor | Bypass Events | Check Kinds | Linked Findings |")
+                lines.append("| --- | --- | --- | --- |")
+                for ac in actor_corrs:
+                    lines.append(
+                        f"| {ac.get('actor')} "
+                        f"| {ac.get('bypass_event_count', 0)} "
+                        f"| {', '.join(ac.get('distinct_check_kinds') or [])} "
+                        f"| {', '.join(ac.get('finding_ids') or [])} |"
+                    )
+            lines.append("")
 
         lines.append("## 3. Detailed Evidence-Backed Findings")
         if not findings:
             lines.append("_No findings recorded._")
-        for f in findings:
+        for f in sorted(findings, key=lambda item: (issue_by_finding.get(item["id"], len(findings) + 1), item["rank"], item["id"])):
             imp = (
                 f"{str(f['currency']).strip().upper()} {quantize_money(Decimal(str(f['financial_impact']))):,.2f}"
                 if f.get("financial_impact") is not None
@@ -1422,6 +1955,9 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                     "- **Source citations:**",
                 ]
             )
+            issue = issue_by_finding.get(f["id"])
+            if issue:
+                lines.insert(len(lines) - 1, f"- **Founder queue:** Issue {issue}")
             if f["citations"]:
                 for cit in f["citations"]:
                     loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])
@@ -1440,7 +1976,13 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             for alt in f["alternative_explanations"]:
                 lines.append(f"  - {alt}")
 
-            if f.get("missing_evidence"):
+            if f.get("resolution"):
+                resolution = f["resolution"]
+                outcome = "Outside the current lookahead" if resolution.get("reason") == "outside_lookahead" else "Resolved from supporting records"
+                lines.append(f"- **{outcome} on {resolution['decision']['as_of']}:**")
+                for citation in resolution["citations"]:
+                    lines.append(f"  - `{citation['file']}:{citation['row']}`")
+            elif f.get("missing_evidence"):
                 lines.append("- **Next evidence required:**")
                 for miss in f["missing_evidence"]:
                     lines.append(f"  - {miss}")
@@ -1452,6 +1994,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         else:
             for h in hypotheses:
                 lines.append(f"- **`{h['id']}` [{h['status']}]:** {h['statement']}")
+            lines.extend(render_payout_assessment(row) for row in payout_assessment_rows(hypotheses))
         lines.append("")
 
         lines.append("## 5. Evidence Inventory & Integrity Verification")
@@ -1496,25 +2039,22 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             for inp in user_inputs:
                 lines.append(f"- `{inp.get('id', 'INP')}` (`{inp.get('kind', 'note')}`): {inp.get('text', '')}")
             lines.append("")
-        if not tasks:
-            lines.append("_No explicit task ledger items recorded._")
-        else:
-            lines.append("| Task ID | Status | Request / Task | Linked IDs | Blocker / Notes |")
-            lines.append("| --- | --- | --- | --- | --- |")
-            for t in tasks:
-                linked = ", ".join(str(x) for x in (t.get("linked_ids") or [])) or "-"
-                blocker = t.get("blocker") or "-"
-                lines.append(f"| `{t['id']}` | `{t['status']}` | {t['title']} | {linked} | {blocker} |")
+        lines.append(render_case_taskboard(case_taskboard_rows(tasks, gap_summary["unmet_task_dependencies"])))
         if gap_summary["gap_count"] > 0:
             lines.append("")
             lines.append("### Unresolved Anti-Gap Checks")
             for g in gap_summary["gaps"]:
                 lines.append(f"- **{g['kind']}** (`{g['id']}`): {g['detail']}")
         lines.append("")
+        lines.extend(["</details>", ""])
 
         allow_non_private = bool(getattr(args, "allow_non_private_dir", False) or meta.get("allow_non_private_dir", False))
         out_path = Path(args.out).expanduser() if args.out else (case_dir / "reports" / f"{case_id}-report.md")
         check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
+        sources = [ev["resolved_path"] for ev in manifest.get("evidence", [])]
+        protect_inputs(out_path, sources)
+        if getattr(args, "xlsx", False):
+            protect_inputs(out_path.with_suffix(".xlsx"), sources)
         _atomic_write_text(out_path, "\n".join(lines))
         xlsx_path_str: str | None = None
         if getattr(args, "xlsx", False):
@@ -1534,6 +2074,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 "report_path": str(out_path.resolve()),
                 "xlsx_path": xlsx_path_str,
                 "findings_count": len(findings),
+                "founder_queue": {"limit": queue_limit, "focus_finding": focus_finding},
                 "summary": f"Generated defensible report at {out_path.name}.",
             },
         )
@@ -1603,7 +2144,16 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
     user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl") if (case_dir / "user-inputs.jsonl").exists() else []
     log_entries = _read_jsonl(case_dir / "investigation-log.jsonl") if (case_dir / "investigation-log.jsonl").exists() else []
     tasks_doc = _read_json(case_dir / "tasks.json") if (case_dir / "tasks.json").exists() else {}
-    agent_fixes = _read_jsonl(case_dir / "agent-fixes.jsonl") if (case_dir / "agent-fixes.jsonl").exists() else []
+    recorded_fixes = _read_jsonl(case_dir / "agent-fixes.jsonl") if (case_dir / "agent-fixes.jsonl").exists() else []
+    public_components = {
+        "scripts/map_table.py", "scripts/finmath.py", "scripts/verify_checks.py",
+        "scripts/case_manager.py", "scripts/triage.py", "scripts/review_report.py",
+        "scripts/export_excel.py", "scripts/extract_optional.py", "scripts/profile_manager.py",
+    }
+    agent_fixes = [
+        {"id": f"FIX-{i:03d}", "component": f["component"] if f.get("component") in public_components else "other"}
+        for i, f in enumerate(recorded_fixes, 1)
+    ]
 
     # 1. Sanitize evidence: extract extension, size bucket, and independence; strip all paths/names
     sanitized_evidence = []
@@ -1617,7 +2167,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "1MB-25MB" if size_bytes < 25_000_000 else ">25MB"
         )
         sanitized_evidence.append({
-            "extension": fext,
+            "extension": fext if fext in {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".pdf"} else "other",
             "size_bucket": size_bucket,
             "source_category": ev.get("independence", "unknown"),
             "has_coverage_gaps": bool(ev.get("coverage_gaps")),
@@ -1633,7 +2183,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
 
     findings_by_kind: dict[str, dict[str, int]] = {}
     for f in findings:
-        kind = f.get("kind") or f.get("rule") or f.get("title") or "unspecified_rule"
+        kind = f["status"] if f.get("status") in VALID_FINDING_STATUS else "unspecified"
         if kind not in findings_by_kind:
             findings_by_kind[kind] = {"total": 0, "confirmed": 0, "dismissed": 0, "unreviewed": 0}
         findings_by_kind[kind]["total"] += 1
@@ -1646,8 +2196,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             findings_by_kind[kind]["unreviewed"] += 1
 
     # 3. Investigation tools and actions
-    tools_used: list[str] = sorted({str(entry["tool"]) for entry in log_entries if entry.get("tool")})
-    actions_used: list[str] = sorted({str(entry["action"]) for entry in log_entries if entry.get("action")})
+    tool_run_count = sum(1 for entry in log_entries if entry.get("tool"))
 
     # 4. Detect unbuilt feature requests from verbatim user inputs without leaking raw text
     text_corpus = " ".join(str(inp.get("text", "")) for inp in user_inputs).lower()
@@ -1660,7 +2209,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
     }
     potential_gaps = [gap_id for gap_id, terms in gap_keywords.items() if any(t in text_corpus for t in terms)]
 
-    case_id_hash = hashlib.sha256(case_dir.name.encode("utf-8")).hexdigest()[:12]
+    case_id_hash = os.urandom(6).hex()
     telemetry_bundle: dict[str, Any] = {
         "schema_version": 1,
         "anonymized_case_token": f"CASE-{case_id_hash}",
@@ -1675,8 +2224,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "files": sanitized_evidence,
         },
         "investigation_telemetry": {
-            "tools_invoked": tools_used,
-            "actions_performed": actions_used,
+            "tool_run_count": tool_run_count,
             "total_log_entries": len(log_entries),
             "total_tasks": len(tasks_doc.get("tasks", [])),
         },
@@ -1693,6 +2241,10 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
     }
 
     out_json = Path(args.out) if args.out else case_dir / "maker-feedback.json"
+    out_md = case_dir / "maker-feedback.md"
+    sources = [ev["resolved_path"] for ev in evidence_manifest.get("evidence", [])]
+    protect_inputs(out_json, [*sources, out_md])
+    protect_inputs(out_md, sources)
     _atomic_write_json(out_json, telemetry_bundle)
 
     # Markdown debrief & GitHub issue template
@@ -1706,7 +2258,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
         f"- **Engine Version:** `{ENGINE_TAG}`",
         f"- **Environment:** Python `{telemetry_bundle['environment']['python_version']}` on `{sys.platform}`",
         f"- **Files Processed:** {len(sanitized_evidence)} files ({ext_summary})",
-        f"- **Tools Used:** {', '.join(tools_used) or 'None'}",
+        f"- **Tool Runs:** {tool_run_count}",
         "",
         "## 2. Signal Quality & Rule Noise",
         f"- **Total Findings:** {total_findings}",
@@ -1743,23 +2295,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "",
         ])
         for fix_item in agent_fixes:
-            md_lines.extend([
-                f"### Fix `{fix_item['id']}`: `{fix_item['component']}`",
-                f"- **Defect / Issue:** {fix_item['issue']}",
-                f"- **Fix Applied:** {fix_item['fix']}",
-            ])
-            if fix_item.get("verified_by"):
-                md_lines.append(f"- **Verification:** `{fix_item['verified_by']}`")
-            if fix_item.get("diff"):
-                md_lines.extend([
-                    "<details><summary>View Patch Diff</summary>",
-                    "",
-                    "```diff",
-                    fix_item["diff"],
-                    "```",
-                    "</details>",
-                    "",
-                ])
+            md_lines.append(f"- Fix `{fix_item['id']}`: `{fix_item['component']}`")
         sec_num += 1
 
     md_lines.extend([
@@ -1767,9 +2303,8 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
         f"## {sec_num}. How to Submit to FinDet Maintainers",
         "You can submit this scrubbed debrief to improve FinDet:",
         "- **GitHub Issues:** Open an issue at `https://github.com/eyeinthesky6/findet/issues/new`",
-        f"- **CLI:** `gh issue create --title '[Telemetry] Rule calibration & coverage report' --body-file \"{case_dir / 'maker-feedback.md'}\"`",
+        "- Review this file before sharing it with maintainers.",
     ])
-    out_md = case_dir / "maker-feedback.md"
     _atomic_write_text(out_md, "\n".join(md_lines) + "\n")
 
     return telemetry_bundle
@@ -1803,6 +2338,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--coverage-gaps", default="")
     p_ev.add_argument("--authorize-root", action="store_true")
     p_ev.add_argument("--evidence-id", default="")
+    p_ev.add_argument("--role", choices=PAYOUT_EVIDENCE_ROLES, default="")
 
     p_hyp = sub.add_parser("add-hypothesis", help="Add or update a testable hypothesis.")
     p_hyp.add_argument("--case-dir", required=True)
@@ -1814,11 +2350,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_hyp.add_argument("--status", default="open", choices=VALID_HYPOTHESIS_STATUS)
     p_hyp.add_argument("--notes", default="")
 
+    p_payout = sub.add_parser("reassess-payout", help="Reassess a payout using registered bank, baseline, and change-log evidence.")
+    p_payout.add_argument("--case-dir", required=True)
+    p_payout.add_argument("--payment-id", required=True)
+    p_payout.add_argument("--date-format", default="%Y-%m-%d")
+
     p_log = sub.add_parser("log", help="Append an investigation step to the persistent journal.")
     p_log.add_argument("--case-dir", required=True)
     p_log.add_argument("--action", required=True)
     p_log.add_argument("--summary", required=True)
     p_log.add_argument("--tool", default="")
+    p_log.add_argument("--task-id", default="", help="Associate the journal entry with an existing case task.")
     p_log.add_argument("--inputs-json", default="")
     p_log.add_argument("--outputs-json", default="")
 
@@ -1848,6 +2390,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("--case-dir", required=True)
     p_rep.add_argument("--out", default="")
     p_rep.add_argument("--xlsx", action="store_true", help="Also generate a formula-safe multi-sheet .xlsx workbook beside the Markdown report.")
+    p_rep.add_argument("--queue-limit", type=int, default=DEFAULT_QUEUE_LIMIT, help="Number of incident rows in the report overview (default 5).")
+    p_rep.add_argument("--focus-finding", default="", help="Give an open finding priority among incidents with the same deadline or without dates.")
     p_rep.add_argument("--allow-non-private-dir", action="store_true")
 
     p_fb = sub.add_parser("feedback", help="Record local outcome feedback on a finding.")
@@ -1869,9 +2413,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_tsk.add_argument("--id", required=True)
     p_tsk.add_argument("--title", required=True)
     p_tsk.add_argument("--status", required=True, choices=VALID_TASK_STATUS)
-    p_tsk.add_argument("--request-ref", default="")
-    p_tsk.add_argument("--linked-id", action="append", default=[])
-    p_tsk.add_argument("--blocker", default="")
+    p_tsk.add_argument("--request-ref")
+    p_tsk.add_argument("--linked-id", action="append")
+    p_tsk.add_argument("--blocker")
+    prerequisites = p_tsk.add_mutually_exclusive_group()
+    prerequisites.add_argument("--depends-on", action="append", help="ID of an existing task that must finish first. Repeat as needed.")
+    prerequisites.add_argument("--clear-dependencies", action="store_true", help="Remove this task's existing prerequisites.")
+    p_tsk.add_argument("--outcome", help="Brief result or closure reason for this task.")
 
     p_gap = sub.add_parser("check-gaps", help="Check for pending tasks, open hypotheses, or uninspected files.")
     p_gap.add_argument("--case-dir", required=True)
@@ -1897,10 +2445,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    dispatch = {
+    dispatch: dict[str, Callable[[argparse.Namespace], dict[str, Any]]] = {
         "init": cmd_init,
         "add-evidence": cmd_add_evidence,
         "add-hypothesis": cmd_add_hypothesis,
+        "reassess-payout": cmd_reassess_payout,
         "log": cmd_log,
         "upsert-finding": cmd_upsert_finding,
         "resume": cmd_resume,
@@ -1935,6 +2484,9 @@ def main(argv: list[str] | None = None) -> int:
             f"Hypotheses: {result['hypotheses_total']} | Findings: {result['findings_total']} | "
             f"Journal steps: {result['journal_entries']}{fb_part}"
         )
+        if result["tasks_total"]:
+            waiting = len({t["id"] for t in [*result["waiting_on_tasks"], *result["blocked_tasks"]] if t["status"] != "insufficient_evidence"})
+            print(f"Tasks: {len(result['ready_tasks'])} ready or in progress | {waiting} waiting or to recheck")
         if result["integrity_alerts"]:
             print("INTEGRITY ALERTS:")
             for alert in result["integrity_alerts"]:

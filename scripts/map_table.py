@@ -34,7 +34,11 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json
 from finmath import (
     FinDataError,
+    amount_currency,
     atomic_write_text,
+    protect_inputs,
+    read_csv_rows,
+    validate_unique_headers,
     clean_text_cell,
     load_json_object,
     parse_date,
@@ -894,7 +898,7 @@ def _read_raw_table(
     if detected_fmt in {"csv", "tsv"}:
         delim = "\t" if detected_fmt == "tsv" else ","
         text, encoding_detected = read_text_auto(path)
-        all_rows = list(enumerate(csv.reader(io.StringIO(text, newline=""), delimiter=delim), start=1))
+        all_rows = read_csv_rows(text, delimiter=delim)
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)
         raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
@@ -1459,6 +1463,10 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     opts = _resolve_map_options(args)
     raw_inputs = args.input if isinstance(args.input, list) else [args.input]
     paths = [Path(p).expanduser().resolve() for p in raw_inputs]
+    if len(paths) != len(set(paths)):
+        raise FinDataError("The same source was supplied more than once. Include each input file once.")
+    out_path = Path(args.out).expanduser().resolve()
+    protect_inputs(out_path, paths)
     col_map = opts["col_map"]
     static_vals = opts["static_vals"]
     date_cols = opts["date_cols"]
@@ -1498,11 +1506,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     for p in paths:
         lbl = p.name if name_counts[p.name] == 1 else f"{p.parent.name}/{p.name}"
         if lbl in used_labels:
-            seq_idx = 2
-            base_lbl = lbl
-            while f"{base_lbl}#{seq_idx}" in used_labels:
-                seq_idx += 1
-            lbl = f"{base_lbl}#{seq_idx}"
+            lbl = str(p)
         used_labels.add(lbl)
         path_labels.append(lbl)
 
@@ -1515,6 +1519,12 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             ocr_trial=opts["ocr_trial"],
             allow_macro_readonly=opts["allow_macro_readonly"],
         )
+        headers = parsed["headers"]
+        validate_unique_headers(headers, path.name)
+        requested_headers = {col for col in (*col_map.values(), debit_col, credit_col, amount_col, dr_cr_col) if col}
+        unknown_headers = sorted(requested_headers.difference(headers))
+        if unknown_headers:
+            raise FinDataError(f"Mapped columns missing from '{path.name}': {', '.join(unknown_headers)}.")
         is_xlsx = parsed["format"] in {"xlsx", "xlsm"}
         date1904 = bool(parsed.get("date1904", False))
         encodings_detected[path_lbl] = parsed["encoding_detected"]
@@ -1562,6 +1572,19 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
                 if not str(out.get(k) or "").strip():
                     out[k] = str(v)
 
+            source_amounts = [out.get("amount")]
+            source_amounts.extend(row.get(col) for col in (debit_col, credit_col, amount_col) if col)
+            explicit_currency = str(out.get("currency") or "").strip().upper()
+            currencies = {tag for value in source_amounts if (tag := amount_currency(value))}
+            if explicit_currency:
+                currencies.add(explicit_currency)
+            if len(currencies) > 1:
+                raise FinDataError(f"Conflicting amount currencies in '{path.name}' at row {row['_source_row']}: {', '.join(sorted(currencies))}.")
+            if currencies and not explicit_currency:
+                out["currency"] = next(iter(currencies))
+                if "currency" not in target_cols:
+                    target_cols.append("currency")
+
             if debit_col or credit_col:
                 debit_raw = clean_text_cell(row.get(debit_col, "")) if debit_col else ""
                 credit_raw = clean_text_cell(row.get(credit_col, "")) if credit_col else ""
@@ -1593,7 +1616,6 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         if manifest_path.exists():
             allow_non_private = bool(read_json(manifest_path).get("case_meta", {}).get("allow_non_private_dir", False))
 
-    out_path = Path(args.out).expanduser().resolve()
     check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
     buf = io.StringIO()
     writer = csv.DictWriter(buf, fieldnames=target_cols, lineterminator="\n")

@@ -169,7 +169,7 @@
     "rule_37": {
       "summary": "Recipient must reverse ITC with interest if invoice value + tax is not paid to supplier within 180 days from invoice issue date (eligible for re-availment once paid).",
       "day_threshold": 180,
-      "tds_gross_coverage_floor_ratio": "0.88",
+      "tds_settlement_requires_linked_payment_amount": true,
       "exemptions_and_guards": {
         "rcm_first_proviso_lookalike": "rule37_rcm_exempt",
         "on_account_payment_lookalike": "rule37_on_account_payment_offset"

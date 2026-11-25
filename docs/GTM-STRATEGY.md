@@ -133,7 +133,7 @@ flowchart TD
     subgraph Stream1 ["1. High-Ticket Pre-Audit Diagnostic"]
         E1["Series A/B Startups & Mid-Market (₹25Cr–₹250Cr)"]
         E2["Fixed Fee: ₹1,50,000 – ₹5,00,000 per Engagement"]
-        E3["Deliverable: 100% Population Clean Slate Dossier (GSTR-2B, 43B(h), 269ST, CARO 2020)"]
+        E3["Deliverable: Evidence-backed screening report with source rows and open questions"]
     end
 
     subgraph Stream2 ["2. Proprietary Local Sidecar Feed"]
@@ -164,12 +164,13 @@ flowchart TD
   - Clean Slate Resolution Playbook with actionable management correction steps.
 
 ### Offering 2: Proprietary Local Sidecar Feed (₹3,00,000 – ₹12,00,000 / year per corporate group)
+- **Status:** Proposed offering.
 - **Target Audience:** Mid-market multi-entity enterprises running TallyPrime, SAP Business One, or Zoho Books in private enclaves who cannot permit financial data to leave their internal network.
 - **Value Proposition:** A zero-telemetry local background daemon ("Sidecar") that executes continuous automated pre-clearance checks on all scheduled ERP ledger dumps.
 - **Key Capabilities:**
   - **Always-On Screening:** Detects split purchase orders, bank detail switches, and vendor duplicate billings within minutes of ledger entry.
   - **Statutory Rules Feed:** Regular local updates for revised GST notification thresholds, TDS section changes, and judicial precedence rules without software code recompilation.
-  - **Local Air-Gapped Operation:** Operates 100% offline; reports generated directly onto the company's internal shared drive or secure private webhook.
+  - **Local analysis:** Run the financial checks on approved company infrastructure and deliver reports through the client's authorized channels.
 
 ### Offering 3: Fractional CFO & Advisory Practice Partner Program (₹1,20,000 / yr + Rev-Share)
 - **Target Audience:** Independent fractional CFOs and 3-to-15 partner Chartered Accountancy firms looking to expand high-margin advisory billings.
@@ -213,7 +214,7 @@ To prevent legal exposure and maintain ethical integrity, all marketing and deli
 
 1. **Non-Accusatory Civil Audit Standard:** FinDet identifies *discrepancies, suspicions, and anomalies*. It never labels a person a fraudster or asserts criminal intent.
 2. **Statutory Non-Adjudication:** Deliverables explicitly state: *"This report provides deterministic screening analysis based on accessible electronic records. It does not constitute a certified statutory audit, legal opinion, or conclusive fraud adjudication. Tax filing positions remain subject to independent Chartered Accountant review."*
-3. **Zero Telemetry Guarantee:** All client financial data stays on the local disk. No usage telemetry, transaction logs, or row samples are ever sent to remote servers.
+3. **Local case data:** FinDet keeps case files on the host and runs its financial checks locally. A hosted agent can send inspected excerpts to its model provider. Explain the host and storage setup before reviewing client records.
 
 ---
 

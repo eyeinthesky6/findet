@@ -2,16 +2,11 @@
 
 ## Supported Versions
 
-FinDet currently supports the active `main` branch and the `v1.5.x` skill release line.
-
-| Version / Branch | Supported |
-| :--- | :--- |
-| `main` / `v1.5.x` | Yes |
-| Earlier `v0` / `v1.0`–`v1.4` snapshots | No (upgrade to `main`) |
+The supported source is the current `main` branch.
 
 ## Local-First Security Model
 
-FinDet runs offline on your machine with **zero network calls** in all runtime analysis scripts (`scripts/`). Because accounting exports, vendor spreadsheets, bank PDFs, and `.xlsx`/`.xls` files can originate from external or untrusted parties, FinDet enforces layered defenses before parsing or querying data:
+FinDet's financial checks run locally. Optional package installation and the host agent's connected tools can use the network. A hosted model can receive the excerpts you authorize the agent to inspect. FinDet screens accounting exports, spreadsheets and PDFs before parsing or querying them:
 
 - **No macro or script execution:** Excel `.xlsx`/`.xlsm`/`.ods` readers parse XML data only (`zipfile` + `xml.etree.ElementTree`) with XXE (`<!DOCTYPE`/`<!ENTITY`), ZIP path-traversal, entry-count, and decompression-ratio/size caps (`scripts/security_guard.py`). Legacy binary `.xls` files with embedded VBA/MSForms macro streams fail closed with `[MACRO_DETECTED_XLS]` unless explicitly overridden read-only via `--allow-macro-readonly`. HTML-disguised `.xls` exports reject `<script>` and active event handlers.
 - **PDF active-content screening:** Digital PDF extraction screens raw bytes for `/JavaScript`, `/JS`, `/OpenAction`, `/AA`, `/Launch`, `/RichMedia`, `/EmbeddedFile`, `/XFA`, `/SubmitForm`, `/GoToR`, and `/ImportData` before `pdfplumber` or OCR opens the file. Scanned image-only PDFs fail closed unless `--ocr-trial` is explicitly chosen.
@@ -23,6 +18,6 @@ FinDet runs offline on your machine with **zero network calls** in all runtime a
 
 Please **do not open public GitHub issues** with exploit details or proof-of-concept payloads for unpatched vulnerabilities.
 
-1. Use **GitHub Private Vulnerability Reporting** (`Security` tab -> `Advisories` -> `Report a vulnerability`) on `eyeinthesky6/findet`, **or** send an encrypted/direct note to the repository maintainer listed in `.github/CODEOWNERS`.
+1. Use **GitHub Private Vulnerability Reporting** when `Report a vulnerability` appears under `Security` → `Advisories` on `eyeinthesky6/findet`. For an invite-only pilot, contact the person who provided access through your existing private channel.
 2. Include the affected script/function, reproduction steps using synthetic sample inputs (never share real confidential company ledgers or credentials), and expected vs. actual behavior.
 3. Initial acknowledgment target: **within 72 hours**, with triage and fix coordination prior to any public advisory or release note.

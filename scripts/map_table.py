@@ -50,6 +50,7 @@ from finmath import (
 )
 from security_guard import (
     compile_safe_regex,
+    reject_unsafe_xml_declarations,
     scan_html_safety,
     scan_pdf_safety,
     scan_xls_ole2_safety,
@@ -65,7 +66,6 @@ _PURE_NUM_SEP_RE = re.compile(r"^[\d,.\-+/:\s]+$")
 _MAX_XML_MEMBER_BYTES = 50 * 1024 * 1024
 _MAX_ODS_REPEAT_ROWS = 50000
 _MAX_MERGE_CELL_AREA = 1000
-_XML_UNSAFE_DECL_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 
 def _safe_read_zip_member(zf: zipfile.ZipFile, member: str, max_bytes: int = _MAX_XML_MEMBER_BYTES) -> bytes:
@@ -85,8 +85,7 @@ def _safe_read_zip_member(zf: zipfile.ZipFile, member: str, max_bytes: int = _MA
 
 def _safe_parse_xml(raw: bytes | str, label: str = "XML") -> ET.Element:
     raw_bytes = raw.encode("utf-8") if isinstance(raw, str) else raw
-    if _XML_UNSAFE_DECL_RE.search(raw_bytes[:65536]):
-        raise FinDataError(f"Rejected unsafe DOCTYPE/ENTITY declaration in {label}.")
+    reject_unsafe_xml_declarations(raw_bytes, label, error_cls=FinDataError)
     # Unsafe DOCTYPE/ENTITY declarations explicitly rejected above
     return ET.fromstring(raw_bytes)  # nosec B314
 

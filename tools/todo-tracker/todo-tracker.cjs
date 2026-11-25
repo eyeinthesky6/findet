@@ -33,7 +33,7 @@
 
 const fs = require("fs")
 const path = require("path")
-const { execSync } = require("child_process")
+const { execFileSync } = require("child_process")
 const crypto = require("crypto")
 
 // Try to load AST parser (optional - falls back to regex if not available)
@@ -3506,9 +3506,9 @@ function shouldExcludeFile(filePath, rootDir, skipGitignore = false) {
 // Get list of changed files since git ref
 function getChangedFilesSince(sinceRef) {
   try {
-    const command = `git diff --name-only ${sinceRef}`
-    const output = execSync(command, { encoding: 'utf8', cwd: process.cwd() })
-    return output.split('\n').filter(file => file.trim().length > 0)
+    const output = execFileSync('git', ['diff', '--name-only', '-z', '--end-of-options', sinceRef, '--'],
+      { encoding: 'utf8', cwd: process.cwd() })
+    return output.split('\0').filter(Boolean)
   } catch (error) {
     warn(`⚠️  Warning: Could not get changed files from git: ${error.message}`)
     return null
@@ -3520,8 +3520,8 @@ function getGitBlame(file, line) {
   if (!includeBlame && !includeAge) return null
 
   try {
-    const command = `git blame -L ${line},${line} --porcelain "${file}"`
-    const output = execSync(command, { encoding: 'utf8', cwd: process.cwd() })
+    const output = execFileSync('git', ['blame', '-L', `${line},${line}`, '--porcelain', '--', file],
+      { encoding: 'utf8', cwd: process.cwd() })
     const lines = output.split('\n')
 
     const blame = {
@@ -3569,7 +3569,7 @@ function getGitBlame(file, line) {
 // Returns true if git command is available, false otherwise
 function isGitAvailable() {
   try {
-    execSync('git --version', { stdio: 'ignore' })
+    execFileSync('git', ['--version'], { stdio: 'ignore' })
     return true
   } catch {
     return false

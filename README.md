@@ -11,21 +11,37 @@ The repository includes six synthetic investigation cases and a record of Indian
 ## Get started
 
 ### 1. Install once
+
+With access to the repository and Python 3.11 or 3.13, run the installer before setting `FINDET_WORKSPACE` for an investigation.
+
 ```powershell
 git clone https://github.com/eyeinthesky6/findet.git
 cd findet
-python scripts/install_skill.py                  # stdlib core (.csv, .xlsx/.xlsm, .ods, html/xml .xls, .json)
-python scripts/install_skill.py --with-doc-libs  # also enable binary .xls (xlrd), digital .pdf (pdfplumber), and .xlsb/fast Excel (python-calamine)
-python scripts/install_skill.py --with-scale-libs # optional SMB high-volume SQL (duckdb) + fast fuzzy matching (rapidfuzz)
-# Optional experimental local CPU OCR for simple scanned PDFs (ask user permission first):
-# python scripts/install_skill.py --with-ocr-trial
+python -B scripts/install_skill.py --target codex --copy
 ```
-Installs FinDet into Claude Code (`~/.claude/skills/findet`) and/or OpenAI Codex (`~/.agents/skills/findet`) and checks tool readiness. The installer also shows suggested case and profile folders under the workspace. Installation is separate from investigation work.
+The installer checks the copy in `~/.agents/skills/findet`. For Claude Code, use `--target claude`. Optional flags add document readers (`--with-doc-libs`), large-file tools (`--with-scale-libs`), or trial OCR (`--with-ocr-trial`).
 
-### 2. Just talk to your agent in plain English
+### 2. Try it with sample data
+
+From the repository folder, create a two-row synthetic invoice export and run the duplicate check.
+
+```powershell
+$sampleFile = Join-Path ([IO.Path]::GetTempPath()) ("findet-demo-{0}.csv" -f [guid]::NewGuid())
+@'
+invoice_id,invoice_no,vendor_id,date,amount,currency
+INV-001,BILL-123,V-001,2026-04-02,1000.00,INR
+INV-002,BILL-123,V-001,2026-04-02,1000.00,INR
+'@ | Set-Content -LiteralPath $sampleFile -Encoding utf8
+python -B scripts/verify_checks.py duplicates --input $sampleFile --default-currency INR
+```
+
+Expect one finding citing rows 2 and 3 and an excess invoice entry of INR 1,000. Payment status requires a payment record.
+
+### 3. Use FinDet with your records
+
 In Codex, type `$findet` and select FinDet from the skill picker. The CLI and IDE extension also support `/skills`. If an installed skill does not appear, restart Codex and reopen the project. A copy install uses its own scripts and instructions. Run the installer again to update an existing copy.
 
-FinDet remembers your company setup across months (`profile_manager.py`), tracks every question you ask so nothing gets dropped (`check-gaps`), and adapts depth automatically:
+FinDet can reuse company settings across months. Its case taskboard tracks recorded requests, and `check-gaps` shows open tasks and evidence that still needs inspection.
 
 - **Monthly GST & bank check (Indian SMB / CA):**
   > *"Use FinDet to reconcile `C:\exports\purchase_register.xlsx` with `C:\exports\GSTR2B_Apr2026.json`, match `C:\exports\bank.csv` against vendor bills accounting for 1%/2%/10% TDS, and save our company setup in `C:\private\findet-profiles\acme`."*

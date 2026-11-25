@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import export_excel  # noqa: E402
 import finmath  # noqa: E402
+import map_table  # noqa: E402
 import security_guard  # noqa: E402
 
 HAS_DUCKDB = importlib.util.find_spec("duckdb") is not None
@@ -70,6 +71,24 @@ def _write_minimal_xlsx(path: Path, *, with_xxe: bool = False, traversal_entry: 
 
 
 class TestSecurityHardening(unittest.TestCase):
+    def test_xml_declaration_screen_covers_full_input_and_utf16(self) -> None:
+        safe_xml = "<worksheet/>"
+        declaration = "<!DOCTYPE worksheet>"
+        self.assertEqual(map_table._safe_parse_xml(safe_xml.encode("utf-16")).tag, "worksheet")
+        for payload in (
+            (declaration + safe_xml).encode("utf-16"),
+            (f"<!--{' ' * 66000}-->" + declaration + safe_xml).encode("utf-8"),
+        ):
+            with self.subTest(length=len(payload)), self.assertRaisesRegex(finmath.FinDataError, r"DOCTYPE/ENTITY"):
+                map_table._safe_parse_xml(payload)
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "utf16.xlsx"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("xl/worksheets/sheet1.xml", (declaration + safe_xml).encode("utf-16"))
+            with self.assertRaisesRegex(finmath.FinDataError, r"UNSAFE_XML_XXE"):
+                security_guard.scan_zip_archive_safety(path, error_cls=finmath.FinDataError)
+
     def test_self_audit_passes_cleanly(self) -> None:
         proc = _run_cli("security_guard.py", "--self-audit")
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

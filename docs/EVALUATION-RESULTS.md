@@ -18,7 +18,7 @@ Prior to adopting or bundling external benchmark datasets, we verified **Synthet
   - Programmatic generation via `syntheticcfo generate` requires an account + API key (`SCFO_API_KEY`); free Developer plan datasets also prohibit redistribution or commercial/competing-product evaluation.
   - Direct API check to `https://huggingface.co/api/datasets/syntheticcfo/synthetic-cfo-sample` failed with a remote TLS connection reset (`WinError 10054`) from this test environment.
 
-**Decision:** Respecting license and non-SaaS constraints, FinDet **does not bundle or redistribute** Synthetic CFO files. Instead, `eval/` provides a fully reproducible, MIT-licensed stdlib synthetic benchmark covering complete P2P, deliberately incomplete P2P, and revenue/receivables leakage, while `eval/run_blind_eval.py --synthetic-cfo-dir <path>` offers an optional local hook for users who independently download Synthetic CFO under their own license.
+FinDet generates its own benchmark data in `eval/`. The standard-library generator covers complete and incomplete procure-to-pay cases and revenue and receivables leakage. The optional `--synthetic-cfo-dir <path>` argument records the availability of a separately downloaded sample.
 
 ---
 
@@ -87,7 +87,7 @@ Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-
 5. **What remains outside FinDet V1.5 automated detection (limitations):**
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
    - **Scanned document OCR limitations:** Opt-in `--with-ocr-trial` (`pypdfium2` + `rapidocr-onnxruntime`) targets simple printed scans only and still emits `[TRIAL_OCR]` warnings requiring manual verification against bank CSV/JSON exports; complex grids/handwriting require an approved external layout/OCR-VLM tool (`references/ocr-and-document-extraction.md`).
-   - **High-volume SMB scaling (`25,000–500,000+` rows):** Pure stdlib checks handle thousands of rows directly; for multi-month D2C/Razorpay/Tally ledgers `>= 25,000` rows, `map_table.py inspect` emits `scale_advisory` recommending opt-in `--with-scale-libs` (`duckdb` read-only `duckdb-profile`/`duckdb-query` + automatic `rapidfuzz` fuzzy matching inside `finmath`). Latent multivariate statistical outliers remain outside core scope.
+   - **Large exports:** At 25,000 rows, `map_table.py inspect` suggests optional local DuckDB profiling and slicing. The public marketplace pilot processed 216,536 financial rows for one order-to-payment comparison. Capacity for other formats and checks depends on the data and machine. [Pilot scope](CODEBASE-MATH-LOGIC-AUDIT.md#evidence-follow-ups)
    - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
 
 ## 5. Adversarial payout reassessment
@@ -103,3 +103,9 @@ python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 python -m pytest -q tests/test_adversarial_payout.py
 ```
+
+## 7. First-run launch check
+
+An authenticated fresh clone of `5a69691` passed the Codex copy install and ran the two-row duplicate example with Python site-packages disabled. The check found one duplicate for INR 1,000, cited rows 2 and 3, and left the source hash unchanged. The case passed Markdown and Excel report review. A missing CSV produced an error.
+
+The local launch candidate also passed a fresh copy install and reproduced the [README example](../README.md#2-try-it-with-sample-data). The first-run proof covers this installed CLI path. An independent tester using the host agent remains a separate pilot check.

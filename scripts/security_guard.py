@@ -105,6 +105,14 @@ def validate_safe_input_file(
     return src
 
 
+def reject_unsafe_xml_declarations(
+    data: bytes, label: str, *, error_cls: type[Exception] = SecurityGuardError,
+) -> None:
+    """Reject declarations anywhere in bounded XML, including ASCII markup encoded as UTF-16 or UTF-32."""
+    if _XML_UNSAFE_DECL_RE.search(data.replace(b"\x00", b"")):
+        _raise_err(f"[UNSAFE_XML_XXE] Disallowed XML DOCTYPE/ENTITY declaration detected in '{label}'.", error_cls)
+
+
 def scan_zip_archive_safety(
     path: Path,
     *,
@@ -182,11 +190,7 @@ def scan_zip_archive_safety(
                         f"[UNSAFE_ZIP_BOMB] XML member '{name}' exceeded decompressed size limit.",
                         error_cls,
                     )
-                if _XML_UNSAFE_DECL_RE.search(raw_xml):
-                    _raise_err(
-                        f"[UNSAFE_XML_XXE] Disallowed XML DOCTYPE/ENTITY declaration detected in '{path.name}:{name}'.",
-                        error_cls,
-                    )
+                reject_unsafe_xml_declarations(raw_xml, f"{path.name}:{name}", error_cls=error_cls)
 
     if macro_entries:
         joined = ", ".join(macro_entries[:5])

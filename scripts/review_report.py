@@ -606,7 +606,7 @@ def review_case_deliverables(
 
     resolved_report = _resolve_report_path(resolved_case_dir, case_id, report_path)
     report_location = str(resolved_report.resolve()) if resolved_report else None
-    receipt = next((
+    receipt: dict[str, Any] = next((
         item for item in reversed(journal) if item.get("action") in {"prepare_report", "generate_report"}
         and report_location and item.get("report_path") == report_location
     ), {})

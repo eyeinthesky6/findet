@@ -4,4 +4,4 @@
 #   python scripts/install_skill.py --with-scale-libs
 
 duckdb>=1.1.0
-rapidfuzz>=3.9.0
+rapidfuzz>=3.14.6

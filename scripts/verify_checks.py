@@ -409,8 +409,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur, date_format=date_fmt,
         )
     if args.command == "duplicates":
-        records = load_records(args.input)
-        return check_duplicates(
+        duplicate_input: dict[str, str] = {}
+        records = load_records(args.input, input_snapshot=duplicate_input)
+        result = check_duplicates(
             records,
             date_window_days=args.date_window,
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
@@ -419,15 +420,18 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur,
             date_format=date_fmt,
         )
+        result["comparison_source"] = duplicate_input
+        return result
     if args.command == "match":
         rates = (
             [parse_decimal(x, "deduction_rate") for x in args.deduction_rates.split(",") if x.strip()]
             if args.deduction_rates.strip()
             else None
         )
-        return check_invoice_payment_matching(
+        payment_input: dict[str, str] = {}
+        result = check_invoice_payment_matching(
             load_records(args.invoices),
-            load_records(args.payments),
+            load_records(args.payments, input_snapshot=payment_input),
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             min_days_before_invoice=args.min_days_before,
             max_days_after_invoice=args.max_days_after,
@@ -439,6 +443,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             deduction_tolerance=parse_decimal(args.deduction_tolerance, "deduction_tolerance"),
             as_of_date=args.as_of_date or None,
         )
+        result["comparison_source"] = payment_input
+        return result
     if args.command == "vendors":
         return check_vendor_beneficiaries(
             load_records(args.vendors),

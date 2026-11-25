@@ -527,7 +527,7 @@ class TestCurrencyRefundMapperTriageInstaller(unittest.TestCase):
             self.assertEqual(x_rows[0]["_source_file"], "ledger.xlsx#Bills")
             self.assertEqual(x_rows[0]["_source_row"], 3)
 
-    def test_triage_dedup_and_installer_isolated(self) -> None:
+    def test_triage_keeps_uncorroborated_overlaps_and_installer_isolated(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
             auth = tpath / "auth"
@@ -588,9 +588,9 @@ class TestCurrencyRefundMapperTriageInstaller(unittest.TestCase):
             )
             self.assertEqual(r_tri.returncode, 0, r_tri.stderr)
             tri_json = json.loads(r_tri.stdout)
-            self.assertEqual(tri_json["substantive_count"], 1)
+            self.assertEqual(tri_json["substantive_count"], 3)
             self.assertEqual(tri_json["insufficient_evidence_count"], 1)
-            self.assertEqual(len(tri_json["findings"][0]["citations"]), 3)
+            self.assertEqual(len(tri_json["findings"][0]["citations"]), 1)
 
             # Installer dry-run + isolated copy install
             c_skills = tpath / "claude_skills"

@@ -16,9 +16,11 @@ from finmath import (
     decimal_median,
     detect_prompt_injection_markers,
     extract_indian_pan,
+    first_supplied,
     fmt_money,
     is_credit_or_reversal,
     is_petty_cash,
+    ledger_scope,
     make_check_result,
     make_citation,
     name_similarity,
@@ -1750,6 +1752,9 @@ def check_forensic_red_flags(
     # 8. GL / Manual Journal Entry forensics: unbalanced entries, period-end spikes, keywords, reversals, SoD, weekends
     if journal_rows:
         je_groups: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+        account_movements: dict[tuple[str, str, str, str, str], dict[str, Any]] = defaultdict(
+            lambda: {"dr": Decimal("0"), "cr": Decimal("0"), "rows": []},
+        )
         manual_month_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
         manual_month_entries: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
         all_manual_jes: list[dict[str, Any]] = []
@@ -1791,8 +1796,16 @@ def check_forensic_red_flags(
             maker_tok = str(row.get("created_by") or row.get("entered_by") or row.get("prepared_by") or row.get("user_id") or "").strip()
             checker_tok = str(row.get("approved_by") or row.get("posted_by") or row.get("authorized_by") or row.get("reviewer") or "").strip()
 
-            entity = normalize_name(str(row.get("entity_id") or row.get("legal_entity") or row.get("company") or ""))
-            book = normalize_name(str(row.get("ledger_id") or row.get("book_id") or ""))
+            entity, book = ledger_scope(row)
+            account_code = str(first_supplied(row, "account_code", "gl_code") or "").strip()
+            account_name = str(first_supplied(row, "account_name", "account", "ledger", "gl_account") or account_code).strip()
+            if account_name:
+                account_key = (entity, book, cur, account_code.casefold(), account_name.casefold())
+                movement = account_movements[account_key]
+                movement["name"] = account_name
+                movement["dr"] += dr
+                movement["cr"] += cr
+                movement["rows"].append(row)
             gkey = (jid or f"__UNKEYED_ROW_{idx_j}", cur, jdate.isoformat() if jdate else "", entity, book)
             je_grp = je_groups.get(gkey)
             if je_grp is None:
@@ -2072,132 +2085,51 @@ def check_forensic_red_flags(
                     }
                 )
 
-        # 8e. Contra-natural account balances (ICAI SA 240 & Schedule III Trial Balance Integrity)
-        acct_net_totals: dict[tuple[str, str], dict[str, Any]] = defaultdict(
-            lambda: {"dr": Decimal("0"), "cr": Decimal("0"), "rows": []}
-        )
-        for row in journal_rows:
-            raw_acct = str(row.get("account") or row.get("account_code") or row.get("ledger") or row.get("gl_account") or "").strip()
-            if not raw_acct:
+        # 8e. Journal movement leads. A journal extract does not establish the closing balance.
+        for (entity, book, cur, account_code, _), movement in sorted(account_movements.items()):
+            acct_name = movement["name"]
+            dr_total = movement["dr"]
+            cr_total = movement["cr"]
+            net = dr_total - cr_total
+            if abs(net) < Decimal("1000"):
                 continue
-            cur = resolve_currency(row, default_currency)
-            dr_val = parse_optional_decimal(
-                row.get("debit") if row.get("debit") not in (None, "") else (row.get("debit_amount") or row.get("dr")),
-                "journal.debit",
-            )
-            cr_val = parse_optional_decimal(
-                row.get("credit") if row.get("credit") not in (None, "") else (row.get("credit_amount") or row.get("cr")),
-                "journal.credit",
-            )
-            if dr_val == Decimal("0") and cr_val == Decimal("0") and row.get("amount") not in (None, ""):
-                raw_amt = parse_decimal(row.get("amount"), field_name="journal.amount")
-                side_tok = str(row.get("dc") or row.get("dr_cr") or row.get("entry_side") or "").strip().lower()
-                if side_tok in {"dr", "debit", "d"}:
-                    dr_val = raw_amt
-                elif side_tok in {"cr", "credit", "c"}:
-                    cr_val = raw_amt
-            acct_net_totals[(raw_acct, cur)]["dr"] += dr_val
-            acct_net_totals[(raw_acct, cur)]["cr"] += cr_val
-            acct_net_totals[(raw_acct, cur)]["rows"].append(row)
+            if net < 0 and _CASH_BANK_RE.search(acct_name) and not _CASH_BANK_EXCLUDE_RE.search(acct_name):
+                subtype = "negative_cash_or_bank_balance"
+                alternative = "Routine payouts or cheque clearing drew down an opening cash balance."
+            elif net < 0 and _FIXED_ASSET_RE.search(acct_name) and not _FIXED_ASSET_EXCLUDE_RE.search(acct_name):
+                subtype = "credit_fixed_asset_balance"
+                alternative = "A legitimate disposal or depreciation entry reduced an existing asset balance."
+            elif net > 0 and cr_total > 0 and _REVENUE_RE.search(acct_name) and not _REVENUE_EXCLUDE_RE.search(acct_name):
+                subtype = "debit_revenue_balance"
+                alternative = "Sales returns or reversals exceeded billing within this journal export."
+            else:
+                continue
 
-        for (acct_name, cur), abal in sorted(acct_net_totals.items()):
-            dr_total = abal["dr"]
-            cr_total = abal["cr"]
-            net_bal = dr_total - cr_total
-            # 1. Cash / Bank: Natural Debit
-            if (
-                _CASH_BANK_RE.search(acct_name)
-                and not _CASH_BANK_EXCLUDE_RE.search(acct_name)
-                and net_bal < -Decimal("0.01")
-                and abs(net_bal) >= Decimal("1000")
-            ):
-                finding_seq += 1
-                findings.append(
-                    {
-                        "id": f"FRD-{finding_seq:03d}",
-                        "kind": "contra_natural_account_balance",
-                        "subtype": "negative_cash_or_bank_balance",
-                        "status": "verified_discrepancy",
-                        "evidence_confidence": "high",
-                        "account": acct_name,
-                        "currency": cur,
-                        "total_debit": fmt_money(dr_total),
-                        "total_credit": fmt_money(cr_total),
-                        "excess_amount": fmt_money(abs(net_bal)),
-                        "calculation": (
-                            f"Cash/Bank account '{acct_name}' exhibits a net credit (negative) balance of {cur} {fmt_money(abs(net_bal))} "
-                            f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
-                        ),
-                        "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
-                        "alternative_explanations": [
-                            "Authorized bank overdraft or cash credit (OD/CC) facility recorded in a standard bank ledger.",
-                            "Timing difference from cheques issued or electronic batch payouts prior to receipt clearing.",
-                        ],
-                    }
-                )
-            # 2. Fixed Assets: Natural Debit
-            elif (
-                _FIXED_ASSET_RE.search(acct_name)
-                and not _FIXED_ASSET_EXCLUDE_RE.search(acct_name)
-                and net_bal < -Decimal("0.01")
-                and abs(net_bal) >= Decimal("1000")
-            ):
-                finding_seq += 1
-                findings.append(
-                    {
-                        "id": f"FRD-{finding_seq:03d}",
-                        "kind": "contra_natural_account_balance",
-                        "subtype": "credit_fixed_asset_balance",
-                        "status": "verified_discrepancy",
-                        "evidence_confidence": "high",
-                        "account": acct_name,
-                        "currency": cur,
-                        "total_debit": fmt_money(dr_total),
-                        "total_credit": fmt_money(cr_total),
-                        "excess_amount": fmt_money(abs(net_bal)),
-                        "calculation": (
-                            f"Fixed asset account '{acct_name}' exhibits a net credit balance of {cur} {fmt_money(abs(net_bal))} "
-                            f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
-                        ),
-                        "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
-                        "alternative_explanations": [
-                            "Accumulated depreciation posted directly against gross asset ledger instead of contra-asset account.",
-                            "Gross disposal proceeds credited without retiring original asset purchase cost.",
-                        ],
-                    }
-                )
-            # 3. Revenue / Sales: Natural Credit
-            elif (
-                _REVENUE_RE.search(acct_name)
-                and not _REVENUE_EXCLUDE_RE.search(acct_name)
-                and net_bal > Decimal("0.01")
-                and net_bal >= Decimal("1000")
-                and cr_total > Decimal("0")
-            ):
-                finding_seq += 1
-                findings.append(
-                    {
-                        "id": f"FRD-{finding_seq:03d}",
-                        "kind": "contra_natural_account_balance",
-                        "subtype": "debit_revenue_balance",
-                        "status": "unexplained_anomaly",
-                        "evidence_confidence": "medium",
-                        "account": acct_name,
-                        "currency": cur,
-                        "total_debit": fmt_money(dr_total),
-                        "total_credit": fmt_money(cr_total),
-                        "excess_amount": fmt_money(net_bal),
-                        "calculation": (
-                                f"Revenue account '{acct_name}' exhibits a net debit balance of {cur} {fmt_money(net_bal)} "
-                                f"(Debits {cur} {fmt_money(dr_total)} vs Credits {cur} {fmt_money(cr_total)})."
-                            ),
-                            "citations": [make_citation(r, f"acct={acct_name}") for r in abal["rows"][:6]],
-                            "alternative_explanations": [
-                                "Substantial post-sale credit notes, volume rebates, or sales returns exceeding period billing.",
-                                "Misclassification of operational expense or cost of goods sold into sales ledger.",
-                            ],
-                        }
-                    )
+            side = "debit" if net > 0 else "credit"
+            finding_seq += 1
+            findings.append({
+                "id": f"FRD-{finding_seq:03d}",
+                "kind": "contra_natural_account_balance",
+                "subtype": subtype,
+                "status": "unexplained_anomaly",
+                "evidence_confidence": "medium",
+                "balance_basis": "journal_movement",
+                "account": acct_name,
+                "account_code": account_code,
+                "entity": entity,
+                "book": book,
+                "currency": cur,
+                "total_debit": fmt_money(dr_total),
+                "total_credit": fmt_money(cr_total),
+                "net_journal_movement": fmt_money(net),
+                "calculation": (
+                    f"Supplied journal rows for '{acct_name}' show a net {side} movement of {cur} {fmt_money(abs(net))} "
+                    f"(debits {cur} {fmt_money(dr_total)} and credits {cur} {fmt_money(cr_total)})."
+                ),
+                "citations": [make_citation(row, f"journal movement for {acct_name}") for row in movement["rows"][:6]],
+                "alternative_explanations": [alternative],
+                "missing_evidence": ["Obtain the closing balance from the trial balance for this account, entity, book, and period."],
+            })
 
     return make_check_result(
         check_name="forensics",

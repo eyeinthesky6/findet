@@ -30,7 +30,7 @@ def _case(tmp_path: Path) -> Path:
     return case
 
 
-def _input(case: Path, name: str, rows: list[dict[str, Any]]) -> Path:
+def _input(case: Path, name: str, rows: list[dict[str, Any]] | dict[str, Any]) -> Path:
     path = case / "working" / f"{name}.json"
     path.write_text(json.dumps(rows), encoding="utf-8")
     return path
@@ -213,6 +213,146 @@ def test_bad_historical_commission_rule_leaves_current_commission_screen_running
         ("2024-10-01", "2000.00"),
     ]
     assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in result["coverage_limitations"])
+
+
+def test_journal_movement_and_trial_balance_do_not_make_conflicting_balance_claims(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    journals = _input(case, "journals", [
+        {"journal_id": "J-1", "date": "2026-04-30", "account": "HDFC Current Account", "credit": 250000},
+        {"journal_id": "J-1", "date": "2026-04-30", "account": "Office Expense", "debit": 250000},
+        {"journal_id": "J-2", "date": "2026-04-30", "account": "Office Expense", "debit": 500},
+    ])
+    trial = _input(case, "closing-trial-balance", [
+        {"account_name": "HDFC Current Account", "account_type": "asset", "debit": 50000},
+        {"account_name": "Capital", "account_type": "equity", "credit": 50000},
+    ])
+    forensic = _check(case, "forensics", "--journals", journals)
+    controller = _check(case, "controller", "--trial-balance", trial)
+    movement = next(f for f in forensic["findings"] if f["kind"] == "contra_natural_account_balance")
+    assert movement["status"] == "unexplained_anomaly"
+    assert movement["net_journal_movement"] == "-250000.00"
+    assert movement.get("excess_amount") is None
+    assert "closing balance" in movement["missing_evidence"][0].lower()
+    assert any(f["kind"] == "unbalanced_journal_entry" for f in forensic["findings"])
+    assert not any(f["kind"] == "contra_natural_account_balance" for f in controller["findings"])
+
+    outputs = [
+        _input(case, "forensic-result", forensic),
+        _input(case, "controller-result", controller),
+    ]
+    result = _run("triage.py", "--case-dir", case, "--input", outputs[0], "--input", outputs[1])
+    assert result.returncode == 0, result.stderr
+    saved = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
+    lead = next(f for f in saved if f["check_kind"] == "contra_natural_account_balance")
+    assert lead["financial_impact"] is None
+    assert "Journal movement" in lead["title"]
+    assert "250,000.00" in lead["summary"] or "250000.00" in lead["summary"]
+
+
+def test_controller_checks_the_net_closing_balance_per_account_scope(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    trial = _input(case, "split-trial-balance", [
+        {"entity_id": "E1", "account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset", "debit": 300000},
+        {"entity_id": "E1", "account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset", "credit": 250000},
+        {"entity_id": "E2", "account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset", "debit": 5000},
+        {"entity_id": "E2", "account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset", "credit": 15000},
+        {"entity_id": "E1", "account_code": "1100", "account_name": "Inventory", "account_type": "asset", "debit": 100000},
+        {"entity_id": "E1", "account_code": "1100", "account_name": "Inventory", "account_type": "asset", "credit": 90000},
+    ])
+    result = _check(case, "controller", "--trial-balance", trial)
+    contra = [f for f in result["findings"] if f["kind"] == "contra_natural_account_balance"]
+    assert [(f["excess_amount"], {c["row"] for c in f["citations"]}) for f in contra] == [("10000.00", {3, 4})]
+    assert not any(f["kind"] == "negative_inventory_balance" for f in result["findings"])
+    assert any(f["kind"] == "trial_balance_out_of_balance" for f in result["findings"])
+
+
+@pytest.mark.parametrize("embedded", [False, True], ids=["prior-export", "embedded-opening"])
+def test_controller_uses_all_prior_rows_for_the_same_account(tmp_path: Path, embedded: bool) -> None:
+    case = _case(tmp_path)
+    row = {"account_code": "1001", "account_name": "Cash at Bank", "account_type": "asset"}
+    if embedded:
+        current = _input(case, "current", [
+            {**row, "debit": 60000, "opening_debit": 60000}, {**row, "debit": 40000, "opening_debit": 40000},
+        ])
+        prior_args: tuple[str | Path, ...] = ()
+    else:
+        current = _input(case, "current", [{**row, "debit": 100000}])
+        prior = _input(case, "prior", [{**row, "debit": 60000}, {**row, "debit": 40000}])
+        prior_args = ("--prior-trial-balance", prior)
+    result = _check(
+        case, "controller", "--trial-balance", current, *prior_args, "--flux-min-amount", "1",
+    )
+    assert not any(f["kind"] == "account_flux_variance_outlier" for f in result["findings"])
+
+
+def test_explicit_zero_closing_amount_takes_precedence_over_a_fallback_amount(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    trial = _input(case, "zero-closing", [
+        {"account_name": "Cash at Bank", "account_type": "asset", "closing_debit": 0, "closing_credit": 0, "balance": -25000},
+    ])
+    result = _check(case, "controller", "--trial-balance", trial)
+    assert result["findings"] == []
+
+
+def test_conflicting_account_types_do_not_block_other_closing_checks(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    trial = _input(case, "type-conflict", [
+        {"account_name": "Account with conflicting labels", "account_type": "asset", "credit": 50000},
+        {"account_name": "Account with conflicting labels", "account_type": "liability", "credit": 2000},
+        {"account_name": "Cash at Bank", "account_type": "asset", "credit": 5000},
+    ])
+    result = _check(case, "controller", "--trial-balance", trial)
+    contra = [f for f in result["findings"] if f["kind"] == "contra_natural_account_balance"]
+    assert [(f["account_name"], f["excess_amount"]) for f in contra] == [("Cash at Bank", "5000.00")]
+    assert any(g["kind"] == "account_type_conflict" for g in result["coverage_limitations"])
+
+
+def test_opposite_journal_movements_in_separate_entities_do_not_cancel(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    journal = _input(case, "separate-books", [
+        {"entity_id": "E1", "ledger_id": "book", "journal_id": "1", "date": "2026-04-30",
+         "account": "HDFC Current Account", "credit": 100000},
+        {"entity_id": "E2", "ledger_id": "book", "journal_id": "1", "date": "2026-04-30",
+         "account": "HDFC Current Account", "debit": 100000},
+    ])
+    result = _check(case, "forensics", "--journals", journal)
+    leads = [f for f in result["findings"] if f["kind"] == "contra_natural_account_balance"]
+    assert [(f["net_journal_movement"], [c["row"] for c in f["citations"]]) for f in leads] == [
+        ("-100000.00", [1]),
+    ]
+
+
+@pytest.mark.parametrize("overlap", ["same-reference-only", "same-bank-rows", "changed-snapshot"])
+def test_triage_merges_overpayment_only_when_duplicate_proves_the_same_payment(
+    tmp_path: Path, overlap: str,
+) -> None:
+    case = _case(tmp_path)
+    invoice = {"invoice_id": "A1", "invoice_no": "A1", "vendor_id": "V1", "amount": 500, "date": "2026-04-01"}
+    invoices = _input(case, "billed", [invoice])
+    payment = {"invoice_ref": "A1", "invoice_no": "A1", "vendor_id": "V1", "amount": 500, "date": "2026-04-02"}
+    paid_rows = [{**payment, "payment_id": "P1"}, {**payment, "payment_id": "P2"}]
+    payments = _input(case, "paid", paid_rows)
+    duplicate_input = _input(case, "books", [invoice, invoice]) if overlap == "same-reference-only" else payments
+    duplicate = _check(case, "duplicates", "--input", duplicate_input)
+    if overlap == "changed-snapshot":
+        paid_rows[0]["note"] = "Updated export"
+        _input(case, "paid", paid_rows)
+    match = _check(case, "match", "--invoices", invoices, "--payments", payments)
+    assert duplicate["findings"][0]["excess_amount"] == match["findings"][0]["excess_amount"] == "500.00"
+    duplicate_result = _input(case, "duplicate-result", duplicate)
+    result = _run(
+        "triage.py", "--case-dir", case, "--input", duplicate_result, "--input", duplicate_result,
+        "--input", _input(case, "match-result", match),
+    )
+    assert result.returncode == 0, result.stderr
+    findings = json.loads(result.stdout)["findings"]
+    substantive = [f for f in findings if f["status"] != "insufficient_evidence"]
+    assert sorted(f["check_kind"] for f in substantive) == (
+        ["exact_duplicate_invoice_or_payment"] if overlap == "same-bank-rows" else ["exact_duplicate_invoice_or_payment", "overpayment"]
+    )
+    if overlap == "same-bank-rows":
+        assert {c["file"] for c in substantive[0]["citations"]} == {invoices.name, payments.name}
+        assert "overpayment =" in substantive[0]["summary"]
 
 
 def test_excel_write_failure_leaves_reviewable_markdown_and_an_explicit_partial_result(

@@ -339,6 +339,16 @@ def normalize_name(value: Any) -> str:
     return text.rstrip(".,;")
 
 
+def ledger_scope(row: dict[str, Any]) -> tuple[str, str]:
+    """Return the explicitly supplied entity and book identifiers for a ledger row."""
+    entity = first_supplied(row, "entity_id", "legal_entity", "company")
+    book = first_supplied(row, "ledger_id", "book_id")
+    return (
+        str(entity if entity is not None else "").strip().casefold(),
+        str(book if book is not None else "").strip().casefold(),
+    )
+
+
 def normalize_actor(raw: Any) -> str:
     """Normalize a user, maker, checker, or approver identifier/email."""
     text = str(raw or "").strip().lower()
@@ -583,8 +593,13 @@ def protect_inputs(output: Path, inputs: Iterable[str | Path]) -> None:
             raise FinDataError("Output is also an input file. Choose a separate output path to preserve the original.")
 
 
-def load_records(path: str | Path, *, use_mapped_provenance: bool = True) -> list[dict[str, Any]]:
-    """Load CSV, JSONL, or JSON array while attaching original source provenance."""
+def load_records(
+    path: str | Path, *, use_mapped_provenance: bool = True, input_snapshot: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Load records with their original source provenance.
+
+    An optional snapshot identifies the input path and the exact decoded text read for this run.
+    """
     src_path = Path(path)
     if not src_path.exists():
         raise FileNotFoundError(f"Input file not found: {src_path}")
@@ -592,8 +607,12 @@ def load_records(path: str | Path, *, use_mapped_provenance: bool = True) -> lis
     suffix = src_path.suffix.lower()
     raw_rows: list[tuple[int, dict[str, Any]]] = []
 
+    if suffix not in {".csv", ".jsonl", ".ndjson", ".json"}:
+        raise FinDataError(f"Unsupported file format '{suffix}' for '{src_path}'. Use CSV, JSONL, or JSON.")
+    text, _ = read_text_auto(src_path)
+    if input_snapshot is not None:
+        input_snapshot.update(path=str(src_path.resolve()), text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
     if suffix == ".csv":
-        text, _ = read_text_auto(src_path)
         rows = read_csv_rows(text)
         _, headers = next(rows, (0, []))
         validate_unique_headers(headers, src_path.name)
@@ -605,20 +624,16 @@ def load_records(path: str | Path, *, use_mapped_provenance: bool = True) -> lis
                 row["_extra_columns"] = values[len(headers):]
             raw_rows.append((idx, row))
     elif suffix in {".jsonl", ".ndjson"}:
-        text, _ = read_text_auto(src_path)
         for idx, line in enumerate(text.splitlines(), start=1):
             stripped = line.strip()
             if stripped:
                 raw_rows.append((idx, json.loads(stripped, parse_float=Decimal)))
-    elif suffix == ".json":
-        text, _ = read_text_auto(src_path)
+    else:
         parsed = json.loads(text, parse_float=Decimal)
         if not isinstance(parsed, list):
             raise FinDataError(f"JSON input '{src_path}' must be an array of objects.")
         for idx, row in enumerate(parsed, start=1):
             raw_rows.append((idx, dict(row)))
-    else:
-        raise FinDataError(f"Unsupported file format '{suffix}' for '{src_path}'. Use CSV, JSONL, or JSON.")
 
     source_default = src_path.name if use_mapped_provenance else str(src_path.resolve())
     enriched: list[dict[str, Any]] = []

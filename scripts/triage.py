@@ -232,8 +232,47 @@ def _merge_citations(existing: list[dict[str, Any]], incoming: list[dict[str, An
     return merged
 
 
+_SourceClaim = tuple[str, str, str, str, Decimal, tuple[tuple[str, int, str], ...]]
+
+
+def _source_claim(
+    result: dict[str, Any], finding: dict[str, Any], *, payments_only: bool = False,
+) -> _SourceClaim | None:
+    """Identify a monetary claim by the input snapshot and every affected source row."""
+    source = result.get("comparison_source")
+    if not isinstance(source, dict):
+        return None
+    path, digest = source.get("path"), source.get("text_sha256")
+    vendor = str(finding.get("vendor_key") or "").strip().upper()
+    currency = str(finding.get("currency") or "").strip().upper()
+    amount = finding.get("excess_amount")
+    if not isinstance(path, str) or not path or not isinstance(digest, str) or len(digest) != 64:
+        return None
+    if vendor in {"", "UNKNOWN"} or not currency or amount in (None, ""):
+        return None
+    ids = finding.get("payment_ids" if payments_only else "record_ids")
+    if not isinstance(ids, list):
+        return None
+    rows = set()
+    for citation in finding.get("citations", []):
+        if payments_only and citation.get("note") != "paid":
+            continue
+        file, row, record = citation.get("file"), citation.get("row"), str(citation.get("record_id") or "")
+        if not isinstance(file, str) or file in {"", "unknown"} or type(row) is not int or row < 1 or not record:
+            return None
+        rows.add((file, row, record))
+    if len(rows) < 2 or len(rows) != len(ids) or sorted(row[2] for row in rows) != sorted(map(str, ids)):
+        return None
+    return (path, digest, vendor, currency, parse_decimal(amount, "excess_amount"), tuple(sorted(rows)))
+
+
 def _build_title(raw: dict[str, Any], fid: str) -> str:
     kind = str(raw.get("kind") or "unknown")
+    if kind == "contra_natural_account_balance":
+        if raw.get("balance_basis") == "journal_movement":
+            return f"Journal movement warrants review for '{raw.get('account', '')}'"
+        if raw.get("balance_basis") == "trial_balance_closing":
+            return f"Unexpected closing balance for '{raw.get('account_name', '')}'"
     if kind in OPERATIONAL_REVIEW_RULES:
         return OPERATIONAL_REVIEW_RULES[kind].title
     if raw.get("decision") and raw.get("title"):
@@ -855,9 +894,10 @@ def consolidate_check_results(
     incident_links: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
-    dup_by_sig: dict[tuple[str, str, str, tuple[str, ...]], dict[str, Any]] = {}
+    dup_by_sig: dict[tuple[str, _SourceClaim], dict[str, Any]] = {}
+    exact_duplicate_claims: dict[int, _SourceClaim] = {}
     consolidated_raw: list[dict[str, Any]] = []
-    deferred_matches: list[dict[str, Any]] = []
+    deferred_matches: list[tuple[dict[str, Any], _SourceClaim | None]] = []
     coverage_seen: set[tuple[str, str]] = set()
     coverage_items: list[dict[str, Any]] = []
     prompt_warnings: list[dict[str, Any]] = []
@@ -881,23 +921,24 @@ def consolidate_check_results(
             if check_name in _DECISION_CHECKS:
                 _select_review_result(review_results, {**f, "check_kind": kind}, cleared=False)
             elif check_name == "duplicates":
-                vkey = str(f.get("vendor_key") or "").strip().upper()
-                cur = str(f.get("currency") or "").strip().upper()
-                inv_nums = tuple(sorted(normalize_id(x) for x in f.get("invoice_numbers", []) if x))
-                sig_key = (kind, vkey, cur, inv_nums if inv_nums else tuple(sorted(str(x) for x in f.get("record_ids", []))))
-                if sig_key in dup_by_sig:
+                claim = _source_claim(res, f)
+                sig_key = (kind, claim) if claim is not None else None
+                if sig_key is not None and sig_key in dup_by_sig:
                     dup_by_sig[sig_key]["citations"] = _merge_citations(
                         dup_by_sig[sig_key].get("citations", []), f.get("citations", [])
                     )
                 else:
                     copy = dict(f)
                     copy["citations"] = list(f.get("citations", []))
-                    dup_by_sig[sig_key] = copy
+                    if sig_key is not None:
+                        dup_by_sig[sig_key] = copy
+                    if claim is not None and kind == "exact_duplicate_invoice_or_payment":
+                        exact_duplicate_claims[id(copy)] = claim
                     family_by_obj[id(copy)] = fam
                     consolidated_raw.append(copy)
             elif check_name == "match" and kind == "overpayment":
                 family_by_obj[id(f)] = fam
-                deferred_matches.append(f)
+                deferred_matches.append((f, _source_claim(res, f, payments_only=True)))
             else:
                 family_by_obj[id(f)] = fam
                 consolidated_raw.append(f)
@@ -916,8 +957,7 @@ def consolidate_check_results(
     profile_exceptions = list((profile or {}).get("benign_exceptions") or [])
     active_raw: list[dict[str, Any]] = []
     exceptions_applied: list[dict[str, Any]] = []
-    active_dup_exact_inv_norms: dict[tuple[str, str, str], dict[str, Any]] = {}
-    active_dup_exact_by_cur_inv: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    active_duplicates: dict[_SourceClaim, dict[str, Any]] = {}
 
     for item in consolidated_raw:
         matched_ex = _match_benign_exception(item, profile_exceptions)
@@ -937,34 +977,22 @@ def consolidate_check_results(
             lookalikes_count += 1
         else:
             active_raw.append(item)
-            if str(item.get("kind") or "") == "exact_duplicate_invoice_or_payment":
-                vkey = str(item.get("vendor_key") or "").strip().upper()
-                cur = str(item.get("currency") or "").strip().upper()
-                for inv in (normalize_id(x) for x in item.get("invoice_numbers", []) if x):
-                    if inv:
-                        active_dup_exact_inv_norms[(vkey, cur, inv)] = item
-                        active_dup_exact_by_cur_inv[(cur, inv)].append(item)
+            if (claim := exact_duplicate_claims.get(id(item))) is not None:
+                active_duplicates[claim] = item
 
-    for mf in deferred_matches:
-        matched_dup = None
-        mf_vkey = str(mf.get("vendor_key") or "").strip().upper()
-        mf_cur = str(mf.get("currency") or "").strip().upper()
-        for iid in mf.get("invoice_ids", []):
-            norm = normalize_id(iid)
-            if not norm:
-                continue
-            if (mf_vkey, mf_cur, norm) in active_dup_exact_inv_norms:
-                matched_dup = active_dup_exact_inv_norms[(mf_vkey, mf_cur, norm)]
-                break
-            if not mf_vkey:
-                cands = active_dup_exact_by_cur_inv.get((mf_cur, norm), [])
-                if len(cands) == 1:
-                    matched_dup = cands[0]
-                    break
+    for mf, claim in deferred_matches:
+        matched_dup = active_duplicates.get(claim) if claim is not None else None
         if matched_dup is not None:
             matched_dup["citations"] = _merge_citations(
                 matched_dup.get("citations", []), mf.get("citations", [])
             )
+            reconciliation = str(mf.get("calculation") or "")
+            duplicate_calculation = str(matched_dup.get("calculation") or "")
+            if reconciliation and reconciliation not in duplicate_calculation:
+                matched_dup["calculation"] = f"{duplicate_calculation.rstrip('.')}. {reconciliation}"
+            matched_dup["alternative_explanations"] = list(dict.fromkeys([
+                *matched_dup.get("alternative_explanations", []), *mf.get("alternative_explanations", []),
+            ]))
             continue
         matched_ex = _match_benign_exception(mf, profile_exceptions)
         if matched_ex is not None:

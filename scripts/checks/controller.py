@@ -9,7 +9,9 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
+    ledger_scope,
     make_check_result,
     make_citation,
     normalize_name,
@@ -72,10 +74,11 @@ def _account_name(row: dict[str, Any]) -> str:
     return str(row.get("account_code") or row.get("code") or row.get("gl_code") or "UNKNOWN_ACCOUNT").strip()
 
 
-def _account_key(row: dict[str, Any]) -> str:
+def _account_key(row: dict[str, Any]) -> tuple[str, str, str]:
     code = str(row.get("account_code") or row.get("code") or row.get("gl_code") or "").strip().upper()
     name = normalize_name(_account_name(row))
-    return f"{code}::{name}" if code else name
+    entity, book = ledger_scope(row)
+    return (entity, book, f"{code}::{name}" if code else name)
 
 
 def _normalize_account_type(row: dict[str, Any]) -> str:
@@ -113,12 +116,12 @@ def _parse_dr_cr_pair(
     dr: Decimal | None = None
     cr: Decimal | None = None
     for k in debit_keys:
-        if k in row and str(row.get(k) or "").strip() != "":
-            dr = parse_decimal(row.get(k), k)
+        if (raw := first_supplied(row, k)) is not None:
+            dr = parse_decimal(raw, k)
             break
     for k in credit_keys:
-        if k in row and str(row.get(k) or "").strip() != "":
-            cr = parse_decimal(row.get(k), k)
+        if (raw := first_supplied(row, k)) is not None:
+            cr = parse_decimal(raw, k)
             break
     if dr is not None or cr is not None:
         dr_val = dr or Decimal("0")
@@ -126,8 +129,8 @@ def _parse_dr_cr_pair(
         return dr_val, cr_val, dr_val - cr_val
 
     for k in balance_keys:
-        if k in row and str(row.get(k) or "").strip() != "":
-            bal = parse_decimal(row.get(k), k)
+        if (raw := first_supplied(row, k)) is not None:
+            bal = parse_decimal(raw, k)
             side = ""
             for sk in side_keys:
                 raw_s = str(row.get(sk) or "").strip().upper()
@@ -211,7 +214,7 @@ def check_controller_audit(
     has_bs_types = False
     has_pnl_types = False
     pnl_from_tb = False
-    current_by_key: dict[str, dict[str, Any]] = {}
+    current_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     drawings_dividends_total = Decimal("0")
     retained_earnings_current: Decimal | None = None
 
@@ -229,16 +232,15 @@ def check_controller_audit(
             )
 
         if akey in current_by_key:
-            current_by_key[akey]["dr"] += dr
-            current_by_key[akey]["cr"] += cr
             current_by_key[akey]["net_dr"] += net_dr
+            current_by_key[akey]["rows"].append(row)
+            if acct_type:
+                current_by_key[akey]["types"].add(acct_type)
         else:
             current_by_key[akey] = {
-                "row": row,
+                "rows": [row],
                 "name": acct_name,
-                "type": acct_type,
-                "dr": dr,
-                "cr": cr,
+                "types": {acct_type} if acct_type else set(),
                 "net_dr": net_dr,
                 "currency": cur,
             }
@@ -275,6 +277,12 @@ def check_controller_audit(
             else:
                 opex_current += max(Decimal("0"), net_dr)
 
+    for (entity, book, _), account in current_by_key.items():
+        acct_name, cur, net_dr = account["name"], account["currency"], account["net_dr"]
+        scope = ", ".join(f"{label} {value}" for label, value in (("entity", entity), ("book", book)) if value)
+        account_label = f"'{acct_name}' ({scope})" if scope else f"'{acct_name}'"
+        citations = [make_citation(row) for row in account["rows"]]
+
         # 1. Persistent suspense, clearing & round-off accounts
         if _SUSPENSE_RE.search(acct_name) and abs(net_dr) >= suspense_min_amount:
             findings.append({
@@ -288,7 +296,7 @@ def check_controller_audit(
                 "innocent_alternatives": [
                     "Month-end bank clearing or payroll accrual awaiting final invoice classification.",
                 ],
-                "citations": [make_citation(row, f"suspense/clearing balance {fmt_money(abs(net_dr))}")],
+                "citations": citations,
             })
 
         # 2. Uncleared intercompany balances
@@ -304,7 +312,7 @@ def check_controller_audit(
                 "innocent_alternatives": [
                     "In-transit intercompany transfer or cross-charge not yet eliminated in consolidation.",
                 ],
-                "citations": [make_citation(row, f"intercompany balance {fmt_money(abs(net_dr))}")],
+                "citations": citations,
             })
 
         # 3. Negative inventory
@@ -320,32 +328,41 @@ def check_controller_audit(
                 "innocent_alternatives": [
                     "Goods dispatched/billed before GRN/purchase bill was posted in the ledger.",
                 ],
-                "citations": [make_citation(row, f"negative inventory {fmt_money(abs(net_dr))}")],
+                "citations": citations,
             })
 
         # 4. Contra-natural balances with explicit contra-account lookalike guards
+        if len(account["types"]) > 1:
+            coverage_limitations.append({
+                "kind": "account_type_conflict",
+                "detail": f"Closing balance classification skipped for '{acct_name}'. Its rows have conflicting account types.",
+                "citations": citations,
+            })
+            continue
+        acct_type = next(iter(account["types"]), "")
         if acct_type == "asset" and net_dr < -tolerance and not _INVENTORY_RE.search(acct_name):
             if _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
                 lookalikes.append({
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
                     "reason": "Legitimate contra-asset or bank overdraft/CC facility.",
-                    "citations": [make_citation(row, "contra-asset excluded")],
+                    "citations": citations,
                 })
             else:
                 findings.append({
                     "kind": "contra_natural_account_balance",
                     "status": "verified_discrepancy",
                     "severity": "high",
+                    "balance_basis": "trial_balance_closing",
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
                     "excess_amount": str(quantize_money(abs(net_dr))),
-                    "calculation": f"Asset account '{acct_name}' has abnormal credit balance {fmt_money(abs(net_dr))} (natural balance is Debit).",
+                    "calculation": f"Asset account {account_label} has a closing credit balance of {fmt_money(abs(net_dr))}. Its expected side is debit.",
                     "innocent_alternatives": [
                         "Unreconciled bank overdraft, customer advance posted to AR, or missing asset addition entry.",
                     ],
-                    "citations": [make_citation(row, f"abnormal credit balance {fmt_money(abs(net_dr))}")],
+                    "citations": citations,
                 })
         elif acct_type == "liability" and net_dr > tolerance:
             if _CONTRA_LIABILITY_EXCLUSION_RE.search(acct_name):
@@ -353,22 +370,23 @@ def check_controller_audit(
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
                     "reason": "Input tax credit / supplier advance / prepaid balance in duties or payables.",
-                    "citations": [make_citation(row, "contra-liability excluded")],
+                    "citations": citations,
                 })
             else:
                 findings.append({
                     "kind": "contra_natural_account_balance",
                     "status": "unexplained_anomaly",
                     "severity": "medium",
+                    "balance_basis": "trial_balance_closing",
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
                     "excess_amount": str(quantize_money(net_dr)),
-                    "calculation": f"Liability account '{acct_name}' has abnormal debit balance {fmt_money(net_dr)} (natural balance is Credit).",
+                    "calculation": f"Liability account {account_label} has a closing debit balance of {fmt_money(net_dr)}. Its expected side is credit.",
                     "innocent_alternatives": [
                         "Advance payment to vendor or excess tax deposit awaiting invoice booking.",
                     ],
-                    "citations": [make_citation(row, f"abnormal debit balance {fmt_money(net_dr)}")],
+                    "citations": citations,
                 })
         elif acct_type == "revenue" and net_dr > tolerance:
             if _CONTRA_REVENUE_EXCLUSION_RE.search(acct_name):
@@ -376,22 +394,23 @@ def check_controller_audit(
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
                     "reason": "Sales return / discount / credit note contra-revenue account.",
-                    "citations": [make_citation(row, "contra-revenue excluded")],
+                    "citations": citations,
                 })
             else:
                 findings.append({
                     "kind": "contra_natural_account_balance",
                     "status": "verified_discrepancy",
                     "severity": "high",
+                    "balance_basis": "trial_balance_closing",
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
                     "excess_amount": str(quantize_money(net_dr)),
-                    "calculation": f"Revenue account '{acct_name}' has abnormal net debit balance {fmt_money(net_dr)} (natural balance is Credit).",
+                    "calculation": f"Revenue account {account_label} has a closing debit balance of {fmt_money(net_dr)}. Its expected side is credit.",
                     "innocent_alternatives": [
                         "Prior-period revenue reversal or credit note issued in a period with zero fresh billing.",
                     ],
-                    "citations": [make_citation(row, f"abnormal debit revenue {fmt_money(net_dr)}")],
+                    "citations": citations,
                 })
         elif acct_type == "expense" and net_dr < -tolerance:
             if _CONTRA_EXPENSE_EXCLUSION_RE.search(acct_name):
@@ -399,22 +418,23 @@ def check_controller_audit(
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
                     "reason": "Purchase return / discount received / expense recovery account.",
-                    "citations": [make_citation(row, "contra-expense excluded")],
+                    "citations": citations,
                 })
             else:
                 findings.append({
                     "kind": "contra_natural_account_balance",
                     "status": "unexplained_anomaly",
                     "severity": "medium",
+                    "balance_basis": "trial_balance_closing",
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
                     "excess_amount": str(quantize_money(abs(net_dr))),
-                    "calculation": f"Expense account '{acct_name}' has abnormal net credit balance {fmt_money(abs(net_dr))} (natural balance is Debit).",
+                    "calculation": f"Expense account {account_label} has a closing credit balance of {fmt_money(abs(net_dr))}. Its expected side is debit.",
                     "innocent_alternatives": [
                         "Reversal of prior-month accrual exceeding current-month expense.",
                     ],
-                    "citations": [make_citation(row, f"abnormal credit expense {fmt_money(abs(net_dr))}")],
+                    "citations": citations,
                 })
 
     # 5. Trial Balance Debits == Credits identity
@@ -551,40 +571,29 @@ def check_controller_audit(
             })
 
     # 9. Prior-period flux, Retained Earnings roll-forward & CapEx-vs-OpEx ratio jump
-    prior_by_key: dict[str, dict[str, Any]] = {}
+    prior_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     prior_equity_total = Decimal("0")
     prior_capex = Decimal("0")
     prior_opex = Decimal("0")
 
-    if prior_trial_balance:
-        for prow in prior_trial_balance:
-            _, _, p_net_dr = _parse_current_dr_cr(prow)
-            ptype = _normalize_account_type(prow)
-            pname = _account_name(prow)
-            pkey = _account_key(prow)
-            prior_by_key[pkey] = {"row": prow, "name": pname, "type": ptype, "net_dr": p_net_dr}
-            if ptype == "equity":
-                prior_equity_total += -p_net_dr
-            elif ptype == "asset" and _CAPEX_RE.search(pname) and not _CONTRA_ASSET_EXCLUSION_RE.search(pname):
-                prior_capex += max(Decimal("0"), p_net_dr)
-            elif ptype == "expense" and not _COGS_RE.search(pname):
-                prior_opex += max(Decimal("0"), p_net_dr)
-    else:
-        for akey, cur_info in current_by_key.items():
-            embedded_prior_net = _parse_prior_net(cur_info["row"])
-            if embedded_prior_net is not None:
-                prior_by_key[akey] = {
-                    "row": cur_info["row"],
-                    "name": cur_info["name"],
-                    "type": cur_info["type"],
-                    "net_dr": embedded_prior_net,
-                }
-                if cur_info["type"] == "equity":
-                    prior_equity_total += -embedded_prior_net
-                elif cur_info["type"] == "asset" and _CAPEX_RE.search(cur_info["name"]) and not _CONTRA_ASSET_EXCLUSION_RE.search(cur_info["name"]):
-                    prior_capex += max(Decimal("0"), embedded_prior_net)
-                elif cur_info["type"] == "expense" and not _COGS_RE.search(cur_info["name"]):
-                    prior_opex += max(Decimal("0"), embedded_prior_net)
+    for prow in prior_trial_balance or trial_balance:
+        p_net_dr = _parse_current_dr_cr(prow)[2] if prior_trial_balance else _parse_prior_net(prow)
+        if p_net_dr is None:
+            continue
+        ptype = _normalize_account_type(prow)
+        pname = _account_name(prow)
+        pkey = _account_key(prow)
+        if pkey in prior_by_key:
+            prior_by_key[pkey]["net_dr"] += p_net_dr
+            prior_by_key[pkey]["rows"].append(prow)
+        else:
+            prior_by_key[pkey] = {"rows": [prow], "name": pname, "net_dr": p_net_dr}
+        if ptype == "equity":
+            prior_equity_total += -p_net_dr
+        elif ptype == "asset" and _CAPEX_RE.search(pname) and not _CONTRA_ASSET_EXCLUSION_RE.search(pname):
+            prior_capex += max(Decimal("0"), p_net_dr)
+        elif ptype == "expense" and not _COGS_RE.search(pname):
+            prior_opex += max(Decimal("0"), p_net_dr)
 
     if prior_by_key:
         # Retained Earnings / Equity roll-forward check (when equity & P&L exist)
@@ -651,7 +660,10 @@ def check_controller_audit(
             reference_info = current_by_key[akey] if akey in current_by_key else prior_by_key[akey]
             acct_name = reference_info["name"]
             cur_code = reference_info.get("currency", currency)
-            row_ref = reference_info["row"]
+            cited_rows = current_info["rows"] if current_info else []
+            if pri_info and (prior_trial_balance or not current_info):
+                cited_rows = [*cited_rows, *pri_info["rows"]]
+            citations = [make_citation(row) for row in cited_rows]
             if pri_val == Decimal("0"):
                 findings.append({
                     "kind": "account_flux_variance_outlier",
@@ -660,11 +672,11 @@ def check_controller_audit(
                     "account_name": acct_name,
                     "currency": cur_code,
                     "excess_amount": str(quantize_money(abs(delta))),
-                    "calculation": f"New/previously zero account '{acct_name}' moved by {fmt_money(abs(delta))} (0 -> {fmt_money(abs(cur_val))}).",
+                    "calculation": f"New/previously zero account '{acct_name}' moved by {fmt_money(abs(delta))} (0 -> {fmt_money(cur_val)} net debit).",
                     "innocent_alternatives": [
                         "Newly opened ledger head for a new product line, vendor, or statutory obligation.",
                     ],
-                    "citations": [make_citation(row_ref, f"new/flux {fmt_money(abs(delta))}")],
+                    "citations": citations,
                 })
             else:
                 pct = (abs(delta) / abs(pri_val)) * Decimal("100")
@@ -678,13 +690,13 @@ def check_controller_audit(
                         "excess_amount": str(quantize_money(abs(delta))),
                         "calculation": (
                             f"Account '{acct_name}' flux {quantize_money(pct)}% "
-                            f"(prior {fmt_money(abs(pri_val))} -> current {fmt_money(abs(cur_val))}, "
+                            f"(prior net debit {fmt_money(pri_val)} -> current net debit {fmt_money(cur_val)}, "
                             f"delta {fmt_money(abs(delta))})."
                         ),
                         "innocent_alternatives": [
                             "Seasonal business volume shift, annual renewal, or one-off contract milestone.",
                         ],
-                        "citations": [make_citation(row_ref, f"flux {quantize_money(pct)}% ({fmt_money(abs(delta))})")],
+                        "citations": citations,
                     })
     else:
         coverage_limitations.append({

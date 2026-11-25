@@ -4,10 +4,16 @@ import csv
 import json
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 from typing import Any
 
-import pytest
+try:
+    import pytest
+except ModuleNotFoundError as exc:
+    if exc.name != "pytest":
+        raise
+    raise unittest.SkipTest("The adversarial payout tests use pytest fixtures.") from exc
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 

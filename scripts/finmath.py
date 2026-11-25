@@ -19,6 +19,7 @@ from collections.abc import Iterable, Iterator
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from difflib import SequenceMatcher
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -338,6 +339,7 @@ def normalize_actor(raw: Any) -> str:
     return normalize_name(re.sub(r"[._-]+", " ", text))
 
 
+@lru_cache(maxsize=1)
 def _get_rapidfuzz_fuzz() -> Any | None:
     try:
         from rapidfuzz import fuzz
@@ -364,8 +366,16 @@ def id_similarity(a: str, b: str) -> float:
     return SequenceMatcher(None, na, nb).ratio()
 
 
+@lru_cache(maxsize=8192)
+def _prepared_vendor_name(name: str) -> tuple[str, str]:
+    normalized = normalize_name(name)
+    tokens = normalized.split()
+    return normalized, " ".join(sorted(tokens)) if len(tokens) >= 2 else ""
+
+
 def name_similarity(a: str, b: str) -> float:
-    na, nb = normalize_name(a), normalize_name(b)
+    na, sorted_a = _prepared_vendor_name(a)
+    nb, sorted_b = _prepared_vendor_name(b)
     if not na or not nb:
         return 0.0
     if na == nb:
@@ -373,13 +383,14 @@ def name_similarity(a: str, b: str) -> float:
     rf = _get_rapidfuzz_fuzz()
     if rf is not None:
         return float(max(rf.ratio(na, nb), rf.token_sort_ratio(na, nb))) / 100.0
-    base = SequenceMatcher(None, na, nb).ratio()
-    toks_a, toks_b = na.split(), nb.split()
-    if len(toks_a) >= 2 and len(toks_b) >= 2:
-        tok_sorted = SequenceMatcher(None, " ".join(sorted(toks_a)), " ".join(sorted(toks_b))).ratio()
-        if tok_sorted > base:
-            return tok_sorted
-    return base
+    matcher = SequenceMatcher(None, na, nb)
+    base = matcher.ratio()
+    if not sorted_a or not sorted_b or (sorted_a, sorted_b) == (na, nb):
+        return base
+    # With unchanged whitespace, token sorting preserves the character counts.
+    if len(sorted_a) == len(na) and len(sorted_b) == len(nb) and base >= matcher.quick_ratio():
+        return base
+    return max(base, SequenceMatcher(None, sorted_a, sorted_b).ratio())
 
 
 def is_petty_cash(*texts: Any) -> bool:

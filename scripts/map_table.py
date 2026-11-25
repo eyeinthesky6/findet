@@ -1398,9 +1398,8 @@ def _should_skip_raw_row(
         elif req in col_map:
             if str(row.get(str(col_map[req]), "")).strip() == "":
                 return True
-        elif req not in static_vals:
-            if str(row.get(req, "")).strip() == "":
-                return True
+        elif req not in static_vals and str(row.get(req, "")).strip() == "":
+            return True
     return False
 
 

@@ -1920,6 +1920,26 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
 
 
 class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
+    def test_stdlib_name_similarity_matches_both_unoptimized_scores(self) -> None:
+        from difflib import SequenceMatcher
+
+        from finmath import name_similarity, normalize_name
+
+        names = (
+            "K001 Supplier 0001 Private Limited", "K001 Supplier 1001 Private Limited",
+            "Jaipur Aster Services", "Aster Services Jaipur", "Aster Services .", "Aster Service",
+            "Aster", "Aster   Services", "",
+        )
+        with patch("finmath._get_rapidfuzz_fuzz", return_value=None):
+            for left in names:
+                for right in names:
+                    a, b = normalize_name(left), normalize_name(right)
+                    expected = SequenceMatcher(None, a, b).ratio() if a and b else 0.0
+                    if len(a.split()) > 1 and len(b.split()) > 1:
+                        reordered = SequenceMatcher(None, " ".join(sorted(a.split())), " ".join(sorted(b.split())))
+                        expected = max(expected, reordered.ratio())
+                    self.assertEqual(name_similarity(left, right), expected, (left, right))
+
     def test_indian_validators_and_token_name_similarity(self) -> None:
         self.assertEqual(compute_indian_gstin_checksum("29AABCS1234E1Z"), "P")
         self.assertTrue(is_valid_indian_gstin("29AABCS1234E1ZP"))
@@ -2392,8 +2412,12 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         self.assertTrue(readiness["ocr_trial_requirements_file"].endswith("requirements-ocr-trial.txt"))
 
     def test_optional_scale_duckdb_rapidfuzz_and_inspect_advisory(self) -> None:
+        from finmath import _get_rapidfuzz_fuzz
+
+        self.addCleanup(_get_rapidfuzz_fuzz.cache_clear)
         # 1. finmath auto-dispatches rapidfuzz when available and falls back to stdlib otherwise
         with patch.dict(sys.modules, {"rapidfuzz": None}):
+            _get_rapidfuzz_fuzz.cache_clear()
             self.assertEqual(fuzzy_backend(), "stdlib_difflib")
             self.assertGreaterEqual(name_similarity("Balaji Logistics", "Logistics Balaji"), 0.99)
             self.assertGreater(id_similarity("INV-100", "INV-101"), 0.7)
@@ -2412,6 +2436,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 return 100.0 if sorted(a.split()) == sorted(b.split()) else 50.0
 
         with patch.dict(sys.modules, {"rapidfuzz": types.SimpleNamespace(fuzz=_FakeFuzz())}):
+            _get_rapidfuzz_fuzz.cache_clear()
             self.assertEqual(fuzzy_backend(), "rapidfuzz")
             self.assertAlmostEqual(id_similarity("INV-100", "INV-101"), 0.80)
             self.assertAlmostEqual(name_similarity("Balaji Logistics", "Logistics Balaji"), 1.00)

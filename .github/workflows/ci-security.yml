@@ -59,7 +59,7 @@ jobs:
           python-version: "3.13"
 
       - name: Install ruff, mypy, bandit, and test tools
-        run: python -m pip install --no-cache-dir ruff mypy bandit hypothesis time-machine pytest pytest-cov
+        run: python -m pip install --no-cache-dir -r requirements-dev.txt
 
       - name: Run ruff lint check
         run: ruff check scripts eval tests tools
@@ -70,5 +70,6 @@ jobs:
       - name: Run Bandit static security check
         run: python tools/run_bandit.py --require-bandit
 
-      - name: Run property, security, and hardening tests with coverage
-        run: pytest --cov=scripts --cov-report=term-missing tests/test_math_properties.py tests/test_codebase_hardening.py tests/test_precommit_enforcements.py tests/test_security_hardening.py -v
+      - name: Run pytest with coverage
+        # The stdlib matrix measures the scaling budget without coverage overhead.
+        run: python -m pytest -q --benchmark-disable --cov=scripts --cov-report=term-missing -k "not test_scaling_5000_rows_under_budget"

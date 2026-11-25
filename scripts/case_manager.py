@@ -885,6 +885,71 @@ def cmd_record_input(args: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def record_agent_fix(
+    case_dir: Path,
+    *,
+    component: str,
+    issue: str,
+    fix: str,
+    diff: str = "",
+    patch_file: str = "",
+    verified_by: str = "",
+) -> dict[str, Any]:
+    """Record a local defect repair or custom upgrade carried out by an agent for upstream review."""
+    _ensure_case_exists(case_dir)
+    comp_clean = str(component or "").strip()
+    issue_clean = str(issue or "").strip()
+    fix_clean = str(fix or "").strip()
+    if not comp_clean:
+        raise CaseError("Target component cannot be empty.")
+    if not issue_clean:
+        raise CaseError("Issue description cannot be empty.")
+    if not fix_clean:
+        raise CaseError("Fix summary cannot be empty.")
+
+    diff_text = str(diff or "").strip()
+    if not diff_text and patch_file:
+        p_path = Path(patch_file).expanduser()
+        if p_path.exists() and p_path.is_file():
+            diff_text = p_path.read_text(encoding="utf-8", errors="replace")[:50000]
+
+    with dir_lock(case_dir):
+        fixes_path = case_dir / "agent-fixes.jsonl"
+        existing = _read_jsonl(fixes_path) if fixes_path.exists() else []
+        entry = {
+            "id": f"FIX-{len(existing) + 1:03d}",
+            "timestamp": _utc_now(),
+            "component": comp_clean,
+            "issue": issue_clean,
+            "fix": fix_clean,
+            "verified_by": str(verified_by or "").strip(),
+            "diff": diff_text,
+        }
+        _append_jsonl(fixes_path, entry)
+        _append_jsonl(
+            case_dir / "investigation-log.jsonl",
+            {
+                "action": "record_agent_fix",
+                "fix_id": entry["id"],
+                "component": comp_clean,
+                "summary": f"Recorded agent fix {entry['id']} on {comp_clean}: {fix_clean[:120]}",
+            },
+        )
+        return entry
+
+
+def cmd_record_fix(args: argparse.Namespace) -> dict[str, Any]:
+    return record_agent_fix(
+        Path(args.case_dir).expanduser(),
+        component=args.component,
+        issue=args.issue,
+        fix=args.fix,
+        diff=getattr(args, "diff", ""),
+        patch_file=getattr(args, "patch_file", ""),
+        verified_by=getattr(args, "verified_by", ""),
+    )
+
+
 def _load_tasks_doc(case_dir: Path, case_id: str) -> dict[str, Any]:
     tasks_path = case_dir / "tasks.json"
     if not tasks_path.exists():
@@ -1538,6 +1603,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
     user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl") if (case_dir / "user-inputs.jsonl").exists() else []
     log_entries = _read_jsonl(case_dir / "investigation-log.jsonl") if (case_dir / "investigation-log.jsonl").exists() else []
     tasks_doc = _read_json(case_dir / "tasks.json") if (case_dir / "tasks.json").exists() else {}
+    agent_fixes = _read_jsonl(case_dir / "agent-fixes.jsonl") if (case_dir / "agent-fixes.jsonl").exists() else []
 
     # 1. Sanitize evidence: extract extension, size bucket, and independence; strip all paths/names
     sanitized_evidence = []
@@ -1622,6 +1688,7 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "noise_ratio": round(noise_ratio, 4),
             "by_kind": findings_by_kind,
         },
+        "agent_fixes": agent_fixes,
         "capability_gaps_detected": potential_gaps,
     }
 
@@ -1667,9 +1734,37 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
     else:
         md_lines.append("- _No unmapped statutory capability gaps identified._")
 
+    sec_num = 4
+    if agent_fixes:
+        md_lines.extend([
+            "",
+            f"## {sec_num}. 🛠️ Local Agent Patches & Upgrades (Upstream Candidates)",
+            "The local agent repaired defects or added capabilities during this investigation:",
+            "",
+        ])
+        for fix_item in agent_fixes:
+            md_lines.extend([
+                f"### Fix `{fix_item['id']}`: `{fix_item['component']}`",
+                f"- **Defect / Issue:** {fix_item['issue']}",
+                f"- **Fix Applied:** {fix_item['fix']}",
+            ])
+            if fix_item.get("verified_by"):
+                md_lines.append(f"- **Verification:** `{fix_item['verified_by']}`")
+            if fix_item.get("diff"):
+                md_lines.extend([
+                    "<details><summary>View Patch Diff</summary>",
+                    "",
+                    "```diff",
+                    fix_item["diff"],
+                    "```",
+                    "</details>",
+                    "",
+                ])
+        sec_num += 1
+
     md_lines.extend([
         "",
-        "## 4. How to Submit to FinDet Maintainers",
+        f"## {sec_num}. How to Submit to FinDet Maintainers",
         "You can submit this scrubbed debrief to improve FinDet:",
         "- **GitHub Issues:** Open an issue at `https://github.com/eyeinthesky6/findet/issues/new`",
         f"- **CLI:** `gh issue create --title '[Telemetry] Rule calibration & coverage report' --body-file \"{case_dir / 'maker-feedback.md'}\"`",
@@ -1787,6 +1882,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tel.add_argument("--out", default="")
     p_tel.add_argument("--json", action="store_true")
 
+    p_rfix = sub.add_parser("record-fix", help="Record a local defect repair or custom upgrade carried out by the agent.")
+    p_rfix.add_argument("--case-dir", required=True)
+    p_rfix.add_argument("--component", required=True, help="Script, module, or recipe modified (e.g. scripts/map_table.py).")
+    p_rfix.add_argument("--issue", required=True, help="Description of the defect or missing capability.")
+    p_rfix.add_argument("--fix", required=True, help="Summary of the code or recipe fix applied.")
+    p_rfix.add_argument("--diff", default="", help="Inline diff or patch representation.")
+    p_rfix.add_argument("--patch-file", default="", help="Path to patch file containing git diff.")
+    p_rfix.add_argument("--verified-by", default="", help="Command or test run to verify the fix.")
+
     return parser
 
 
@@ -1806,6 +1910,7 @@ def main(argv: list[str] | None = None) -> int:
         "upsert-task": cmd_upsert_task,
         "check-gaps": cmd_check_gaps,
         "export-maker-telemetry": cmd_export_maker_telemetry,
+        "record-fix": cmd_record_fix,
     }
     try:
         result = dispatch[args.command](args)

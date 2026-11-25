@@ -5341,6 +5341,31 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             self.assertIn("Noise Ratio: 100.0%", tel_md_text)
             self.assertIn("form_26as_tds_reconciliation", tel_md_text)
 
+            # 10. Record an agent fix and verify it appears in maker telemetry
+            r_fix = _run_cm(
+                "record-fix",
+                "--case-dir", str(cdir),
+                "--component", "scripts/map_table.py",
+                "--issue", "CSV header whitespace caused unrecognized column",
+                "--fix", "Applied strip() to normalized header tokens",
+                "--diff", "+ col = col.strip()",
+                "--verified-by", "pytest tests/test_findet_smoke.py",
+            )
+            self.assertEqual(r_fix.returncode, 0, r_fix.stderr)
+
+            # Re-export telemetry to check agent fix inclusion
+            r_tel2 = _run_cm("export-maker-telemetry", "--case-dir", str(cdir), "--json")
+            self.assertEqual(r_tel2.returncode, 0, r_tel2.stderr)
+            tel_data2 = json.loads(r_tel2.stdout)
+            self.assertEqual(len(tel_data2["agent_fixes"]), 1)
+            self.assertEqual(tel_data2["agent_fixes"][0]["component"], "scripts/map_table.py")
+            self.assertEqual(tel_data2["agent_fixes"][0]["id"], "FIX-001")
+
+            tel_md_text2 = (cdir / "maker-feedback.md").read_text(encoding="utf-8")
+            self.assertIn("Local Agent Patches & Upgrades", tel_md_text2)
+            self.assertIn("Fix `FIX-001`: `scripts/map_table.py`", tel_md_text2)
+            self.assertIn("+ col = col.strip()", tel_md_text2)
+
     def test_full_app_integration_and_detective_correlation_flow(self) -> None:
         def _run_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
             return self._run_script(name, *args)

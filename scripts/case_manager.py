@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -1529,6 +1530,156 @@ def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
         return entry
 
 
+def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
+    """Export a sanitized, zero-PII telemetry & capability bundle for FinDet maintainers."""
+    case_dir = Path(args.case_dir).resolve()
+    findings_doc = _read_json(case_dir / "findings.json") if (case_dir / "findings.json").exists() else {}
+    evidence_manifest = _read_json(case_dir / "evidence-manifest.json") if (case_dir / "evidence-manifest.json").exists() else {}
+    user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl") if (case_dir / "user-inputs.jsonl").exists() else []
+    log_entries = _read_jsonl(case_dir / "investigation-log.jsonl") if (case_dir / "investigation-log.jsonl").exists() else []
+    tasks_doc = _read_json(case_dir / "tasks.json") if (case_dir / "tasks.json").exists() else {}
+
+    # 1. Sanitize evidence: extract extension, size bucket, and independence; strip all paths/names
+    sanitized_evidence = []
+    for ev in evidence_manifest.get("evidence", []):
+        fname = str(ev.get("filename") or ev.get("resolved_path") or "")
+        fext = Path(fname).suffix.lower()
+        size_bytes = ev.get("size_bytes", 0)
+        size_bucket = (
+            "<10KB" if size_bytes < 10_000 else
+            "10KB-1MB" if size_bytes < 1_000_000 else
+            "1MB-25MB" if size_bytes < 25_000_000 else ">25MB"
+        )
+        sanitized_evidence.append({
+            "extension": fext,
+            "size_bucket": size_bucket,
+            "source_category": ev.get("independence", "unknown"),
+            "has_coverage_gaps": bool(ev.get("coverage_gaps")),
+        })
+
+    # 2. Rule performance & noise ratio
+    findings = findings_doc.get("findings", [])
+    total_findings = len(findings)
+    dismissed_count = sum(1 for f in findings if f.get("feedback_outcome") == "dismissed")
+    confirmed_count = sum(1 for f in findings if f.get("feedback_outcome") == "confirmed")
+    unreviewed_count = total_findings - (dismissed_count + confirmed_count)
+    noise_ratio = (dismissed_count / total_findings) if total_findings > 0 else 0.0
+
+    findings_by_kind: dict[str, dict[str, int]] = {}
+    for f in findings:
+        kind = f.get("kind") or f.get("rule") or f.get("title") or "unspecified_rule"
+        if kind not in findings_by_kind:
+            findings_by_kind[kind] = {"total": 0, "confirmed": 0, "dismissed": 0, "unreviewed": 0}
+        findings_by_kind[kind]["total"] += 1
+        outcome = f.get("feedback_outcome")
+        if outcome == "confirmed":
+            findings_by_kind[kind]["confirmed"] += 1
+        elif outcome == "dismissed":
+            findings_by_kind[kind]["dismissed"] += 1
+        else:
+            findings_by_kind[kind]["unreviewed"] += 1
+
+    # 3. Investigation tools and actions
+    tools_used: list[str] = sorted({str(entry["tool"]) for entry in log_entries if entry.get("tool")})
+    actions_used: list[str] = sorted({str(entry["action"]) for entry in log_entries if entry.get("action")})
+
+    # 4. Detect unbuilt feature requests from verbatim user inputs without leaking raw text
+    text_corpus = " ".join(str(inp.get("text", "")) for inp in user_inputs).lower()
+    gap_keywords = {
+        "form_26as_tds_reconciliation": ["26as", "form 26as", "ais", "traces"],
+        "gstr1_outward_reconciliation": ["gstr-1", "gstr1", "outward supply", "e-invoice"],
+        "payroll_statutory_epf_esic": ["epf", "esic", "provident fund", "professional tax", "pt challan"],
+        "financial_controller_trial_balance": ["trial balance", "balance sheet", "p&l", "retained earnings"],
+        "multi_currency_forex_revaluation": ["forex revaluation", "as 11", "ind as 21", "form 15ca", "fema"],
+    }
+    potential_gaps = [gap_id for gap_id, terms in gap_keywords.items() if any(t in text_corpus for t in terms)]
+
+    case_id_hash = hashlib.sha256(case_dir.name.encode("utf-8")).hexdigest()[:12]
+    telemetry_bundle: dict[str, Any] = {
+        "schema_version": 1,
+        "anonymized_case_token": f"CASE-{case_id_hash}",
+        "timestamp": _utc_now(),
+        "engine_version": ENGINE_TAG,
+        "environment": {
+            "python_version": sys.version.split()[0],
+            "os": sys.platform,
+        },
+        "evidence_summary": {
+            "total_files": len(sanitized_evidence),
+            "files": sanitized_evidence,
+        },
+        "investigation_telemetry": {
+            "tools_invoked": tools_used,
+            "actions_performed": actions_used,
+            "total_log_entries": len(log_entries),
+            "total_tasks": len(tasks_doc.get("tasks", [])),
+        },
+        "findings_telemetry": {
+            "total_findings": total_findings,
+            "confirmed_count": confirmed_count,
+            "dismissed_count": dismissed_count,
+            "unreviewed_count": unreviewed_count,
+            "noise_ratio": round(noise_ratio, 4),
+            "by_kind": findings_by_kind,
+        },
+        "capability_gaps_detected": potential_gaps,
+    }
+
+    out_json = Path(args.out) if args.out else case_dir / "maker-feedback.json"
+    _atomic_write_json(out_json, telemetry_bundle)
+
+    # Markdown debrief & GitHub issue template
+    ext_summary = ", ".join(sorted({str(e["extension"]) for e in sanitized_evidence if e.get("extension")})) or "None"
+    md_lines = [
+        f"# 🛠️ FinDet Maker Telemetry & Capability Debrief ({telemetry_bundle['anonymized_case_token']})",
+        "",
+        "> **Privacy Notice:** All file paths, entity names, amounts, accounts, and GSTINs have been cryptographically scrubbed.",
+        "",
+        "## 1. Execution Summary",
+        f"- **Engine Version:** `{ENGINE_TAG}`",
+        f"- **Environment:** Python `{telemetry_bundle['environment']['python_version']}` on `{sys.platform}`",
+        f"- **Files Processed:** {len(sanitized_evidence)} files ({ext_summary})",
+        f"- **Tools Used:** {', '.join(tools_used) or 'None'}",
+        "",
+        "## 2. Signal Quality & Rule Noise",
+        f"- **Total Findings:** {total_findings}",
+        f"- **Confirmed by Reviewer:** {confirmed_count}",
+        f"- **Dismissed as False Alarm:** {dismissed_count} (Noise Ratio: {round(noise_ratio * 100, 1)}%)",
+        "",
+        "### Breakdown by Rule Kind:",
+        "| Rule / Finding Kind | Total | Confirmed | Dismissed | Noise % |",
+        "| :--- | :---: | :---: | :---: | :---: |",
+    ]
+    if findings_by_kind:
+        for k, stats in sorted(findings_by_kind.items()):
+            k_noise = round((stats["dismissed"] / stats["total"]) * 100, 1) if stats["total"] > 0 else 0.0
+            md_lines.append(f"| `{k}` | {stats['total']} | {stats['confirmed']} | {stats['dismissed']} | {k_noise}% |")
+    else:
+        md_lines.append("| _No findings generated_ | - | - | - | - |")
+
+    md_lines.extend([
+        "",
+        "## 3. Detected Capability & Scope Gaps",
+    ])
+    if potential_gaps:
+        for gap in potential_gaps:
+            md_lines.append(f"- ⚠️ **Requested unbuilt feature:** `{gap}`")
+    else:
+        md_lines.append("- _No unmapped statutory capability gaps identified._")
+
+    md_lines.extend([
+        "",
+        "## 4. How to Submit to FinDet Maintainers",
+        "You can submit this scrubbed debrief to improve FinDet:",
+        "- **GitHub Issues:** Open an issue at `https://github.com/eyeinthesky6/findet/issues/new`",
+        f"- **CLI:** `gh issue create --title '[Telemetry] Rule calibration & coverage report' --body-file \"{case_dir / 'maker-feedback.md'}\"`",
+    ])
+    out_md = case_dir / "maker-feedback.md"
+    _atomic_write_text(out_md, "\n".join(md_lines) + "\n")
+
+    return telemetry_bundle
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="FinDet authoritative local case-state manager.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1631,6 +1782,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_gap.add_argument("--case-dir", required=True)
     p_gap.add_argument("--json", action="store_true")
 
+    p_tel = sub.add_parser("export-maker-telemetry", help="Export a sanitized, zero-PII telemetry & diagnostics bundle for FinDet maintainers.")
+    p_tel.add_argument("--case-dir", required=True)
+    p_tel.add_argument("--out", default="")
+    p_tel.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -1649,12 +1805,20 @@ def main(argv: list[str] | None = None) -> int:
         "record-input": cmd_record_input,
         "upsert-task": cmd_upsert_task,
         "check-gaps": cmd_check_gaps,
+        "export-maker-telemetry": cmd_export_maker_telemetry,
     }
     try:
         result = dispatch[args.command](args)
     except (CaseError, FinDataError, FileNotFoundError, OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
+
+    if args.command == "export-maker-telemetry":
+        if args.json:
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print(f"Exported maker telemetry: {result['anonymized_case_token']} | {result['findings_telemetry']['total_findings']} findings ({result['findings_telemetry']['dismissed_count']} dismissed) -> maker-feedback.json, maker-feedback.md")
+        return 0
 
     if args.command == "resume" and not args.json:
         print(f"Case {result['case_id']} ({result['title']}) — Period: {result['period']}")

@@ -5314,6 +5314,33 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             )
             self.assertTrue(rev_ok["passed"], rev_ok)
 
+            # 9. Export maker telemetry and verify complete PII scrubbing
+            self.assertEqual(
+                _run_cm("record-input", "--case-dir", str(cdir), "--kind", "constraint", "--text", "Verify TDS against 26AS portal").returncode,
+                0,
+            )
+            r_tel = _run_cm("export-maker-telemetry", "--case-dir", str(cdir), "--json")
+            self.assertEqual(r_tel.returncode, 0, r_tel.stderr)
+            tel_data = json.loads(r_tel.stdout)
+            self.assertTrue(tel_data["anonymized_case_token"].startswith("CASE-"))
+            self.assertEqual(tel_data["findings_telemetry"]["total_findings"], 1)
+            self.assertEqual(tel_data["findings_telemetry"]["dismissed_count"], 1)
+            self.assertEqual(tel_data["findings_telemetry"]["noise_ratio"], 1.0)
+            self.assertIn("form_26as_tds_reconciliation", tel_data["capability_gaps_detected"])
+            self.assertEqual(tel_data["evidence_summary"]["total_files"], 1)
+            self.assertEqual(tel_data["evidence_summary"]["files"][0]["extension"], ".csv")
+
+            # Verify no raw PII in output files
+            tel_json_text = (cdir / "maker-feedback.json").read_text(encoding="utf-8")
+            self.assertNotIn("INV-001", tel_json_text)
+            self.assertNotIn("Apex Logistics", tel_json_text)
+            self.assertNotIn("48000.00", tel_json_text)
+
+            tel_md_text = (cdir / "maker-feedback.md").read_text(encoding="utf-8")
+            self.assertIn("FinDet Maker Telemetry & Capability Debrief", tel_md_text)
+            self.assertIn("Noise Ratio: 100.0%", tel_md_text)
+            self.assertIn("form_26as_tds_reconciliation", tel_md_text)
+
     def test_full_app_integration_and_detective_correlation_flow(self) -> None:
         def _run_script(name: str, *args: str) -> subprocess.CompletedProcess[str]:
             return self._run_script(name, *args)

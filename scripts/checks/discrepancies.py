@@ -9,6 +9,7 @@ from typing import Any
 
 from finmath import (
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_decimal,
     fmt_money,
     make_check_result,
@@ -133,6 +134,7 @@ def check_amount_qty_rate(
                     "qty": parse_decimal(row.get("qty"), field_name="po_line.qty"),
                     "unit_price": parse_decimal(row.get("unit_price"), field_name="po_line.unit_price"),
                     "currency": resolve_currency(row, default_currency),
+                    "line_ref": str(first_supplied(row, "po_line_id", "po_line_no", "line_no") or "").strip(),
                 }
             )
 
@@ -187,6 +189,7 @@ def check_amount_qty_rate(
     discounts_observed = 0
     derived_unit_price_count = 0
 
+    unresolved_po_rates = 0
     for row in invoice_lines:
         inv_id = str(row.get("invoice_id") or row.get("invoice_no") or "").strip()
         inv_norm = normalize_id(inv_id)
@@ -270,6 +273,12 @@ def check_amount_qty_rate(
         ref_entry = None
         ref_source = ""
         po_list = po_index.get(owned_item, []) if purchase_item not in ambiguous_orders else []
+        po_line_ref = str(first_supplied(row, "po_line_id", "po_line_no") or "").strip()
+        if po_list and po_line_ref:
+            po_list = [entry for entry in po_list if entry["line_ref"] == po_line_ref]
+            if not po_list:
+                unresolved_po_rates += 1
+                continue
         if po_list:
             po_curs = sorted({pr["currency"] for pr in po_list if pr.get("currency")})
             if len(po_curs) > 1:
@@ -300,6 +309,8 @@ def check_amount_qty_rate(
                             ],
                         }
                     )
+            elif len({entry["unit_price"] for entry in po_list if entry["qty"] > 0 and entry["unit_price"] > 0}) > 1:
+                unresolved_po_rates += 1
             else:
                 ref_entry = _select_po_baseline(po_list)
                 ref_source = "PO line"
@@ -700,6 +711,8 @@ def check_amount_qty_rate(
             "purchase_order_items": len(ambiguous_orders),
             "goods_receipt_items": len(ambiguous_receipts),
         })
+    if unresolved_po_rates:
+        coverage.append({"kind": "purchase_order_rate_scope_unresolved", "count": unresolved_po_rates, "detail": "Supply a unique PO line reference and its agreed rate for invoice lines with unmatched or conflicting purchase-order rates."})
     if goods_receipts is None:
         coverage.append(
             {

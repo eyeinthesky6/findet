@@ -1240,29 +1240,26 @@ def check_cfo_cashflow_forecast(
         )
 
     cur_counts: dict[str, int] = defaultdict(int)
-    cur_volume: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
     for t in parsed_txns:
         cur_counts[t["currency"]] += 1
-        cur_volume[t["currency"]] += abs(t["signed_amt"])
     for o in parsed_open:
         cur_counts[o["currency"]] += 1
-        cur_volume[o["currency"]] += abs(o["amount"])
     def_cur_up = str(default_currency or "").strip().upper() or "UNSPECIFIED"
-    currencies = sorted(cur_counts.keys()) or [def_cur_up]
-    primary_cur = max(
-        currencies,
-        key=lambda c: (cur_counts.get(c, 0), cur_volume.get(c, Decimal("0")), 1 if c == def_cur_up else 0),
-    )
-
     opening_cash = (
         parse_decimal(cash_balance, "cash_balance")
         if cash_balance not in (None, "")
         else None
     )
-    if opening_cash is not None and len(currencies) > 1:
-        if def_cur_up not in currencies:
+    balance_currency = resolve_currency({"amount": cash_balance, "currency": default_currency}, allow_unspecified=True) if opening_cash is not None else "UNSPECIFIED"
+    currencies = sorted(cur_counts) or [balance_currency if balance_currency != "UNSPECIFIED" else def_cur_up]
+    primary_cur = max(currencies, key=lambda c: (cur_counts.get(c, 0), c == def_cur_up))
+    if opening_cash is not None:
+        if balance_currency != "UNSPECIFIED" and balance_currency not in currencies:
+            raise FinDataError(f"Opening cash currency {balance_currency} does not match the forecast records. Supply a balance in a forecast currency.")
+        if balance_currency == "UNSPECIFIED" and len(currencies) > 1:
             raise FinDataError("The opening cash balance needs an explicit currency. Set --default-currency to its currency for a mixed-currency forecast.")
-        primary_cur = def_cur_up
+        if balance_currency != "UNSPECIFIED":
+            primary_cur = balance_currency
     if opening_cash is None:
         coverage.append(
             {

@@ -9,6 +9,7 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
     make_check_result,
     make_citation,
@@ -61,17 +62,12 @@ def _emp_key(row: dict[str, Any]) -> str:
 
 
 def _net_pay(row: dict[str, Any]) -> Decimal:
-    for k in ("net_pay", "net_salary", "payable_amount", "amount", "paid_amount"):
-        if k in row and str(row.get(k) or "").strip() != "":
-            return parse_decimal(row.get(k), k)
-    return Decimal("0")
+    return parse_optional_decimal(first_supplied(row, "net_pay", "net_salary", "payable_amount", "amount", "paid_amount"), "net_pay")
 
 
 def _gross_pay(row: dict[str, Any]) -> Decimal:
-    for k in ("gross_pay", "gross_salary", "ctc", "salary", "total_earnings"):
-        if k in row and str(row.get(k) or "").strip() != "":
-            return parse_decimal(row.get(k), k)
-    return _net_pay(row)
+    gross = first_supplied(row, "gross_pay", "gross_salary", "ctc", "salary", "total_earnings")
+    return parse_decimal(gross, "gross_pay") if gross is not None else _net_pay(row)
 
 
 def check_payroll_reconciliation(
@@ -151,6 +147,8 @@ def check_payroll_reconciliation(
     if bank_payments is not None:
         bank_paid_by_ekey: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
         bank_rows_by_ekey: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        unresolved_bank_rows: list[dict[str, Any]] = []
+        unresolved_employee_keys: set[str] = set()
 
         for brow in bank_payments:
             amt = _net_pay(brow)
@@ -159,11 +157,17 @@ def check_payroll_reconciliation(
             eid = _emp_id(brow)
             bank = _emp_bank(brow)
             nname = normalize_name(_emp_name(brow))
-            matched_rows = (
-                reg_by_id.get(eid)
-                or reg_by_bank.get(bank)
-                or reg_by_name.get(nname)
-            )
+            id_matches = reg_by_id.get(eid, [])
+            bank_matches = reg_by_bank.get(bank, [])
+            name_matches = reg_by_name.get(nname, [])
+            matched_rows = id_matches or bank_matches or name_matches
+            matched_keys = {_emp_key(row) for row in matched_rows}
+            conflict = bool(eid and not id_matches and any(_emp_id(row) for row in matched_rows))
+            conflict |= bool(id_matches and bank_matches and eid not in {_emp_id(row) for row in bank_matches})
+            if conflict or len(matched_keys) > 1:
+                unresolved_bank_rows.append(brow)
+                unresolved_employee_keys.update(matched_keys | {_emp_key(row) for row in bank_matches})
+                continue
             if not matched_rows:
                 findings.append({
                     "kind": "payroll_bank_unregistered_disbursement",
@@ -177,11 +181,13 @@ def check_payroll_reconciliation(
                     "citations": [make_citation(brow, f"unregistered bank payout {fmt_money(amt)}")],
                 })
             else:
-                target_key = _emp_key(matched_rows[0])
+                target_key = next(iter(matched_keys))
                 bank_paid_by_ekey[target_key] += amt
                 bank_rows_by_ekey[target_key].append(brow)
 
         for ekey, reg_rows in sorted(reg_by_key.items()):
+            if ekey in unresolved_employee_keys:
+                continue
             reg_net = sum((_net_pay(r) for r in reg_rows), Decimal("0"))
             paid_net = bank_paid_by_ekey.get(ekey, Decimal("0"))
             diff = paid_net - reg_net
@@ -197,6 +203,12 @@ def check_payroll_reconciliation(
                     "innocent_alternatives": ["Separate reimbursement or TDS/advance adjustment paid in another bank batch."],
                     "citations": [make_citation(reg_rows[0], "HR net pay")] + [make_citation(b, "bank payout") for b in bank_rows_by_ekey[ekey][:3]],
                 })
+        if unresolved_bank_rows:
+            coverage.append({
+                "kind": "payroll_bank_identity_unresolved", "count": len(unresolved_bank_rows),
+                "detail": "Some bank payments have missing or conflicting employee identity. Confirm their assignment before comparing affected employee totals.",
+                "citations": [make_citation(row, "Bank payout with unresolved employee identity") for row in unresolved_bank_rows],
+            })
     else:
         coverage.append({"kind": "bank_payments_missing", "detail": "No --bank-payments provided; payroll-to-bank tie-out skipped."})
 

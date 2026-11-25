@@ -251,6 +251,15 @@ def check_invoice_payment_matching(
         parsed_as_of = as_of_date
     elif isinstance(as_of_date, str) and as_of_date.strip():
         parsed_as_of = parse_date(as_of_date.strip(), field_name="as_of_date", fmt=date_format)
+    if parsed_as_of is not None:
+        provided = len(invoices) + len(payments)
+        invoices = [row for row in invoices if parse_date(row.get("date"), "invoice.date", fmt=date_format) <= parsed_as_of]
+        payments = [row for row in payments if parse_date(row.get("date"), "payment.date", fmt=date_format) <= parsed_as_of]
+        if excluded := provided - len(invoices) - len(payments):
+            coverage.append({
+                "kind": "post_cutoff_match_rows_excluded", "count": excluded,
+                "detail": f"Excluded invoices, payments or reversal records dated after {parsed_as_of.isoformat()}.",
+            })
 
     if not invoices or not payments:
         if not invoices:

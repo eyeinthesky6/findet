@@ -9,6 +9,7 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
     make_check_result,
     make_citation,
@@ -140,6 +141,8 @@ def check_statutory_caro_audit(
     """Run CARO 2020 / Income-tax Sec 269SS-269T / MSMED Sec 16 / Bank Drawing Power checks."""
     if not any((transactions, msme_payables, dp_inputs)):
         raise FinDataError("Supply at least one input (--transactions, --msme-payables, or --dp-inputs) for statutory-audit.")
+    if not 0 <= dp_margin_pct <= 100 or rbi_bank_rate_pct < 0:
+        raise FinDataError("Drawing-power margin must be between 0 and 100, and the bank rate must be nonnegative.")
     if (relationships is not None and transactions is None) or (rpt_approvals is not None and relationships is None):
         raise FinDataError("Related-party funding review requires transactions and a relationship register.")
 
@@ -230,7 +233,9 @@ def check_statutory_caro_audit(
             overdue_days = (as_dt - inv_dt).days - 45
             if overdue_days <= 0:
                 continue
-            principal = parse_optional_decimal(mrow.get("amount") or mrow.get("outstanding_amount"), "amount", Decimal("0"))
+            principal = parse_optional_decimal(first_supplied(mrow, "outstanding_amount", "amount"), "outstanding_amount")
+            if principal <= 0:
+                continue
             provided = parse_optional_decimal(mrow.get("interest_provided"), "interest_provided", Decimal("0"))
             full_months = overdue_days // 30
             rem_days = overdue_days % 30
@@ -242,15 +247,15 @@ def check_statutory_caro_audit(
                 unprov = est_interest - provided
                 findings.append({
                     "kind": "msmed_sec16_interest_exposure",
-                    "status": "verified_discrepancy",
+                    "status": "unexplained_anomaly",
                     "severity": "high",
                     "vendor_name": str(mrow.get("vendor_name") or ""),
                     "currency": resolve_currency(mrow, currency),
                     "excess_amount": str(quantize_money(unprov)),
                     "calculation": (
-                        f"MSME ({cat}) payable {fmt_money(principal)} overdue {overdue_days}d past 45d cap; "
-                        f"Sec 16 interest @ {quantize_money(annual_rate * Decimal('100'))}% p.a. = {fmt_money(est_interest)} vs. "
-                        f"provided {fmt_money(provided)} (unprovided = {fmt_money(unprov)})."
+                        f"MSME ({cat}) outstanding amount {fmt_money(principal)} is {overdue_days} days past the invoice-date-plus-45-days screening date. "
+                        f"The interest estimate at {quantize_money(annual_rate * Decimal('100'))}% per year is {fmt_money(est_interest)} using 30-day compounding periods, "
+                        f"against {fmt_money(provided)} provided. The screening difference is {fmt_money(unprov)}. Confirm acceptance, agreed terms, rates and payment history."
                     ),
                     "innocent_alternatives": ["Written dispute raised before appointed day or credit-note pending."],
                     "citations": [make_citation(mrow, f"MSME Sec 16 interest {fmt_money(unprov)}")],

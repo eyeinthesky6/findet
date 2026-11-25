@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from decimal import Decimal
 from typing import Any
 
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
     make_check_result,
     make_citation,
@@ -20,8 +22,120 @@ from finmath import (
 )
 
 
+_BATCH_FIELDS = ("settlement_batch_id", "batch_id")
+
+
 def _acct_key(row: dict[str, Any]) -> str:
     return normalize_name(str(row.get("account_name") or row.get("category") or row.get("sku") or row.get("item") or "UNKNOWN"))
+
+
+def _settlement_groups(
+    rows: list[dict[str, Any]], fields: tuple[str, ...],
+) -> tuple[dict[str, list[dict[str, Any]]], int]:
+    groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    unresolved = 0
+    for row in rows:
+        keys = {str(row[field]).strip() for field in fields if first_supplied(row, field) is not None}
+        if len(keys) == 1:
+            groups[next(iter(keys))].append(row)
+        else:
+            unresolved += 1
+    return groups, unresolved
+
+
+def _check_marketplace_settlements(
+    orders: list[dict[str, Any]], settlements: list[dict[str, Any]], currency: str, tolerance: Decimal,
+    coverage: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not orders or not settlements:
+        coverage.append({"kind": "marketplace_settlement_input_missing", "detail": "Supply both order and settlement rows to compare amounts."})
+        return []
+
+    # Batch and payout IDs can both be present and identify different levels.
+    # Prefer batch scope when the two exports share that field.
+    shared_fields = []
+    declared_fields = []
+    for scheme in (_BATCH_FIELDS, ("payout_id",), ("settlement_id",)):
+        order_ids = any(first_supplied(row, *scheme) is not None for row in orders)
+        settlement_ids = any(first_supplied(row, *scheme) is not None for row in settlements)
+        if order_ids and settlement_ids:
+            shared_fields.append(scheme)
+        if order_ids or (settlement_ids and scheme != ("settlement_id",)):
+            declared_fields.append(scheme)
+    groups = shared_fields or declared_fields
+    unresolved = False
+    if groups:
+        fields = groups[0]
+        order_groups, unmatched_orders = _settlement_groups(orders, fields)
+        settlement_groups, unmatched_settlements = _settlement_groups(settlements, fields)
+        missing_settlement_batches = sorted(order_groups.keys() - settlement_groups.keys())
+        missing_order_batches = sorted(settlement_groups.keys() - order_groups.keys())
+        unresolved = bool(unmatched_orders or unmatched_settlements)
+        if unresolved or missing_settlement_batches or missing_order_batches:
+            coverage.append({
+                "kind": "marketplace_settlement_batch_unresolved",
+                "detail": "Some rows lack an unambiguous batch identifier or a matching batch in the other export. Those rows were excluded from the batch comparison.",
+                "unassigned_order_rows": unmatched_orders,
+                "unassigned_settlement_rows": unmatched_settlements,
+                "batches_without_settlements": missing_settlement_batches,
+                "batches_without_orders": missing_order_batches,
+            })
+    else:
+        ids, unassigned = _settlement_groups(settlements, ("settlement_id",))
+        if len(settlements) > 1 and (len(ids) != 1 or unassigned):
+            coverage.append({
+                "kind": "marketplace_settlement_batch_unresolved",
+                "detail": "The multiple settlement rows could not be assigned to a single payout. Supply a common batch identifier on both exports.",
+            })
+            return []
+        coverage.append({
+            "kind": "marketplace_settlement_scope_unverified",
+            "detail": "Compared the uploaded totals against one settlement scope. Confirm both uploads cover that payout or supply a common batch identifier.",
+        })
+        order_groups, settlement_groups = {"": orders}, {"": settlements}
+
+    findings = []
+    for batch in sorted(order_groups.keys() & settlement_groups.keys()):
+        order_rows = order_groups[batch]
+        settlement_rows = settlement_groups[batch]
+        gross_fields = ("gmv", "order_amount", "amount")
+        settled_fields = ("net_settlement", "settled_amount", "amount")
+        if any(first_supplied(row, *gross_fields) is None for row in order_rows) or any(first_supplied(row, *settled_fields) is None for row in settlement_rows):
+            coverage.append({
+                "kind": "marketplace_settlement_amount_missing",
+                "batch_id": batch or None,
+                "detail": "A compared batch has missing order or settlement amounts. Provide explicit amounts, including zero where applicable.",
+            })
+            continue
+        gross = sum((parse_optional_decimal(first_supplied(row, *gross_fields), "gmv") for row in order_rows), Decimal("0"))
+        returns = sum((parse_optional_decimal(first_supplied(row, "returns", "rto_amount", "refund_amount"), "returns") for row in order_rows), Decimal("0"))
+        fees = sum((parse_optional_decimal(first_supplied(row, "commission", "platform_fee", "fee"), "fee") for row in order_rows), Decimal("0"))
+        settled = sum((parse_optional_decimal(first_supplied(row, *settled_fields), "net_settlement") for row in settlement_rows), Decimal("0"))
+        expected = gross - returns - fees
+        shortfall = expected - settled
+        if abs(shortfall) <= tolerance or (shortfall < 0 and not batch):
+            continue
+        direction = "shortfall" if shortfall > 0 else "over-settlement"
+        scope = f"Marketplace batch '{batch}'" if batch else "Marketplace uploaded totals"
+        findings.append({
+            "kind": "marketplace_settlement_leakage" if shortfall > 0 else "marketplace_settlement_overage",
+            "status": "verified_discrepancy" if batch and not unresolved else "unexplained_anomaly",
+            "severity": "high",
+            "batch_id": batch or None,
+            "currency": currency,
+            "excess_amount": fmt_money(abs(shortfall)),
+            "expected_net": fmt_money(expected),
+            "actual_settled": fmt_money(settled),
+            "calculation": (
+                f"{scope} expected net ({fmt_money(expected)} = GMV {fmt_money(gross)} - "
+                f"Returns/RTO {fmt_money(returns)} - Fees {fmt_money(fees)}) vs. actual settled {fmt_money(settled)}. "
+                f"The recorded {direction} is {fmt_money(abs(shortfall))}."
+            ),
+            "innocent_alternatives": ["Rolling reserve holdback, ad-spend deduction, an incomplete export, or an unmapped COD payout."],
+            "citations": [make_citation(row, "Order amount and deductions") for row in order_rows]
+            + [make_citation(row, "Net settlement") for row in settlement_rows],
+        })
+    return findings
 
 
 def check_fpa_and_marketplace(
@@ -38,9 +152,11 @@ def check_fpa_and_marketplace(
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
-    """Run BVA Price/Volume/Mix bridges, SaaS deferred revenue cutoff, and D2C marketplace settlement tie-outs."""
+    """Run budget variance bridges, SaaS deferred revenue cutoff, and marketplace settlement tie-outs."""
     if not any((budget, actual, contracts, marketplace_orders, marketplace_settlements)):
         raise FinDataError("Supply at least one input for fpa-audit check.")
+    if tolerance < 0 or min_variance_amount < 0 or variance_pct < 0:
+        raise FinDataError("FPA thresholds and tolerance must be nonnegative.")
 
     all_rows = (budget or []) + (actual or []) + (contracts or []) + (marketplace_orders or []) + (marketplace_settlements or [])
     warnings = detect_prompt_injection_markers(all_rows)
@@ -50,20 +166,16 @@ def check_fpa_and_marketplace(
 
     currency = require_single_currency(all_rows, default_currency)
 
-    # 1. Budget-vs-Actuals (BVA) & Price / Volume / Mix Bridge
+    # 1. Budget versus actuals and volume / average unit price bridge.
     if budget and actual:
         b_map: dict[str, dict[str, Any]] = {}
         a_map: dict[str, dict[str, Any]] = {}
-        for r in budget:
-            k = _acct_key(r)
-            cur_entry = b_map.setdefault(k, {"amt": Decimal("0"), "qty": Decimal("0"), "row": r})
-            cur_entry["amt"] += parse_optional_decimal(r.get("amount") or r.get("budget_amount"), "budget_amount", Decimal("0"))
-            cur_entry["qty"] += parse_optional_decimal(r.get("qty") or r.get("quantity") or r.get("units"), "qty", Decimal("0"))
-        for r in actual:
-            k = _acct_key(r)
-            cur_entry = a_map.setdefault(k, {"amt": Decimal("0"), "qty": Decimal("0"), "row": r})
-            cur_entry["amt"] += parse_optional_decimal(r.get("amount") or r.get("actual_amount"), "actual_amount", Decimal("0"))
-            cur_entry["qty"] += parse_optional_decimal(r.get("qty") or r.get("quantity") or r.get("units"), "qty", Decimal("0"))
+        for source, totals, amount_field in ((budget, b_map, "budget_amount"), (actual, a_map, "actual_amount")):
+            for row in source:
+                entry = totals.setdefault(_acct_key(row), {"amt": Decimal("0"), "qty": Decimal("0"), "rows": []})
+                entry["amt"] += parse_optional_decimal(first_supplied(row, "amount", amount_field), amount_field)
+                entry["qty"] += parse_optional_decimal(first_supplied(row, "qty", "quantity", "units"), "qty")
+                entry["rows"].append(row)
 
         for k in sorted(set(b_map) | set(a_map)):
             b_amt = b_map.get(k, {}).get("amt", Decimal("0"))
@@ -71,18 +183,16 @@ def check_fpa_and_marketplace(
             b_qty = b_map.get(k, {}).get("qty", Decimal("0"))
             a_qty = a_map.get(k, {}).get("qty", Decimal("0"))
             diff = a_amt - b_amt
-            if abs(diff) < min_variance_amount:
+            if not diff or abs(diff) < min_variance_amount:
                 continue
             pct = (abs(diff) / abs(b_amt)) * Decimal("100") if b_amt != Decimal("0") else Decimal("100")
             if pct >= variance_pct:
                 bridge_txt = ""
                 if b_qty > Decimal("0") and a_qty > Decimal("0"):
                     b_price = b_amt / b_qty
-                    a_price = a_amt / a_qty
-                    vol_var = (a_qty - b_qty) * b_price
-                    price_var = (a_price - b_price) * a_qty
+                    vol_var = quantize_money((a_qty - b_qty) * b_price)
+                    price_var = quantize_money(diff) - vol_var
                     bridge_txt = f" [Volume var: {fmt_money(vol_var)}, Price var: {fmt_money(price_var)}]"
-                ref_row = (a_map[k] if k in a_map else b_map[k])["row"]
                 findings.append({
                     "kind": "bva_variance_outlier",
                     "status": "unexplained_anomaly",
@@ -95,7 +205,8 @@ def check_fpa_and_marketplace(
                         f"(variance {fmt_money(diff)}, {quantize_money(pct)}%).{bridge_txt}"
                     ),
                     "innocent_alternatives": ["Approved mid-quarter hiring/campaign shift or timing difference."],
-                    "citations": [make_citation(ref_row, f"BVA variance {fmt_money(diff)}")],
+                    "citations": [make_citation(row, "Budget") for row in b_map.get(k, {}).get("rows", [])]
+                    + [make_citation(row, "Actual") for row in a_map.get(k, {}).get("rows", [])],
                 })
 
     # 2. Deferred / Unearned Revenue Cutoff (Ind AS 115 / SaaS)
@@ -107,14 +218,24 @@ def check_fpa_and_marketplace(
             for crow in contracts:
                 s_raw = crow.get("start_date")
                 e_raw = crow.get("end_date")
+                contract_id = str(crow.get("contract_id") or crow.get("customer_name") or "")
                 if not s_raw or not e_raw:
+                    coverage.append({"kind": "contract_dates_missing", "contract_id": contract_id, "detail": "Supply the service start and end dates.", "citations": [make_citation(crow)]})
                     continue
                 s_dt = parse_date(s_raw, fmt=date_format, field_name="start_date")
                 e_dt = parse_date(e_raw, fmt=date_format, field_name="end_date")
-                total_days = max(1, (e_dt - s_dt).days + 1)
+                if e_dt < s_dt:
+                    coverage.append({"kind": "contract_date_range_invalid", "contract_id": contract_id, "detail": "The service end date precedes the start date. Correct the contract dates before estimating earned revenue.", "citations": [make_citation(crow)]})
+                    continue
+                raw_billed = first_supplied(crow, "billed_amount", "amount")
+                raw_recognized = first_supplied(crow, "recognized_revenue")
+                if raw_billed is None or raw_recognized is None:
+                    coverage.append({"kind": "contract_amounts_missing", "contract_id": contract_id, "detail": "Supply both billed and recognized amounts as of the cutoff.", "citations": [make_citation(crow)]})
+                    continue
+                total_days = (e_dt - s_dt).days + 1
                 elapsed_days = max(0, min(total_days, (cutoff_dt - s_dt).days + 1))
-                billed = parse_optional_decimal(crow.get("billed_amount") or crow.get("amount"), "billed_amount", Decimal("0"))
-                recog = parse_optional_decimal(crow.get("recognized_revenue"), "recognized_revenue", Decimal("0"))
+                billed = parse_optional_decimal(raw_billed, "billed_amount")
+                recog = parse_optional_decimal(raw_recognized, "recognized_revenue")
                 earned = (billed * Decimal(elapsed_days)) / Decimal(total_days)
                 if recog > earned + tolerance:
                     over_rec = recog - earned
@@ -122,7 +243,7 @@ def check_fpa_and_marketplace(
                         "kind": "deferred_revenue_cutoff_violation",
                         "status": "verified_discrepancy",
                         "severity": "high",
-                        "contract_id": str(crow.get("contract_id") or crow.get("customer_name") or ""),
+                        "contract_id": contract_id,
                         "currency": resolve_currency(crow, currency),
                         "excess_amount": str(quantize_money(over_rec)),
                         "calculation": (
@@ -135,32 +256,8 @@ def check_fpa_and_marketplace(
                     })
 
     # 3. Marketplace / D2C 3-Way Settlement Tie-Out
-    if marketplace_orders and marketplace_settlements:
-        for r in marketplace_orders + marketplace_settlements:
-            rcur = resolve_currency(r, currency)
-            if rcur != currency:
-                raise FinDataError(f"Mixed currencies in marketplace tie-out ({currency} and {rcur}).")
-        gross_gmv = sum((parse_optional_decimal(r.get("gmv") or r.get("order_amount") or r.get("amount"), "gmv") for r in marketplace_orders), Decimal("0"))
-        returns_rto = sum((parse_optional_decimal(r.get("returns") or r.get("rto_amount") or r.get("refund_amount"), "returns") for r in marketplace_orders), Decimal("0"))
-        exp_fees = sum((parse_optional_decimal(r.get("commission") or r.get("platform_fee") or r.get("fee"), "fee") for r in marketplace_orders), Decimal("0"))
-        expected_net = gross_gmv - returns_rto - exp_fees
-        actual_settled = sum((parse_optional_decimal(r.get("net_settlement") or r.get("settled_amount") or r.get("amount"), "net_settlement") for r in marketplace_settlements), Decimal("0"))
-        shortfall = expected_net - actual_settled
-        if shortfall > tolerance:
-            findings.append({
-                "kind": "marketplace_settlement_leakage",
-                "status": "verified_discrepancy",
-                "severity": "high",
-                "currency": currency,
-                "excess_amount": str(quantize_money(shortfall)),
-                "calculation": (
-                    f"Marketplace expected net ({fmt_money(expected_net)} = GMV {fmt_money(gross_gmv)} - "
-                    f"Returns/RTO {fmt_money(returns_rto)} - Fees {fmt_money(exp_fees)}) vs. actual settled {fmt_money(actual_settled)}; "
-                    f"unexplained shortfall = {fmt_money(shortfall)}."
-                ),
-                "innocent_alternatives": ["Rolling T+7 reserve holdback, ad-spend deduction, or unmapped COD settlement batch."],
-                "citations": [make_citation(marketplace_orders[0], "orders GMV"), make_citation(marketplace_settlements[0], "settlements")],
-            })
+    if marketplace_orders is not None or marketplace_settlements is not None:
+        findings.extend(_check_marketplace_settlements(marketplace_orders or [], marketplace_settlements or [], currency, tolerance, coverage))
 
     return make_check_result(
         check_name="fpa_audit",

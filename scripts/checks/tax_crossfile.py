@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -10,10 +11,10 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
     make_check_result,
     make_citation,
-    normalize_name,
     parse_date,
     parse_optional_decimal,
     quantize_money,
@@ -32,20 +33,60 @@ _TDS_SECTION_MIN_RATE: dict[str, Decimal] = {
 
 
 def _taxable_val(row: dict[str, Any]) -> Decimal:
-    return parse_optional_decimal(
-        row.get("taxable_value") or row.get("taxable_amount") or row.get("subtotal") or row.get("amount"),
-        "taxable_value",
-        Decimal("0"),
-    )
+    return parse_optional_decimal(first_supplied(row, "taxable_value", "taxable_amount", "subtotal", "amount"), "taxable_value")
 
 
 def _tax_val(row: dict[str, Any]) -> Decimal:
-    igst = parse_optional_decimal(row.get("igst"), "igst", Decimal("0"))
-    cgst = parse_optional_decimal(row.get("cgst"), "cgst", Decimal("0"))
-    sgst = parse_optional_decimal(row.get("sgst"), "sgst", Decimal("0"))
-    if (igst + cgst + sgst) > Decimal("0"):
-        return igst + cgst + sgst
-    return parse_optional_decimal(row.get("tax_amount") or row.get("gst_amount") or row.get("outward_tax"), "tax_amount", Decimal("0"))
+    heads = ("igst", "cgst", "sgst")
+    if first_supplied(row, *heads) is not None:
+        return sum((parse_optional_decimal(row.get(head), head) for head in heads), Decimal("0"))
+    return parse_optional_decimal(first_supplied(row, "outward_tax", "tax_amount", "gst_amount"), "tax_amount")
+
+
+def _outward_scope(row: dict[str, Any]) -> tuple[str, str]:
+    period = first_supplied(row, "return_period", "tax_period", "period")
+    gstin = first_supplied(row, "filing_gstin", "registration_gstin", "seller_gstin", "supplier_gstin")
+    return str(gstin or "").strip().upper(), str(period or "").strip()
+
+
+def _compare_outward_totals(
+    left: list[dict[str, Any]], right: list[dict[str, Any]], left_name: str, right_name: str,
+    measure: str, amount: Callable[[dict[str, Any]], Decimal], currency: str, tolerance: Decimal,
+    findings: list[dict[str, Any]], coverage: list[dict[str, Any]],
+) -> None:
+    groupings: list[dict[tuple[str, str], list[dict[str, Any]]]] = []
+    registrations = periods = False
+    for rows in (left, right):
+        groups: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        for row in rows:
+            gstin, period = _outward_scope(row)
+            registrations |= bool(gstin)
+            periods |= bool(period)
+            groups[(gstin, period)].append(row)
+        groupings.append(groups)
+    left_groups, right_groups = groupings
+    all_scopes = left_groups.keys() | right_groups.keys()
+    if any((registrations and not gstin) or (periods and not period) for gstin, period in all_scopes):
+        coverage.append({"kind": "gst_outward_scope_unresolved", "detail": f"Supply consistent registration and return-period fields before comparing {left_name} with {right_name}."})
+        return
+    if unmatched := (left_groups.keys() ^ right_groups.keys()):
+        coverage.append({"kind": "gst_outward_scope_unresolved", "count": len(unmatched), "detail": f"Supply the missing counterpart for unmatched {left_name} or {right_name} scopes."})
+    for gstin, period in sorted(left_groups.keys() & right_groups.keys()):
+        left_rows = left_groups[(gstin, period)]
+        right_rows = right_groups[(gstin, period)]
+        left_total = sum(map(amount, left_rows), Decimal("0"))
+        right_total = sum(map(amount, right_rows), Decimal("0"))
+        diff = abs(left_total - right_total)
+        if diff > tolerance:
+            scope = f" for {' / '.join(value for value in (gstin, period) if value)}" if gstin or period else ""
+            findings.append({
+                "kind": "gst_outward_sales_gstr1_3b_mismatch", "status": "verified_discrepancy", "severity": "high",
+                "currency": currency, "excess_amount": fmt_money(diff), "return_period": period or None,
+                "filing_gstin": gstin or None, "compared_measure": measure,
+                "calculation": f"{left_name} {measure}{scope} ({fmt_money(left_total)}) differs from {right_name} ({fmt_money(right_total)}) by {fmt_money(diff)}.",
+                "alternative_explanations": ["A credit note, amendment, or filing timing difference may explain the variance."],
+                "citations": [make_citation(row, left_name) for row in left_rows] + [make_citation(row, right_name) for row in right_rows],
+            })
 
 
 def _tds_due_date(deduction_date: date) -> date:
@@ -91,36 +132,14 @@ def check_tax_crossfile_reconciliation(
         raise FinDataError("Indian statutory amounts must use INR reporting currency.")
 
     # 1. GSTR-1 vs GSTR-3B vs Sales Register
-    sales_taxable = sum((_taxable_val(r) for r in (sales_register or [])), Decimal("0"))
-    g1_taxable = sum((_taxable_val(r) for r in (gstr1_rows or [])), Decimal("0"))
-    g1_tax = sum((_tax_val(r) for r in (gstr1_rows or [])), Decimal("0"))
-    g3_tax = sum((_tax_val(r) for r in (gstr3b_rows or [])), Decimal("0"))
-
-    if sales_register and gstr1_rows and abs(sales_taxable - g1_taxable) > tolerance:
-        diff = sales_taxable - g1_taxable
-        findings.append({
-            "kind": "gst_outward_sales_gstr1_3b_mismatch",
-            "status": "verified_discrepancy",
-            "severity": "high",
-            "currency": currency,
-            "excess_amount": str(quantize_money(abs(diff))),
-            "calculation": f"Sales Register taxable ({fmt_money(sales_taxable)}) != GSTR-1 taxable ({fmt_money(g1_taxable)}); diff = {fmt_money(abs(diff))}.",
-            "innocent_alternatives": ["Credit note or export invoice reported in subsequent month's GSTR-1."],
-            "citations": [make_citation(sales_register[0], "Sales Register"), make_citation(gstr1_rows[0], "GSTR-1")],
-        })
-
-    if gstr1_rows and gstr3b_rows and abs(g1_tax - g3_tax) > tolerance:
-        diff = g1_tax - g3_tax
-        findings.append({
-            "kind": "gst_outward_sales_gstr1_3b_mismatch",
-            "status": "verified_discrepancy",
-            "severity": "high",
-            "currency": currency,
-            "excess_amount": str(quantize_money(abs(diff))),
-            "calculation": f"GSTR-1 outward tax ({fmt_money(g1_tax)}) != GSTR-3B outward tax ({fmt_money(g3_tax)}); diff = {fmt_money(abs(diff))}.",
-            "innocent_alternatives": ["DRC-03 voluntary tax payment or B2C amendment in next GSTR-3B."],
-            "citations": [make_citation(gstr1_rows[0], "GSTR-1"), make_citation(gstr3b_rows[0], "GSTR-3B")],
-        })
+    if any((sales_register, gstr1_rows, gstr3b_rows)):
+        missing_tables = [label for label, rows in (("sales register", sales_register), ("GSTR-1", gstr1_rows), ("GSTR-3B", gstr3b_rows)) if rows is None]
+        if missing_tables:
+            coverage.append({"kind": "gst_outward_counterpart_missing", "detail": f"Outward reconciliation is limited because {', '.join(missing_tables)} was not supplied."})
+    if sales_register and gstr1_rows:
+        _compare_outward_totals(sales_register, gstr1_rows, "Sales register", "GSTR-1", "taxable value", _taxable_val, currency, tolerance, findings, coverage)
+    if gstr1_rows and gstr3b_rows:
+        _compare_outward_totals(gstr1_rows, gstr3b_rows, "GSTR-1", "GSTR-3B", "outward tax", _tax_val, currency, tolerance, findings, coverage)
 
     # 2. E-invoice IRN gap on B2B / Export sales invoices
     if sales_register and einvoice_applicable:
@@ -135,7 +154,7 @@ def check_tax_crossfile_reconciliation(
                     amt = _taxable_val(row)
                     findings.append({
                         "kind": "gst_einvoice_irn_gap",
-                        "status": "verified_discrepancy",
+                        "status": "unexplained_anomaly",
                         "severity": "high",
                         "currency": currency,
                         "excess_amount": str(quantize_money(amt)),
@@ -162,15 +181,19 @@ def check_tax_crossfile_reconciliation(
             })
 
     # 4. Books TDS short deduction by section & PAN
+    unsupported_tds_sections: set[str] = set()
     for row in (books_tds or []):
         sec = str(row.get("tds_section") or row.get("section") or "").strip().upper()
         if sec not in _TDS_SECTION_MIN_RATE:
+            if sec:
+                unsupported_tds_sections.add(sec)
             continue
-        if str(row.get("lower_deduction_cert") or row.get("cert_197") or "").strip():
+        cert = str(first_supplied(row, "lower_deduction_cert", "cert_197") or "").strip().lower()
+        if cert not in {"", "0", "false", "no", "n", "none", "n/a"}:
             lookalikes.append({"kind": "tds_short_deduction_by_section", "reason": "Section 197 lower/nil deduction certificate recorded.", "citations": [make_citation(row)]})
             continue
         base = parse_optional_decimal(row.get("gross_amount") or row.get("base_amount") or row.get("amount"), "gross_amount", Decimal("0"))
-        tds_ded = parse_optional_decimal(row.get("tds_deducted") or row.get("tds_amount") or row.get("tds"), "tds_deducted", Decimal("0"))
+        tds_ded = parse_optional_decimal(first_supplied(row, "tds_deducted", "tds_amount", "tds"), "tds_deducted")
         if base <= Decimal("0"):
             continue
         min_rate = _TDS_SECTION_MIN_RATE[sec]
@@ -182,18 +205,21 @@ def check_tax_crossfile_reconciliation(
             short = expected_min_tds - tds_ded
             findings.append({
                 "kind": "tds_short_deduction_by_section",
-                "status": "verified_discrepancy",
+                "status": "unexplained_anomaly",
                 "severity": "high",
                 "tds_section": sec,
                 "currency": currency,
                 "excess_amount": str(quantize_money(short)),
                 "calculation": (
-                    f"Sec {sec} TDS deducted {fmt_money(tds_ded)} on {fmt_money(base)} is below minimum {min_rate}% "
-                    f"({fmt_money(expected_min_tds)}); short deduction = {fmt_money(short)}."
+                    f"TDS deducted {fmt_money(tds_ded)} on {fmt_money(base)} is below the {min_rate}% screen for {sec} "
+                    f"({fmt_money(expected_min_tds)}). The screening difference is {fmt_money(short)}. Confirm applicability and the governing tax year."
                 ),
                 "innocent_alternatives": ["Threshold exemption (e.g. 194C ₹30k/₹1L) or Section 197 certificate not flagged in export."],
                 "citations": [make_citation(row, f"Sec {sec} short TDS {fmt_money(short)}")],
             })
+
+    if unsupported_tds_sections:
+        coverage.append({"kind": "tds_section_screen_unavailable", "count": len(unsupported_tds_sections), "detail": "Some recorded TDS sections have no configured rate screen. Confirm the governing tax year and applicable provisions."})
 
     # 5. Late TDS challan deposit u/s 201(1A)
     for row in (tds_challans or []):
@@ -203,45 +229,70 @@ def check_tax_crossfile_reconciliation(
             continue
         ded_dt = parse_date(ded_raw, fmt=date_format, field_name="deduction_date")
         dep_dt = parse_date(dep_raw, fmt=date_format, field_name="deposit_date")
-        due_dt = _tds_due_date(ded_dt)
+        supplied_due = first_supplied(row, "tds_due_date", "due_date")
+        due_dt = parse_date(supplied_due, "tds_due_date", fmt=date_format) if supplied_due is not None else _tds_due_date(ded_dt)
+        if dep_dt < ded_dt or due_dt < ded_dt:
+            coverage.append({"kind": "tds_challan_dates_unresolved", "detail": "A deposit or due date precedes its deduction date. Confirm the linked dates.", "citations": [make_citation(row)]})
+            continue
         if dep_dt > due_dt:
             amt = parse_optional_decimal(row.get("amount") or row.get("tds_amount"), "tds_amount", Decimal("0"))
             days_late = (dep_dt - due_dt).days
             findings.append({
                 "kind": "tds_late_challan_deposit_201_1a",
-                "status": "verified_discrepancy",
+                "status": "verified_discrepancy" if supplied_due is not None else "unexplained_anomaly",
                 "severity": "medium",
                 "currency": currency,
                 "excess_amount": str(quantize_money(amt)),
                 "days_late": days_late,
-                "calculation": f"TDS challan {fmt_money(amt)} deposited on {dep_dt.isoformat()} ({days_late}d past due date {due_dt.isoformat()}); attracts Sec 201(1A) interest.",
+                "calculation": f"The {fmt_money(amt)} TDS challan posted on {dep_dt.isoformat()}, {days_late} days after the {'supplied' if supplied_due is not None else 'screening'} due date {due_dt.isoformat()}. The amount is the challan principal. Confirm the applicable due date and any interest separately.",
                 "innocent_alternatives": ["Bank holiday extension or challan date reflects bank clearing rather than payment initiation."],
                 "citations": [make_citation(row, f"late deposit +{days_late}d")],
             })
 
     # 6. Form 26AS / AIS unbooked TDS receivable credits
-    if portal_26as_rows:
-        booked_by_tan: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-        for brow in (books_tds or []):
-            tan = str(brow.get("deductor_tan") or brow.get("tan") or "").strip().upper()
-            if tan:
-                booked_by_tan[tan] += parse_optional_decimal(brow.get("tds_receivable") or brow.get("tds_amount") or brow.get("tds"), "tds_receivable", Decimal("0"))
-        for prow in portal_26as_rows:
-            tan = str(prow.get("deductor_tan") or prow.get("tan") or "").strip().upper()
-            p_tds = parse_optional_decimal(prow.get("tds_deposited") or prow.get("tds_amount") or prow.get("amount"), "tds_deposited", Decimal("0"))
-            b_tds = booked_by_tan.get(tan, Decimal("0"))
+    if portal_26as_rows and books_tds is None:
+        coverage.append({"kind": "tds_credit_books_missing", "detail": "Supply books TDS credit data before deciding whether a 26AS credit was booked."})
+    elif portal_26as_rows:
+        def credit_groups(rows: list[dict[str, Any]], fields: tuple[str, ...]) -> dict[tuple[str, str], list[tuple[Decimal, dict[str, Any]]]]:
+            groups: dict[tuple[str, str], list[tuple[Decimal, dict[str, Any]]]] = defaultdict(list)
+            missing = 0
+            for row in rows:
+                tan = str(first_supplied(row, "deductor_tan", "tan") or "").strip().upper()
+                period = str(first_supplied(row, "tax_period", "financial_year", "tax_year") or "").strip()
+                value = first_supplied(row, *fields)
+                if tan and value is not None:
+                    groups[(tan, period)].append((parse_optional_decimal(value, "tds_credit"), row))
+                elif value is not None:
+                    missing += 1
+            if missing:
+                coverage.append({"kind": "tds_credit_scope_unresolved", "count": missing, "detail": "Some credit rows lack a deductor TAN and were excluded."})
+            return groups
+
+        booked = credit_groups(books_tds or [], ("tds_receivable", "tds_amount", "tds"))
+        reported = credit_groups(portal_26as_rows, ("tds_deposited", "tds_amount", "amount"))
+        credit_scopes = booked.keys() | reported.keys()
+        partly_scoped_tans = {tan for tan, period in credit_scopes if not period} & {tan for tan, period in credit_scopes if period}
+        if partly_scoped_tans:
+            coverage.append({"kind": "tds_credit_scope_unresolved", "count": len(partly_scoped_tans), "detail": "Compare 26AS credits using consistent tax periods for each deductor."})
+        for (tan, period), credits in sorted(reported.items()):
+            if tan in partly_scoped_tans:
+                continue
+            book_entries = booked.get((tan, period), [])
+            p_tds = sum((value for value, _ in credits), Decimal("0"))
+            b_tds = sum((value for value, _ in book_entries), Decimal("0"))
             if p_tds > b_tds + tolerance:
                 unbooked = p_tds - b_tds
                 findings.append({
                     "kind": "tds_26as_ais_unbooked_credit",
                     "status": "unexplained_anomaly",
                     "severity": "medium",
-                    "deductor_tan": tan or normalize_name(str(prow.get("deductor_name") or "")),
+                    "deductor_tan": tan,
+                    "tax_period": period or None,
                     "currency": currency,
                     "excess_amount": str(quantize_money(unbooked)),
                     "calculation": f"26AS/AIS shows TDS credit {fmt_money(p_tds)} from TAN '{tan}' vs. {fmt_money(b_tds)} booked (unbooked = {fmt_money(unbooked)}).",
                     "innocent_alternatives": ["Customer deducted TDS on advance/proforma or booked under different TAN/branch."],
-                    "citations": [make_citation(prow, f"unbooked 26AS credit {fmt_money(unbooked)}")],
+                    "citations": [make_citation(row, "26AS credit") for _, row in credits] + [make_citation(row, "Booked credit") for _, row in book_entries],
                 })
 
     return make_check_result(

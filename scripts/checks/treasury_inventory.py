@@ -9,6 +9,7 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_money,
     make_check_result,
     make_citation,
@@ -46,6 +47,8 @@ def check_treasury_and_inventory(
     coverage: list[dict[str, Any]] = []
 
     as_dt = parse_date(as_of_date, fmt=date_format, field_name="as_of_date") if as_of_date else None
+    if (brs_items or any(row.get("last_movement_date") for row in inventory_items or [])) and as_dt is None:
+        coverage.append({"kind": "treasury_ageing_date_missing", "detail": "Supply an as-of date for bank reconciliation and inventory ageing."})
 
     # 1. BRS Stale Cheques & Deposits-in-Transit
     if brs_items and as_dt:
@@ -73,11 +76,17 @@ def check_treasury_and_inventory(
                 })
 
     # 2. Month-End FX Revaluation (Ind AS 21 / AS 11)
+    unresolved_fx_rows = 0
     for frow in (fx_open_items or []):
-        fc_amt = parse_optional_decimal(frow.get("fc_amount") or frow.get("foreign_amount"), "fc_amount", Decimal("0"))
-        closing_rate = parse_optional_decimal(frow.get("closing_rate"), "closing_rate", Decimal("0"))
-        booked_home = parse_optional_decimal(frow.get("booked_home_amount") or frow.get("inr_amount") or frow.get("home_amount"), "booked_home_amount", Decimal("0"))
-        if fc_amt != Decimal("0") and closing_rate > Decimal("0"):
+        raw_foreign = first_supplied(frow, "fc_amount", "foreign_amount")
+        raw_booked = first_supplied(frow, "booked_home_amount", "inr_amount", "home_amount")
+        fc_amt = parse_optional_decimal(raw_foreign, "fc_amount")
+        closing_rate = parse_optional_decimal(frow.get("closing_rate"), "closing_rate")
+        if raw_foreign is None or (fc_amt != 0 and (closing_rate <= 0 or raw_booked is None)):
+            unresolved_fx_rows += 1
+            continue
+        booked_home = parse_optional_decimal(raw_booked, "booked_home_amount")
+        if fc_amt != Decimal("0"):
             expected_home = fc_amt * closing_rate
             diff = expected_home - booked_home
             if abs(diff) > tolerance:
@@ -92,11 +101,18 @@ def check_treasury_and_inventory(
                     "citations": [make_citation(frow, f"FX reval diff {fmt_money(abs(diff))}")],
                 })
 
+    if unresolved_fx_rows:
+        coverage.append({"kind": "fx_revaluation_inputs_missing", "count": unresolved_fx_rows, "detail": "Supply foreign amounts, positive closing rates and explicit booked amounts before verifying revaluation."})
+
     # 3. Inventory Obsolescence & NRV Write-Down
+    missing_nrv = 0
     for irow in (inventory_items or []):
-        carrying = parse_optional_decimal(irow.get("carrying_cost") or irow.get("book_value") or irow.get("amount"), "carrying_cost", Decimal("0"))
-        nrv = parse_optional_decimal(irow.get("nrv") or irow.get("net_realizable_value"), "nrv", Decimal("0"))
-        if nrv > Decimal("0") and carrying > nrv + tolerance:
+        carrying = parse_optional_decimal(first_supplied(irow, "carrying_cost", "book_value", "amount"), "carrying_cost")
+        raw_nrv = first_supplied(irow, "nrv", "net_realizable_value")
+        nrv = parse_optional_decimal(raw_nrv, "nrv")
+        if raw_nrv is None and carrying > tolerance:
+            missing_nrv += 1
+        if raw_nrv is not None and nrv >= 0 and carrying > nrv + tolerance:
             write_down = carrying - nrv
             findings.append({
                 "kind": "slow_moving_or_obsolete_inventory",
@@ -125,6 +141,9 @@ def check_treasury_and_inventory(
                     "innocent_alternatives": ["Strategic safety stock or seasonal spare parts."],
                     "citations": [make_citation(irow, f"idle inventory {idle_days}d")],
                 })
+
+    if missing_nrv:
+        coverage.append({"kind": "inventory_nrv_missing", "count": missing_nrv, "detail": "Supply net realizable values for inventory with a carrying value to complete the valuation check."})
 
     # 4. Corporate Card vs Out-of-Pocket Cash T&E Double-Dipping
     if card_txns and reimbursements:

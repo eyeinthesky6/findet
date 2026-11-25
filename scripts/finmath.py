@@ -164,6 +164,15 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
     return dec
 
 
+def first_supplied(row: dict[str, Any], *fields: str) -> Any:
+    """Select the first supplied alias, preserving explicit numeric zero and false."""
+    for field in fields:
+        value = row.get(field)
+        if value is not None and (not isinstance(value, str) or value.strip()):
+            return value
+    return None
+
+
 def parse_optional_decimal(value: Any, field_name: str = "amount", default: Decimal = Decimal("0")) -> Decimal:
     if value is None or (isinstance(value, str) and not value.strip()):
         return default

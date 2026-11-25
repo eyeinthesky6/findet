@@ -19,7 +19,7 @@ Subcommands:
   payroll        - HR payroll vs bank, MoM variance, EPF/ESIC/PT/TDS challans & F&F recovery
   tax-crossfile  - GSTR-1/3B vs Sales, e-invoice IRN, 26AS/AIS vs Books TDS & Sec 201(1A)
   ar-close       - AR receipt lapping, credit-memo SoD, depreciation & accrual cutoffs
-  fpa-audit      - BVA Price/Volume/Mix, SaaS deferred revenue cutoff & marketplace tie-out
+  fpa-audit      - budget price/volume bridge, SaaS deferred revenue cutoff & marketplace tie-out
   statutory-audit - RPT arm's-length, Sec 269SS/269T, MSMED Sec 16 interest & Drawing Power
   treasury-audit - BRS stale items, FX revaluation, slow/NRV inventory & T&E double-dip
   check-delta    - month-over-month master & sensitive field change watchlist
@@ -305,7 +305,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arc.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_arc)
 
-    p_fpa = sub.add_parser("fpa-audit", help="Run BVA Price/Volume/Mix, deferred revenue cutoff, and marketplace tie-out.")
+    p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
     p_fpa.add_argument("--budget", default="")
     p_fpa.add_argument("--actual", default="")
     p_fpa.add_argument("--contracts", default="")
@@ -772,6 +772,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if hasattr(args, "tolerance") and parse_decimal(args.tolerance, "tolerance") < 0:
+            raise FinDataError("Tolerance must be nonnegative.")
         task_id = require_case_task(args.case_dir, args.task_id, ready=True)
         input_paths = _collect_input_paths(args)
         out_path = workspace_output_path(args.out, args.case_dir) if args.out else None

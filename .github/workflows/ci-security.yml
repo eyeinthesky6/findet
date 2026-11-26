@@ -73,3 +73,68 @@ jobs:
       - name: Run pytest with coverage
         # The stdlib matrix measures the scaling budget without coverage overhead.
         run: python -m pytest -q --benchmark-disable --cov=scripts --cov-report=term-missing -k "not test_scaling_5000_rows_under_budget"
+
+  windows-recovery:
+    name: Windows Case Recovery
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Install pytest
+        run: python -m pip install pytest
+      - name: Exercise interrupted writes, lock contention, replays, and partial evidence
+        run: >-
+          python -m pytest -q
+          tests/test_adversarial_payout.py
+          tests/test_failure_isolation.py::test_case_lock_excludes_live_writer_and_recovers_after_process_exit
+          tests/test_failure_isolation.py::test_retrying_interrupted_follow_up_keeps_one_request
+          tests/test_failure_isolation.py::test_interrupted_journal_update_preserves_previous_history
+          tests/test_operational_fraud_checks.py::test_connected_evidence_preserves_approval_scope_and_partial_coverage
+
+  dependency-scan:
+    name: Optional Dependency Scan (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: osv-scanner_linux_amd64
+            binary: osv-scanner
+            sha256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+          - os: windows-latest
+            asset: osv-scanner_windows_amd64.exe
+            binary: osv-scanner.exe
+            sha256: 7121dcf420aefbbf89a7f0050c4d3094e079ff93afd334dfc96f16b02ec85800
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          # The OCR trial's RapidOCR package supports Python 3.12.
+          python-version: "3.12"
+      - name: Install verified OSV Scanner 2.7.1
+        shell: pwsh
+        env:
+          FINDET_OSV_ASSET: ${{ matrix.asset }}
+          FINDET_OSV_BINARY: ${{ matrix.binary }}
+          FINDET_OSV_SHA256: ${{ matrix.sha256 }}
+        run: |
+          $scannerDir = Join-Path $env:RUNNER_TEMP "findet-osv"
+          New-Item -ItemType Directory -Path $scannerDir | Out-Null
+          $scanner = Join-Path $scannerDir $env:FINDET_OSV_BINARY
+          Invoke-WebRequest "https://github.com/google/osv-scanner/releases/download/v2.7.1/$env:FINDET_OSV_ASSET" -OutFile $scanner
+          if ((Get-FileHash $scanner -Algorithm SHA256).Hash -ne $env:FINDET_OSV_SHA256) {
+            throw "OSV Scanner checksum mismatch"
+          }
+          if ($IsLinux) { chmod +x -- $scanner }
+          $scannerDir >> $env:GITHUB_PATH
+      - name: Scan resolved direct and transitive optional dependencies
+        run: python tools/run_osv_scan.py --require-osv --resolve

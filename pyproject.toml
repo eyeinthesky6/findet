@@ -26,3 +26,28 @@ skips = ["B404", "B603", "B607"]
 [tool.pyright]
 include = ["scripts", "tools", "tests"]
 extraPaths = ["scripts", "tools"]
+
+[tool.mutmut]
+source_paths = ["scripts"]
+only_mutate = [
+    "scripts/checks/matching.py",
+    "scripts/checks/payout_reassessment.py",
+    "scripts/review_report.py",
+]
+# Keep the trial on the approval boundary, currency key, payment reuse guard, and report amount check.
+do_not_mutate_patterns = [
+    '''(?x) ^(?!.*(?:
+        effective\s*<=\s*paid
+        | paid\s+in\s+effective_dates
+        | pay_by_ref\[\(
+        | if\s+pidx\s+in\s+matched_pay_idxs\s+or\s+chosen_iidx\s+in\s+matched_inv_idxs
+        | val\s+in\s+grounded
+        | mention\["scaled"\]\s+and\s+mention\["tolerance"\]
+        | step\s*==\s*val
+    )).*$''',
+]
+pytest_add_cli_args_test_selection = [
+    "tests/test_adversarial_payout.py::test_payout_approval_around_posting_date",
+    "tests/test_adversarial_payout.py::test_matching_keeps_currencies_separate_and_spends_each_payment_once",
+    "tests/test_adversarial_payout.py::test_report_rounding_requires_a_grounded_amount",
+]

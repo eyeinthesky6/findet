@@ -5,7 +5,10 @@ import json
 import subprocess
 import sys
 import unittest
+from decimal import ROUND_HALF_EVEN, Decimal, localcontext
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 try:
@@ -55,6 +58,84 @@ CHANGE = {"change_id": "C1", "vendor_id": "V1", "field": "bank_account", "old_va
           "change_date": "2026-04-05", "approval_date": "2026-04-06", "changed_by": "maker", "approved_by": "checker", "approval_status": "approved"}
 
 
+def _import_mutation_target(name: str, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    # Mutmut uses repository-relative names. A system package named scripts can shadow them.
+    try:
+        return import_module(f"scripts.{name}")
+    except ModuleNotFoundError as exc:
+        if exc.name not in {"scripts", "scripts.checks", f"scripts.{name}"}:
+            raise
+        return import_module(name)
+
+
+def test_payout_approval_around_posting_date(monkeypatch: pytest.MonkeyPatch) -> None:
+    assess_payout = _import_mutation_target("checks.payout_reassessment", monkeypatch).assess_payout
+
+    prior_day = assess_payout("P1", [PAYMENT], [MASTER], [{**CHANGE, "approval_date": "2026-04-09"}], "%Y-%m-%d")
+    assert prior_day["state"] == "approved_change_explains_payout"
+    assert prior_day["finding_kind"] is None
+    same_day = assess_payout("P1", [PAYMENT], [MASTER], [{**CHANGE, "approval_date": "2026-04-10"}], "%Y-%m-%d")
+    assert same_day["state"] == "event_order_unresolved"
+    next_day = assess_payout("P1", [PAYMENT], [MASTER], [{**CHANGE, "approval_date": "2026-04-11"}], "%Y-%m-%d")
+    assert next_day["state"] == "account_mismatch"
+    assert next_day["finding_kind"] == "payout_effective_account_mismatch"
+    baseline_day = {**CHANGE, "change_date": MASTER["as_of_date"], "approval_date": MASTER["as_of_date"]}
+    assert assess_payout("P1", [PAYMENT], [MASTER], [baseline_day], "%Y-%m-%d")["state"] == "event_order_unresolved"
+
+
+def test_matching_keeps_currencies_separate_and_spends_each_payment_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    check_invoice_payment_matching = _import_mutation_target("checks.matching", monkeypatch).check_invoice_payment_matching
+
+    invoice = {"invoice_id": "I1", "invoice_no": "N1", "vendor_id": "V1", "date": "2026-04-09",
+               "amount": "50000", "currency": "INR"}
+    foreign = check_invoice_payment_matching([invoice], [{**PAYMENT, "invoice_ref": "N1", "currency": "USD"}])
+    assert foreign["input_summary"]["matched_exact"] == 0
+    assert foreign["input_summary"]["unmatched_open_invoices"] == 1
+    assert foreign["input_summary"]["unmatched_payments"] == 1
+
+    second = {**invoice, "invoice_id": "I2", "invoice_no": "N2", "date": "2026-04-08"}
+    paid = check_invoice_payment_matching([invoice, second], [PAYMENT])
+    assert paid["input_summary"]["matched_exact"] == 1
+    assert paid["input_summary"]["unmatched_open_invoices"] == 1
+    assert paid["input_summary"]["unmatched_payments"] == 0
+
+    another_payment = {**PAYMENT, "payment_id": "P2", "date": "2026-04-11"}
+    extra = check_invoice_payment_matching([invoice], [PAYMENT, another_payment])
+    assert extra["input_summary"]["matched_exact"] == 1
+    assert extra["input_summary"]["unmatched_open_invoices"] == 0
+    assert extra["input_summary"]["unmatched_payments"] == 1
+
+    split = check_invoice_payment_matching(
+        [invoice],
+        [{**PAYMENT, "amount": "20000", "invoice_ref": "N1"},
+         {**another_payment, "amount": "30000", "invoice_ref": "N1"}],
+    )
+    assert split["input_summary"]["matched_split_or_batch"] == 1
+    assert split["input_summary"]["unmatched_payments"] == 0
+
+    net_payment = {**PAYMENT, "amount": "49000"}
+    net = check_invoice_payment_matching([invoice, second], [net_payment], deduction_rates=[Decimal("0.02")])
+    assert net["input_summary"]["matched_net_of_deduction"] == 1
+    assert net["input_summary"]["unmatched_open_invoices"] == 1
+    assert net["input_summary"]["unmatched_payments"] == 0
+
+
+def test_report_rounding_requires_a_grounded_amount(monkeypatch: pytest.MonkeyPatch) -> None:
+    is_amount_grounded = _import_mutation_target("review_report", monkeypatch)._is_amount_grounded
+
+    rounded = {"value": Decimal("120000"), "scaled": True, "tolerance": Decimal("5000")}
+    assert is_amount_grounded(rounded, {Decimal("115000")})
+    assert not is_amount_grounded(rounded, {Decimal("114999")})
+    assert not is_amount_grounded({**rounded, "scaled": False}, {Decimal("115000")})
+    assert is_amount_grounded({**rounded, "scaled": False}, {Decimal("120000")})
+    assert not is_amount_grounded({**rounded, "tolerance": Decimal("0")}, {Decimal("115000")})
+    assert not is_amount_grounded({**rounded, "value": None}, {Decimal("120000")})
+    with localcontext() as context:
+        context.rounding = ROUND_HALF_EVEN
+        assert is_amount_grounded({**rounded, "value": Decimal("110000")}, {Decimal("105000")})
+
+
 def test_earlier_payout_is_not_cleared_by_a_rejected_or_later_approval(tmp_path: Path) -> None:
     payments = _write(tmp_path / "payments.csv", PAYMENT)
     vendors = _write(tmp_path / "vendors.csv", MASTER)
@@ -89,6 +170,46 @@ def _start(
     _register(case, bank, "independent_financial", "--role", "vendor_payment")
     _register(case, master, "internal_accounting", "--role", "vendor_master_baseline")
     return ("reassess-payout", "--case-dir", case, "--payment-id", "P1")
+
+
+def test_process_exit_during_task_write_preserves_saved_audit(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    args = _start(case, tmp_path)
+    finding = _json("case_manager.py", *args)["active_finding_id"]
+    assert finding
+    upsert = ("upsert-task", "--case-dir", case)
+    _json("case_manager.py", *upsert, "--id", "T-1", "--title", "Check approval history", "--status", "pending")
+    update = (*upsert, "--id", "T-2", "--title", "Check delivery", "--status", "pending")
+    state_names = ("evidence-manifest.json", "findings.json", "tasks.json")
+    saved = {name: (case / name).read_bytes() for name in state_names}
+
+    stopped = subprocess.run(
+        [sys.executable, "-B", "-c",
+         "import os, sys\n"
+         "import case_manager, finmath\n"
+         "replace = finmath._os_replace_with_retry\n"
+         "def stop_before_replace(source, destination):\n"
+         "    if destination.name == 'tasks.json':\n"
+         "        os._exit(73)\n"
+         "    replace(source, destination)\n"
+         "finmath._os_replace_with_retry = stop_before_replace\n"
+         "raise SystemExit(case_manager.main(sys.argv[1:]))\n",
+         *map(str, update)],
+        cwd=SCRIPTS, timeout=15, capture_output=True, encoding="utf-8",
+    )
+    assert stopped.returncode == 73, stopped.stderr or stopped.stdout
+    assert {name: (case / name).read_bytes() for name in state_names} == saved
+
+    state = _json("case_manager.py", "resume", "--case-dir", case, "--json")
+    assert state["integrity_ok_count"] == state["evidence_count"] == 2
+    assert state["findings_total"] == 1
+    assert [task["id"] for task in state["pending_tasks"]] == ["T-1"]
+    assert _json("case_manager.py", *update)["id"] == "T-2"
+    assert _json("case_manager.py", *update)["id"] == "T-2"
+    assert _json("case_manager.py", *args)["active_finding_id"] == finding
+    state = _json("case_manager.py", "resume", "--case-dir", case, "--json")
+    assert state["findings_total"] == 1
+    assert [task["id"] for task in state["pending_tasks"]] == ["T-1", "T-2"]
 
 
 def test_interrupted_payout_reassessment_blocks_review_until_retry(

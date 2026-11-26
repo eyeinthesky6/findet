@@ -112,6 +112,15 @@ python -m unittest discover -s tests -v
 python eval/run_blind_eval.py --seed 20261123
 ```
 
+CI exercises case recovery on Windows. The optional dependency jobs resolve the Excel, PDF, OCR, and large-ledger packages with Python 3.12 on each runner. To repeat a scan, put OSV Scanner v2 on your path and run `python tools/run_osv_scan.py --require-osv --resolve` with Python 3.12.
+
+For mutation testing, use a disposable checkout on Linux or WSL and install `mutmut==3.8.1` and `pytest` in a virtual environment:
+
+```bash
+mutmut run --max-children 4 '*assess_payout*' '*check_invoice_payment_matching*' '*is_amount_grounded*'
+mutmut results --all true
+```
+
 ## Documentation
 - [Skill entrypoint](SKILL.md)
 - [Product charter](docs/PRODUCT.md)

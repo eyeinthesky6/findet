@@ -54,6 +54,6 @@ The agent may reason about many leakage categories but only claim verified detec
 **Rejected:** Treating >25k–100k+ row volume as "enterprise-only" or gating `duckdb`/`rapidfuzz` behind an artificial wait when both libraries are mature MIT packages that accelerate real SMB workloads immediately.
 
 ## Open decisions
-Release audience, license and commercial terms for the proposed [versioned Agent Skills package](GTM-STRATEGY.md#4-distribution-and-updates). Package validation and the choice of any host listings are pending. Hosted MCP depends on a confirmed need for a remotely executable tool.
+Release audience, license and commercial terms for the [versioned Agent Skills package](GTM-STRATEGY.md#4-distribution-and-updates). The package works locally, with the release channel and any host listings still to be chosen. Hosted MCP depends on a confirmed need for a remotely executable tool.
 
 Offline case-directory encryption; minimum supported unstructured file types (PDF/XLSX extraction boundaries); performance and context budgets above 50k rows.

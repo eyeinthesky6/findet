@@ -107,3 +107,11 @@ python -m pytest -q tests/test_adversarial_payout.py
 An authenticated fresh clone of `5a69691` passed the Codex copy install and ran the two-row duplicate example with Python site-packages disabled. The check found one duplicate for INR 1,000, cited rows 2 and 3, and left the source hash unchanged. The case passed Markdown and Excel report review. A missing CSV produced an error.
 
 The local launch candidate also passed a fresh copy install and reproduced the [README example](../README.md#2-try-it-with-sample-data). The first-run proof covers this installed CLI path. An independent tester using the host agent remains a separate pilot check.
+
+## 8. Local skill package check
+
+On Windows, Codex 0.144.5 and Claude Code 2.1.332 both discovered FinDet after a clean project install of `1.0.0-rc.1` (`208968c`), an update to `1.0.0-rc.2` (`9d98f2a`), and a rollback to `1.0.0-rc.1`. The bundled copy installer and the Vercel `skills` CLI 1.9.0 both passed using the same two unpacked archives.
+
+At every step the installed Python scripts found one duplicate for INR 1,000, cited rows 2 and 3, and passed Markdown and Excel review. The original evidence hash and saved findings, evidence manifest, and company profile remained identical. Both archives passed checksum, skill format, and relative-link checks. This exercise used synthetic records, isolated project directories and local packages. [Install and switch versions](INSTALL-SKILL-PACKAGE.md)
+
+Codex's `$findet` invocation and Claude Code's `/findet` command each loaded the installed instructions into a request to a temporary loopback model stub. The stub returned a fixed response. This verifies host invocation locally. It does not measure live model investigation quality.

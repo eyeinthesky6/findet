@@ -21,6 +21,8 @@ python -B scripts/install_skill.py --target codex --copy
 ```
 The installer checks the copy in `~/.agents/skills/findet`. For Claude Code, use `--target claude`. Optional flags add document readers (`--with-doc-libs`), large-file tools (`--with-scale-libs`), or trial OCR (`--with-ocr-trial`).
 
+For a versioned local release, see [install, update and rollback from a package](docs/INSTALL-SKILL-PACKAGE.md). From the repository root, `python -B -m tools.build_skill_release --version 1.0.0-rc.2 --ref 9d98f2a` builds the tested archive and SHA-256 checksum in `dist/`. Select a new version when the package contents change.
+
 ### 2. Try it with sample data
 
 From the repository folder, create a two-row synthetic invoice export and run the duplicate check.

@@ -12,7 +12,7 @@ The repository includes six synthetic investigation cases and a record of Indian
 
 ### 1. Install once
 
-With access to the repository and Python 3.11 or 3.13, run the installer before setting `FINDET_WORKSPACE` for an investigation.
+With access to the repository and Python 3.11, 3.12, or 3.13, run the installer before setting `FINDET_WORKSPACE` for an investigation.
 
 ```powershell
 git clone https://github.com/eyeinthesky6/findet.git
@@ -21,7 +21,9 @@ python -B scripts/install_skill.py --target codex --copy
 ```
 The installer checks the copy in `~/.agents/skills/findet`. For Claude Code, use `--target claude`. Optional flags add document readers (`--with-doc-libs`), large-file tools (`--with-scale-libs`), or trial OCR (`--with-ocr-trial`).
 
-For a versioned local release, see [install, update and rollback from a package](docs/INSTALL-SKILL-PACKAGE.md). From the repository root, `python -B -m tools.build_skill_release --version 1.0.0-rc.2 --ref 9d98f2a` builds the tested archive and SHA-256 checksum in `dist/`. Select a new version when the package contents change.
+On a Mac, run the same commands in Terminal and use `python3` for the installer. The Apple Silicon smoke test covered macOS 15, Python 3.12, and trial OCR. Use Python 3.12 for the current trial OCR packages.
+
+For a versioned local release, see [install, update and rollback from a package](docs/INSTALL-SKILL-PACKAGE.md). From the repository root, `python -B -m tools.build_skill_release --version 1.0.0-rc.3 --ref main` builds the archive and SHA-256 checksum in `dist/`. Select a new version when the package contents change.
 
 ### 2. Try it with sample data
 

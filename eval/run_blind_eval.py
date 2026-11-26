@@ -809,7 +809,8 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     false_positives: list[str] = []
     for f in substantive:
         for lk in lookalikes:
-            if _finding_matches_ids(f, lk["forbidden_ids"]):
+            forbidden_kinds = lk.get("forbidden_check_kinds")
+            if (not forbidden_kinds or f.get("check_kind") in forbidden_kinds) and _finding_matches_ids(f, lk["forbidden_ids"]):
                 false_positives.append(f"{f['id']} hit {lk['id']}")
 
     # Top-5 finding precision (share of top-5 substantive findings matching any real scheme & kind)

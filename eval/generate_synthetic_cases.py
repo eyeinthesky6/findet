@@ -554,6 +554,12 @@ def _generate_incomplete_case(base_dir: Path, complete_ev_dir: Path, complete_ke
             {"id": "INC-05", "kind": "shared_beneficiary_or_tax_id", "expected_record_ids": ["V012", "V017"], "verifiable": True},
             {"id": "INC-06", "kind": "document_sequence_gap", "expected_record_ids": list(seq_scheme["expected_record_ids"]), "verifiable": True},
         ],
+        "innocent_lookalikes": [{
+            "id": "INC-SCOPE-01",
+            "description": "The partial payment export and reversed dates cannot establish a ledger numbering gap.",
+            "forbidden_ids": ["PAY-0037", "PAY-0056"],
+            "forbidden_check_kinds": ["document_sequence_gap"],
+        }],
         "unverifiable_without_missing_records": [
             {"id": "UNV-01", "kind": "missing_independent_delivery_proof", "reason": "goods_receipts.csv missing"},
             {"id": "UNV-02", "kind": "beneficiary_account_mismatch", "reason": "vendor_change_log.csv missing and V005 bank_account blank"},
@@ -758,6 +764,12 @@ def _generate_india_smb_case(base_dir: Path) -> dict[str, Any]:
             {"id": "IND-LK-01", "description": "GSTR-2B BILL/2026/024 vs 24 + Rs 0.80 rounding", "forbidden_ids": ["BILL/2026/024", "27AADCB2233F1Z5"]},
             {"id": "IND-LK-02", "description": "10% TDS 194J net payment SB-101 / UTR-101", "forbidden_ids": ["SB-101", "UTR-101"]},
             {"id": "IND-LK-03", "description": "Razorpay 2.36% MDR+GST net settlement PG-201 / RZP-201", "forbidden_ids": ["PG-201", "RZP-201"]},
+            {
+                "id": "IND-SCOPE-01",
+                "description": "The malformed supplier GSTIN allows an identity finding but cannot establish portal absence.",
+                "forbidden_ids": ["INV-909"],
+                "forbidden_check_kinds": ["in_books_missing_in_gstr2b"],
+            },
         ],
     }
     (key_dir / "answer_key.json").write_text(json.dumps(answer_key, indent=2) + "\n", encoding="utf-8")

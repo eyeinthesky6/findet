@@ -55,6 +55,51 @@ def test_duplicate_payroll_vendor_and_trial_balance_impacts_keep_minor_units(tmp
         assert "0.001" in {f.get("excess_amount") for f in result["findings"]}, command
 
 
+def test_sequence_gap_between_covered_dates_survives_missing_months(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "completeness", extra=("--expected-start", "2026-01-01", "--expected-end", "2026-03-31"),
+        payments=[
+            {"payment_id": f"PAY-{number:04d}", "date": date, "amount": "100"}
+            for number, date in (
+                (1, "2026-01-01"), (2, "2026-01-02"), (4, "2026-01-04"),
+                (5, "2026-01-05"), (7, "2026-03-07"), (8, "2026-03-08"),
+            )
+        ],
+    )
+    sequence = [f for f in result["findings"] if f["kind"] == "document_sequence_gap"]
+    assert [f["missing_ids"] for f in sequence] == [["PAY-0003"]]
+    assert [c["record_id"] for c in sequence[0]["citations"]] == ["PAY-0002", "PAY-0004"]
+    limits = [item for item in result["coverage_limitations"] if item["kind"] == "sequence_gap_incomplete_period"]
+    assert [item["missing_months"] for item in limits] == [["2026-02"]]
+    assert limits[0]["missing_ids"] == ["PAY-0006"]
+
+
+def test_gst_absence_requires_a_usable_supplier_identity(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "gst-itc",
+        books=[
+            {"supplier_gstin": "29BADGSTIN", "invoice_no": "INV-MALFORMED", "igst": "1800"},
+            {"supplier_gstin": "29AABCS1234E1ZP", "invoice_no": "INV-MISSING", "igst": "90"},
+            {"supplier_gstin": "29AABCS1234E1ZP", "invoice_no": "CN-MALFORMED", "igst": "-10", "doc_type": "credit_note"},
+        ],
+        gstr2b=[
+            {"supplier_gstin": "29AAFCC4455G1ZK", "invoice_no": "INV-MALFORMED", "igst": "1800"},
+            {"supplier_gstin": "29BADGSTIN", "invoice_no": "CN-MALFORMED", "igst": "-10", "doc_type": "credit_note"},
+            {"supplier_gstin": "29AAFCC4455G1ZK", "invoice_no": "INV-PORTAL-ONLY", "igst": "45"},
+        ],
+    )
+    absence_kinds = {"in_books_missing_in_gstr2b", "in_gstr2b_missing_in_books",
+                     "credit_note_in_books_missing_in_gstr2b", "gstr2b_credit_note_missing_in_books"}
+    assert {f["invoice_no"] for f in result["findings"] if f["kind"] in absence_kinds} == {
+        "INV-MISSING", "INV-PORTAL-ONLY",
+    }
+    assert {f["invoice_no"] for f in result["findings"] if f["kind"] == "invalid_gstin_format"} == {
+        "INV-MALFORMED", "CN-MALFORMED",
+    }
+    assert result["input_summary"]["total_itc_at_risk_books_only_and_mismatch"] == "90.00"
+    assert any(gap["kind"] == "gst_document_identity_unresolved" for gap in result["coverage_limitations"])
+
+
 def test_invoice_template_compares_exact_amounts_in_the_same_currency(tmp_path: Path) -> None:
     source = {"description": "Monthly technical services", "date": "2026-04-01"}
     rows = [

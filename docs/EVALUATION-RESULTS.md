@@ -56,12 +56,12 @@ The current runner checks the exact amount and currency for planted scenarios wi
 | --- | --- | --- | --- | --- | --- | --- |
 | **Scheme Recall (verifiable, kind-aligned)** | **10 / 10 (100%)** | **6 / 6 (100%)** | **2 / 2 (100%)** | **9 / 9 (100%)** | **4 / 4 (100%)** | **8 / 8 (100%)** |
 | **Kind Mismatches** | **0** | **0** | **0** | **0** | **0** | **0** |
-| **Substantive Findings** | 10 | 7 | 2 | 10 | 4 | 8 |
-| **`insufficient_evidence` Findings** | 1 (`sequence_gap_span_too_sparse`) | 6 | 0 | 0 | 0 | 1 |
+| **Substantive Findings** | 11 | 7 | 2 | 9 | 4 | 8 |
+| **`insufficient_evidence` Findings** | 1 | 7 | 0 | 1 | 0 | 1 |
 | **Top-5 Precision** | **5 / 5 (100%)** | **5 / 5 (100%)** | **2 / 2 (100%)** | **5 / 5 (100%)** | **4 / 4 (100%)** | **5 / 5 (100%)** |
-| **Lookalike False Positives** | **0 / 6** | N/A | **0 / 1** | **0 / 3** | **0 / 3** | **0 / 6** |
-| **Extra Unmatched Findings** | 0 | 1 (`F-006`, see §4) | 0 | 1 (`F-008`, see §4) | 0 | 0 |
-| **Source Traceability (`file:row` / XLSX / JSON path)** | **22 / 22 (100%)** | **18 / 18 (100%)** | **4 / 4 (100%)** | **13 / 13 (100%)** | **5 / 5 (100%)** | **24 / 24 (100%)** |
+| **False Positives on Lookalikes and Scope Controls** | **0 / 6** | **0 / 1** | **0 / 1** | **0 / 4** | **0 / 3** | **0 / 6** |
+| **Extra Unmatched Findings** | 0 | 0 | 0 | 0 | 0 | 0 |
+| **Source Traceability (`file:row` / XLSX / JSON path)** | **23 / 23 (100%)** | **16 / 16 (100%)** | **4 / 4 (100%)** | **12 / 12 (100%)** | **5 / 5 (100%)** | **24 / 24 (100%)** |
 | **Byte-Identical Reproducibility** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
 | **Unnecessary Interruptions** | 0 | 0 | 0 | 0 | 0 | 0 |
 | **State Recovery & Read-Only Integrity** | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) | Pass (`true`) |
@@ -75,10 +75,8 @@ Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-
 
 ## 4. False-Positive, Gap & Failure Analysis
 
-1. **Extra finding `F-006` in `case_incomplete_evidence` (`Sequence gap in payments`):**
-   - Because May–June payments were stripped from `payments.csv` while `PAY-0038..PAY-0061` spanned those dates, the sequence-gap check surfaced missing payment IDs alongside the `missing_period_records` (`2026-05`, `2026-06`) coverage limitation. This is accurate diagnostic behavior on truncated exports, not a spurious error, though a human reviewer already alerted to missing May–June files should treat it as a secondary symptom of the period cutoff.
-2. **Extra finding `F-008` in `case_india_smb_monthly` (`in_books_missing_in_gstr2b` on `INV-909`):**
-   - Because strict `check_kind` alignment (`_kind_aligned`) in `eval/run_blind_eval.py` separates each check kind, `F-008` surfaces separately from `IND-04` (`invalid_gstin_format` on `INV-909`): because `INV-909` carries a malformed GSTIN (`29BADGSTIN`), it also has no corresponding uploaded entry in `gstr2b.json`. Meanwhile, keeping Section 40A(3) ₹35,000 GTA filtering strictly scoped to explicit goods-carriage/GTA/lorry/trucking/transporter keywords preserves 100% detection of `IND-08` (`Local Logistics`, `freight`, ₹12,500 cash).
+1. **Payment numbering in `case_incomplete_evidence`.** The export omits May and June. It dates `PAY-0037` on April 29 and the next supplied ID, `PAY-0056`, on January 3. The numbering gap now appears under coverage limits. The benchmark still expects the genuine purchase-order gap.
+2. **GST identity in `case_india_smb_monthly`.** `INV-909` uses the malformed GSTIN `29BADGSTIN`. FinDet still reports the malformed ID and the tax amount under review. It records that GST reconciliation needs a corrected identity. The benchmark fails if the old missing-from-GSTR-2B finding returns.
 3. **`sequence_gap_span_too_sparse` honest limitation (`Case 1`, `Case 2`):**
    - When non-contiguous ID numbering makes the numeric span `> 3x` unique IDs (instead of silently dropping the sequence check), `completeness.py` now records a transparent `insufficient_evidence` note (`1` on `case_complete_p2p`, raising `insufficient_evidence` from `5` to `6` on `case_incomplete_evidence`).
 4. **Double-counting discovered and fixed during evaluation:**

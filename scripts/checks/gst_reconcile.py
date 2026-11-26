@@ -874,9 +874,25 @@ def check_gst_itc_reconciliation(
 
     finding_seq = 0
     invalid_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    usable: dict[str, list[dict[str, Any]]] = {}
+    unresolved_keys: dict[str, set[tuple[str, str]]] = {}
+
+    def invoice_key(item: dict[str, Any]) -> tuple[str, str]:
+        return item["doc_type"], item["norm_inv"]
+
     for label, coll in (("purchase_register", b_rows), ("gstr2b", g_rows)):
+        usable[label] = []
+        unresolved_keys[label] = set()
+        unresolved = []
         for item in coll:
-            if item["gstin"] and not _is_valid_gstin(item["gstin"], verify_checksum=verify_gstin_checksum):
+            valid_supplier = _is_valid_gstin(item["gstin"], verify_checksum=verify_gstin_checksum)
+            if item["norm_inv"] and valid_supplier:
+                usable[label].append(item)
+            else:
+                unresolved.append(item)
+                if item["norm_inv"]:
+                    unresolved_keys[label].add(invoice_key(item))
+            if item["gstin"] and not valid_supplier:
                 gkey = (item["gstin"], item["norm_inv"])
                 if gkey not in invalid_groups:
                     invalid_groups[gkey] = {
@@ -890,6 +906,17 @@ def check_gst_itc_reconciliation(
                 if label not in invalid_groups[gkey]["labels"]:
                     invalid_groups[gkey]["labels"].append(label)
                 invalid_groups[gkey]["rows"].extend(item["rows"])
+        if unresolved:
+            coverage.append({
+                "kind": "gst_document_identity_unresolved",
+                "source": label,
+                "count": len(unresolved),
+                "detail": (
+                    f"{label} has records whose supplier GSTIN or invoice number cannot establish document identity. "
+                    "Correct them before confirming matches or absence, including possible counterparts with the same invoice number."
+                ),
+                "citations": [make_citation(item["rows"][0]) for item in unresolved[:8]],
+            })
 
     for _, grp in sorted(invalid_groups.items()):
         finding_seq += 1
@@ -941,10 +968,13 @@ def check_gst_itc_reconciliation(
                 }
             )
 
-    b_regular = [r for r in b_rows if r["doc_type"] != "credit_note"]
-    g_regular = [r for r in g_rows if r["doc_type"] != "credit_note"]
-    b_cn = [r for r in b_rows if r["doc_type"] == "credit_note"]
-    g_cn = [r for r in g_rows if r["doc_type"] == "credit_note"]
+    b_usable = usable["purchase_register"]
+    g_usable = usable["gstr2b"]
+    b_usable_ids = {id(r) for r in b_usable}
+    b_regular = [r for r in b_rows if r["doc_type"] != "credit_note" and (id(r) in b_usable_ids or r["rcm"] == "Y")]
+    g_regular = [r for r in g_usable if r["doc_type"] != "credit_note"]
+    b_cn = [r for r in b_usable if r["doc_type"] == "credit_note"]
+    g_cn = [r for r in g_usable if r["doc_type"] == "credit_note"]
 
     reg_matches, matched_g = _match_gst_pairs(b_regular, g_regular, tolerance, date_format=date_format)
     exact_matches = 0
@@ -1001,6 +1031,8 @@ def check_gst_itc_reconciliation(
                         "citations": [make_citation(r, "rcm=Y") for r in b_item["rows"]],
                     }
                 )
+                continue
+            if invoice_key(b_item) in unresolved_keys["gstr2b"]:
                 continue
             missing_in_2b_tax += b_item["total_tax"]
             missing_in_2b_by_cur[b_item["currency"]] += b_item["total_tax"]
@@ -1274,7 +1306,7 @@ def check_gst_itc_reconciliation(
                 )
 
     for idx, g_item in enumerate(g_regular):
-        if idx in matched_g:
+        if idx in matched_g or invoice_key(g_item) in unresolved_keys["purchase_register"]:
             continue
         missing_in_books_tax += g_item["total_tax"]
         missing_in_books_by_cur[g_item["currency"]] += g_item["total_tax"]
@@ -1307,6 +1339,8 @@ def check_gst_itc_reconciliation(
     for g_idx, g_item in enumerate(g_cn):
         match_pair = cn_matches.get(g_idx)
         if match_pair is None:
+            if invoice_key(g_item) in unresolved_keys["purchase_register"]:
+                continue
             unbooked_cn_itc_risk += g_item["abs_total_tax"]
             unbooked_cn_by_cur[g_item["currency"]] += g_item["abs_total_tax"]
             finding_seq += 1
@@ -1467,7 +1501,7 @@ def check_gst_itc_reconciliation(
                 )
 
     for b_idx, b_item in enumerate(b_cn):
-        if b_idx in matched_b_cn:
+        if b_idx in matched_b_cn or invoice_key(b_item) in unresolved_keys["gstr2b"]:
             continue
         finding_seq += 1
         findings.append(

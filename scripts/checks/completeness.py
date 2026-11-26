@@ -111,7 +111,9 @@ def _sequence_gaps(
     rows: list[dict[str, Any]],
     table_name: str,
     id_fields: tuple[str, ...],
-    coverage_out: list[dict[str, Any]] | None = None,
+    coverage_out: list[dict[str, Any]],
+    missing_months: list[str],
+    date_format: str,
 ) -> list[dict[str, Any]]:
     by_prefix: dict[str, list[tuple[int, str, dict[str, Any]]]] = defaultdict(list)
     for row in rows:
@@ -136,8 +138,7 @@ def _sequence_gaps(
             continue
         span = unique_nums[-1] - unique_nums[0] + 1
         if span > len(unique_nums) * 3:
-            if coverage_out is not None:
-                coverage_out.append(
+            coverage_out.append(
                     {
                         "kind": "sequence_gap_span_too_sparse",
                         "table": table_name,
@@ -149,29 +150,51 @@ def _sequence_gaps(
                             f"for only {len(unique_nums)} unique ID(s) (>3x ratio); sequence-gap check skipped as sparse/non-contiguous."
                         ),
                     }
-                )
-            continue
-        num_set = set(unique_nums)
-        missing = [n for n in range(unique_nums[0], unique_nums[-1] + 1) if n not in num_set]
-        if missing:
-            by_num = {e[0]: e for e in entries}
-            first_miss = missing[0]
-            prev_n = max(n for n in unique_nums if n < first_miss)
-            next_n = min(n for n in unique_nums if n > first_miss)
-            width = len(_SEQ_RE.match(by_num[prev_n][1]).group(2))  # type: ignore[union-attr]
-            missing_ids = [f"{prefix}{n:0{width}d}" for n in missing]
-            gaps.append(
-                {
-                    "table": table_name,
-                    "prefix": prefix,
-                    "missing_ids": missing_ids[:20],
-                    "missing_count": len(missing_ids),
-                    "citations": [
-                        make_citation(by_num[prev_n][2], f"preceding {by_num[prev_n][1]}"),
-                        make_citation(by_num[next_n][2], f"following {by_num[next_n][1]}"),
-                    ],
-                }
             )
+            continue
+        by_num = {num: (doc_id, row) for num, doc_id, row in entries}
+        dates_by_num: dict[int, date] = {}
+        if missing_months and len(entries) == len(unique_nums):
+            for num in unique_nums:
+                observed = _try_parse_opt_date(by_num[num][1].get("date"), date_format)
+                if observed is not None:
+                    dates_by_num[num] = observed
+        monotone = len(dates_by_num) == len(unique_nums) and list(dates_by_num.values()) == sorted(dates_by_num.values())
+        for idx, next_n in enumerate(unique_nums[1:]):
+            prev_n = unique_nums[idx]
+            if next_n - prev_n == 1:
+                continue
+            prev_id, prev_row = by_num[prev_n]
+            next_id, next_row = by_num[next_n]
+            width = len(prev_id) - len(prefix)
+            gap = {
+                "table": table_name,
+                "prefix": prefix,
+                "missing_ids": [f"{prefix}{n:0{width}d}" for n in range(prev_n + 1, min(next_n, prev_n + 21))],
+                "missing_count": next_n - prev_n - 1,
+                "citations": [
+                    make_citation(prev_row, f"preceding {prev_id}"),
+                    make_citation(next_row, f"following {next_id}"),
+                ],
+            }
+            if missing_months:
+                if monotone:
+                    start_month = dates_by_num[prev_n].strftime("%Y-%m")
+                    end_month = dates_by_num[next_n].strftime("%Y-%m")
+                    unobserved = [month for month in missing_months if start_month <= month <= end_month]
+                else:
+                    unobserved = missing_months
+                if unobserved:
+                    reason = (
+                        "The numbering gap crosses an unobserved month."
+                        if monotone else "Document dates do not establish the order of this sequence in the partial export."
+                    )
+                    coverage_out.append({
+                        **gap, "kind": "sequence_gap_incomplete_period", "missing_months": unobserved,
+                        "detail": f"{table_name}: {reason} Obtain the complete period before assessing the numbering gap.",
+                    })
+                    continue
+            gaps.append(gap)
     return gaps
 
 
@@ -195,20 +218,43 @@ def check_completeness_and_controls(
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
-    seq_coverage: list[dict[str, Any]] = []
     finding_seq = 0
 
-    # 1. Sequence gaps across supplied document tables
+    # 1. Establish calendar coverage before interpreting document numbering.
     seq_checks = (
         ("invoices", invoices, ("invoice_no", "invoice_id")),
         ("payments", payments, ("payment_id",)),
         ("purchase_orders", purchase_orders, ("po_id",)),
         ("goods_receipts", goods_receipts, ("grn_id",)),
     )
+    missing_by_table: dict[str, list[str]] = {}
+    if expected_start and expected_end:
+        start_d = parse_date(expected_start, field_name="expected_start", fmt=date_format)
+        end_d = parse_date(expected_end, field_name="expected_end", fmt=date_format)
+        expected_months = _month_range(start_d, end_d)
+        for tname, rows, _ in seq_checks:
+            if rows is None:
+                continue
+            seen_months = {
+                parse_date(r.get("date"), field_name=f"{tname}.date", fmt=date_format).strftime("%Y-%m")
+                for r in rows
+                if str(r.get("date") or "").strip()
+            }
+            missing_months = [month for month in expected_months if month not in seen_months]
+            if missing_months:
+                missing_by_table[tname] = missing_months
+                coverage.append({
+                    "kind": "missing_period_records",
+                    "table": tname,
+                    "missing_months": missing_months,
+                    "detail": f"Table `{tname}` has zero records in expected month(s): {', '.join(missing_months)}.",
+                })
+
+    # 2. Sequence gaps across supplied document tables
     for tname, rows, id_fields in seq_checks:
         if not rows:
             continue
-        for gap in _sequence_gaps(rows, tname, id_fields, coverage_out=seq_coverage):
+        for gap in _sequence_gaps(rows, tname, id_fields, coverage, missing_by_table.get(tname, []), date_format):
             finding_seq += 1
             findings.append(
                 {
@@ -230,36 +276,6 @@ def check_completeness_and_controls(
                     ],
                 }
             )
-
-    # 2. Expected calendar-month coverage
-    if expected_start and expected_end:
-        start_d = parse_date(expected_start, field_name="expected_start", fmt=date_format)
-        end_d = parse_date(expected_end, field_name="expected_end", fmt=date_format)
-        expected_months = _month_range(start_d, end_d)
-        for tname, rows in (
-            ("invoices", invoices),
-            ("payments", payments),
-            ("purchase_orders", purchase_orders),
-            ("goods_receipts", goods_receipts),
-        ):
-            if rows is None:
-                continue
-            seen_months = {
-                parse_date(r.get("date"), field_name=f"{tname}.date", fmt=date_format).strftime("%Y-%m")
-                for r in rows
-                if str(r.get("date") or "").strip()
-            }
-            missing_months = [m for m in expected_months if m not in seen_months]
-            if missing_months:
-                coverage.append(
-                    {
-                        "kind": "missing_period_records",
-                        "table": tname,
-                        "missing_months": missing_months,
-                        "detail": f"Table `{tname}` has zero records in expected month(s): {', '.join(missing_months)}.",
-                    }
-                )
-    coverage.extend(seq_coverage)
 
     # 3. Independent delivery proof check (invoices vs goods_receipts)
     if goods_receipts is None:

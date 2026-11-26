@@ -709,7 +709,8 @@ class TestAntiGapProfilesAndIndiaSMB(unittest.TestCase):
             ]
             gres = check_gst_itc_reconciliation(brows, grows, tolerance=Decimal("1.00"))
             kinds = {f["kind"] for f in gres["findings"]}
-            self.assertEqual(kinds, {"gst_value_or_tax_mismatch", "in_gstr2b_missing_in_books", "invalid_gstin_format", "in_books_missing_in_gstr2b"})
+            self.assertEqual(kinds, {"gst_value_or_tax_mismatch", "in_gstr2b_missing_in_books", "invalid_gstin_format"})
+            self.assertTrue(any(gap["kind"] == "gst_document_identity_unresolved" for gap in gres["coverage_limitations"]))
             self.assertEqual(gres["lookalikes_filtered"][0]["kind"], "gst_rounding_within_tolerance")
 
         # Spend spike, AR ageing, cash 40A(3), and declarative rules

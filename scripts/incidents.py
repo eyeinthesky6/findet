@@ -6,7 +6,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from finmath import FinDataError, fmt_money, parse_decimal
+from finmath import FinDataError, fmt_report_amount, parse_decimal
 
 FUNCTIONS = ("Procurement", "Payroll", "Sales", "Marketing", "Operations", "Finance", "Unassigned")
 FLOWS = ("Payables", "Receivables", "Payroll payouts", "Controls")
@@ -72,7 +72,7 @@ def decision_reference(record: dict[str, Any]) -> dict[str, str]:
             currency = str(record.get("currency") or "").strip().upper()
             if balance <= 0 or len(currency) != 3 or not currency.isascii() or not currency.isalpha():
                 raise FinDataError("Operating payment context needs a positive open balance and valid currency.")
-            normalized["open_balance"] = fmt_money(balance)
+            normalized["open_balance"] = fmt_report_amount(balance, currency)
             normalized["currency"] = currency
     return normalized
 

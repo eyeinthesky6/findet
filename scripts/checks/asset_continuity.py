@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from datetime import date
 from typing import Any
 
-from finmath import FinDataError, detect_prompt_injection_markers, fmt_money, make_check_result, make_citation, parse_date, parse_decimal
+from finmath import FinDataError, detect_prompt_injection_markers, fmt_report_amount, make_check_result, make_citation, parse_date, parse_decimal
 from incidents import CONTINUITY_IMPACTS
 
 REGISTER_LINK = "paid_asset_register_link"
@@ -197,6 +197,7 @@ def check_asset_continuity(
         currency = str(payable.get("currency") or "").strip().upper()
         if len(currency) != 3 or not currency.isascii() or not currency.isalpha():
             raise FinDataError("Open payables need an explicit three-letter currency.")
+        amount_text = fmt_report_amount(amount, currency)
         cutoff = parse_date(terms.get("settle_by"), fmt=date_format)
         due = parse_date(payable.get("due_date"), fmt=date_format) if payable.get("due_date") else cutoff
         lead_days = _days(terms, "payment_lead_days") if terms.get("payment_lead_days") else 0
@@ -204,13 +205,13 @@ def check_asset_continuity(
             raise FinDataError("payment_lead_days must be at most 365.")
         action = date.fromordinal(max(date.min.toordinal(), min(due, cutoff).toordinal() - lead_days))
         record["decision"].update(
-            due_date=action.isoformat(), continuity_impact=impact, open_balance=fmt_money(amount), currency=currency,
+            due_date=action.isoformat(), continuity_impact=impact, open_balance=amount_text, currency=currency,
         )
         if (action - as_of).days > horizon_days:
             record["resolution_reason"] = "outside_lookahead"
             cleared.append(record)
             continue
-        findings.append(_finding(record, f"AP records show {currency} {fmt_money(amount)} open as of {as_of.isoformat()}. "
+        findings.append(_finding(record, f"AP records show {currency} {amount_text} open as of {as_of.isoformat()}. "
                                          f"The operating terms specify settlement by {cutoff.isoformat()}."
                                          " Confirm approvals, beneficiary and any disputes before release."))
 

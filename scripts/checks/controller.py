@@ -12,7 +12,7 @@ from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     ledger_scope,
     make_check_result,
     make_citation,
@@ -313,8 +313,8 @@ def check_controller_audit(
                 "severity": "high" if abs(net_dr) >= flux_min_amount else "medium",
                 "account_name": acct_name,
                 "currency": cur,
-                "excess_amount": str(quantize_money(abs(net_dr))),
-                "calculation": f"Suspense/clearing account '{acct_name}' carries non-zero balance {fmt_money(abs(net_dr))} ({'Dr' if net_dr >= 0 else 'Cr'}).",
+                "excess_amount": fmt_report_amount(abs(net_dr), currency),
+                "calculation": f"Suspense/clearing account '{acct_name}' carries non-zero balance {fmt_report_amount(abs(net_dr), currency)} ({'Dr' if net_dr >= 0 else 'Cr'}).",
                 "innocent_alternatives": [
                     "Month-end bank clearing or payroll accrual awaiting final invoice classification.",
                 ],
@@ -329,8 +329,8 @@ def check_controller_audit(
                 "severity": "medium",
                 "account_name": acct_name,
                 "currency": cur,
-                "excess_amount": str(quantize_money(abs(net_dr))),
-                "calculation": f"Intercompany account '{acct_name}' has uncleared balance {fmt_money(abs(net_dr))} ({'Dr' if net_dr >= 0 else 'Cr'}).",
+                "excess_amount": fmt_report_amount(abs(net_dr), currency),
+                "calculation": f"Intercompany account '{acct_name}' has uncleared balance {fmt_report_amount(abs(net_dr), currency)} ({'Dr' if net_dr >= 0 else 'Cr'}).",
                 "innocent_alternatives": [
                     "In-transit intercompany transfer or cross-charge not yet eliminated in consolidation.",
                 ],
@@ -345,8 +345,8 @@ def check_controller_audit(
                 "severity": "high",
                 "account_name": acct_name,
                 "currency": cur,
-                "excess_amount": str(quantize_money(abs(net_dr))),
-                "calculation": f"Inventory account '{acct_name}' carries credit (negative) balance {fmt_money(abs(net_dr))}.",
+                "excess_amount": fmt_report_amount(abs(net_dr), currency),
+                "calculation": f"Inventory account '{acct_name}' carries credit (negative) balance {fmt_report_amount(abs(net_dr), currency)}.",
                 "innocent_alternatives": [
                     "Goods dispatched/billed before GRN/purchase bill was posted in the ledger.",
                 ],
@@ -379,8 +379,8 @@ def check_controller_audit(
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(abs(net_dr))),
-                    "calculation": f"Asset account {account_label} has a closing credit balance of {fmt_money(abs(net_dr))}. Its expected side is debit.",
+                    "excess_amount": fmt_report_amount(abs(net_dr), currency),
+                    "calculation": f"Asset account {account_label} has a closing credit balance of {fmt_report_amount(abs(net_dr), currency)}. Its expected side is debit.",
                     "innocent_alternatives": [
                         "Unreconciled bank overdraft, customer advance posted to AR, or missing asset addition entry.",
                     ],
@@ -403,8 +403,8 @@ def check_controller_audit(
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(net_dr)),
-                    "calculation": f"Liability account {account_label} has a closing debit balance of {fmt_money(net_dr)}. Its expected side is credit.",
+                    "excess_amount": fmt_report_amount(net_dr, currency),
+                    "calculation": f"Liability account {account_label} has a closing debit balance of {fmt_report_amount(net_dr, currency)}. Its expected side is credit.",
                     "innocent_alternatives": [
                         "Advance payment to vendor or excess tax deposit awaiting invoice booking.",
                     ],
@@ -427,8 +427,8 @@ def check_controller_audit(
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(net_dr)),
-                    "calculation": f"Revenue account {account_label} has a closing debit balance of {fmt_money(net_dr)}. Its expected side is credit.",
+                    "excess_amount": fmt_report_amount(net_dr, currency),
+                    "calculation": f"Revenue account {account_label} has a closing debit balance of {fmt_report_amount(net_dr, currency)}. Its expected side is credit.",
                     "innocent_alternatives": [
                         "Prior-period revenue reversal or credit note issued in a period with zero fresh billing.",
                     ],
@@ -451,8 +451,8 @@ def check_controller_audit(
                     "account_name": acct_name,
                     "account_type": acct_type,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(abs(net_dr))),
-                    "calculation": f"Expense account {account_label} has a closing credit balance of {fmt_money(abs(net_dr))}. Its expected side is debit.",
+                    "excess_amount": fmt_report_amount(abs(net_dr), currency),
+                    "calculation": f"Expense account {account_label} has a closing credit balance of {fmt_report_amount(abs(net_dr), currency)}. Its expected side is debit.",
                     "innocent_alternatives": [
                         "Reversal of prior-month accrual exceeding current-month expense.",
                     ],
@@ -481,13 +481,13 @@ def check_controller_audit(
                 "currency": currency,
                 "entity": entity,
                 "book": book,
-                "total_debit": fmt_money(debits),
-                "total_credit": fmt_money(credits),
-                "balance_difference": fmt_money(difference),
-                "excess_amount": fmt_money(abs(difference)),
+                "total_debit": fmt_report_amount(debits, currency),
+                "total_credit": fmt_report_amount(credits, currency),
+                "balance_difference": fmt_report_amount(difference, currency),
+                "excess_amount": fmt_report_amount(abs(difference), currency),
                 "calculation": (
-                    f"{title} has debits of {fmt_money(debits)} and credits of {fmt_money(credits)}. "
-                    f"The difference is {fmt_money(abs(difference))}."
+                    f"{title} has debits of {fmt_report_amount(debits, currency)} and credits of {fmt_report_amount(credits, currency)}. "
+                    f"The difference is {fmt_report_amount(abs(difference), currency)}."
                 ),
                 "innocent_alternatives": [
                     "Partial CSV export missing one or more ledger groups, or unposted one-sided opening entry.",
@@ -534,15 +534,15 @@ def check_controller_audit(
                 "status": "verified_discrepancy",
                 "severity": "high",
                 "currency": currency,
-                "excess_amount": str(quantize_money(abs(bs_diff))),
+                "excess_amount": fmt_report_amount(abs(bs_diff), currency),
                 "calculation": (
-                    f"Balance Sheet Assets ({fmt_money(bs_assets)}) != "
-                    f"Liabilities + Equity ({fmt_money(bs_liab + bs_eq)}); diff = {fmt_money(abs(bs_diff))}."
+                    f"Balance Sheet Assets ({fmt_report_amount(bs_assets, currency)}) != "
+                    f"Liabilities + Equity ({fmt_report_amount(bs_liab + bs_eq, currency)}); diff = {fmt_report_amount(abs(bs_diff), currency)}."
                 ),
                 "innocent_alternatives": [
                     "Current-year profit/loss not yet transferred to Reserves & Surplus in the export.",
                 ],
-                "citations": [make_citation(balance_sheet_rows[0], f"BS imbalance {fmt_money(abs(bs_diff))}")],
+                "citations": [make_citation(balance_sheet_rows[0], f"BS imbalance {fmt_report_amount(abs(bs_diff), currency)}")],
             })
     elif has_bs_types:
         bs_rhs = liabilities_total + equity_total - drawings_dividends_total + net_profit
@@ -553,15 +553,15 @@ def check_controller_audit(
                 "status": "verified_discrepancy",
                 "severity": "high",
                 "currency": currency,
-                "excess_amount": str(quantize_money(abs(bs_diff))),
+                "excess_amount": fmt_report_amount(abs(bs_diff), currency),
                 "calculation": (
-                    f"Assets ({fmt_money(assets_total)}) != Liabilities + Equity + Net Profit "
-                    f"({fmt_money(bs_rhs)}); diff = {fmt_money(abs(bs_diff))}."
+                    f"Assets ({fmt_report_amount(assets_total, currency)}) != Liabilities + Equity + Net Profit "
+                    f"({fmt_report_amount(bs_rhs, currency)}); diff = {fmt_report_amount(abs(bs_diff), currency)}."
                 ),
                 "innocent_alternatives": [
                     "Unclassified account_type rows in Trial Balance export.",
                 ],
-                "citations": [make_citation(trial_balance[0], f"BS identity diff {fmt_money(abs(bs_diff))}")],
+                "citations": [make_citation(trial_balance[0], f"BS identity diff {fmt_report_amount(abs(bs_diff), currency)}")],
             })
 
     # 7. COGS margin inversion check
@@ -571,9 +571,9 @@ def check_controller_audit(
             "status": "unexplained_anomaly",
             "severity": "high",
             "currency": currency,
-            "excess_amount": str(quantize_money(abs(cogs_total) if cogs_total < 0 else (cogs_total - revenue_total))),
+            "excess_amount": fmt_report_amount(abs(cogs_total) if cogs_total < 0 else (cogs_total - revenue_total), currency),
             "calculation": (
-                f"COGS ({fmt_money(cogs_total)}) vs Revenue ({fmt_money(revenue_total)}) "
+                f"COGS ({fmt_report_amount(cogs_total, currency)}) vs Revenue ({fmt_report_amount(revenue_total, currency)}) "
                 f"shows {'negative COGS' if cogs_total < 0 else 'negative gross margin'}."
             ),
             "innocent_alternatives": [
@@ -592,16 +592,16 @@ def check_controller_audit(
                     "status": "verified_discrepancy",
                     "severity": "high",
                     "currency": currency,
-                    "excess_amount": str(quantize_money(abs(cash_diff))),
+                    "excess_amount": fmt_report_amount(abs(cash_diff), currency),
                     "calculation": (
-                        f"Ledger Cash & Bank ({fmt_money(cash_bank_tb_total)}) != "
-                        f"Bank Statement Closing Cash ({fmt_money(bank_closing_cash)}); "
-                        f"diff = {fmt_money(abs(cash_diff))}."
+                        f"Ledger Cash & Bank ({fmt_report_amount(cash_bank_tb_total, currency)}) != "
+                        f"Bank Statement Closing Cash ({fmt_report_amount(bank_closing_cash, currency)}); "
+                        f"diff = {fmt_report_amount(abs(cash_diff), currency)}."
                     ),
                     "innocent_alternatives": [
                         "Unpresented cheques issued at month-end or deposits in transit (BRS timing items).",
                     ],
-                    "citations": [make_citation(trial_balance[0], f"Cash tie-out diff {fmt_money(abs(cash_diff))}")],
+                    "citations": [make_citation(trial_balance[0], f"Cash tie-out diff {fmt_report_amount(abs(cash_diff), currency)}")],
                 })
         else:
             coverage_limitations.append({
@@ -637,16 +637,16 @@ def check_controller_audit(
                     "status": "verified_discrepancy",
                     "severity": "high",
                     "currency": currency,
-                    "excess_amount": str(quantize_money(abs(eq_diff))),
+                    "excess_amount": fmt_report_amount(abs(eq_diff), currency),
                     "calculation": (
-                        f"Closing Equity ({fmt_money(actual_closing_equity)}) != Prior Equity ({fmt_money(prior_equity_total)}) "
-                        f"+ Net Profit ({fmt_money(net_profit)}) - Drawings/Dividends ({fmt_money(drawings_dividends_total)}); "
-                        f"unexplained diff = {fmt_money(abs(eq_diff))}."
+                        f"Closing Equity ({fmt_report_amount(actual_closing_equity, currency)}) != Prior Equity ({fmt_report_amount(prior_equity_total, currency)}) "
+                        f"+ Net Profit ({fmt_report_amount(net_profit, currency)}) - Drawings/Dividends ({fmt_report_amount(drawings_dividends_total, currency)}); "
+                        f"unexplained diff = {fmt_report_amount(abs(eq_diff), currency)}."
                     ),
                     "innocent_alternatives": [
                         "Fresh share capital infusion, prior-period adjustment (Ind AS 8 / AS 5), or direct reserve transfer.",
                     ],
-                    "citations": [make_citation(trial_balance[0], f"Equity roll-forward diff {fmt_money(abs(eq_diff))}")],
+                    "citations": [make_citation(trial_balance[0], f"Equity roll-forward diff {fmt_report_amount(abs(eq_diff), currency)}")],
                 })
 
         # CapEx vs OpEx ratio jump
@@ -668,11 +668,11 @@ def check_controller_audit(
                     "status": "unexplained_anomaly",
                     "severity": "high",
                     "currency": currency,
-                    "excess_amount": str(quantize_money(capex_delta)),
+                    "excess_amount": fmt_report_amount(capex_delta, currency),
                     "calculation": (
                         f"Fixed-asset share of the screened asset and operating expense balances rose {quantize_money(share_jump)} pp "
                         f"({quantize_money(pri_capex_share)}% -> {quantize_money(cur_capex_share)}%), "
-                        f"and the fixed-asset balance increased by {fmt_money(capex_delta)}."
+                        f"and the fixed-asset balance increased by {fmt_report_amount(capex_delta, currency)}."
                     ),
                     "innocent_alternatives": [
                         "Planned one-time plant, machinery, or enterprise software purchase.",
@@ -704,8 +704,8 @@ def check_controller_audit(
                     "severity": "medium",
                     "account_name": acct_name,
                     "currency": cur_code,
-                    "excess_amount": str(quantize_money(abs(delta))),
-                    "calculation": f"New/previously zero account '{acct_name}' moved by {fmt_money(abs(delta))} (0 -> {fmt_money(cur_val)} net debit).",
+                    "excess_amount": fmt_report_amount(abs(delta), currency),
+                    "calculation": f"New/previously zero account '{acct_name}' moved by {fmt_report_amount(abs(delta), currency)} (0 -> {fmt_report_amount(cur_val, currency)} net debit).",
                     "innocent_alternatives": [
                         "Newly opened ledger head for a new product line, vendor, or statutory obligation.",
                     ],
@@ -720,11 +720,11 @@ def check_controller_audit(
                         "severity": "medium",
                         "account_name": acct_name,
                         "currency": cur_code,
-                        "excess_amount": str(quantize_money(abs(delta))),
+                        "excess_amount": fmt_report_amount(abs(delta), currency),
                         "calculation": (
                             f"Account '{acct_name}' flux {quantize_money(pct)}% "
-                            f"(prior net debit {fmt_money(pri_val)} -> current net debit {fmt_money(cur_val)}, "
-                            f"delta {fmt_money(abs(delta))})."
+                            f"(prior net debit {fmt_report_amount(pri_val, currency)} -> current net debit {fmt_report_amount(cur_val, currency)}, "
+                            f"delta {fmt_report_amount(abs(delta), currency)})."
                         ),
                         "innocent_alternatives": [
                             "Seasonal business volume shift, annual renewal, or one-off contract milestone.",
@@ -752,9 +752,9 @@ def check_controller_audit(
             "prior_trial_balance_rows": len(prior_trial_balance or []),
             "pnl_rows": len(pnl_rows or []),
             "balance_sheet_rows": len(balance_sheet_rows or []),
-            "total_debit": str(quantize_money(sum((scope["debit"] for scope in trial_by_scope.values()), Decimal("0")))),
-            "total_credit": str(quantize_money(sum((scope["credit"] for scope in trial_by_scope.values()), Decimal("0")))),
-            "net_profit": str(quantize_money(net_profit)) if has_pnl_types else None,
+            "total_debit": fmt_report_amount(sum((scope["debit"] for scope in trial_by_scope.values()), Decimal("0")), currency),
+            "total_credit": fmt_report_amount(sum((scope["credit"] for scope in trial_by_scope.values()), Decimal("0")), currency),
+            "net_profit": fmt_report_amount(net_profit, currency) if has_pnl_types else None,
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

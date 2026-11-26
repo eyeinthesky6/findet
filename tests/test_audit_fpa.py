@@ -55,6 +55,26 @@ def test_marketplace_reports_unresolved_or_unmatched_ids_without_pooling(tmp_pat
     assert unscoped["coverage_limitations"][0]["kind"] == "marketplace_settlement_batch_unresolved"
 
 
+def test_fpa_uses_invoice_currency_for_revenue_cutoff_and_variance_bridge(tmp_path: Path) -> None:
+    result = _fpa(
+        tmp_path, "--default-currency", "KWD", "--tolerance", "0", "--min-variance-amount", "0",
+        "--as-of-date", "2026-05-01",
+        budget=[{"account_name": "Widgets", "qty": 2, "amount": "1.003"}],
+        actual=[{"account_name": "Widgets", "qty": 3, "amount": "1.506"}],
+        contracts=[{"contract_id": "C", "start_date": "2026-05-01", "end_date": "2026-05-02",
+                    "billed_amount": "0.003", "recognized_revenue": "0.003"}],
+        orders=[{"batch_id": "A", "gmv": "5.002"}],
+        settlements=[{"batch_id": "A", "net_settlement": "5.001"}],
+    )
+    findings = {f["kind"]: f for f in result["findings"]}
+    assert {kind: item["excess_amount"] for kind, item in findings.items()} == {
+        "bva_variance_outlier": "0.503",
+        "deferred_revenue_cutoff_violation": "0.001",
+        "marketplace_settlement_leakage": "0.001",
+    }
+    assert "[Volume var: 0.502, Price var: 0.001]" in findings["bva_variance_outlier"]["calculation"]
+
+
 def test_fpa_cli_runs_all_three_checks_with_partial_inputs(tmp_path: Path) -> None:
     contract = {"start_date": "2026-05-01", "billed_amount": 100, "recognized_revenue": 100}
     result = _fpa(

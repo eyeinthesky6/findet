@@ -6,15 +6,18 @@ from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from itertools import combinations
 import re
 from typing import Any
 
 from checks.india_tds import load_tds_rate_sections, tds_screen_rates
 from finmath import (
+    currency_minor_unit,
     detect_prompt_injection_markers,
     extract_indian_pan,
     fmt_money,
+    fmt_report_amount,
     indian_pan_entity_type,
     is_credit_or_reversal,
     make_check_result,
@@ -114,7 +117,7 @@ def _check_194c_pan_rate_class(
     expected_pct = format((expected_rate * 100).normalize(), "f")
     difference = "shortfall" if rate < expected_rate else "over-deduction"
     desc = (
-        f"Matched deduction at {actual_pct}% (INR {fmt_money(net_match['implied_deduction'])}) on {', '.join(inv_ids)} "
+        f"Matched deduction at {actual_pct}% (INR {fmt_report_amount(net_match['implied_deduction'], cur)}) on {', '.join(inv_ids)} "
         f"with PAN {pan} ({entity_type}). The contractor screen expects {expected_pct}% "
         f"(potential TDS {difference} = INR {fmt_money(diff_amt)})."
     )
@@ -135,7 +138,7 @@ def _check_194c_pan_rate_class(
         "excess_amount": fmt_money(diff_amt),
         "calculation": desc,
         "citations": [make_citation(i["row"], f"PAN={pan} ({entity_type})") for i in inv_list]
-        + [make_citation(p["row"], f"paid={fmt_money(p['amount'])}, rate={rate_str}") for p in pay_list],
+        + [make_citation(p["row"], f"paid={fmt_report_amount(p['amount'], cur)}, rate={rate_str}") for p in pay_list],
         "alternative_explanations": [
             "Supplier holds a Lower Deduction Certificate u/s 197 or transaction is covered by Sec 194-I(a)/194O/194Q instead of Sec 194C.",
             "Fee discount, credit adjustment, or non-TDS deduction coinciding with a 1% or 2% variance.",
@@ -220,7 +223,7 @@ def _match_net_deduction(
 
     for base_label, base_val in bases:
         for rate in deduction_rates:
-            expected_ded = quantize_money(base_val * rate)
+            expected_ded = quantize_money(Fraction(base_val) * Fraction(rate), inv_list[0]["currency"])
             if abs((gross - expected_ded) - paid) <= deduction_tolerance:
                 return {
                     "mode": "rate_deduction",
@@ -232,6 +235,16 @@ def _match_net_deduction(
                     "base_value": base_val,
                 }
     return None
+
+
+def _max_gross_for_rate_deduction(
+    paid: Decimal, max_rate: Decimal, tolerance: Decimal, currency: str,
+) -> Decimal | Fraction:
+    if max_rate >= 1:
+        return Decimal("Infinity")
+    # Rounding the deduction up by half a minor unit can bring a larger invoice into tolerance.
+    upper_paid = Fraction(paid) + Fraction(tolerance) + Fraction(currency_minor_unit(currency)) / 2
+    return upper_paid / (1 - Fraction(max_rate))
 
 
 def check_invoice_payment_matching(
@@ -393,13 +406,13 @@ def check_invoice_payment_matching(
                 inv["credit_applied"] += rem_c
                 if inv["taxable_amount"] > Decimal("0") and cred["taxable_amount"] != Decimal("0"):
                     inv["taxable_amount"] = max(Decimal("0"), inv["taxable_amount"] - abs(cred["taxable_amount"]))
-                reason = f"Partial credit note deducted {fmt_money(rem_c)} from invoice {inv['id']} (net payable {fmt_money(inv['amount'])})."
+                reason = f"Partial credit note deducted {fmt_report_amount(rem_c, inv['currency'])} from invoice {inv['id']} (net payable {fmt_report_amount(inv['amount'], inv['currency'])})."
             lookalikes.append(
                 {
                     "kind": "credit_note_netted",
                     "invoice_id": inv["id"],
                     "credit_note_id": cred["id"],
-                    "amount": fmt_money(rem_c),
+                    "amount": fmt_report_amount(rem_c, inv["currency"]),
                     "currency": inv["currency"],
                     "reason": reason,
                     "citations": [make_citation(inv["row"]), make_citation(cred["row"])],
@@ -430,14 +443,14 @@ def check_invoice_payment_matching(
                         "currency": inv["currency"],
                         "invoice_id": inv["id"],
                         "credit_note_id": cred["id"],
-                        "excess_amount": fmt_money(excess_cn),
+                        "excess_amount": fmt_report_amount(excess_cn, inv["currency"]),
                         "calculation": (
-                            f"Credit note {cred['id']} ({inv['currency']} {fmt_money(rem_c)}) referencing invoice {inv['id']} "
-                            f"exceeds remaining invoice balance {fmt_money(rem_inv_amt)} by {fmt_money(excess_cn)}."
+                            f"Credit note {cred['id']} ({inv['currency']} {fmt_report_amount(rem_c, inv['currency'])}) referencing invoice {inv['id']} "
+                            f"exceeds remaining invoice balance {fmt_report_amount(rem_inv_amt, inv['currency'])} by {fmt_report_amount(excess_cn, inv['currency'])}."
                         ),
                         "citations": [
-                            make_citation(inv["row"], f"inv_orig={fmt_money(inv['original_amount'])} rem={fmt_money(rem_inv_amt)}"),
-                            make_citation(cred["row"], f"cn={fmt_money(rem_c)}"),
+                            make_citation(inv["row"], f"inv_orig={fmt_report_amount(inv['original_amount'], inv['currency'])} rem={fmt_report_amount(rem_inv_amt, inv['currency'])}"),
+                            make_citation(cred["row"], f"cn={fmt_report_amount(rem_c, inv['currency'])}"),
                         ],
                         "alternative_explanations": [
                             "Consolidated multi-invoice volume rebate or penalty credit note referencing only the first invoice number.",
@@ -477,14 +490,14 @@ def check_invoice_payment_matching(
                     "invoice_date": inv["date"].isoformat(),
                     "credit_note_dates": cn_dates,
                     "reversal_ratio_pct": str(ratio_pct),
-                    "excess_amount": fmt_money(washed_total),
+                    "excess_amount": fmt_report_amount(washed_total, inv["currency"]),
                     "calculation": (
-                        f"Quarter-end invoice {inv['id']} ({inv['date'].isoformat()}, {inv['currency']} {fmt_money(inv['original_amount'])}) "
-                        f"was reversed {ratio_pct}% ({inv['currency']} {fmt_money(washed_total)}) via credit note(s) {', '.join(cn_ids)} "
+                        f"Quarter-end invoice {inv['id']} ({inv['date'].isoformat()}, {inv['currency']} {fmt_report_amount(inv['original_amount'], inv['currency'])}) "
+                        f"was reversed {ratio_pct}% ({inv['currency']} {fmt_report_amount(washed_total, inv['currency'])}) via credit note(s) {', '.join(cn_ids)} "
                         f"in the first 15 days of the following quarter ({', '.join(cn_dates)})."
                     ),
-                    "citations": [make_citation(inv["row"], f"quarter_end_inv={fmt_money(inv['original_amount'])}")]
-                    + [make_citation(c["row"], f"next_q_cn={fmt_money(abs(c['amount']))}") for c in creds],
+                    "citations": [make_citation(inv["row"], f"quarter_end_inv={fmt_report_amount(inv['original_amount'], inv['currency'])}")]
+                    + [make_citation(c["row"], f"next_q_cn={fmt_report_amount(abs(c['amount']), inv['currency'])}") for c in creds],
                     "alternative_explanations": [
                         "Genuine post-delivery quality rejection or short-supply return documented with physical return GRN and transporter e-way bill.",
                         "Clerical duplicate billing generated at period close and reversed promptly upon reconciliation.",
@@ -537,7 +550,7 @@ def check_invoice_payment_matching(
                 {
                     "kind": "payment_reversal_netted",
                     "payment_id": rev["id"],
-                    "amount": fmt_money(rev["amount"]),
+                    "amount": fmt_report_amount(rev["amount"], rev["currency"]),
                     "currency": rev["currency"],
                     "reason": "Zero-value payment/adjustment excluded prior to matching.",
                     "citations": [make_citation(rev["row"])],
@@ -570,13 +583,13 @@ def check_invoice_payment_matching(
                 reason = "Payment reversal cancelled prior positive disbursement."
             else:
                 pos["amount"] -= abs_rev
-                reason = f"Partial refund/reversal deducted {fmt_money(abs_rev)} from payment {pos['id']}."
+                reason = f"Partial refund/reversal deducted {fmt_report_amount(abs_rev, rev['currency'])} from payment {pos['id']}."
             lookalikes.append(
                 {
                     "kind": "payment_reversal_netted",
                     "payment_id": pos["id"],
                     "reversal_id": rev["id"],
-                    "amount": fmt_money(abs_rev),
+                    "amount": fmt_report_amount(abs_rev, rev["currency"]),
                     "currency": pos["currency"],
                     "reason": reason,
                     "citations": [make_citation(pos["row"]), make_citation(rev["row"])],
@@ -597,7 +610,7 @@ def check_invoice_payment_matching(
                     break
             lookalikes.append({
                 "kind": "payment_reversal_netted", "reversal_id": rev["id"],
-                "amount": fmt_money(abs_rev - remaining), "currency": rev["currency"],
+                "amount": fmt_report_amount(abs_rev - remaining, rev["currency"]), "currency": rev["currency"],
                 "reason": "Reversal netted against earlier payments linked to the same invoice.",
                 "citations": [make_citation(p["row"]) for p in applied] + [make_citation(rev["row"])],
             })
@@ -654,7 +667,7 @@ def check_invoice_payment_matching(
                         "kind": "matched_split_settlement",
                         "invoice_id": first_inv["id"],
                         "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
-                        "amount": fmt_money(inv_sum),
+                        "amount": fmt_report_amount(inv_sum, first_inv["currency"]),
                         "currency": first_inv["currency"],
                         "reason": f"{len(p_idxs)} partial payments sum exactly to invoice amount.",
                         "citations": [make_citation(first_inv["row"])] + [make_citation(parsed_pays[p]["row"]) for p in p_idxs],
@@ -685,11 +698,11 @@ def check_invoice_payment_matching(
                     "currency": first_inv["currency"],
                     "invoice_ids": [active_invs[i]["id"] for i in i_idxs],
                     "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
-                    "excess_amount": fmt_money(diff),
+                    "excess_amount": fmt_report_amount(diff, first_inv["currency"]),
                     "calculation": (
                         f"Payments ({', '.join(parsed_pays[p]['id'] for p in p_idxs)}) total "
-                        f"{first_inv['currency']} {fmt_money(pay_sum)} vs billed {fmt_money(inv_sum)}; "
-                        f"overpayment = {fmt_money(pay_sum)} - {fmt_money(inv_sum)} = {fmt_money(diff)}"
+                        f"{first_inv['currency']} {fmt_report_amount(pay_sum, first_inv['currency'])} vs billed {fmt_report_amount(inv_sum, first_inv['currency'])}; "
+                        f"overpayment = {fmt_report_amount(pay_sum, first_inv['currency'])} - {fmt_report_amount(inv_sum, first_inv['currency'])} = {fmt_report_amount(diff, first_inv['currency'])}"
                     ),
                     "citations": [make_citation(active_invs[i]["row"], "billed") for i in i_idxs]
                     + [make_citation(parsed_pays[p]["row"], "paid") for p in p_idxs],
@@ -716,9 +729,9 @@ def check_invoice_payment_matching(
                         "kind": "matched_net_of_deduction",
                         "invoice_ids": [active_invs[i]["id"] for i in i_idxs],
                         "payment_ids": [parsed_pays[p]["id"] for p in p_idxs],
-                        "gross_amount": fmt_money(net_match["gross"]),
-                        "paid_amount": fmt_money(net_match["paid"]),
-                        "implied_deduction": fmt_money(net_match["implied_deduction"]),
+                        "gross_amount": fmt_report_amount(net_match["gross"], first_inv["currency"]),
+                        "paid_amount": fmt_report_amount(net_match["paid"], first_inv["currency"]),
+                        "implied_deduction": fmt_report_amount(net_match["implied_deduction"], first_inv["currency"]),
                         "matched_rate": net_match["matched_rate"],
                         "base_used": net_match["base_used"],
                         "currency": first_inv["currency"],
@@ -746,8 +759,9 @@ def check_invoice_payment_matching(
                     pre_pay_amt = active_invs[ii]["amount"]
                     active_invs[ii]["amount"] = max(Decimal("0"), pre_pay_amt - pay_sum)
                     if active_invs[ii]["taxable_amount"] > Decimal("0") and pre_pay_amt > Decimal("0"):
-                        ratio = active_invs[ii]["amount"] / pre_pay_amt
-                        active_invs[ii]["taxable_amount"] = quantize_money(active_invs[ii]["taxable_amount"] * ratio)
+                        taxable = Fraction(active_invs[ii]["taxable_amount"])
+                        ratio = Fraction(active_invs[ii]["amount"]) / Fraction(pre_pay_amt)
+                        active_invs[ii]["taxable_amount"] = quantize_money(taxable * ratio, active_invs[ii]["currency"])
                     partial_applied_inv_idxs.add(ii)
                 else:
                     rem_p = pay_sum
@@ -767,8 +781,9 @@ def check_invoice_payment_matching(
                         else:
                             active_invs[ii]["amount"] = pre_ii_amt - rem_p
                             if active_invs[ii]["taxable_amount"] > Decimal("0"):
-                                ratio = active_invs[ii]["amount"] / pre_ii_amt
-                                active_invs[ii]["taxable_amount"] = quantize_money(active_invs[ii]["taxable_amount"] * ratio)
+                                taxable = Fraction(active_invs[ii]["taxable_amount"])
+                                ratio = Fraction(active_invs[ii]["amount"]) / Fraction(pre_ii_amt)
+                                active_invs[ii]["taxable_amount"] = quantize_money(taxable * ratio, active_invs[ii]["currency"])
                             partial_applied_inv_idxs.add(ii)
                             rem_p = Decimal("0")
 
@@ -831,7 +846,7 @@ def check_invoice_payment_matching(
             matched_exact_count += 1
 
     # Pass 2b: Unreferenced 1-to-1 net-of-deduction match (TDS / gateway fees) within date window
-    max_rate = max((r for r in (deduction_rates or []) if Decimal("0") < r < Decimal("0.90")), default=Decimal("0"))
+    max_rate = max(Decimal("0"), max(deduction_rates or [Decimal("0")]))
     for vc_key, p_list in sorted(unmatched_pays_by_vc.items()):
         s_idxs = sorted_inv_idx_by_vc.get(vc_key, [])
         s_amts = sorted_inv_amt_by_vc.get(vc_key, [])
@@ -849,7 +864,7 @@ def check_invoice_payment_matching(
             lo = bisect_left(s_amts, pay["amount"] + amount_tolerance)
             exp_hi = pay["amount"] + pay["tds_amount"] + pay["fee_amount"] + max_inv_exp_vc + deduction_tolerance
             if deduction_rates:
-                rate_hi = (pay["amount"] + deduction_tolerance) / (Decimal("1") - max_rate)
+                rate_hi = _max_gross_for_rate_deduction(pay["amount"], max_rate, deduction_tolerance, pay["currency"])
                 hi_bound = max(exp_hi, rate_hi)
             else:
                 hi_bound = exp_hi
@@ -895,9 +910,9 @@ def check_invoice_payment_matching(
                     "kind": "matched_net_of_deduction",
                     "invoice_ids": [inv["id"]],
                     "payment_ids": [pay["id"]],
-                    "gross_amount": fmt_money(nm["gross"]),
-                    "paid_amount": fmt_money(nm["paid"]),
-                    "implied_deduction": fmt_money(nm["implied_deduction"]),
+                    "gross_amount": fmt_report_amount(nm["gross"], inv["currency"]),
+                    "paid_amount": fmt_report_amount(nm["paid"], inv["currency"]),
+                    "implied_deduction": fmt_report_amount(nm["implied_deduction"], inv["currency"]),
                     "matched_rate": nm["matched_rate"],
                     "base_used": nm["base_used"],
                     "currency": inv["currency"],
@@ -933,8 +948,8 @@ def check_invoice_payment_matching(
                 continue
             exp_bound = pay["amount"] + pay["tds_amount"] + pay["fee_amount"] + max_inv_exp_3a + deduction_tolerance
             rate_bound = (
-                (pay["amount"] + deduction_tolerance) / (Decimal("1") - max_rate)
-                if max_rate > Decimal("0")
+                _max_gross_for_rate_deduction(pay["amount"], max_rate, deduction_tolerance, pay["currency"])
+                if deduction_rates
                 else (pay["amount"] + amount_tolerance)
             )
             max_gross_cand = max(rate_bound, exp_bound)
@@ -965,7 +980,7 @@ def check_invoice_payment_matching(
                             "kind": "matched_subset_settlement",
                             "payment_id": pay["id"],
                             "invoice_ids": [active_invs[i]["id"] for i in chosen_invs],
-                            "amount": fmt_money(pay["amount"]),
+                            "amount": fmt_report_amount(pay["amount"], pay["currency"]),
                             "currency": pay["currency"],
                             "reason": "Single batch payment equals sum of multiple open invoices.",
                             "citations": [make_citation(pay["row"])] + [make_citation(active_invs[i]["row"]) for i in chosen_invs],
@@ -973,7 +988,7 @@ def check_invoice_payment_matching(
                     )
                 elif len(sols) > 1:
                     ambiguous_subsets += 1
-                elif deduction_rates or (pay["tds_amount"] + pay["fee_amount"]) > Decimal("0"):
+                elif deduction_rates or max_inv_exp_3a + pay["tds_amount"] + pay["fee_amount"] > 0:
                     net_matches_3a: list[tuple[list[int], dict[str, Any]]] = []
                     for r_sz in range(2, min(max_subset_size, len(pool_idxs)) + 1):
                         for combo in combinations(pool_idxs, r_sz):
@@ -1000,9 +1015,9 @@ def check_invoice_payment_matching(
                                 "kind": "matched_net_of_deduction",
                                 "invoice_ids": [active_invs[i]["id"] for i in chosen_invs],
                                 "payment_ids": [pay["id"]],
-                                "gross_amount": fmt_money(nm["gross"]),
-                                "paid_amount": fmt_money(nm["paid"]),
-                                "implied_deduction": fmt_money(nm["implied_deduction"]),
+                                "gross_amount": fmt_report_amount(nm["gross"], pay["currency"]),
+                                "paid_amount": fmt_report_amount(nm["paid"], pay["currency"]),
+                                "implied_deduction": fmt_report_amount(nm["implied_deduction"], pay["currency"]),
                                 "matched_rate": nm["matched_rate"],
                                 "base_used": nm["base_used"],
                                 "currency": pay["currency"],
@@ -1059,7 +1074,7 @@ def check_invoice_payment_matching(
                             "kind": "matched_split_settlement",
                             "invoice_id": inv["id"],
                             "payment_ids": [parsed_pays[p]["id"] for p in chosen_pays],
-                            "amount": fmt_money(inv["amount"]),
+                            "amount": fmt_report_amount(inv["amount"], inv["currency"]),
                             "currency": inv["currency"],
                             "reason": "Multiple payments sum exactly to open invoice.",
                             "citations": [make_citation(inv["row"])] + [make_citation(parsed_pays[p]["row"]) for p in chosen_pays],
@@ -1097,9 +1112,9 @@ def check_invoice_payment_matching(
                     "invoice_ref": pay["invoice_ref"],
                     "age_days": age_days,
                     "as_of_date": ref_date.isoformat(),
-                    "excess_amount": fmt_money(pay["amount"]),
+                    "excess_amount": fmt_report_amount(pay["amount"], pay["currency"]),
                     "calculation": (
-                        f"Vendor advance/deposit {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} "
+                        f"Vendor advance/deposit {pay['id']} of {pay['currency']} {fmt_report_amount(pay['amount'], pay['currency'])} "
                         f"paid on {pay['date'].isoformat()} remains unadjusted for {age_days} days as of "
                         f"{ref_date.isoformat()} with no linked invoice or GRN."
                     ),
@@ -1126,8 +1141,8 @@ def check_invoice_payment_matching(
                     "currency": pay["currency"],
                     "payment_id": pay["id"],
                     "invoice_ref": pay["invoice_ref"],
-                    "excess_amount": fmt_money(pay["amount"]),
-                    "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_money(pay['amount'])} on {pay['date'].isoformat()} has no matching invoice.",
+                    "excess_amount": fmt_report_amount(pay["amount"], pay["currency"]),
+                    "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_report_amount(pay['amount'], pay['currency'])} on {pay['date'].isoformat()} has no matching invoice.",
                     "citations": [make_citation(pay["row"], f"invoice_ref={pay['invoice_ref'] or 'blank'}")],
                     "alternative_explanations": [
                         "Advance payment / prepayment for an invoice issued after the extract cutoff.",
@@ -1144,7 +1159,7 @@ def check_invoice_payment_matching(
     return make_check_result(
         check_name="match",
         parameters={
-            "amount_tolerance": fmt_money(amount_tolerance),
+            "amount_tolerance": fmt_report_amount(amount_tolerance, ""),
             "min_days_before_invoice": min_days_before_invoice,
             "max_days_after_invoice": max_days_after_invoice,
             "max_subset_candidates": max_subset_candidates,
@@ -1153,7 +1168,7 @@ def check_invoice_payment_matching(
             "date_format": date_format,
             "as_of_date": ref_date.isoformat() if ref_date else None,
             "deduction_rates": [format(r, "f") for r in (deduction_rates or [])],
-            "deduction_tolerance": fmt_money(deduction_tolerance),
+            "deduction_tolerance": fmt_report_amount(deduction_tolerance, ""),
         },
         input_summary={
             "invoices_total": len(invoices),

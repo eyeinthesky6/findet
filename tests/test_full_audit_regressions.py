@@ -32,6 +32,49 @@ def test_zero_nrv_is_a_value_but_missing_nrv_is_a_coverage_gap(tmp_path: Path) -
     assert any(gap["kind"] == "inventory_nrv_missing" for gap in result["coverage_limitations"])
 
 
+def test_duplicate_payroll_vendor_and_trial_balance_impacts_keep_minor_units(tmp_path: Path) -> None:
+    record = {"date": "2026-04-01", "currency": "KWD"}
+    invoice = {**record, "invoice_no": "I", "vendor_id": "V", "amount": "0.001"}
+    cases = (
+        ("duplicates", {"input": [invoice, invoice]}),
+        ("payroll", {
+            "payroll_register": [{**record, "employee_id": "E", "net_pay": "1.002"}],
+            "bank_payments": [{**record, "employee_id": "E", "amount": "1.001"}],
+        }),
+        ("vendors", {
+            "vendors": [{"vendor_id": "V", "bank_account": "111"}],
+            "payments": [{**record, "vendor_id": "V", "beneficiary_account": "222", "amount": "0.001"}],
+        }),
+        ("controller", {
+            "trial_balance": [{**record, "account_name": "Bank", "account_type": "asset", "debit": "0.001"}],
+        }),
+    )
+    for command, tables in cases:
+        extra = ("--tolerance", "0") if command in {"payroll", "controller"} else ()
+        result = _check(tmp_path, command, extra=extra, **tables)
+        assert "0.001" in {f.get("excess_amount") for f in result["findings"]}, command
+
+
+def test_invoice_template_compares_exact_amounts_in_the_same_currency(tmp_path: Path) -> None:
+    source = {"description": "Monthly technical services", "date": "2026-04-01"}
+    rows = [
+        {**source, "vendor_id": vendor, "invoice_id": vendor, "currency": currency, "amount": amount}
+        for vendor, currency, amount in (
+            ("A", "KWD", "10.001"), ("B", "KWD", "10.002"), ("C", "USD", "10.001"), ("D", "KWD", "10.0010"),
+        )
+    ]
+    rows.append({**source, "vendor_id": "E", "invoice_id": "E", "amount": "10.001"})
+    result = _check(tmp_path, "invoice-forensics", invoices=rows)
+    suspects = [f for f in result["findings"] if f["kind"] == "cross_vendor_identical_invoice_template"]
+    assert [(f["currency"], f["excess_amount"], f["vendor_count"]) for f in suspects] == [("KWD", "10.001", 2)]
+
+    unresolved = _check(tmp_path, "invoice-forensics", extra=("--default-currency", ""), invoices=[
+        {**source, "vendor_id": vendor, "invoice_id": vendor, "amount": "10.001"} for vendor in ("E", "F")
+    ])
+    assert not any(f["kind"] == "cross_vendor_identical_invoice_template" for f in unresolved["findings"])
+    assert any(g["kind"] == "invoice_template_currency_missing" and g["count"] == 2 for g in unresolved["coverage_limitations"])
+
+
 def test_payroll_does_not_give_one_employee_the_shared_account_payment(tmp_path: Path) -> None:
     staff = [
         {"employee_id": "E1", "employee_name": "One", "bank_account": "SHARED", "net_pay": "10000"},
@@ -81,10 +124,79 @@ def test_match_as_of_excludes_both_legs_and_late_reversals(tmp_path: Path) -> No
     assert any(gap["kind"] == "post_cutoff_match_rows_excluded" and gap["count"] == 2 for gap in result["coverage_limitations"])
 
 
-def test_cash_forecast_refuses_an_opening_balance_in_a_different_currency(tmp_path: Path) -> None:
+def test_matching_retains_minor_units_and_rate_candidates(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "match", extra=("--deduction-rates", "0.10", "--deduction-tolerance", "0"),
+        invoices=[
+            {"invoice_id": "J", "vendor_id": "VJ", "currency": "JPY", "date": "2026-04-01", "amount": "100"},
+            {"invoice_id": "K", "vendor_id": "VK", "currency": "KWD", "date": "2026-04-01", "amount": "10.015"},
+            {"invoice_id": "S1", "vendor_id": "VS", "currency": "KWD", "date": "2026-04-01", "amount": "10.015"},
+            {"invoice_id": "S2", "vendor_id": "VS", "currency": "KWD", "date": "2026-04-01", "amount": "0.005"},
+            {"invoice_id": "C", "vendor_id": "VC", "currency": "CLF", "date": "2026-04-01", "amount": "1"},
+        ],
+        payments=[
+            {"invoice_ref": "J", "vendor_id": "VJ", "currency": "JPY", "date": "2026-04-02", "amount": "101"},
+            {"payment_id": "K-P", "vendor_id": "VK", "currency": "KWD", "date": "2026-04-02", "amount": "9.013"},
+            {"payment_id": "S-P", "vendor_id": "VS", "currency": "KWD", "date": "2026-04-02", "amount": "9.018"},
+            {"invoice_ref": "C", "vendor_id": "VC", "currency": "CLF", "date": "2026-04-02", "amount": "1.0001"},
+        ],
+    )
+    assert result["input_summary"]["matched_net_of_deduction"] == 3
+    deducted = [m for m in result["lookalikes_filtered"] if m["kind"] == "matched_net_of_deduction"]
+    assert {(m["gross_amount"], m["paid_amount"], m["implied_deduction"]) for m in deducted} == {
+        ("10.015", "9.013", "1.002"), ("10.020", "9.018", "1.002"),
+    }
+    assert {(f["currency"], f["excess_amount"]) for f in result["findings"] if f["kind"] == "overpayment"} == {
+        ("JPY", "1"), ("CLF", "0.0001"),
+    }
+
+
+def test_batch_payment_can_use_deductions_recorded_only_on_invoices(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "match", extra=("--deduction-tolerance", "0"),
+        invoices=[
+            {"invoice_id": "A", "vendor_id": "V", "currency": "KWD", "date": "2026-04-01", "amount": "3.005", "fee_amount": "0.001"},
+            {"invoice_id": "B", "vendor_id": "V", "currency": "KWD", "date": "2026-04-01", "amount": "7.014", "fee_amount": "0.002"},
+        ],
+        payments=[{"payment_id": "P", "vendor_id": "V", "currency": "KWD", "date": "2026-04-02", "amount": "10.016"}],
+    )
+    assert result["input_summary"]["matched_net_of_deduction"] == 2
+    match, = [row for row in result["lookalikes_filtered"] if row["kind"] == "matched_net_of_deduction"]
+    assert match["implied_deduction"] == "0.003"
+
+
+def test_cash_forecast_conserves_minor_units_in_base_and_stress(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "cfo-cashflow",
+        extra=("--default-currency", "KWD", "--cash-balance", "0.001", "--as-of-date", "2026-04-01",
+               "--horizon-weeks", "2"),
+        open_invoices=[
+            {"ledger_side": "AR", "date": "2026-04-01", "due_date": "2026-04-02", "amount": "0.006"},
+            {"ledger_side": "AP", "date": "2026-04-01", "due_date": "2026-04-02", "amount": "0.007"},
+            {"ledger_side": "AP", "date": "2026-04-01", "due_date": "2026-04-08", "amount": "0.001"},
+        ],
+    )
+    summary = result["input_summary"]
+    schedule = summary["rolling_13_week_forecast"]["KWD"]
+    columns = ("opening_cash", "projected_inflows", "projected_outflows", "closing_cash")
+    assert [tuple(week[k] for k in columns) for week in schedule] == [
+        ("0.001", "0.006", "0.007", "0.000"),
+        ("0.000", "0.000", "0.001", "-0.001"),
+    ]
+    assert summary["stress_scenarios"]["KWD"]["ar_haircut_20pct"]["trough_closing_cash"] == "-0.002"
+    assert summary["stress_scenarios"]["KWD"]["ar_delayed_2_weeks"]["trough_closing_cash"] == "-0.007"
+    assert next(f for f in result["findings"] if f["kind"] == "projected_cash_crunch")["excess_amount"] == "0.001"
+
+
+def test_cash_forecast_refuses_balances_and_buffers_in_a_different_currency(tmp_path: Path) -> None:
+    transactions = [{"date": "2026-04-01", "amount": "-100", "currency": "USD"}]
     result = _invoke(tmp_path, "cfo-cashflow", extra=("--cash-balance", "75000", "--as-of-date", "2026-04-01"),
-                     input=[{"date": "2026-04-01", "amount": "-100", "currency": "USD"}])
+                     input=transactions)
     assert result.returncode == 2 and "Opening cash currency INR" in result.stderr
+    result = _invoke(tmp_path, "cfo-cashflow",
+                     extra=("--default-currency", "USD", "--min-cash-buffer", "KWD 0.001", "--as-of-date", "2026-04-01"),
+                     input=transactions)
+    assert result.returncode == 2 and "Minimum cash buffer currency KWD" in result.stderr
 
 
 def test_purchase_order_rates_follow_the_referenced_line(tmp_path: Path) -> None:
@@ -102,6 +214,20 @@ def test_purchase_order_rates_follow_the_referenced_line(tmp_path: Path) -> None
     result = _check(tmp_path, "discrepancies", invoice_lines=billed, po_lines=items)
     assert not result["findings"]
     assert any(gap["kind"] == "purchase_order_rate_scope_unresolved" for gap in result["coverage_limitations"])
+
+
+def test_invoice_line_evidence_keeps_a_subcent_discrepancy_and_its_rate(tmp_path: Path) -> None:
+    item = {"po_id": "PO", "po_line_no": "1", "item_code": "SKU", "vendor_id": "V", "qty": "2", "currency": "KWD"}
+    result = _check(
+        tmp_path, "discrepancies", extra=("--tolerance", "0"),
+        invoice_lines=[{**item, "invoice_id": "I", "unit_price": "1.0005", "line_total": "2.002"}],
+        po_lines=[{**item, "unit_price": "1.000"}],
+    )
+    assert {f["kind"]: f["excess_amount"] for f in result["findings"]} == {
+        "line_arithmetic_discrepancy": "0.001",
+        "rate_overbilling": "0.001",
+    }
+    assert all("1.0005" in f["calculation"] for f in result["findings"])
 
 
 def test_tiered_purchase_quantities_use_the_evidence_available_for_each_comparison(tmp_path: Path) -> None:
@@ -176,6 +302,132 @@ def test_fx_distinguishes_zero_booked_value_from_absent_input(tmp_path: Path) ->
     assert any(gap["kind"] == "fx_revaluation_inputs_missing" for gap in result["coverage_limitations"])
 
 
+def test_fx_checks_quantize_at_the_home_currency_minor_unit(tmp_path: Path) -> None:
+    cases = (
+        ("JPY", "10.50", "10", "1", "10.499"),
+        ("KWD", "1.2345", "1.234", "0.001", "1.23449"),
+        ("CLF", "1.23445", "1.2344", "0.0001", "1.234449"),
+    )
+    for currency, tie, booked, impact, below_tie in cases:
+        result = _check(
+            tmp_path, "treasury-audit", extra=("--default-currency", currency, "--tolerance", "0"),
+            fx_open_items=[
+                {"record_id": "TIE", "fc_amount": "-1", "closing_rate": tie, "booked_home_amount": f"-{booked}"},
+                {"record_id": "BELOW", "fc_amount": "1", "closing_rate": below_tie, "booked_home_amount": booked},
+                {"record_id": "WRONG-UNIT", "fc_amount": "1", "closing_rate": tie, "booked_home_amount": "EUR 9"},
+            ],
+        )
+        assert [(f["citations"][0]["record_id"], f["currency"], f["excess_amount"]) for f in result["findings"]] == [
+            ("TIE", currency, impact),
+        ]
+        assert next(gap for gap in result["coverage_limitations"] if gap["kind"] == "fx_revaluation_inputs_missing")["count"] == 1
+
+
+def test_treasury_keeps_distinct_recorded_amounts_and_valuation_differences(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path, "treasury-audit", extra=("--tolerance", "0"),
+        inventory=[{"sku": "KWD-1", "currency": "KWD", "carrying_cost": "50.002", "nrv": "50.001"}],
+        card_txns=[
+            {"employee_id": "E1", "date": "2026-04-01", "amount": "KWD 10.001"},
+            {"employee_id": "E2", "date": "2026-04-01", "amount": "KWD 10.001"},
+        ],
+        reimbursements=[
+            {"employee_id": "E1", "date": "2026-04-01", "amount": "KWD 10.002"},
+            {"employee_id": "E2", "date": "2026-04-01", "amount": "KWD 10.0010"},
+        ],
+    )
+    findings = {f["kind"]: f for f in result["findings"]}
+    assert findings["slow_moving_or_obsolete_inventory"]["excess_amount"] == "0.001"
+    expense, = [f for f in result["findings"] if f["kind"] == "duplicate_card_and_cash_expense_claim"]
+    assert expense["employee"] == "e2"
+    assert "KWD 10.001" in expense["calculation"]
+    assert expense["excess_amount"] is None
+
+
+def test_fx_checks_zero_foreign_balance_and_keeps_home_amounts_in_currency(tmp_path: Path) -> None:
+    result = _check(tmp_path, "treasury-audit", extra=("--default-currency", "USD", "--tolerance", "0"),
+                    fx_open_items=[
+                        {"record_id": "CLOSED", "fc_amount": 0, "booked_home_amount": "-150.00"},
+                        {"record_id": "HOME-UNIT", "fc_amount": 1, "closing_rate": "1.004", "booked_home_amount": "1.00"},
+                        {"record_id": "INR-ONLY", "fc_amount": 10, "closing_rate": 2, "inr_amount": 80},
+                        {"record_id": "EMPTY", "fc_amount": 0},
+                    ])
+    assert [(row["citations"][0]["record_id"], row["currency"], row["excess_amount"]) for row in result["findings"]] == [
+        ("CLOSED", "USD", "150.00"),
+    ]
+    assert next(gap for gap in result["coverage_limitations"] if gap["kind"] == "fx_revaluation_inputs_missing")["count"] == 2
+
+
+def test_equal_card_and_cash_amounts_are_an_unquantified_lead(tmp_path: Path) -> None:
+    amount_match = {"employee_id": "E-1", "date": "2026-04-07", "currency": "INR", "amount": "425.00"}
+    result = _check(tmp_path, "treasury-audit",
+                    card_txns=[{**amount_match, "record_id": "CARD1"}, {**amount_match, "record_id": "CARD2"}],
+                    reimbursements=[{**amount_match, "record_id": "CASH1"}, {**amount_match, "record_id": "CASH2"}])
+    (finding,) = result["findings"]
+    assert (finding["kind"], finding["status"], finding["excess_amount"]) == (
+        "duplicate_card_and_cash_expense_claim", "unexplained_anomaly", None,
+    )
+    assert {citation["record_id"] for citation in finding["citations"]} == {"CARD1", "CARD2", "CASH1", "CASH2"}
+
+
+def test_master_delta_preserves_zero_values_and_entity_namespaces(tmp_path: Path) -> None:
+    result = _check(tmp_path, "check-delta", extra=("--watch-cols", "credit_limit,on_hold"),
+                    prior=[{"vendor_id": 0}, {"employee_id": "SAME", "on_hold": True}],
+                    current=[{"vendor_id": 0, "credit_limit": 0, "on_hold": False}, {"vendor_id": "SAME", "on_hold": False}])
+    by_kind = {row["kind"]: row for row in result["findings"]}
+    assert by_kind["delta_new_master_record"]["record_key"] == "SAME"
+    changed = by_kind["delta_sensitive_field_changed"]
+    assert changed["record_key"] == "0"
+    assert changed["changes"] == ["credit_limit: '' -> '0'", "on_hold: '' -> 'False'"]
+
+
+def test_invalid_bank_reconciliation_date_leaves_other_treasury_rows_running(tmp_path: Path) -> None:
+    result = _check(tmp_path, "treasury-audit", extra=("--as-of-date", "2026-04-15"),
+                    brs_items=[
+                        {"record_id": "BAD", "date": "invalid", "amount": "900"},
+                        {"record_id": "OPEN", "date": "2026-01-01", "item_type": "cheque", "amount": "-400"},
+                    ],
+                    fx_open_items=[{"record_id": "FX", "fc_amount": 1, "closing_rate": 100, "booked_home_amount": 0}])
+    assert {finding["kind"]: finding["excess_amount"] for finding in result["findings"]} == {
+        "brs_stale_cheque_or_deposit": "400.00",
+        "fx_revaluation_missing_or_mismatch": "100.00",
+    }
+    assert next(gap for gap in result["coverage_limitations"] if gap["kind"] == "brs_inputs_invalid")["count"] == 1
+
+
+def test_zero_primary_fields_are_preserved_in_tax_payroll_and_credit(tmp_path: Path) -> None:
+    payroll = _check(tmp_path, "payroll",
+                     payroll_register=[{"employee_id": "E1", "net_pay": "900", "epf": "100", "overtime": "40"},
+                                       {"employee_id": "E1", "net_pay": "50", "allowance": "50"}],
+                     challans=[{"head": "epf", "amount": 0, "paid_amount": 100}])
+    assert [(row["kind"], row.get("excess_amount")) for row in payroll["findings"]] == [
+        ("payroll_statutory_deduction_challan_mismatch", "100.00"),
+    ]
+    assert {Path(c["file"]).name for c in payroll["findings"][0]["citations"]} == {"payroll_register.json", "challans.json"}
+
+    tax = _check(tmp_path, "tax-crossfile",
+                 gstr3b=[{"rcm_tax_paid": 0, "table_3_1_d": 100, "rcm_itc_claimed": 100}])
+    assert [(row["kind"], row["excess_amount"]) for row in tax["findings"]] == [("gst_rcm_3b_table_mismatch", "100.00")]
+
+    credit = _check(tmp_path, "statutory-audit",
+                    dp_inputs=[{"eligible_ar": 0, "receivables_under_90d": 2000, "cc_utilized": 500}])
+    assert [(row["kind"], row["excess_amount"]) for row in credit["findings"]] == [("drawing_power_shortfall", "500.00")]
+
+
+def test_statutory_rate_comparison_uses_only_dated_rows_through_cutoff(tmp_path: Path) -> None:
+    result = _check(tmp_path, "statutory-audit", extra=("--as-of-date", "2026-03-15"), transactions=[
+        {"record_id": "BASE", "date": "2026-03-01", "item_code": "A", "unit_price": 100},
+        {"record_id": "IN-SCOPE", "date": "2026-03-15", "item_code": "A", "unit_price": 120,
+         "qty": 5, "is_related_party": True},
+        {"record_id": "FUTURE", "date": "2026-03-16", "item_code": "A", "unit_price": 500},
+        {"record_id": "LOAN", "date": "2026-03-16", "txn_type": "loan_taken", "payment_mode": "cash", "amount": 25000},
+    ])
+    (finding,) = result["findings"]
+    assert (finding["kind"], finding["excess_amount"]) == ("rpt_arms_length_rate_deviation", "100.00")
+    assert {item["record_id"] for item in finding["citations"]} == {"BASE", "IN-SCOPE"}
+    assert result["input_summary"]["transactions_after_as_of"] == 2
+
+
 def test_tds_rate_screen_respects_negative_certificate_flags_and_unmapped_sections(tmp_path: Path) -> None:
     result = _check(tmp_path, "tax-crossfile", books_tds=[
         {"tds_section": "194C", "gross_amount": 100000, "tds_deducted": 0, "cert_197": "no"},
@@ -184,3 +436,11 @@ def test_tds_rate_screen_respects_negative_certificate_flags_and_unmapped_sectio
     (finding,) = result["findings"]
     assert (finding["kind"], finding["status"], finding["excess_amount"]) == ("tds_short_deduction_by_section", "unexplained_anomaly", "1000.00")
     assert any(gap["kind"] == "tds_section_screen_unavailable" for gap in result["coverage_limitations"])
+
+    rounded_screen = _check(tmp_path, "tax-crossfile", extra=("--tolerance", "0"), books_tds=[
+        {"tds_section": "194C", "gross_amount": "100.10", "tds_deducted": "1.00"},
+        {"tds_section": "194C", "gross_amount": "100.50", "tds_deducted": "1.00"},
+    ])
+    (finding,) = rounded_screen["findings"]
+    assert finding["excess_amount"] == "0.01"
+    assert "screening difference is 0.01" in finding["calculation"]

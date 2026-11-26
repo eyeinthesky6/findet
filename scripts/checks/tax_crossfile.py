@@ -13,7 +13,7 @@ from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     parse_date,
@@ -71,9 +71,9 @@ def _compare_outward_totals(
             scope = f" for {' / '.join(value for value in (gstin, period) if value)}" if gstin or period else ""
             findings.append({
                 "kind": "gst_outward_sales_gstr1_3b_mismatch", "status": "verified_discrepancy", "severity": "high",
-                "currency": currency, "excess_amount": fmt_money(diff), "return_period": period or None,
+                "currency": currency, "excess_amount": fmt_report_amount(diff, currency), "return_period": period or None,
                 "filing_gstin": gstin or None, "compared_measure": measure,
-                "calculation": f"{left_name} {measure}{scope} ({fmt_money(left_total)}) differs from {right_name} ({fmt_money(right_total)}) by {fmt_money(diff)}.",
+                "calculation": f"{left_name} {measure}{scope} ({fmt_report_amount(left_total, currency)}) differs from {right_name} ({fmt_report_amount(right_total, currency)}) by {fmt_report_amount(diff, currency)}.",
                 "alternative_explanations": ["A credit note, amendment, or filing timing difference may explain the variance."],
                 "citations": [make_citation(row, left_name) for row in left_rows] + [make_citation(row, right_name) for row in right_rows],
             })
@@ -159,16 +159,16 @@ def check_tax_crossfile_reconciliation(
                         "status": "unexplained_anomaly",
                         "severity": "high",
                         "currency": currency,
-                        "excess_amount": str(quantize_money(amt)),
-                        "calculation": f"B2B/Export invoice '{row.get('invoice_id') or row.get('invoice_no') or ''}' ({fmt_money(amt)}) has no e-Invoice IRN.",
+                        "excess_amount": fmt_report_amount(amt, currency),
+                        "calculation": f"B2B/Export invoice '{row.get('invoice_id') or row.get('invoice_no') or ''}' ({fmt_report_amount(amt, currency)}) has no e-Invoice IRN.",
                         "innocent_alternatives": ["Entity below mandatory e-invoice AATO threshold (₹5 Cr) or exempt category (GTA/banking)."],
                         "citations": [make_citation(row, "missing IRN")],
                     })
 
     # 3. GSTR-3B RCM Table 3.1(d) tax paid vs Table 4(A)(2)/(3) ITC claimed
     for row in (gstr3b_rows or []):
-        rcm_paid = parse_optional_decimal(row.get("rcm_tax_paid") or row.get("table_3_1_d"), "rcm_tax_paid", Decimal("0"))
-        rcm_itc = parse_optional_decimal(row.get("rcm_itc_claimed") or row.get("table_4_a_2_3"), "rcm_itc_claimed", Decimal("0"))
+        rcm_paid = parse_optional_decimal(first_supplied(row, "rcm_tax_paid", "table_3_1_d"), "rcm_tax_paid", Decimal("0"))
+        rcm_itc = parse_optional_decimal(first_supplied(row, "rcm_itc_claimed", "table_4_a_2_3"), "rcm_itc_claimed", Decimal("0"))
         if rcm_itc > rcm_paid + tolerance:
             excess = rcm_itc - rcm_paid
             findings.append({
@@ -176,10 +176,10 @@ def check_tax_crossfile_reconciliation(
                 "status": "verified_discrepancy",
                 "severity": "high",
                 "currency": currency,
-                "excess_amount": str(quantize_money(excess)),
-                "calculation": f"GSTR-3B Table 4(A) RCM ITC claimed ({fmt_money(rcm_itc)}) exceeds Table 3.1(d) RCM tax paid ({fmt_money(rcm_paid)}) by {fmt_money(excess)}.",
+                "excess_amount": fmt_report_amount(excess, currency),
+                "calculation": f"GSTR-3B Table 4(A) RCM ITC claimed ({fmt_report_amount(rcm_itc, currency)}) exceeds Table 3.1(d) RCM tax paid ({fmt_report_amount(rcm_paid, currency)}) by {fmt_report_amount(excess, currency)}.",
                 "innocent_alternatives": ["RCM tax paid in prior month and ITC availed upon receipt of services/goods in current month."],
-                "citations": [make_citation(row, f"RCM ITC > RCM tax paid by {fmt_money(excess)}")],
+                "citations": [make_citation(row, f"RCM ITC > RCM tax paid by {fmt_report_amount(excess, currency)}")],
             })
 
     # 4. Books TDS short deduction by section & PAN
@@ -202,14 +202,14 @@ def check_tax_crossfile_reconciliation(
         if rates is None:
             unavailable_tds_sections.add(sec)
             continue
-        base = parse_optional_decimal(row.get("gross_amount") or row.get("base_amount") or row.get("amount"), "gross_amount", Decimal("0"))
+        base = parse_optional_decimal(first_supplied(row, "gross_amount", "base_amount", "amount"), "gross_amount", Decimal("0"))
         tds_ded = parse_optional_decimal(first_supplied(row, "tds_deducted", "tds_amount", "tds"), "tds_deducted")
         if base <= Decimal("0"):
             continue
         pan = str(row.get("pan") or "").strip().upper()
         rate = rates.for_pan(pan)
         min_rate = format((rate * 100).normalize(), "f")
-        expected_min_tds = base * rate
+        expected_min_tds = quantize_money(base * rate, currency)
         if (expected_min_tds - tds_ded) > tolerance:
             short = expected_min_tds - tds_ded
             findings.append({
@@ -220,13 +220,13 @@ def check_tax_crossfile_reconciliation(
                 "tds_screen_date": rate_date.isoformat() if rate_date else None,
                 "tds_screen_rate": format(rate, "f"),
                 "currency": currency,
-                "excess_amount": str(quantize_money(short)),
+                "excess_amount": fmt_report_amount(short, currency),
                 "calculation": (
-                    f"TDS deducted {fmt_money(tds_ded)} on {fmt_money(base)} is below the {min_rate}% screen for {sec} "
-                    f"({fmt_money(expected_min_tds)}). The screening difference is {fmt_money(short)}. Confirm applicability and the governing tax year."
+                    f"TDS deducted {fmt_report_amount(tds_ded, currency)} on {fmt_report_amount(base, currency)} is below the {min_rate}% screen for {sec} "
+                    f"({fmt_report_amount(expected_min_tds, currency)}). The screening difference is {fmt_report_amount(short, currency)}. Confirm applicability and the governing tax year."
                 ),
                 "innocent_alternatives": ["Threshold exemption (e.g. 194C ₹30k/₹1L) or Section 197 certificate not flagged in export."],
-                "citations": [make_citation(row, f"Sec {sec} short TDS {fmt_money(short)}")],
+                "citations": [make_citation(row, f"Sec {sec} short TDS {fmt_report_amount(short, currency)}")],
             })
 
     if unavailable_tds_sections:
@@ -251,16 +251,16 @@ def check_tax_crossfile_reconciliation(
             coverage.append({"kind": "tds_challan_dates_unresolved", "detail": "A deposit or due date precedes its deduction date. Confirm the linked dates.", "citations": [make_citation(row)]})
             continue
         if dep_dt > due_dt:
-            amt = parse_optional_decimal(row.get("amount") or row.get("tds_amount"), "tds_amount", Decimal("0"))
+            amt = parse_optional_decimal(first_supplied(row, "amount", "tds_amount"), "tds_amount", Decimal("0"))
             days_late = (dep_dt - due_dt).days
             findings.append({
                 "kind": "tds_late_challan_deposit_201_1a",
                 "status": "verified_discrepancy" if supplied_due is not None else "unexplained_anomaly",
                 "severity": "medium",
                 "currency": currency,
-                "excess_amount": str(quantize_money(amt)),
+                "excess_amount": fmt_report_amount(amt, currency),
                 "days_late": days_late,
-                "calculation": f"The {fmt_money(amt)} TDS challan posted on {dep_dt.isoformat()}, {days_late} days after the {'supplied' if supplied_due is not None else 'screening'} due date {due_dt.isoformat()}. The amount is the challan principal. Confirm the applicable due date and any interest separately.",
+                "calculation": f"The {fmt_report_amount(amt, currency)} TDS challan posted on {dep_dt.isoformat()}, {days_late} days after the {'supplied' if supplied_due is not None else 'screening'} due date {due_dt.isoformat()}. The amount is the challan principal. Confirm the applicable due date and any interest separately.",
                 "innocent_alternatives": ["Bank holiday extension or challan date reflects bank clearing rather than payment initiation."],
                 "citations": [make_citation(row, f"late deposit +{days_late}d")],
             })
@@ -305,8 +305,8 @@ def check_tax_crossfile_reconciliation(
                     "deductor_tan": tan,
                     "tax_period": period or None,
                     "currency": currency,
-                    "excess_amount": str(quantize_money(unbooked)),
-                    "calculation": f"26AS/AIS shows TDS credit {fmt_money(p_tds)} from TAN '{tan}' vs. {fmt_money(b_tds)} booked (unbooked = {fmt_money(unbooked)}).",
+                    "excess_amount": fmt_report_amount(unbooked, currency),
+                    "calculation": f"26AS/AIS shows TDS credit {fmt_report_amount(p_tds, currency)} from TAN '{tan}' vs. {fmt_report_amount(b_tds, currency)} booked (unbooked = {fmt_report_amount(unbooked, currency)}).",
                     "innocent_alternatives": ["Customer deducted TDS on advance/proforma or booked under different TAN/branch."],
                     "citations": [make_citation(row, "26AS credit") for _, row in credits] + [make_citation(row, "Booked credit") for _, row in book_entries],
                 })

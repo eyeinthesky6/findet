@@ -3941,7 +3941,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             "coverage_limitations": [],
             "untrusted_text_warnings": [],
         }
-        c2 = {
+        c2: dict[str, Any] = {
             "check": "completeness",
             "findings": [
                 {
@@ -4034,6 +4034,11 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             ["missing_independent_delivery_proof", "pass_through_layering_siphoning", "vendor_bank_account_ping_pong"],
         )
         self.assertEqual(ec["largest_flagged_amount_by_currency"], {"INR": "145000.00"})
+        c2_signed = {
+            **c2, "findings": [{**c2["findings"][0], "currency": "KWD", "excess_amount": "-0.001"}, *c2["findings"][1:]],
+        }
+        signed = consolidate_check_results([c1, c2_signed, c3])["detective_correlations"]["entity_convergence"][0]
+        self.assertEqual(signed["largest_flagged_amount_by_currency"], {"INR": "145000.00", "KWD": "-0.001"})
         self.assertEqual(len(corrs["actor_control_bypass_patterns"]), 1)
         ac = corrs["actor_control_bypass_patterns"][0]
         self.assertEqual(ac["actor"], "ravi.sharma")
@@ -4710,6 +4715,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
 
         # 3. CFO Cashflow: min_bal strictly above start_cash, dominant primary_cur, credit deposit polarity & whitespace cr/dr
         min_bal, min_wk, _, _, _ = _simulate_cashflow_schedule(
+            currency="INR",
             start_cash=Decimal("1000"),
             ref_date=date(2026, 6, 1),
             horizon_weeks=2,
@@ -4930,7 +4936,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
         sub_fids = {f["id"] for f in tri_res["findings"]}
         self.assertTrue(set(ecs[0]["finding_ids"]) <= sub_fids)
 
-        # 3. _validate_finding_payload, _parse_decimal_or_none, dir_lock, cmd_report ROUND_HALF_UP, profile, verify_checks, install_skill
+        # 3. Finding validation, report parity, locks, profiles, check execution, and skill installation
         with self.assertRaises(CaseError):
             _validate_finding_payload(
                 {
@@ -5065,12 +5071,12 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             f_payload = {
                 "id": "F-001",
                 "rank": 1,
-                "title": "Half-up test",
+                "title": "Exact report amount",
                 "status": "verified_discrepancy",
                 "evidence_confidence": "high",
                 "financial_impact": "12500.005",
                 "currency": "inr",
-                "summary": "Half-up rounding",
+                "summary": "The case stores a fractional amount.",
                 "citations": [{"file": "a.csv", "row": 1}],
                 "calculations": [{"step": 1}],  # dict entry must coerce cleanly in excel
                 "alternative_explanations": ["Timing difference"],
@@ -5078,7 +5084,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             case_manager.upsert_finding_record(cdir, f_payload)
             rep = case_manager.cmd_report(argparse.Namespace(case_dir=str(cdir), out="", xlsx=True, allow_non_private_dir=True))
             rep_txt = Path(rep["report_path"]).read_text(encoding="utf-8")
-            self.assertIn("INR 12,500.01", rep_txt)
+            self.assertIn("INR 12,500.005", rep_txt)
             # Word-boundary ID guard: replacing F-001 with F-0010 must fail review_report
             bad_rep = tpath / "bad_fid.md"
             bad_rep.write_text(rep_txt.replace("F-001", "F-0010"), encoding="utf-8")

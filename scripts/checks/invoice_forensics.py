@@ -11,9 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from finmath import (
+    first_supplied,
     FinDataError,
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_name,
@@ -249,10 +250,11 @@ def check_invoice_forensics(
     # 2. Tabular invoice fraud checks
     if inv_rows:
         by_vendor_seq: dict[str, list[tuple[int, Any, str, dict[str, Any]]]] = defaultdict(list)
-        template_map: dict[tuple[str, str], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        template_map: dict[tuple[str, str, Decimal], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+        template_currency_missing = 0
 
         for row in inv_rows:
-            cur = resolve_currency(row, currency, allow_unspecified=True)
+            cur = resolve_currency(row, default_currency, allow_unspecified=True)
             vkey = vendor_key(row)
             inv_id = str(row.get("invoice_id") or row.get("invoice_no") or record_id_of(row)).strip()
             raw_dt = row.get("invoice_date") or row.get("date")
@@ -264,14 +266,14 @@ def check_invoice_forensics(
 
             # Tax / GST slab & CGST==SGST math check
             taxable = parse_optional_decimal(
-                row.get("taxable_amount") or row.get("subtotal") or row.get("base_amount"),
+                first_supplied(row, "taxable_amount", "subtotal", "base_amount"),
                 field_name="taxable_amount",
                 default=Decimal("0"),
             )
             cgst = parse_optional_decimal(row.get("cgst"), field_name="cgst", default=Decimal("0"))
             sgst = parse_optional_decimal(row.get("sgst"), field_name="sgst", default=Decimal("0"))
             igst = parse_optional_decimal(row.get("igst"), field_name="igst", default=Decimal("0"))
-            tax_amt = parse_optional_decimal(row.get("tax_amount") or row.get("gst_amount"), field_name="tax_amount", default=Decimal("0"))
+            tax_amt = parse_optional_decimal(first_supplied(row, "tax_amount", "gst_amount"), field_name="tax_amount", default=Decimal("0"))
 
             if cgst > Decimal("0") and sgst > Decimal("0") and abs(cgst - sgst) > tolerance:
                 findings.append({
@@ -280,8 +282,8 @@ def check_invoice_forensics(
                     "severity": "high",
                     "invoice_id": inv_id,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(abs(cgst - sgst))),
-                    "calculation": f"Invoice '{inv_id}' has CGST ({fmt_money(cgst)}) != SGST ({fmt_money(sgst)}).",
+                    "excess_amount": fmt_report_amount(abs(cgst - sgst), cur),
+                    "calculation": f"Invoice '{inv_id}' has CGST ({fmt_report_amount(cgst, cur)}) != SGST ({fmt_report_amount(sgst, cur)}).",
                     "innocent_alternatives": ["Rounding variance on multi-rate line export."],
                     "citations": [make_citation(row, "CGST != SGST")],
                 })
@@ -292,8 +294,8 @@ def check_invoice_forensics(
                     "severity": "high",
                     "invoice_id": inv_id,
                     "currency": cur,
-                    "excess_amount": str(quantize_money(min(igst, cgst + sgst))),
-                    "calculation": f"Invoice '{inv_id}' mixes IGST ({fmt_money(igst)}) with CGST/SGST ({fmt_money(cgst + sgst)}).",
+                    "excess_amount": fmt_report_amount(min(igst, cgst + sgst), cur),
+                    "calculation": f"Invoice '{inv_id}' mixes IGST ({fmt_report_amount(igst, cur)}) with CGST/SGST ({fmt_report_amount(cgst + sgst, cur)}).",
                     "innocent_alternatives": ["Combined summary row across interstate and intrastate supplies."],
                     "citations": [make_citation(row, "IGST + CGST/SGST mix")],
                 })
@@ -308,10 +310,10 @@ def check_invoice_forensics(
                             "severity": "medium",
                             "invoice_id": inv_id,
                             "currency": cur,
-                            "excess_amount": str(quantize_money(eff_tax)),
+                            "excess_amount": fmt_report_amount(eff_tax, cur),
                             "calculation": (
                                 f"Invoice '{inv_id}' effective tax rate {quantize_money(rate_pct)}% "
-                                f"({fmt_money(eff_tax)} on {fmt_money(taxable)}) does not match standard GST slabs."
+                                f"({fmt_report_amount(eff_tax, cur)} on {fmt_report_amount(taxable, cur)}) does not match standard GST slabs."
                             ),
                             "innocent_alternatives": [
                                 "Mixed-rate invoice (e.g., 5% + 18% items summed on one header) or cess/TDS included in tax column.",
@@ -321,9 +323,19 @@ def check_invoice_forensics(
 
             # Cross-vendor identical line-item template check
             desc = normalize_name(str(row.get("description") or row.get("item_description") or row.get("memo") or ""))
-            amt = parse_optional_decimal(row.get("amount") or row.get("total_amount"), field_name="amount", default=Decimal("0"))
+            amt = parse_optional_decimal(first_supplied(row, "amount", "total_amount"), field_name="amount", default=Decimal("0"))
             if desc and len(desc) >= 10 and amt > Decimal("0") and vkey:
-                template_map[(desc, str(quantize_money(amt)))].append((vkey, row))
+                if cur == "UNSPECIFIED":
+                    template_currency_missing += 1
+                else:
+                    template_map[(desc, cur, amt)].append((vkey, row))
+
+        if template_currency_missing:
+            coverage.append({
+                "kind": "invoice_template_currency_missing",
+                "count": template_currency_missing,
+                "detail": "Supply the invoice currency or a verified default to compare identical invoice amounts across vendors.",
+            })
 
         # Chronological invoice number inversion per vendor
         for vkey, items in sorted(by_vendor_seq.items()):
@@ -349,19 +361,20 @@ def check_invoice_forensics(
                     })
 
         # Cross-vendor identical template hits
-        for (desc, amt_str), entries in sorted(template_map.items()):
+        for (desc, cur, amount), entries in sorted(template_map.items()):
             distinct_vendors = {vk for vk, _ in entries}
             if len(distinct_vendors) >= 2:
+                amount_text = fmt_report_amount(amount, cur)
                 findings.append({
                     "kind": "cross_vendor_identical_invoice_template",
                     "status": "corroborated_suspicion",
                     "severity": "high",
-                    "currency": currency,
-                    "excess_amount": amt_str,
+                    "currency": cur,
+                    "excess_amount": amount_text,
                     "vendor_count": len(distinct_vendors),
                     "calculation": (
                         f"{len(distinct_vendors)} distinct vendors billed identical description '{desc[:60]}' "
-                        f"for exact amount {amt_str}."
+                        f"for exact amount {cur} {amount_text}."
                     ),
                     "innocent_alternatives": [
                         "Standardized SaaS/marketplace SKU or fixed statutory fee charged by multiple regional branches.",

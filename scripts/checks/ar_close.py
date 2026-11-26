@@ -8,9 +8,10 @@ from decimal import Decimal
 from typing import Any
 
 from finmath import (
+    first_supplied,
     FinDataError,
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_actor,
@@ -78,7 +79,7 @@ def check_ar_close_controls(
             receipt_actors[actor].append(rrow)
         r_cust = _cust_key(rrow)
         applied_inv = str(rrow.get("invoice_id") or rrow.get("applied_invoice_id") or "").strip().upper()
-        amt = parse_optional_decimal(rrow.get("amount") or rrow.get("receipt_amount"), "receipt_amount", Decimal("0"))
+        amt = parse_optional_decimal(first_supplied(rrow, "amount", "receipt_amount"), "receipt_amount", Decimal("0"))
         candidates = invoices_by_reference.get(applied_inv, {})
         if not r_cust or len(candidates) != 1 or "" in candidates:
             unresolved_allocations += 1
@@ -94,9 +95,9 @@ def check_ar_close_controls(
                 "invoice_customer_key": invoice_customer,
                 "recorded_actor": actor or None,
                 "currency": resolve_currency(rrow, currency),
-                "excess_amount": str(quantize_money(amt)),
+                "excess_amount": fmt_report_amount(amt, currency),
                 "calculation": (
-                    f"Receipt of {fmt_money(amt)} from '{r_cust}' was applied to invoice '{applied_inv}' "
+                    f"Receipt of {fmt_report_amount(amt, currency)} from '{r_cust}' was applied to invoice '{applied_inv}' "
                     f"belonging to different customer '{invoice_customer}'."
                 ),
                 "innocent_alternatives": ["Parent/sister-concern consolidated payment on behalf of group entity."],
@@ -118,7 +119,7 @@ def check_ar_close_controls(
     # 2. Credit-Memo / Bad-Debt Write-Off SoD & Threshold / Weekend Controls
     for crow in (ar_credit_notes or []):
         actor = _actor_of(crow)
-        amt = parse_optional_decimal(crow.get("amount") or crow.get("credit_amount"), "credit_amount", Decimal("0"))
+        amt = parse_optional_decimal(first_supplied(crow, "amount", "credit_amount"), "credit_amount", Decimal("0"))
         cur = resolve_currency(crow, currency)
         if actor and actor in receipt_actors:
             findings.append({
@@ -127,8 +128,8 @@ def check_ar_close_controls(
                 "severity": "high",
                 "actor": actor,
                 "currency": cur,
-                "excess_amount": str(quantize_money(amt)),
-                "calculation": f"Actor '{actor}' posted both AR cash receipts and AR credit-note/write-off ({fmt_money(amt)}) — SoD conflict.",
+                "excess_amount": fmt_report_amount(amt, currency),
+                "calculation": f"Actor '{actor}' posted both AR cash receipts and AR credit-note/write-off ({fmt_report_amount(amt, currency)}) — SoD conflict.",
                 "innocent_alternatives": ["Small finance team with single AR accountant handling both receipts and approved credit notes."],
                 "citations": [make_citation(crow, "credit-note/write-off by receipt poster"), make_citation(receipt_actors[actor][0], "receipt posted by same actor")],
             })
@@ -140,8 +141,8 @@ def check_ar_close_controls(
                     "status": "unexplained_anomaly",
                     "severity": "medium",
                     "currency": cur,
-                    "excess_amount": str(quantize_money(amt)),
-                    "calculation": f"AR credit note / write-off {fmt_money(amt)} sits at {quantize_money(ratio * Decimal('100'))}% of approval threshold {fmt_money(approval_threshold)}.",
+                    "excess_amount": fmt_report_amount(amt, currency),
+                    "calculation": f"AR credit note / write-off {fmt_report_amount(amt, currency)} sits at {quantize_money(ratio * Decimal('100'))}% of approval threshold {fmt_report_amount(approval_threshold, currency)}.",
                     "innocent_alternatives": ["Exact commercial dispute settlement coincidentally near approval limit."],
                     "citations": [make_citation(crow, "near-threshold AR write-off")],
                 })
@@ -149,7 +150,7 @@ def check_ar_close_controls(
     # 3. Fixed Asset / Prepaid Depreciation & Amortization Run Check
     if fixed_assets:
         active_nbv = sum((
-            parse_optional_decimal(a.get("net_block") or a.get("nbv") or a.get("amount") or a.get("cost"), "net_block", Decimal("0"))
+            parse_optional_decimal(first_supplied(a, "net_block", "nbv", "amount", "cost"), "net_block", Decimal("0"))
             for a in fixed_assets
         ), Decimal("0"))
         if active_nbv > tolerance and journals is not None:
@@ -163,8 +164,8 @@ def check_ar_close_controls(
                     "status": "verified_discrepancy",
                     "severity": "high",
                     "currency": currency,
-                    "excess_amount": str(quantize_money(active_nbv)),
-                    "calculation": f"Active Fixed Assets / Prepaids total {fmt_money(active_nbv)}, but zero depreciation/amortization JEs were posted in journals.",
+                    "excess_amount": fmt_report_amount(active_nbv, currency),
+                    "calculation": f"Active Fixed Assets / Prepaids total {fmt_report_amount(active_nbv, currency)}, but zero depreciation/amortization JEs were posted in journals.",
                     "innocent_alternatives": ["Depreciation posted annually at year-end rather than monthly."],
                     "citations": [make_citation(fixed_assets[0], "active asset block without depreciation JE")],
                 })
@@ -213,10 +214,10 @@ def check_ar_close_controls(
                         "status": "unexplained_anomaly",
                         "severity": "medium",
                         "currency": resolve_currency(arow, currency),
-                        "excess_amount": str(quantize_money(aamt)),
-                        "calculation": f"Month-end accrual '{txt[:60]}' ({fmt_money(aamt)} on {adt.isoformat()}) has no matching reversal in the opening 15 days of the next month.",
+                        "excess_amount": fmt_report_amount(aamt, currency),
+                        "calculation": f"Month-end accrual '{txt[:60]}' ({fmt_report_amount(aamt, currency)} on {adt.isoformat()}) has no matching reversal in the opening 15 days of the next month.",
                         "innocent_alternatives": ["Vendor invoice not yet received so accrual was intentionally carried forward."],
-                        "citations": [make_citation(arow, f"unreversed accrual {fmt_money(aamt)}")],
+                        "citations": [make_citation(arow, f"unreversed accrual {fmt_report_amount(aamt, currency)}")],
                     })
 
     return make_check_result(

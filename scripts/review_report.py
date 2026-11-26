@@ -16,7 +16,7 @@ import json
 import re
 import sys
 from contextlib import suppress
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 from zipfile import BadZipFile
@@ -54,8 +54,10 @@ from case_manager import (  # noqa: E402
 from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finmath import (  # noqa: E402
+    CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
     FinDataError,
+    fmt_report_amount,
     iter_jsonl_lines,
     parse_decimal,
     read_csv_rows,
@@ -120,17 +122,19 @@ _SCALE_FACTORS: dict[str, Decimal] = {
     "billions": Decimal("1000000000"),
 }
 
+_MONEY_NUMBER = r"([+-]?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?)"
+
 _CURRENCY_PREFIX_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9_])(?P<code>INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY|Rs\.?)\s*|(?<!\w)(?P<symbol>[₹$€£])\s*)"
-    r"([+-]?\d[\d,]*(?:\.\d+)?)"
+    rf"(?:(?<![A-Za-z0-9_])(?P<code>{CURRENCY_CODE_PATTERN}|Rs\.?)\s*|(?<!\w)(?P<symbol>[₹$€£])\s*)"
+    rf"{_MONEY_NUMBER}"
     r"(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?|k\b))?",
     re.IGNORECASE,
 )
 
 _CURRENCY_SUFFIX_RE = re.compile(
-    r"([+-]?\d[\d,]*(?:\.\d+)?)"
+    rf"{_MONEY_NUMBER}"
     r"(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?|k\b))?"
-    r"\s+(?P<code>INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY)\b",
+    rf"\s+(?P<code>{CURRENCY_CODE_PATTERN})\b",
     re.IGNORECASE,
 )
 
@@ -160,12 +164,10 @@ def _norm_path_token(raw: str) -> str:
     return raw.strip().replace("\\", "/").lower()
 
 
-def _format_indian_number(amount: Decimal) -> str:
-    """Format Decimal with Indian lakh/crore grouping (two decimal places)."""
-    q = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    sign = "-" if q < 0 else ""
-    abs_q = abs(q)
-    int_part, _, dec_part = f"{abs_q:.2f}".partition(".")
+def _format_indian_number(amount: str) -> str:
+    """Apply lakh and crore grouping to an exact fixed-point amount."""
+    sign = "-" if amount.startswith("-") else ""
+    int_part, dot, dec_part = amount.removeprefix("-").partition(".")
     if len(int_part) <= 3:
         grouped = int_part
     else:
@@ -178,28 +180,32 @@ def _format_indian_number(amount: Decimal) -> str:
         if rest:
             chunks.append(rest)
         grouped = ",".join(reversed(chunks)) + "," + last3
-    return f"{sign}{grouped}.{dec_part}"
+    return f"{sign}{grouped}{dot}{dec_part}"
 
 
 def _format_variants_for_amount(currency: str, amount: Decimal) -> list[str]:
     """Return accepted currency-prefixed formatted forms for an exact Decimal."""
-    q = amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    ungrouped = fmt_report_amount(amount, currency)
+    grouped = fmt_report_amount(amount, currency, grouped=True)
+    indian = _format_indian_number(ungrouped)
     variants = [
-        f"{currency} {q:,.2f}",
-        f"{currency} {_format_indian_number(q)}",
-        f"{currency} {q:.2f}",
+        f"{currency} {grouped}",
+        f"{currency} {indian}",
+        f"{currency} {ungrouped}",
+        f"{currency} {amount:f}",
+        f"{currency} {amount:,f}",
     ]
-    if q == q.to_integral_value():
-        whole = int(q)
+    if amount == amount.to_integral_value():
+        whole = int(amount)
         variants.append(f"{currency} {whole:,}")
         variants.append(f"{currency} {whole}")
     cur_up = currency.strip().upper()
     if cur_up == "INR":
         for sym in ("Rs.", "Rs", "₹"):
-            variants.append(f"{sym} {q:,.2f}")
-            variants.append(f"{sym} {_format_indian_number(q)}")
-            variants.append(f"{sym}{q:,.2f}")
-            variants.append(f"{sym}{_format_indian_number(q)}")
+            variants.append(f"{sym} {grouped}")
+            variants.append(f"{sym} {indian}")
+            variants.append(f"{sym}{grouped}")
+            variants.append(f"{sym}{indian}")
     # Preserve order while deduplicating
     seen: set[str] = set()
     out: list[str] = []
@@ -224,18 +230,18 @@ def _contains_any_variant(haystack_lower: str, variants: list[str]) -> bool:
             idx = haystack_lower.find(vl, pos)
             if idx == -1:
                 break
-            if idx > 0 and vl and vl[0].isdigit():
+            if idx > 0 and vl and vl[0].isalnum():
                 prev_ch = haystack_lower[idx - 1]
-                if prev_ch.isdigit() or prev_ch in {".", ",", "-"}:
+                if prev_ch.isalnum() or prev_ch == "_" or (vl[0].isdigit() and prev_ch in {".", ",", "-"}):
                     pos = idx + 1
                     continue
             end = idx + len(vl)
             if end < len(haystack_lower):
                 nxt = haystack_lower[end]
-                if nxt.isdigit() or nxt == ".":
+                if nxt.isalnum() or nxt == "_":
                     pos = idx + 1
                     continue
-                if nxt == "," and end + 1 < len(haystack_lower) and haystack_lower[end + 1].isdigit():
+                if nxt in {".", ","} and end + 1 < len(haystack_lower) and haystack_lower[end + 1].isdigit():
                     pos = idx + 1
                     continue
                 if _TRAILING_SCALE_SUFFIX_RE.match(haystack_lower[end:]):
@@ -266,21 +272,19 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
     seen_spans: set[tuple[int, int]] = set()
 
     def _record(match: re.Match[str], num_str: str, scale_tok: str | None, currency: str) -> None:
+        scale_key = (scale_tok or "").strip().lower()
+        tolerance = Decimal("0")
         try:
             base = parse_decimal(num_str, "summary amount")
-        except FinDataError:
+            val = base
+            if scale_key:
+                factor = _SCALE_FACTORS[scale_key]
+                val = base * factor
+                step = Decimal("1").scaleb(int(base.as_tuple().exponent)) * factor
+                tolerance = step / Decimal("2")
+        except (FinDataError, DecimalException):
             mentions.append({"span": match.span(), "raw": match.group(0).strip(), "currency": currency, "value": None})
             return
-        if not base.is_finite():
-            return
-        scale_key = (scale_tok or "").strip().lower()
-        factor = _SCALE_FACTORS.get(scale_key, Decimal("1"))
-        val = base * factor
-        tolerance = Decimal("0")
-        if scale_key:
-            frac_digits = len(num_str.partition(".")[2])
-            step = Decimal("1").scaleb(-frac_digits) * factor
-            tolerance = step / Decimal("2")
         mentions.append(
             {
                 "span": match.span(),
@@ -308,14 +312,8 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
 
 
 def _add_grounded_decimal(grounded: set[Decimal], val: Decimal) -> None:
-    if not val.is_finite():
-        return
-    grounded.add(val)
-    try:
-        q = val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        grounded.add(q)
-    except InvalidOperation:
-        pass
+    if val.is_finite():
+        grounded.add(val)
 
 
 def _collect_grounded_decimals(

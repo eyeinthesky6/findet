@@ -3,22 +3,46 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_name,
     parse_date,
+    parse_decimal,
     parse_optional_decimal,
     quantize_money,
     resolve_currency,
 )
+
+
+def _expense_groups(
+    rows: list[dict[str, Any]], home_currency: str, date_format: str,
+) -> tuple[dict[tuple[str, date, str, Decimal], list[dict[str, Any]]], int]:
+    groups: dict[tuple[str, date, str, Decimal], list[dict[str, Any]]] = defaultdict(list)
+    invalid = 0
+    for row in rows:
+        employee = normalize_name(str(row.get("employee_id") or row.get("employee_name") or ""))
+        try:
+            posted = parse_date(row.get("date"), "expense_date", date_format)
+            amount = parse_decimal(row.get("amount"), "expense_amount")
+            currency = resolve_currency(row, home_currency)
+            if not employee:
+                raise FinDataError("Expense row needs an employee reference.")
+        except FinDataError:
+            invalid += 1
+            continue
+        if amount > 0:
+            groups[(employee, posted, currency, amount)].append(row)
+    return groups, invalid
 
 
 def check_treasury_and_inventory(
@@ -39,6 +63,7 @@ def check_treasury_and_inventory(
     """Run BRS stale items, FX revaluation, slow-moving/NRV inventory, and T&E card-vs-cash double-dip checks."""
     if not any((brs_items, fx_open_items, inventory_items, card_txns, reimbursements)):
         raise FinDataError("Supply at least one input for treasury-audit.")
+    home_currency = resolve_currency({}, home_currency)
 
     all_rows = (brs_items or []) + (fx_open_items or []) + (inventory_items or []) + (card_txns or []) + (reimbursements or [])
     warnings = detect_prompt_injection_markers(all_rows)
@@ -52,57 +77,74 @@ def check_treasury_and_inventory(
 
     # 1. BRS Stale Cheques & Deposits-in-Transit
     if brs_items and as_dt:
+        invalid_brs = 0
         for brow in brs_items:
             raw_dt = brow.get("date") or brow.get("issue_date")
-            if not raw_dt:
+            try:
+                bdt = parse_date(raw_dt, fmt=date_format, field_name="brs_date")
+                amt = parse_decimal(brow.get("amount"), "amount")
+                currency = resolve_currency(brow, home_currency)
+            except FinDataError:
+                invalid_brs += 1
                 continue
-            bdt = parse_date(raw_dt, fmt=date_format, field_name="brs_date")
             age = (as_dt - bdt).days
             btype = str(brow.get("item_type") or brow.get("type") or "").strip().lower()
-            amt = parse_optional_decimal(brow.get("amount"), "amount", Decimal("0"))
             is_dep = "deposit" in btype or "receipt" in btype
             limit = stale_deposit_days if is_dep else stale_cheque_days
             if age > limit:
+                reported_amount = fmt_report_amount(amt, currency)
                 findings.append({
                     "kind": "brs_stale_cheque_or_deposit",
                     "status": "verified_discrepancy",
                     "severity": "medium",
-                    "currency": resolve_currency(brow, home_currency),
-                    "excess_amount": str(quantize_money(amt)),
+                    "currency": currency,
+                    "excess_amount": fmt_report_amount(abs(amt), currency),
                     "age_days": age,
-                    "calculation": f"BRS {'deposit-in-transit' if is_dep else 'unpresented cheque'} ({fmt_money(amt)}) is {age}d old (limit {limit}d).",
+                    "calculation": f"BRS {'deposit-in-transit' if is_dep else 'unpresented cheque'} ({reported_amount}) is {age}d old (limit {limit}d).",
                     "innocent_alternatives": ["Cheque re-validated or bank clearing delay across quarter-end."],
                     "citations": [make_citation(brow, f"stale BRS {age}d")],
                 })
 
+        if invalid_brs:
+            coverage.append({"kind": "brs_inputs_invalid", "count": invalid_brs,
+                             "detail": "Supply valid dates, amounts, and currencies for the excluded bank reconciliation rows."})
+
     # 2. Month-End FX Revaluation (Ind AS 21 / AS 11)
     unresolved_fx_rows = 0
+    booked_fields = ("booked_home_amount", "inr_amount", "home_amount") if home_currency == "INR" else ("booked_home_amount", "home_amount")
     for frow in (fx_open_items or []):
-        raw_foreign = first_supplied(frow, "fc_amount", "foreign_amount")
-        raw_booked = first_supplied(frow, "booked_home_amount", "inr_amount", "home_amount")
-        fc_amt = parse_optional_decimal(raw_foreign, "fc_amount")
-        closing_rate = parse_optional_decimal(frow.get("closing_rate"), "closing_rate")
-        if raw_foreign is None or (fc_amt != 0 and (closing_rate <= 0 or raw_booked is None)):
+        try:
+            fc_amt = parse_decimal(first_supplied(frow, "fc_amount", "foreign_amount"), "fc_amount")
+            booked_raw = first_supplied(frow, *booked_fields)
+            if resolve_currency({"amount": booked_raw}, home_currency) != home_currency:
+                raise FinDataError("Booked amount must be in the home currency.")
+            booked_home = parse_decimal(booked_raw, "booked_home_amount")
+            closing_rate = parse_decimal(frow.get("closing_rate"), "closing_rate") if fc_amt else Decimal(0)
+            if fc_amt and closing_rate <= 0:
+                raise FinDataError("A nonzero foreign balance needs a positive closing rate.")
+        except FinDataError:
             unresolved_fx_rows += 1
             continue
-        booked_home = parse_optional_decimal(raw_booked, "booked_home_amount")
-        if fc_amt != Decimal("0"):
-            expected_home = fc_amt * closing_rate
-            diff = expected_home - booked_home
-            if abs(diff) > tolerance:
-                findings.append({
-                    "kind": "fx_revaluation_missing_or_mismatch",
-                    "status": "verified_discrepancy",
-                    "severity": "high",
-                    "currency": home_currency,
-                    "excess_amount": str(quantize_money(abs(diff))),
-                    "calculation": f"FX item ({fc_amt} @ {closing_rate}) should value at {fmt_money(expected_home)} {home_currency} vs. booked {fmt_money(booked_home)} (diff {fmt_money(abs(diff))}).",
-                    "innocent_alternatives": ["Hedged forward contract rate applied per AS 30 / Ind AS 109."],
-                    "citations": [make_citation(frow, f"FX reval diff {fmt_money(abs(diff))}")],
-                })
+        booked_home = quantize_money(booked_home, home_currency)
+        expected_home = quantize_money(Fraction(fc_amt) * Fraction(closing_rate), home_currency)
+        diff = abs(expected_home - booked_home)
+        if diff > tolerance:
+            basis = f"{fc_amt} @ {closing_rate}" if fc_amt else "zero foreign balance"
+            impact = fmt_report_amount(diff, home_currency)
+            findings.append({
+                "kind": "fx_revaluation_missing_or_mismatch",
+                "status": "verified_discrepancy",
+                "severity": "high",
+                "currency": home_currency,
+                "excess_amount": impact,
+                "calculation": f"FX item ({basis}) values at {expected_home:f} {home_currency} with {booked_home:f} booked (diff {impact}).",
+                "innocent_alternatives": ["Hedged forward contract rate or a pending accounting adjustment."],
+                "citations": [make_citation(frow, f"FX reval diff {impact}")],
+            })
 
     if unresolved_fx_rows:
-        coverage.append({"kind": "fx_revaluation_inputs_missing", "count": unresolved_fx_rows, "detail": "Supply foreign amounts, positive closing rates and explicit booked amounts before verifying revaluation."})
+        coverage.append({"kind": "fx_revaluation_inputs_missing", "count": unresolved_fx_rows,
+                         "detail": f"Supply foreign balances, positive closing rates for open positions, and booked amounts in {home_currency}."})
 
     # 3. Inventory Obsolescence & NRV Write-Down
     missing_nrv = 0
@@ -113,31 +155,36 @@ def check_treasury_and_inventory(
         if raw_nrv is None and carrying > tolerance:
             missing_nrv += 1
         if raw_nrv is not None and nrv >= 0 and carrying > nrv + tolerance:
-            write_down = carrying - nrv
+            currency = resolve_currency(irow, home_currency)
+            write_down = fmt_report_amount(carrying - nrv, currency)
+            cost_text = fmt_report_amount(carrying, currency)
+            nrv_text = fmt_report_amount(nrv, currency)
             findings.append({
                 "kind": "slow_moving_or_obsolete_inventory",
                 "status": "verified_discrepancy",
                 "severity": "high",
                 "sku": str(irow.get("sku") or irow.get("item_name") or ""),
-                "currency": resolve_currency(irow, home_currency),
-                "excess_amount": str(quantize_money(write_down)),
-                "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' carrying cost ({fmt_money(carrying)}) exceeds NRV ({fmt_money(nrv)}); write-down needed = {fmt_money(write_down)}.",
+                "currency": currency,
+                "excess_amount": write_down,
+                "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' carrying cost ({cost_text}) exceeds NRV ({nrv_text}); write-down needed = {write_down}.",
                 "innocent_alternatives": ["Firm sales order already locked at contracted price above NRV."],
-                "citations": [make_citation(irow, f"NRV shortfall {fmt_money(write_down)}")],
+                "citations": [make_citation(irow, f"NRV shortfall {write_down}")],
             })
         elif as_dt and irow.get("last_movement_date"):
             m_dt = parse_date(irow["last_movement_date"], fmt=date_format, field_name="last_movement_date")
             idle_days = (as_dt - m_dt).days
             if idle_days > slow_inventory_days and carrying > tolerance:
+                currency = resolve_currency(irow, home_currency)
+                cost_text = fmt_report_amount(carrying, currency)
                 findings.append({
                     "kind": "slow_moving_or_obsolete_inventory",
                     "status": "unexplained_anomaly",
                     "severity": "medium",
                     "sku": str(irow.get("sku") or irow.get("item_name") or ""),
-                    "currency": resolve_currency(irow, home_currency),
-                    "excess_amount": str(quantize_money(carrying)),
+                    "currency": currency,
+                    "excess_amount": cost_text,
                     "idle_days": idle_days,
-                    "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' ({fmt_money(carrying)}) has zero movement for {idle_days}d (>{slow_inventory_days}d).",
+                    "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' ({cost_text}) has zero movement for {idle_days}d (>{slow_inventory_days}d).",
                     "innocent_alternatives": ["Strategic safety stock or seasonal spare parts."],
                     "citations": [make_citation(irow, f"idle inventory {idle_days}d")],
                 })
@@ -147,31 +194,26 @@ def check_treasury_and_inventory(
 
     # 4. Corporate Card vs Out-of-Pocket Cash T&E Double-Dipping
     if card_txns and reimbursements:
-        card_idx: dict[tuple[str, str, str, Decimal], list[dict[str, Any]]] = defaultdict(list)
-        for crow in card_txns:
-            emp = normalize_name(str(crow.get("employee_id") or crow.get("employee_name") or ""))
-            dt = str(crow.get("date") or "").strip()
-            card_amount = quantize_money(parse_optional_decimal(crow.get("amount"), "amount", Decimal("0")))
-            if emp and dt and card_amount > Decimal("0"):
-                card_idx[(emp, dt, resolve_currency(crow, home_currency), card_amount)].append(crow)
-        for rrow in reimbursements:
-            emp = normalize_name(str(rrow.get("employee_id") or rrow.get("employee_name") or ""))
-            dt = str(rrow.get("date") or "").strip()
-            claim_amount = quantize_money(parse_optional_decimal(rrow.get("amount"), "amount", Decimal("0")))
-            claim_currency = resolve_currency(rrow, home_currency)
-            card_ref = (emp, dt, claim_currency, claim_amount)
-            if card_ref in card_idx:
-                findings.append({
-                    "kind": "duplicate_card_and_cash_expense_claim",
-                    "status": "corroborated_suspicion",
-                    "severity": "high",
-                    "employee": emp,
-                    "currency": claim_currency,
-                    "excess_amount": fmt_money(claim_amount),
-                    "calculation": f"Employee '{emp}' claimed cash reimbursement of {fmt_money(claim_amount)} on {dt} matching a corporate card charge.",
-                    "innocent_alternatives": ["Two separate identical-fare trips on the same day or reversed card charge."],
-                    "citations": [make_citation(rrow, "cash claim"), make_citation(card_idx[card_ref][0], "corporate card")],
-                })
+        cards, invalid_cards = _expense_groups(card_txns, home_currency, date_format)
+        claims, invalid_claims = _expense_groups(reimbursements, home_currency, date_format)
+        if invalid_cards or invalid_claims:
+            coverage.append({"kind": "expense_inputs_invalid", "count": invalid_cards + invalid_claims,
+                             "detail": "Supply employee references, valid dates, amounts, and currencies for the excluded expense rows."})
+        for key in sorted(cards.keys() & claims.keys()):
+            employee, posted, currency, amount = key
+            amount_text = fmt_report_amount(amount, currency)
+            findings.append({
+                "kind": "duplicate_card_and_cash_expense_claim",
+                "status": "unexplained_anomaly",
+                "severity": "medium",
+                "employee": employee,
+                "currency": currency,
+                "excess_amount": None,
+                "calculation": f"{len(claims[key])} cash claim(s) and {len(cards[key])} corporate card charge(s) for '{employee}' show {currency} {amount_text} on {posted}. A receipt or linked transaction is needed to establish a duplicate expense.",
+                "innocent_alternatives": ["Separate identical-fare trips on the same day or a reversed card charge."],
+                "citations": [make_citation(row, "cash claim") for row in claims[key]]
+                + [make_citation(row, "corporate card") for row in cards[key]],
+            })
 
     return make_check_result(
         check_name="treasury_audit",

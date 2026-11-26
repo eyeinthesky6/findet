@@ -6,13 +6,14 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from typing import Any
 
 from finmath import (
     FinDataError,
     decimal_median,
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     is_credit_or_reversal,
     is_petty_cash,
     is_valid_indian_udyam,
@@ -231,21 +232,21 @@ def check_finance_ops_summary(
                     eff_delta = mean_delta if mean_hit else (cur_amt - (prior_med or Decimal("0")))
                     if mean_hit:
                         calc_msg = (
-                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
-                            f"{len(prior_months)}-month average {fmt_money(prior_avg)} (+{fmt_money(eff_delta)})."
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_report_amount(cur_amt, cur)} vs prior "
+                            f"{len(prior_months)}-month average {fmt_report_amount(prior_avg, cur)} (+{fmt_report_amount(eff_delta, cur)})."
                         )
                     elif mad_hit and mod_z is not None:
                         mod_z_str = format(mod_z.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
                         calc_msg = (
-                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
-                            f"{len(prior_months)}-month median {fmt_money(prior_med or Decimal('0'))} "
-                            f"(+{fmt_money(eff_delta)}, modified Z={mod_z_str} >= 3.5; robust against prior outlier months)."
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_report_amount(cur_amt, cur)} vs prior "
+                            f"{len(prior_months)}-month median {fmt_report_amount(prior_med or Decimal('0'), cur)} "
+                            f"(+{fmt_report_amount(eff_delta, cur)}, modified Z={mod_z_str} >= 3.5; robust against prior outlier months)."
                         )
                     else:
                         calc_msg = (
-                            f"{vname} net spend in {cur_month} is {cur} {fmt_money(cur_amt)} vs prior "
-                            f"{len(prior_months)}-month median {fmt_money(prior_med or Decimal('0'))} "
-                            f"(+{fmt_money(eff_delta)}, baseline MAD=0 with >=50% prior months flat; robust against prior outlier months)."
+                            f"{vname} net spend in {cur_month} is {cur} {fmt_report_amount(cur_amt, cur)} vs prior "
+                            f"{len(prior_months)}-month median {fmt_report_amount(prior_med or Decimal('0'), cur)} "
+                            f"(+{fmt_report_amount(eff_delta, cur)}, baseline MAD=0 with >=50% prior months flat; robust against prior outlier months)."
                         )
                     spike_finding: dict[str, Any] = {
                         "id": f"OPS-{finding_seq:03d}",
@@ -256,15 +257,15 @@ def check_finance_ops_summary(
                         "vendor_name": vname,
                         "currency": cur,
                         "month": cur_month,
-                        "excess_amount": fmt_money(eff_delta),
+                        "excess_amount": fmt_report_amount(eff_delta, cur),
                         "calculation": calc_msg,
-                        "citations": [make_citation(x["row"], f"{cur_month}={fmt_money(x['amount'])}") for x in cur_items],
+                        "citations": [make_citation(x["row"], f"{cur_month}={fmt_report_amount(x['amount'], cur)}") for x in cur_items],
                         "alternative_explanations": [
                             "Annual SaaS/insurance renewal, seasonal inventory stock-up, or approved expansion.",
                         ],
                     }
                     if prior_med is not None:
-                        spike_finding["prior_median"] = fmt_money(prior_med)
+                        spike_finding["prior_median"] = fmt_report_amount(prior_med, cur)
                     if mod_z is not None:
                         spike_finding["modified_z_score"] = format(mod_z.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
                     findings.append(spike_finding)
@@ -285,12 +286,12 @@ def check_finance_ops_summary(
                             "vendor_name": vname,
                             "date": dt.isoformat(),
                             "currency": cur,
-                            "amount": fmt_money(day_sum),
+                            "amount": fmt_report_amount(day_sum, cur),
                             "reason": (
-                                f"Cash payment {cur} {fmt_money(day_sum)} to GTA/goods-transport vendor {vname} "
+                                f"Cash payment {cur} {fmt_report_amount(day_sum, cur)} to GTA/goods-transport vendor {vname} "
                                 f"falls within India Sec 40A(3A) / Rule 6DD Rs 35,000 daily transport threshold."
                             ),
-                            "citations": [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for i in items],
+                            "citations": [make_citation(i["row"], f"cash {fmt_report_amount(i['amount'], cur)}") for i in items],
                         }
                     )
                     continue
@@ -316,12 +317,12 @@ def check_finance_ops_summary(
                         "vendor_name": vname,
                         "currency": cur,
                         "date": dt.isoformat(),
-                        "excess_amount": fmt_money(day_sum),
+                        "excess_amount": fmt_report_amount(day_sum, cur),
                         "calculation": (
                             f"{len(items)} cash disbursement(s) to {vname} on {dt.isoformat()} total "
-                            f"{cur} {fmt_money(day_sum)}, exceeding daily limit {fmt_money(eff_limit)}{limit_note}."
+                            f"{cur} {fmt_report_amount(day_sum, cur)}, exceeding daily limit {fmt_report_amount(eff_limit, cur)}{limit_note}."
                         ),
-                        "citations": [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for i in items],
+                        "citations": [make_citation(i["row"], f"cash {fmt_report_amount(i['amount'], cur)}") for i in items],
                         "alternative_explanations": alt_notes,
                     }
                 )
@@ -358,7 +359,7 @@ def check_finance_ops_summary(
                     if cluster_total >= (win_limit * Decimal("2.25")):
                         span_days = (window[-1]["date"] - window[0]["date"]).days
                         rec_ids = [record_id_of(i["row"]) for d in window for i in d["items"]]
-                        cits = [make_citation(i["row"], f"cash {fmt_money(i['amount'])}") for d in window for i in d["items"]]
+                        cits = [make_citation(i["row"], f"cash {fmt_report_amount(i['amount'], cur)}") for d in window for i in d["items"]]
                         vname = window[0]["vendor_name"]
                         band_floor = win_limit * Decimal("0.75")
                         finding_seq += 1
@@ -374,13 +375,13 @@ def check_finance_ops_summary(
                                 "record_ids": rec_ids,
                                 "qualifying_dates": [d["date"].isoformat() for d in window],
                                 "window_days": span_days,
-                                "daily_limit": fmt_money(win_limit),
-                                "structuring_band_floor": fmt_money(band_floor),
-                                "excess_amount": fmt_money(cluster_total),
+                                "daily_limit": fmt_report_amount(win_limit, cur),
+                                "structuring_band_floor": fmt_report_amount(band_floor, cur),
+                                "excess_amount": fmt_report_amount(cluster_total, cur),
                                 "calculation": (
                                     f"{len(window)} separate cash-payment days to {vname} within {span_days} days "
                                     f"({window[0]['date'].isoformat()} to {window[-1]['date'].isoformat()}) each stayed within "
-                                    f"[{fmt_money(band_floor)}, {fmt_money(win_limit)}], totaling {cur} {fmt_money(cluster_total)} "
+                                    f"[{fmt_report_amount(band_floor, cur)}, {fmt_report_amount(win_limit, cur)}], totaling {cur} {fmt_report_amount(cluster_total, cur)} "
                                     f"while evading single-day Sec 40A(3) limit triggers."
                                 ),
                                 "citations": cits,
@@ -427,14 +428,14 @@ def check_finance_ops_summary(
                         "customer_name": cname,
                         "currency": cur,
                         "date": dt.isoformat(),
-                        "excess_amount": fmt_money(day_sum),
+                        "excess_amount": fmt_report_amount(day_sum, cur),
                         "calculation": (
                             f"{len(items)} cash receipt(s) from '{cname}' on {dt.isoformat()} total "
-                            f"{cur} {fmt_money(day_sum)}, reaching or exceeding the "
+                            f"{cur} {fmt_report_amount(day_sum, cur)}, reaching or exceeding the "
                             f"{'Section 269ST' if cur == 'INR' and cur_limit == Decimal('200000') else 'configured daily cash receipt'} "
-                            f"threshold of {cur} {fmt_money(cur_limit)}."
+                            f"threshold of {cur} {fmt_report_amount(cur_limit, cur)}."
                         ),
-                        "citations": [make_citation(i["row"], f"cash receipt {fmt_money(i['amount'])}") for i in items],
+                        "citations": [make_citation(i["row"], f"cash receipt {fmt_report_amount(i['amount'], cur)}") for i in items],
                         "alternative_explanations": [
                             "Direct cash deposit by customer into company bank account via bank branch counter (verify whether bank slip shows cash deposit by bearer or ECS/cheque transfer).",
                             "Receipt from government, banking company, or post office savings bank exempt under Sec 269ST proviso.",
@@ -556,7 +557,7 @@ def check_finance_ops_summary(
                             "party": item["party"],
                             "msme_category": item["msme_cat"],
                             "currency": item["currency"],
-                            "amount": fmt_money(item["amount"]),
+                            "amount": fmt_report_amount(item["amount"], item['currency']),
                             "reason": (
                                 f"Supplier category '{item['msme_cat']}' is excluded from Income Tax Sec 43B(h) "
                                 "(which covers registered Micro and Small enterprises only, not Medium enterprises or Traders)."
@@ -579,7 +580,7 @@ def check_finance_ops_summary(
                             "party": item["party"],
                             "msme_category": item["msme_cat"],
                             "currency": item["currency"],
-                            "amount": fmt_money(item["amount"]),
+                            "amount": fmt_report_amount(item["amount"], item['currency']),
                             "reason": (
                                 "Open AP extract includes an Udyam registration column, and this supplier has no Udyam number "
                                 "or Micro/Small tag; excluded from Sec 43B(h) overdue alert to prevent non-MSME false positives."
@@ -600,10 +601,10 @@ def check_finance_ops_summary(
                     "ledger_side": item["side"],
                     "days_overdue": overdue,
                     "currency": item["currency"],
-                    "excess_amount": fmt_money(item["amount"]),
+                    "excess_amount": fmt_report_amount(item["amount"], item['currency']),
                     "calculation": (
                         f"Open {item['side']} item {item['id']} ({item['party']}) for "
-                        f"{item['currency']} {fmt_money(item['amount'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
+                        f"{item['currency']} {fmt_report_amount(item['amount'], item['currency'])} is {overdue} days past {basis_lbl} {item['anchor_date'].isoformat()}."
                     ),
                     "citations": [make_citation(item["row"], f"{ageing_basis}={item['anchor_date'].isoformat()}, overdue={overdue}d")],
                     "alternative_explanations": [
@@ -614,9 +615,9 @@ def check_finance_ops_summary(
                     ops_finding["udyam_no"] = item["udyam_no"]
                     ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
                 findings.append(ops_finding)
-        ageing_summary = {cur: {b: fmt_money(v) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
+        ageing_summary = {cur: {b: fmt_report_amount(v, cur) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
         ageing_summary_by_side = {
-            cur: {side_k: {b: fmt_money(v) for b, v in bmap.items()} for side_k, bmap in sorted(smap.items())}
+            cur: {side_k: {b: fmt_report_amount(v, cur) for b, v in bmap.items()} for side_k, bmap in sorted(smap.items())}
             for cur, smap in sorted(buckets_by_side.items())
         }
         if "AR" in seen_open_sides and "AP" in seen_open_sides:
@@ -630,15 +631,15 @@ def check_finance_ops_summary(
                 }
             )
         banker_dp_ineligible_ar = {
-            cur: fmt_money(buckets_by_side[cur]["AR"]["90_plus"])
+            cur: fmt_report_amount(buckets_by_side[cur]["AR"]["90_plus"], cur)
             for cur in sorted(buckets_by_side)
             if buckets_by_side[cur].get("AR", {}).get("90_plus", Decimal("0")) > Decimal("0")
         }
 
-    monthly_out = {cur: {m: fmt_money(v) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}
+    monthly_out = {cur: {m: fmt_report_amount(v, cur) for m, v in sorted(mmap.items())} for cur, mmap in sorted(monthly_totals.items())}
     top_vendors_out = {
         cur: [
-            {"vendor": v, "total": fmt_money(tot)}
+            {"vendor": v, "total": fmt_report_amount(tot, cur)}
             for (_, v), tot in sorted(
                 [(k, val) for k, val in vendor_totals.items() if k[0] == cur],
                 key=lambda kv: -kv[1],
@@ -673,8 +674,8 @@ def check_finance_ops_summary(
             cur_entry["vendors"] = {
                 "distinct_count": len(v_pos),
                 "top_counterparty": top_v,
-                "top_amount": fmt_money(top_v_amt),
-                "total_amount": fmt_money(v_sum),
+                "top_amount": fmt_report_amount(top_v_amt, cur),
+                "total_amount": fmt_report_amount(v_sum, cur),
                 "top_share_pct": str(top_v_pct),
             }
             if concentration_alert_pct is not None and concentration_alert_pct > Decimal("0") and len(v_pos) >= 4 and top_v_pct >= concentration_alert_pct:
@@ -695,10 +696,10 @@ def check_finance_ops_summary(
                         "share_pct": str(top_v_pct),
                         "distinct_counterparties": len(v_pos),
                         "currency": cur,
-                        "excess_amount": fmt_money(top_v_amt),
+                        "excess_amount": fmt_report_amount(top_v_amt, cur),
                         "calculation": (
-                            f"Top vendor '{top_v}' accounts for {top_v_pct}% ({cur} {fmt_money(top_v_amt)} of "
-                            f"{fmt_money(v_sum)} across {len(v_pos)} vendors), exceeding {concentration_alert_pct}% concentration threshold."
+                            f"Top vendor '{top_v}' accounts for {top_v_pct}% ({cur} {fmt_report_amount(top_v_amt, cur)} of "
+                            f"{fmt_report_amount(v_sum, cur)} across {len(v_pos)} vendors), exceeding {concentration_alert_pct}% concentration threshold."
                         ),
                         "citations": [make_citation(r, f"{cur} {top_v}") for r in top_v_rows[:6]] or [{"file": "transactions", "row": 1}],
                         "alternative_explanations": [
@@ -722,8 +723,8 @@ def check_finance_ops_summary(
             cur_entry["ar_customers"] = {
                 "distinct_count": len(c_list),
                 "top_counterparty": top_c,
-                "top_amount": fmt_money(top_c_amt),
-                "total_amount": fmt_money(c_sum),
+                "top_amount": fmt_report_amount(top_c_amt, cur),
+                "total_amount": fmt_report_amount(c_sum, cur),
                 "top_share_pct": str(top_c_pct),
             }
             if concentration_alert_pct is not None and concentration_alert_pct > Decimal("0") and len(c_list) >= 4 and top_c_pct >= concentration_alert_pct:
@@ -739,12 +740,12 @@ def check_finance_ops_summary(
                         "share_pct": str(top_c_pct),
                         "distinct_counterparties": len(c_list),
                         "currency": cur,
-                        "excess_amount": fmt_money(top_c_amt),
+                        "excess_amount": fmt_report_amount(top_c_amt, cur),
                         "calculation": (
-                            f"Top AR customer '{top_c}' represents {top_c_pct}% ({cur} {fmt_money(top_c_amt)} of "
-                            f"{fmt_money(c_sum)} open AR across {len(c_list)} customers), creating collections concentration risk."
+                            f"Top AR customer '{top_c}' represents {top_c_pct}% ({cur} {fmt_report_amount(top_c_amt, cur)} of "
+                            f"{fmt_report_amount(c_sum, cur)} open AR across {len(c_list)} customers), creating collections concentration risk."
                         ),
-                        "citations": [make_citation(x["row"], f"AR={fmt_money(x['amount'])}") for x in top_c_items[:6]],
+                        "citations": [make_citation(x["row"], f"AR={fmt_report_amount(x['amount'], cur)}") for x in top_c_items[:6]],
                         "alternative_explanations": [
                             "Large milestone invoice with a creditworthy enterprise anchor client prior to scheduled settlement.",
                         ],
@@ -757,9 +758,9 @@ def check_finance_ops_summary(
         check_name="spend_summary",
         parameters={
             "spike_pct": str(spike_pct),
-            "min_spike_amount": fmt_money(min_spike_amount),
-            "cash_daily_limit": fmt_money(cash_daily_limit) if cash_daily_limit is not None else None,
-            "cash_receipt_daily_limit": fmt_money(cash_receipt_daily_limit) if cash_receipt_daily_limit is not None else None,
+            "min_spike_amount": fmt_report_amount(min_spike_amount, default_currency or ""),
+            "cash_daily_limit": fmt_report_amount(cash_daily_limit, default_currency or "") if cash_daily_limit is not None else None,
+            "cash_receipt_daily_limit": fmt_report_amount(cash_receipt_daily_limit, default_currency or "") if cash_receipt_daily_limit is not None else None,
             "overdue_alert_days": overdue_alert_days,
             "ageing_basis": ageing_basis,
             "concentration_alert_pct": str(concentration_alert_pct) if concentration_alert_pct is not None else None,
@@ -833,8 +834,8 @@ def check_declarative_rules(
                             "status": "verified_discrepancy",
                             "evidence_confidence": "high",
                             "currency": cur,
-                            "excess_amount": fmt_money(amt - limit),
-                            "calculation": f"Rule {rid} ({rdesc}): {cur} {fmt_money(amt)} exceeds limit {fmt_money(limit)}.",
+                            "excess_amount": fmt_report_amount(amt - limit, cur),
+                            "calculation": f"Rule {rid} ({rdesc}): {cur} {fmt_report_amount(amt, cur)} exceeds limit {fmt_report_amount(limit, cur)}.",
                             "citations": [make_citation(row, f"rule={rid}")],
                             "alternative_explanations": ["Pre-approved management exception not reflected in rule config."],
                         }
@@ -867,12 +868,12 @@ def check_declarative_rules(
                             "evidence_confidence": "high",
                             "group_value": gval,
                             "currency": cur,
-                            "excess_amount": fmt_money(tot - limit),
+                            "excess_amount": fmt_report_amount(tot - limit, cur),
                             "calculation": (
                                 f"Rule {rid} ({rdesc}): {gfield}={gval} on {dt.isoformat()} totals "
-                                f"{cur} {fmt_money(tot)} vs daily limit {fmt_money(limit)}."
+                                f"{cur} {fmt_report_amount(tot, cur)} vs daily limit {fmt_report_amount(limit, cur)}."
                             ),
-                            "citations": [make_citation(r, f"{gfield}={gval}, amt={fmt_money(a)}") for r, a in entries],
+                            "citations": [make_citation(r, f"{gfield}={gval}, amt={fmt_report_amount(a, cur)}") for r, a in entries],
                             "alternative_explanations": ["Approved multi-person or multi-day combined reimbursement claim."],
                         }
                     )
@@ -898,7 +899,7 @@ def check_declarative_rules(
                             "status": "corroborated_suspicion",
                             "evidence_confidence": "medium",
                             "currency": cur,
-                            "excess_amount": fmt_money(amt),
+                            "excess_amount": fmt_report_amount(amt, cur),
                             "calculation": f"Rule {rid} ({rdesc}): transaction dated {dt.isoformat()} ({wd}) falls on disallowed weekday.",
                             "citations": [make_citation(row, f"weekday={wd}")],
                             "alternative_explanations": ["Approved weekend client work, travel, or automated billing date."],
@@ -954,12 +955,12 @@ def check_declarative_rules(
                             "status": "verified_discrepancy",
                             "evidence_confidence": "high",
                             "currency": cur,
-                            "excess_amount": fmt_money(excess),
+                            "excess_amount": fmt_report_amount(excess, cur),
                             "calculation": (
-                                f"Rule {rid} ({rdesc}): fee {cur} {fmt_money(fee)} on gross {fmt_money(gross)} "
-                                f"is {(fee / gross):.4%}, exceeding max ratio {max_ratio:.4%} (excess={fmt_money(excess)})."
+                                f"Rule {rid} ({rdesc}): fee {cur} {fmt_report_amount(fee, cur)} on gross {fmt_report_amount(gross, cur)} "
+                                f"is {(fee / gross):.4%}, exceeding max ratio {max_ratio:.4%} (excess={fmt_report_amount(excess, cur)})."
                             ),
-                            "citations": [make_citation(row, f"fee={fmt_money(fee)}/{fmt_money(gross)}")],
+                            "citations": [make_citation(row, f"fee={fmt_report_amount(fee, cur)}/{fmt_report_amount(gross, cur)}")],
                             "alternative_explanations": ["International card, EMI, or Amex surcharge tier on payment gateway."],
                         }
                     )
@@ -1016,6 +1017,7 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
 
 def _simulate_cashflow_schedule(
     *,
+    currency: str,
     start_cash: Decimal,
     ref_date: date,
     horizon_weeks: int,
@@ -1040,7 +1042,7 @@ def _simulate_cashflow_schedule(
         w_end = ref_date + timedelta(days=w * 7 - 1)
         w_rows: list[dict[str, Any]] = []
         if use_open_schedule:
-            w_in_raw = Decimal("0")
+            w_in = Decimal("0")
             w_out = Decimal("0")
             for o in cur_open:
                 is_ar = o["side"] in {"AR", "RECEIVABLE", "INFLOW"}
@@ -1049,28 +1051,29 @@ def _simulate_cashflow_schedule(
                     if o["due_date"] >= ref_date:
                         eff_due = o["due_date"] + timedelta(days=ar_delay_days)
                         if w_start <= eff_due <= w_end:
-                            w_in_raw += o["amount"]
+                            w_in += o["amount"]
                             w_rows.append(o["row"])
                 elif is_ap and ((w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end)):
                     w_out += o["amount"]
                     w_rows.append(o["row"])
-            w_in = quantize_money(w_in_raw * ar_factor)
         else:
-            w_in = quantize_money(weekly_in * ar_factor)
+            w_in = weekly_in
             w_out = weekly_out
             w_rows = [t["row"] for t in cur_txns[-3:]]
 
+        if ar_factor != 1:
+            w_in = quantize_money(Fraction(w_in) * Fraction(ar_factor), currency)
         open_w = running_cash
-        close_w = quantize_money(open_w + w_in - w_out)
+        close_w = open_w + w_in - w_out
         running_cash = close_w
         w_entry = {
             "week": w,
             "week_start": w_start.isoformat(),
             "week_end": w_end.isoformat(),
-            "opening_cash": fmt_money(open_w),
-            "projected_inflows": fmt_money(w_in),
-            "projected_outflows": fmt_money(w_out),
-            "closing_cash": fmt_money(close_w),
+            "opening_cash": fmt_report_amount(open_w, currency),
+            "projected_inflows": fmt_report_amount(w_in, currency),
+            "projected_outflows": fmt_report_amount(w_out, currency),
+            "closing_cash": fmt_report_amount(close_w, currency),
         }
         schedule.append(w_entry)
         if min_bal is None or close_w < min_bal:
@@ -1268,6 +1271,9 @@ def check_cfo_cashflow_forecast(
             }
         )
     min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
+    buffer_currency = resolve_currency({"amount": min_cash_buffer}, primary_cur)
+    if buffer_currency != primary_cur:
+        raise FinDataError(f"Minimum cash buffer currency {buffer_currency} does not match the forecast currency {primary_cur}.")
     cash_buffer = parse_decimal(min_cash_buffer, "min_cash_buffer") if min_cash_buffer not in (None, "") else Decimal("0")
 
     # Historical monthly rollups & burn rate per currency
@@ -1288,9 +1294,9 @@ def check_cfo_cashflow_forecast(
         months_cur = sorted(set(m_in.keys()) | set(m_out.keys()))
         monthly_cashflow[cur] = {
             ym: {
-                "inflows": fmt_money(m_in[ym]),
-                "outflows": fmt_money(m_out[ym]),
-                "net_cashflow": fmt_money(m_in[ym] - m_out[ym]),
+                "inflows": fmt_report_amount(m_in[ym], cur),
+                "outflows": fmt_report_amount(m_out[ym], cur),
+                "net_cashflow": fmt_report_amount(m_in[ym] - m_out[ym], cur),
             }
             for ym in months_cur
         }
@@ -1301,12 +1307,12 @@ def check_cfo_cashflow_forecast(
             c_min = min(t["date"] for t in cur_txns)
             c_max = max(t["date"] for t in cur_txns)
             obs_days = max(7, (c_max - c_min).days + 1)
-            obs_weeks = Decimal(obs_days) / Decimal("7")
         else:
-            obs_weeks = Decimal("1")
-        weekly_in = quantize_money(tot_in / obs_weeks) if cur_txns else Decimal("0.00")
-        weekly_out = quantize_money(tot_out / obs_weeks) if cur_txns else Decimal("0.00")
-        weekly_net_burn = quantize_money(weekly_out - weekly_in)
+            obs_days = 7
+        obs_weeks = Decimal(obs_days) / 7
+        weekly_in = quantize_money(Fraction(tot_in) * 7 / obs_days, cur)
+        weekly_out = quantize_money(Fraction(tot_out) * 7 / obs_days, cur)
+        weekly_net_burn = weekly_out - weekly_in
 
         cur_open = [o for o in parsed_open if o["currency"] == cur and not o["is_credit"] and o["amount"] > Decimal("0")]
         overdue_ar = Decimal("0")
@@ -1343,15 +1349,15 @@ def check_cfo_cashflow_forecast(
                         "evidence_confidence": "high",
                         "currency": cur,
                         "runway_weeks": str(runway_weeks),
-                        "weekly_net_burn": fmt_money(weekly_net_burn),
-                        "opening_cash": fmt_money(start_cash),
-                        "excess_amount": fmt_money(weekly_net_burn * min_runway - start_cash),
+                        "weekly_net_burn": fmt_report_amount(weekly_net_burn, cur),
+                        "opening_cash": fmt_report_amount(start_cash, cur),
+                        "excess_amount": fmt_report_amount(weekly_net_burn * min_runway - start_cash, cur),
                         "calculation": (
-                            f"Opening cash {cur} {fmt_money(start_cash)} divided by historical weekly net burn "
-                            f"{cur} {fmt_money(weekly_net_burn)} yields {runway_weeks} weeks of runway "
+                            f"Opening cash {cur} {fmt_report_amount(start_cash, cur)} divided by historical weekly net burn "
+                            f"{cur} {fmt_report_amount(weekly_net_burn, cur)} yields {runway_weeks} weeks of runway "
                             f"(below minimum target of {min_runway} weeks)."
                         ),
-                        "citations": [make_citation(t["row"], f"{cur} {fmt_money(t['signed_amt'])}") for t in cur_txns[-5:]],
+                        "citations": [make_citation(t["row"], f"{cur} {fmt_report_amount(t['signed_amt'], cur)}") for t in cur_txns[-5:]],
                         "alternative_explanations": [
                             "Historical outflows include one-time capex, annual advance tax, or pending equity/debt drawdown not reflected in cash balance.",
                         ],
@@ -1363,32 +1369,33 @@ def check_cfo_cashflow_forecast(
                 {
                     "kind": "overdue_ar_excluded_from_assumed_collections",
                     "currency": cur,
-                    "amount": fmt_money(overdue_ar),
+                    "amount": fmt_report_amount(overdue_ar, cur),
                     "detail": (
-                        f"{cur} {fmt_money(overdue_ar)} in past-due AR receivables is excluded from guaranteed Week-1..13 "
+                        f"{cur} {fmt_report_amount(overdue_ar, cur)} in past-due AR receivables is excluded from guaranteed Week-1..13 "
                         "collections so delayed collections do not mask a working-capital cash crunch."
                     ),
                 }
             )
 
         historical_summary[cur] = {
-            "total_inflows": fmt_money(tot_in),
-            "total_outflows": fmt_money(tot_out),
+            "total_inflows": fmt_report_amount(tot_in, cur),
+            "total_outflows": fmt_report_amount(tot_out, cur),
             "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
-            "weekly_avg_inflow": fmt_money(weekly_in),
-            "weekly_avg_outflow": fmt_money(weekly_out),
-            "weekly_net_burn": fmt_money(weekly_net_burn),
+            "weekly_avg_inflow": fmt_report_amount(weekly_in, cur),
+            "weekly_avg_outflow": fmt_report_amount(weekly_out, cur),
+            "weekly_net_burn": fmt_report_amount(weekly_net_burn, cur),
             "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
-            "open_ar_upcoming": fmt_money(upcoming_ar),
-            "open_ap_upcoming": fmt_money(upcoming_ap),
-            "open_ar_overdue_excluded": fmt_money(overdue_ar),
-            "open_ap_overdue_due_week1": fmt_money(overdue_ap),
-            "working_capital_net_gap_13w": fmt_money(upcoming_ar - upcoming_ap - overdue_ap),
+            "open_ar_upcoming": fmt_report_amount(upcoming_ar, cur),
+            "open_ap_upcoming": fmt_report_amount(upcoming_ap, cur),
+            "open_ar_overdue_excluded": fmt_report_amount(overdue_ar, cur),
+            "open_ap_overdue_due_week1": fmt_report_amount(overdue_ap, cur),
+            "working_capital_net_gap_13w": fmt_report_amount(upcoming_ar - upcoming_ap - overdue_ap, cur),
         }
 
         # Build 13-week rolling forecast schedule + AR stress tests via shared simulator
         use_open_schedule = bool(cur_open)
         min_bal, min_week, first_neg_week, min_week_rows, schedule = _simulate_cashflow_schedule(
+            currency=cur,
             start_cash=start_cash,
             ref_date=ref_date,
             horizon_weeks=horizon_weeks,
@@ -1401,6 +1408,7 @@ def check_cfo_cashflow_forecast(
         rolling_schedules[cur] = schedule
 
         d_min, d_min_wk, d_first_neg, d_rows, _ = _simulate_cashflow_schedule(
+            currency=cur,
             start_cash=start_cash,
             ref_date=ref_date,
             horizon_weeks=horizon_weeks,
@@ -1412,6 +1420,7 @@ def check_cfo_cashflow_forecast(
             ar_delay_days=14,
         )
         h_min, h_min_wk, h_first_neg, _, _ = _simulate_cashflow_schedule(
+            currency=cur,
             start_cash=start_cash,
             ref_date=ref_date,
             horizon_weeks=horizon_weeks,
@@ -1425,13 +1434,13 @@ def check_cfo_cashflow_forecast(
         stress_scenarios[cur] = {
             "ar_delayed_2_weeks": {
                 "trough_week": d_min_wk["week"] if d_min_wk else 1,
-                "trough_closing_cash": fmt_money(d_min),
+                "trough_closing_cash": fmt_report_amount(d_min, cur),
                 "first_negative_week": d_first_neg["week"] if d_first_neg else None,
                 "breaches_zero": d_first_neg is not None,
             },
             "ar_haircut_20pct": {
                 "trough_week": h_min_wk["week"] if h_min_wk else 1,
-                "trough_closing_cash": fmt_money(h_min),
+                "trough_closing_cash": fmt_report_amount(h_min, cur),
                 "first_negative_week": h_first_neg["week"] if h_first_neg else None,
                 "breaches_zero": h_first_neg is not None,
             },
@@ -1451,11 +1460,11 @@ def check_cfo_cashflow_forecast(
                     "first_negative_week": first_neg_week["week"],
                     "trough_week": min_week["week"],
                     "trough_closing_cash": min_week["closing_cash"],
-                    "excess_amount": fmt_money(abs(min_bal)),
+                    "excess_amount": fmt_report_amount(abs(min_bal), cur),
                     "calculation": (
                         f"13-week rolling CFO cash flow projects deficit starting Week {first_neg_week['week']} "
                         f"({first_neg_week['week_start']}..{first_neg_week['week_end']}) with trough {cur} {min_week['closing_cash']} "
-                        f"in Week {min_week['week']} (peak funding shortfall = {cur} {fmt_money(abs(min_bal))})."
+                        f"in Week {min_week['week']} (peak funding shortfall = {cur} {fmt_report_amount(abs(min_bal), cur)})."
                     ),
                     "citations": [make_citation(r) for r in crunch_drivers[:6]],
                     "alternative_explanations": [
@@ -1482,11 +1491,11 @@ def check_cfo_cashflow_forecast(
                     "currency": cur,
                     "trough_week": min_week["week"],
                     "trough_closing_cash": min_week["closing_cash"],
-                    "min_cash_buffer": fmt_money(cash_buffer),
-                    "excess_amount": fmt_money(shortfall),
+                    "min_cash_buffer": fmt_report_amount(cash_buffer, cur),
+                    "excess_amount": fmt_report_amount(shortfall, cur),
                     "calculation": (
                         f"13-week rolling cash trough {cur} {min_week['closing_cash']} in Week {min_week['week']} "
-                        f"dips below configured operating safety buffer {cur} {fmt_money(cash_buffer)} by {fmt_money(shortfall)}."
+                        f"dips below configured operating safety buffer {cur} {fmt_report_amount(cash_buffer, cur)} by {fmt_report_amount(shortfall, cur)}."
                     ),
                     "citations": [make_citation(r) for r in buf_drivers[:6]],
                     "alternative_explanations": [
@@ -1514,11 +1523,11 @@ def check_cfo_cashflow_forecast(
                     "currency": cur,
                     "first_negative_week": d_first_neg["week"],
                     "trough_week": d_min_wk["week"],
-                    "trough_closing_cash": fmt_money(d_min),
-                    "excess_amount": fmt_money(abs(d_min)),
+                    "trough_closing_cash": fmt_report_amount(d_min, cur),
+                    "excess_amount": fmt_report_amount(abs(d_min), cur),
                     "calculation": (
                         f"Base 13-week forecast stays positive, but a 14-day AR collection slip turns Week {d_first_neg['week']} "
-                        f"negative with trough {cur} {fmt_money(d_min)} in Week {d_min_wk['week']}."
+                        f"negative with trough {cur} {fmt_report_amount(d_min, cur)} in Week {d_min_wk['week']}."
                     ),
                     "citations": [make_citation(r) for r in stress_drivers[:6]],
                     "alternative_explanations": [
@@ -1533,8 +1542,8 @@ def check_cfo_cashflow_forecast(
             "as_of_date": ref_date.isoformat(),
             "horizon_weeks": horizon_weeks,
             "min_runway_weeks": str(min_runway),
-            "min_cash_buffer": fmt_money(cash_buffer),
-            "opening_cash": fmt_money(opening_cash) if opening_cash is not None else None,
+            "min_cash_buffer": fmt_report_amount(cash_buffer, primary_cur),
+            "opening_cash": fmt_report_amount(opening_cash, primary_cur) if opening_cash is not None else None,
             "default_currency": default_currency,
             "date_format": date_format,
         },

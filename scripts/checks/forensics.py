@@ -17,7 +17,7 @@ from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
     first_supplied,
-    fmt_money,
+    fmt_money, fmt_report_amount,
     is_credit_or_reversal,
     is_petty_cash,
     ledger_scope,
@@ -664,10 +664,10 @@ def check_forensic_red_flags(
                 "vendor_ids": [a["vendor_id"] or a["vendor_key"], b["vendor_id"] or b["vendor_key"]],
                 "name_similarity": round(sim, 3),
                 "currency": primary_cur,
-                "excess_amount": fmt_money(total_spend),
+                "excess_amount": fmt_report_amount(total_spend, primary_cur),
                 "calculation": (
                     f"Close lookalike vendor names '{a['vendor_name']}' vs '{b['vendor_name']}' "
-                    f"(similarity={sim:.3f}, different_bank={diff_bank}); combined spend = {primary_cur} {fmt_money(total_spend)}."
+                    f"(similarity={sim:.3f}, different_bank={diff_bank}); combined spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
                 ),
                 "citations": [
                     make_citation(a["row"], f"name={a['vendor_name']}"),
@@ -778,10 +778,10 @@ def check_forensic_red_flags(
                     "employee_ids": list(pkey),
                     "shared_fields": fields,
                     "currency": primary_cur,
-                    "excess_amount": fmt_money(total_pay),
+                    "excess_amount": fmt_report_amount(total_pay, primary_cur),
                     "calculation": (
                         f"Employee records {', '.join(pkey)} share {', '.join(fields)}; "
-                        f"combined payroll amount = {primary_cur} {fmt_money(total_pay)}."
+                        f"combined payroll amount = {primary_cur} {fmt_report_amount(total_pay, primary_cur)}."
                     ),
                     "citations": [make_citation(r, f"shared {', '.join(fields)}") for r in rows_pair],
                     "alternative_explanations": [
@@ -855,9 +855,9 @@ def check_forensic_red_flags(
                             "exit_date": exit_dt.isoformat(),
                             "days_after_exit": max_days,
                             "currency": primary_cur,
-                            "excess_amount": fmt_money(total_post),
+                            "excess_amount": fmt_report_amount(total_post, primary_cur),
                             "calculation": (
-                                f"{len(post_hits)} payment(s) totaling {primary_cur} {fmt_money(total_post)} "
+                                f"{len(post_hits)} payment(s) totaling {primary_cur} {fmt_report_amount(total_post, primary_cur)} "
                                 f"paid up to {max_days}d after exit_date {exit_dt.isoformat()} "
                                 f"(matched on {post_hits[0]['matched_by']})."
                             ),
@@ -906,7 +906,7 @@ def check_forensic_red_flags(
                     "kind": "recurring_round_sum_retainer_or_rent",
                     "vendor_key": p["vendor_key"],
                     "vendor_name": p["vendor_name"],
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, p['currency']),
                     "currency": p["currency"],
                     "reason": "Fixed round amount recurs on an approximate monthly or quarterly cadence.",
                     "citations": [make_citation(p["row"])],
@@ -934,12 +934,12 @@ def check_forensic_red_flags(
                 "vendor_name": items[0]["vendor_name"],
                 "count": len(items),
                 "currency": cur,
-                "excess_amount": fmt_money(total_round),
+                "excess_amount": fmt_report_amount(total_round, cur),
                 "calculation": (
-                    f"{len(items)} non-recurring unbacked round-sum payment(s) >= {fmt_money(min_round_amount)} "
-                    f"to {items[0]['vendor_name'] or vkey} totaling {cur} {fmt_money(total_round)}."
+                    f"{len(items)} non-recurring unbacked round-sum payment(s) >= {fmt_report_amount(min_round_amount, cur)} "
+                    f"to {items[0]['vendor_name'] or vkey} totaling {cur} {fmt_report_amount(total_round, cur)}."
                 ),
-                "citations": [make_citation(i["row"], f"round={cur} {fmt_money(i['amount'])}") for i in items[:10]],
+                "citations": [make_citation(i["row"], f"round={cur} {fmt_report_amount(i['amount'], cur)}") for i in items[:10]],
                 "alternative_explanations": [
                     "Lump-sum milestone advance or ad-hoc consulting engagement settled prior to PO entry.",
                     "Fixed project retainer missing recurring schedule metadata in the payment extract.",
@@ -977,9 +977,9 @@ def check_forensic_red_flags(
                             "vendor_key": vkey,
                             "vendor_name": v_ent["vendor_name"] or rapid_items[0]["vendor_name"],
                             "currency": cur,
-                            "excess_amount": fmt_money(rapid_total),
+                            "excess_amount": fmt_report_amount(rapid_total, cur),
                             "calculation": (
-                                f"{len(rapid_items)} payout(s) totaling {cur} {fmt_money(rapid_total)} "
+                                f"{len(rapid_items)} payout(s) totaling {cur} {fmt_report_amount(rapid_total, cur)} "
                                 f"occurred <= 7 days from vendor onboarded_date={ob_date.isoformat()}."
                             ),
                             "citations": [make_citation(v_ent["row"], f"onboarded={ob_date.isoformat()}")]
@@ -1019,10 +1019,10 @@ def check_forensic_red_flags(
                     "vendor_key": vkey,
                     "vendor_name": ordered[0]["vendor_name"],
                     "currency": cur,
-                    "excess_amount": fmt_money(total_spike),
+                    "excess_amount": fmt_report_amount(total_spike, cur),
                     "calculation": (
                         f"After {max_gap} days silent, payout(s) spiked >= 3x prior median "
-                        f"({cur} {fmt_money(base_med)}) totaling {cur} {fmt_money(total_spike)}."
+                        f"({cur} {fmt_report_amount(base_med, cur)}) totaling {cur} {fmt_report_amount(total_spike, cur)}."
                     ),
                     "citations": [make_citation(ordered[0]["row"], "prior baseline")]
                     + [make_citation(s[2]["row"], f"gap={s[0]}d spike") for s in spikes[:5]],
@@ -1073,11 +1073,11 @@ def check_forensic_red_flags(
                 "baseline_txn_count": len(routine_rows),
                 "anomalous_categories": anom_cats,
                 "record_ids": [t["id"] for t in intangible_rows],
-                "excess_amount": fmt_money(intangible_total),
+                "excess_amount": fmt_report_amount(intangible_total, cur),
                 "calculation": (
                     f"Vendor '{vname or vkey}' has {len(routine_rows)} routine transaction(s) in {base_cats} "
-                    f"(median {cur} {fmt_money(routine_med)}), then billed {len(intangible_rows)} "
-                    f"unrelated intangible/service payout(s) in {anom_cats} totaling {cur} {fmt_money(intangible_total)}."
+                    f"(median {cur} {fmt_report_amount(routine_med, cur)}), then billed {len(intangible_rows)} "
+                    f"unrelated intangible/service payout(s) in {anom_cats} totaling {cur} {fmt_report_amount(intangible_total, cur)}."
                 ),
                 "citations": [make_citation(t["row"], f"drift={t['category']}") for t in intangible_rows]
                 + [make_citation(t["row"], f"baseline={t['category']}") for t in routine_rows[:3]],
@@ -1116,17 +1116,17 @@ def check_forensic_red_flags(
                     "vendor_key": vkey,
                     "vendor_name": vname,
                     "currency": cur,
-                    "max_amount": fmt_money(m1),
-                    "second_max_amount": fmt_money(m2),
+                    "max_amount": fmt_report_amount(m1, cur),
+                    "second_max_amount": fmt_report_amount(m2, cur),
                     "rsf_ratio": str(rsf_val),
-                    "excess_amount": fmt_money(m1),
+                    "excess_amount": fmt_report_amount(m1, cur),
                     "calculation": (
-                        f"Vendor '{vname}' largest payout {cur} {fmt_money(m1)} is {rsf_val}x its second largest "
-                        f"payout {cur} {fmt_money(m2)} (Nigrini RSF >= {rsf_threshold} and amount >= {fmt_money(large_amount)})."
+                        f"Vendor '{vname}' largest payout {cur} {fmt_report_amount(m1, cur)} is {rsf_val}x its second largest "
+                        f"payout {cur} {fmt_report_amount(m2, cur)} (Nigrini RSF >= {rsf_threshold} and amount >= {fmt_report_amount(large_amount, cur)})."
                     ),
                     "citations": [
-                        make_citation(m1_item["row"], f"max payout={cur} {fmt_money(m1)}"),
-                        make_citation(m2_item["row"], f"2nd max={cur} {fmt_money(m2)}"),
+                        make_citation(m1_item["row"], f"max payout={cur} {fmt_report_amount(m1, cur)}"),
+                        make_citation(m2_item["row"], f"2nd max={cur} {fmt_report_amount(m2, cur)}"),
                     ],
                     "alternative_explanations": [
                         "Legitimate one-off capital equipment acquisition, annual enterprise software license renewal, or security deposit.",
@@ -1150,7 +1150,7 @@ def check_forensic_red_flags(
                     {
                         "kind": "bank_reversal_or_refund_excluded",
                         "record_id": record_id_of(row),
-                        "amount": fmt_money(amt),
+                        "amount": fmt_report_amount(amt, cur),
                         "currency": cur,
                         "reason": "Bank reversal, failed transfer bounce, or explicit refund excluded from circular flow alert.",
                         "citations": [make_citation(row)],
@@ -1271,11 +1271,11 @@ def check_forensic_red_flags(
                 "vendor_name": out_tx["vendor_name"],
                 "inflow_party": in_tx["party"],
                 "currency": out_tx["currency"],
-                "excess_amount": fmt_money(in_tx["amount"]),
+                "excess_amount": fmt_report_amount(in_tx["amount"], in_tx['currency']),
                 "calculation": (
-                    f"Outflow {out_tx['currency']} {fmt_money(out_tx['amount'])} ({out_tx['date'].isoformat()}) "
+                    f"Outflow {out_tx['currency']} {fmt_report_amount(out_tx['amount'], out_tx['currency'])} ({out_tx['date'].isoformat()}) "
                     f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
-                    f"{in_tx['currency']} {fmt_money(in_tx['amount'])} ({in_tx['date'].isoformat()})."
+                    f"{in_tx['currency']} {fmt_report_amount(in_tx['amount'], in_tx['currency'])} ({in_tx['date'].isoformat()})."
                 ),
                 "citations": [
                     make_citation(out_tx["row"], "outflow leg"),
@@ -1401,22 +1401,22 @@ def check_forensic_red_flags(
                         "inflow_id": in_tx["id"],
                         "inflow_date": in_tx["date"].isoformat(),
                         "inflow_party": in_tx["party"],
-                        "inflow_amount": fmt_money(in_amt),
+                        "inflow_amount": fmt_report_amount(in_amt, in_tx['currency']),
                         "outflow_ids": out_ids,
                         "outflow_dates": out_dates,
                         "pass_through_ratio_pct": str(ratio_pct),
                         "max_lag_days": max_lag,
                         "record_ids": [in_tx["id"], *out_ids],
                         "currency": in_tx["currency"],
-                        "excess_amount": fmt_money(out_total),
+                        "excess_amount": fmt_report_amount(out_total, in_tx['currency']),
                         "calculation": (
-                            f"Inflow {in_tx['id']} of {in_tx['currency']} {fmt_money(in_amt)} on {in_tx['date'].isoformat()} "
+                            f"Inflow {in_tx['id']} of {in_tx['currency']} {fmt_report_amount(in_amt, in_tx['currency'])} on {in_tx['date'].isoformat()} "
                             f"from '{in_tx['party'] or 'unspecified payer'}' was drained {ratio_pct}% "
-                            f"({in_tx['currency']} {fmt_money(out_total)}) within {max_lag}d via {len(chosen_items)} outflow(s) "
+                            f"({in_tx['currency']} {fmt_report_amount(out_total, in_tx['currency'])}) within {max_lag}d via {len(chosen_items)} outflow(s) "
                             f"to unrelated counterparty '{dest_vname or dest_vkey}'."
                         ),
-                        "citations": [make_citation(in_tx["row"], f"inflow={fmt_money(in_amt)}")]
-                        + [make_citation(item[1]["row"], f"outflow={fmt_money(item[1]['amount'])}") for item in chosen_items],
+                        "citations": [make_citation(in_tx["row"], f"inflow={fmt_report_amount(in_amt, in_tx['currency'])}")]
+                        + [make_citation(item[1]["row"], f"outflow={fmt_report_amount(item[1]['amount'], in_tx['currency'])}") for item in chosen_items],
                         "alternative_explanations": [
                             "Back-to-back project sub-contractor or documented escrow pass-through settlement matching a pre-agreed commercial schedule.",
                             "Independent scheduled milestone payout coincidentally falling 0-3 days after an unrelated customer collection.",
@@ -1483,15 +1483,15 @@ def check_forensic_red_flags(
                     "hop_count": len(full_edges),
                     "record_ids": [fe["id"] for fe in full_edges],
                     "currency": cur,
-                    "excess_amount": fmt_money(new_min),
+                    "excess_amount": fmt_report_amount(new_min, cur),
                     "calculation": (
                         f"Directed {len(full_edges)}-hop circular fund-flow ring detected: {ring_chain} "
-                        f"over {span_days}d (transfer band {cur} {fmt_money(new_min)}..{fmt_money(new_max)})."
+                        f"over {span_days}d (transfer band {cur} {fmt_report_amount(new_min, cur)}..{fmt_report_amount(new_max, cur)})."
                     ),
                     "citations": [
                         make_citation(
                             fe["row"],
-                            f"hop {hi}: {fe['src_disp']}->{fe['dst_disp']} ({cur} {fmt_money(fe['amt'])})",
+                            f"hop {hi}: {fe['src_disp']}->{fe['dst_disp']} ({cur} {fmt_report_amount(fe['amt'], cur)})",
                         )
                         for hi, fe in enumerate(full_edges, start=1)
                     ],
@@ -1515,7 +1515,7 @@ def check_forensic_red_flags(
                 {
                     "kind": "automated_weekend_debit_excluded",
                     "vendor_name": p["vendor_name"],
-                    "amount": fmt_money(p["amount"]),
+                    "amount": fmt_report_amount(p["amount"], p['currency']),
                     "currency": p["currency"],
                     "reason": "Automated card/standing-instruction weekend settlement excluded from weekend cluster check.",
                     "citations": [make_citation(p["row"])],
@@ -1543,11 +1543,11 @@ def check_forensic_red_flags(
                         "evidence_confidence": "medium",
                         "count": len(cluster),
                         "currency": cur,
-                        "excess_amount": fmt_money(total_w),
+                        "excess_amount": fmt_report_amount(total_w, cur),
                         "calculation": (
                             f"{len(cluster)} non-automated weekend disbursements (Sat/Sun) within 30 days "
                             f"({cluster[0]['date'].isoformat()}..{cluster[-1]['date'].isoformat()}) "
-                            f"totaling {cur} {fmt_money(total_w)} (>= {fmt_money(weekend_min_total)})."
+                            f"totaling {cur} {fmt_report_amount(total_w, cur)} (>= {fmt_report_amount(weekend_min_total, cur)})."
                         ),
                         "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in cluster[:12]],
                         "alternative_explanations": [
@@ -1665,7 +1665,7 @@ def check_forensic_red_flags(
                         "significant_digits": [d for _, d in sig_d1],
                         "digit_counts": {str(k): v for k, v in counts.items()},
                         "currency": primary_cur,
-                        "excess_amount": fmt_money(cur_totals.get(primary_cur, Decimal("0"))) if is_excess_spike else None,
+                        "excess_amount": fmt_report_amount(cur_totals.get(primary_cur, Decimal("0")), primary_cur) if is_excess_spike else None,
                         "calculation": (
                             f"Benford first-digit deviation across N={len(benford_eligible)} payments: "
                             f"chi2={chi2:.2f} (>=20.09), MAD={mad:.4f} (>0.015), peak Z={peak_z1:.2f}; largest gap at digit '{max_dev_digit}' "
@@ -1734,7 +1734,7 @@ def check_forensic_red_flags(
                             "significant_two_digits": [d2 for _, d2 in sig_d2[:10]],
                             "peak_count": counts_2[max_d2],
                             "currency": pcur2,
-                            "excess_amount": fmt_money(cur2_totals.get(pcur2, Decimal("0"))) if is_spike_2 else None,
+                            "excess_amount": fmt_report_amount(cur2_totals.get(pcur2, Decimal("0")), pcur2) if is_spike_2 else None,
                             "calculation": (
                                 f"Benford First-Two-Digits deviation across N={len(f2_valid)} payments: "
                                 f"chi2={chi2_2:.2f} (>=122.94), MAD={mad_2:.4f} (>0.0022 Nigrini threshold), peak Z={peak_z2:.2f}; "
@@ -1854,14 +1854,14 @@ def check_forensic_red_flags(
                         "evidence_confidence": "high",
                         "journal_id": je_grp["journal_id"],
                         "currency": je_grp["currency"],
-                        "total_debit": fmt_money(je_grp["dr"]),
-                        "total_credit": fmt_money(je_grp["cr"]),
-                        "excess_amount": fmt_money(diff),
+                        "total_debit": fmt_report_amount(je_grp["dr"], je_grp['currency']),
+                        "total_credit": fmt_report_amount(je_grp["cr"], je_grp['currency']),
+                        "excess_amount": fmt_report_amount(diff, je_grp['currency']),
                         "calculation": (
-                            f"Journal entry {je_grp['journal_id']} is out of balance: debits {je_grp['currency']} {fmt_money(je_grp['dr'])} "
-                            f"vs credits {je_grp['currency']} {fmt_money(je_grp['cr'])} (imbalance = {fmt_money(diff)} > 0.01)."
+                            f"Journal entry {je_grp['journal_id']} is out of balance: debits {je_grp['currency']} {fmt_report_amount(je_grp['dr'], je_grp['currency'])} "
+                            f"vs credits {je_grp['currency']} {fmt_report_amount(je_grp['cr'], je_grp['currency'])} (imbalance = {fmt_report_amount(diff, je_grp['currency'])} > 0.01)."
                         ),
-                        "citations": [make_citation(r, f"dr={fmt_money(je_grp['dr'])}, cr={fmt_money(je_grp['cr'])}") for r in je_grp["rows"][:6]],
+                        "citations": [make_citation(r, f"dr={fmt_report_amount(je_grp['dr'], je_grp['currency'])}, cr={fmt_report_amount(je_grp['cr'], je_grp['currency'])}") for r in je_grp["rows"][:6]],
                         "alternative_explanations": [
                             "Partial export truncated multi-line journal split across CSV pages or inter-currency rounding difference.",
                         ],
@@ -1910,13 +1910,13 @@ def check_forensic_red_flags(
                         "monthly_entry_count": len(entries),
                         "period_end_share_pct": str(pct_pe),
                         "currency": cur,
-                        "excess_amount": fmt_money(pe_total),
+                        "excess_amount": fmt_report_amount(pe_total, cur),
                         "calculation": (
                             f"{len(pe_entries)} manual journal entries in the last 2 calendar days of {ym} total "
-                            f"{cur} {fmt_money(pe_total)} ({pct_pe}% of {ym} manual journal debits {cur} {fmt_money(m_total)})."
+                            f"{cur} {fmt_report_amount(pe_total, cur)} ({pct_pe}% of {ym} manual journal debits {cur} {fmt_report_amount(m_total, cur)})."
                         ),
                         "citations": [
-                            make_citation(e["rows"][0], f"{e['journal_id']} on {e['date'].isoformat()} = {fmt_money(e['amount'])}")
+                            make_citation(e["rows"][0], f"{e['journal_id']} on {e['date'].isoformat()} = {fmt_report_amount(e['amount'], cur)}")
                             for e in pe_entries[:10]
                         ],
                         "alternative_explanations": [
@@ -1954,9 +1954,9 @@ def check_forensic_red_flags(
                         "journal_id": je["journal_id"],
                         "matched_term": matched_term,
                         "currency": je["currency"],
-                        "excess_amount": fmt_money(je["amount"]),
+                        "excess_amount": fmt_report_amount(je["amount"], je['currency']),
                         "calculation": (
-                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_money(je['amount'])}) {desc_reason}."
+                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_report_amount(je['amount'], je['currency'])}) {desc_reason}."
                         ),
                         "citations": [make_citation(je["rows"][0], f"{je['journal_id']} term={matched_term}")],
                         "alternative_explanations": [
@@ -2009,10 +2009,10 @@ def check_forensic_red_flags(
                         "journal_id": orig["journal_id"],
                         "reversing_journal_id": rev["journal_id"],
                         "currency": orig["currency"],
-                        "excess_amount": fmt_money(orig["amount"]),
+                        "excess_amount": fmt_report_amount(orig["amount"], orig['currency']),
                         "calculation": (
                             f"Period-end manual journal {orig['journal_id']} on {odt.isoformat()} for "
-                            f"{orig['currency']} {fmt_money(orig['amount'])} appears reversed by {rev['journal_id']} "
+                            f"{orig['currency']} {fmt_report_amount(orig['amount'], orig['currency'])} appears reversed by {rev['journal_id']} "
                             f"on {rdt.isoformat()} (+{day_delta}d) at opening of the new period."
                         ),
                         "citations": [
@@ -2042,9 +2042,9 @@ def check_forensic_red_flags(
                         "journal_id": je["journal_id"],
                         "actor": act_lbl,
                         "currency": je["currency"],
-                        "excess_amount": fmt_money(je["amount"]),
+                        "excess_amount": fmt_report_amount(je["amount"], je['currency']),
                         "calculation": (
-                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_money(je['amount'])}) "
+                            f"Manual journal {je['journal_id']} ({je['currency']} {fmt_report_amount(je['amount'], je['currency'])}) "
                             f"shows the same actor '{act_lbl}' recorded as both creator/maker and approver/poster."
                         ),
                         "citations": [make_citation(je["rows"][0], f"maker=checker={act_lbl}")],
@@ -2071,9 +2071,9 @@ def check_forensic_red_flags(
                         "evidence_confidence": "medium",
                         "count": len(wjes),
                         "currency": cur,
-                        "excess_amount": fmt_money(w_tot),
+                        "excess_amount": fmt_report_amount(w_tot, cur),
                         "calculation": (
-                            f"{len(wjes)} manual journal entries posted on Saturdays/Sundays total {cur} {fmt_money(w_tot)}."
+                            f"{len(wjes)} manual journal entries posted on Saturdays/Sundays total {cur} {fmt_report_amount(w_tot, cur)}."
                         ),
                         "citations": [
                             make_citation(j["rows"][0], f"{j['journal_id']} on {j['date'].isoformat()}")
@@ -2119,12 +2119,12 @@ def check_forensic_red_flags(
                 "entity": entity,
                 "book": book,
                 "currency": cur,
-                "total_debit": fmt_money(dr_total),
-                "total_credit": fmt_money(cr_total),
-                "net_journal_movement": fmt_money(net),
+                "total_debit": fmt_report_amount(dr_total, cur),
+                "total_credit": fmt_report_amount(cr_total, cur),
+                "net_journal_movement": fmt_report_amount(net, cur),
                 "calculation": (
-                    f"Supplied journal rows for '{acct_name}' show a net {side} movement of {cur} {fmt_money(abs(net))} "
-                    f"(debits {cur} {fmt_money(dr_total)} and credits {cur} {fmt_money(cr_total)})."
+                    f"Supplied journal rows for '{acct_name}' show a net {side} movement of {cur} {fmt_report_amount(abs(net), cur)} "
+                    f"(debits {cur} {fmt_report_amount(dr_total, cur)} and credits {cur} {fmt_report_amount(cr_total, cur)})."
                 ),
                 "citations": [make_citation(row, f"journal movement for {acct_name}") for row in movement["rows"][:6]],
                 "alternative_explanations": [alternative],
@@ -2134,9 +2134,9 @@ def check_forensic_red_flags(
     return make_check_result(
         check_name="forensics",
         parameters={
-            "min_round_amount": fmt_money(min_round_amount),
-            "large_amount": fmt_money(large_amount),
-            "weekend_min_total": fmt_money(weekend_min_total),
+            "min_round_amount": fmt_report_amount(min_round_amount, default_currency or ""),
+            "large_amount": fmt_report_amount(large_amount, default_currency or ""),
+            "weekend_min_total": fmt_report_amount(weekend_min_total, default_currency or ""),
             "round_trip_window_days": round_trip_window_days,
             "benford_min_sample_size": benford_min_sample_size,
             "rsf_threshold": str(rsf_threshold),

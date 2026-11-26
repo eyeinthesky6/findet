@@ -26,6 +26,7 @@ for _p in (SCRIPTS_DIR, TOOLS_DIR):
 
 import check_circular_imports  # noqa: E402
 import report_code_hotspots  # noqa: E402
+import run_math_audit  # noqa: E402
 from checks.completeness import check_completeness_and_controls  # noqa: E402
 from checks.controller import check_controller_audit  # noqa: E402
 from checks.discrepancies import check_amount_qty_rate  # noqa: E402
@@ -38,6 +39,7 @@ from checks.matching import check_invoice_payment_matching  # noqa: E402
 from finmath import (
     FinDataError,
     fmt_money,
+    fmt_report_amount,
     normalize_address,
     normalize_email,
     normalize_phone,
@@ -164,16 +166,26 @@ def _verify_split_payment_credit_conservation(
 
 
 def _verify_cashflow_conservation_law(
-    opening_cents: int,
+    opening_minor_units: int,
     horizon_weeks: int,
     items: list[tuple[bool, int, int]],
+    currency: str,
+    digits: int,
 ) -> None:
     anchor = date(2026, 6, 1)
-    open_cash = (Decimal(opening_cents) / Decimal("100")).quantize(Decimal("0.01"))
+    open_cash = Decimal(opening_minor_units).scaleb(-digits)
     open_rows: list[dict[str, Any]] = []
-    for idx, (is_ap, day_off, amt_cents) in enumerate(items, start=1):
+    expected_in = [0] * horizon_weeks
+    expected_out = [0] * horizon_weeks
+    for idx, (is_ap, day_off, amount_minor_units) in enumerate(items, start=1):
         due = anchor + timedelta(days=day_off)
-        amt = (Decimal(amt_cents) / Decimal("100")).quantize(Decimal("0.01"))
+        amt = Decimal(amount_minor_units).scaleb(-digits)
+        week = max(0, day_off // 7)
+        if week < horizon_weeks:
+            if is_ap:
+                expected_out[week] += amount_minor_units
+            elif day_off >= 0:
+                expected_in[week] += amount_minor_units
         open_rows.append(
             {
                 "invoice_id": f"OI-{idx}",
@@ -182,8 +194,8 @@ def _verify_cashflow_conservation_law(
                 "ledger_side": "AP" if is_ap else "AR",
                 "date": anchor.isoformat(),
                 "due_date": due.isoformat(),
-                "amount": fmt_money(amt),
-                "currency": "INR",
+                "amount": format(amt, "f"),
+                "currency": currency,
                 "_source_file": "open.csv",
                 "_source_row": idx + 1,
             }
@@ -192,12 +204,12 @@ def _verify_cashflow_conservation_law(
     res = check_cfo_cashflow_forecast(
         transactions=[],
         open_invoices=open_rows,
-        cash_balance=fmt_money(open_cash),
+        cash_balance=format(open_cash, "f"),
         as_of_date=anchor.isoformat(),
         horizon_weeks=horizon_weeks,
-        default_currency="INR",
+        default_currency=currency,
     )
-    sched = res["input_summary"]["rolling_13_week_forecast"]["INR"]
+    sched = res["input_summary"]["rolling_13_week_forecast"][currency]
     assert len(sched) == horizon_weeks
     assert parse_decimal(sched[0]["opening_cash"], "open") == open_cash
     for idx, wk in enumerate(sched):
@@ -205,6 +217,8 @@ def _verify_cashflow_conservation_law(
         i_val = parse_decimal(wk["projected_inflows"], "in")
         out_val = parse_decimal(wk["projected_outflows"], "out")
         c = parse_decimal(wk["closing_cash"], "close")
+        assert i_val == Decimal(expected_in[idx]).scaleb(-digits)
+        assert out_val == Decimal(expected_out[idx]).scaleb(-digits)
         assert o + i_val - out_val == c
         if idx + 1 < len(sched):
             next_o = parse_decimal(sched[idx + 1]["opening_cash"], "next_open")
@@ -574,6 +588,27 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
             [((c, n),) for c, n in fallback],
         )
 
+    def test_property_fx_rounds_once_and_reporting_preserves_the_amount(self) -> None:
+        def verify(source_units: int) -> None:
+            source = Decimal(source_units).scaleb(-5)
+            exact = Fraction(source_units, 100_000)
+            for currency, digits in (("JPY", 0), ("INR", 2), ("KWD", 3), ("CLF", 4)):
+                scale = 10**digits
+                magnitude = (abs(exact) * scale + Fraction(1, 2)) // 1
+                expected = Fraction(-magnitude if source_units < 0 else magnitude, scale)
+                assert Fraction(quantize_money(exact, currency)) == expected
+                assert Fraction(quantize_money(source, currency)) == expected
+                assert parse_decimal(f"{currency} {fmt_report_amount(source, currency, grouped=True)}") == source
+
+        for units in (0, 5, -50, 500, -50_000):
+            verify(units)
+        rng = random.Random(20261126)
+        _with_hypothesis_or_deterministic(
+            lambda st: st.integers(-10**12, 10**12),
+            verify,
+            [(rng.randint(-10**12, 10**12),) for _ in range(60)],
+        )
+
     def test_property_split_payment_credit_note_conservation(self) -> None:
         rng = random.Random(20261125)
         fallback = [
@@ -591,6 +626,10 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         )
 
     def test_property_cashflow_week_conservation(self) -> None:
+        def verify(sample: tuple[int, int, list[tuple[bool, int, int]]]) -> None:
+            for currency, digits in (("JPY", 0), ("INR", 2), ("KWD", 3), ("CLF", 4)):
+                _verify_cashflow_conservation_law(*sample, currency, digits)
+
         rng = random.Random(20261126)
         fallback: list[tuple[tuple[int, int, list[tuple[bool, int, int]]],]] = []
         for _ in range(40):
@@ -614,7 +653,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
                     max_size=12,
                 ),
             ),
-            lambda tup: _verify_cashflow_conservation_law(tup[0], tup[1], tup[2]),
+            verify,
             fallback,
         )
 
@@ -859,6 +898,31 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         self.assertEqual(len(hot["hotspots"]), 5)
         self.assertEqual(hot["total_files"], 6)
         self.assertGreater(hot["hotspots"][0]["score"], 0)
+
+    def test_math_audit_keeps_candidates_advisory_and_propagates_failures(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checks = root / "scripts" / "checks"
+            checks.mkdir(parents=True)
+            source = checks / "sample.py"
+            source.write_text(
+                'fmt_money(amount)\nquantize_money(amount)\nquantize_money(amount, "KWD")\n'
+                'quantize_money(value=amount, currency="JPY")\nfmt_report_amount(amount, "KWD")\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(run_math_audit.find_fixed_precision_calls(root), {
+                source.relative_to(root): [(1, "fmt_money"), (2, "quantize_money")],
+            })
+            with patch.object(run_math_audit, "ROOT", root), patch("builtins.print"), patch.object(
+                run_math_audit.subprocess, "run",
+            ) as run:
+                run.return_value.returncode = 0
+                self.assertEqual(run_math_audit.main(["--quick"]), 0)
+                self.assertEqual(run.call_count, 2)
+                run.reset_mock()
+                run.return_value.returncode = 1
+                self.assertEqual(run_math_audit.main([]), 1)
+                self.assertEqual(run.call_count, 3)
 
     def test_gst_rule37_currency_isolation_and_half_up_rounding(self) -> None:
         books_cur = [
@@ -1266,16 +1330,17 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
         """GST reconciliation must strictly isolate multi-currency tax totals without blending."""
         books_multi = [
             {"gstin": "29AABCS1234E1ZP", "vendor_name": "Local Vendor", "invoice_no": "INV-INR-1", "taxable_value": "10000.00", "total_tax": "1800.00", "currency": "INR", "date": "2026-04-05", "_source_file": "b.csv", "_source_row": 2},
-            {"gstin": "29AABCS1234E1ZP", "vendor_name": "Local Vendor", "invoice_no": "INV-USD-1", "taxable_value": "100.00", "total_tax": "18.00", "currency": "USD", "date": "2026-04-05", "_source_file": "b.csv", "_source_row": 3},
+            {"gstin": "29AABCS1234E1ZP", "vendor_name": "Local Vendor", "invoice_no": "INV-INR-1", "taxable_value": "1.000", "total_tax": "0.001", "currency": "KWD", "date": "2026-04-05", "_source_file": "b.csv", "_source_row": 3},
         ]
         # Empty GSTR-2B so both invoices are missing_in_gstr2b
         res = check_gst_itc_reconciliation(books_multi, [{"gstin": "29AABCS9999E1ZP", "invoice_no": "DUMMY", "currency": "INR", "total_tax": "0.00", "_source_file": "g.json", "_source_row": 2}])
         inp_sum = res["input_summary"]
-        self.assertEqual(inp_sum["total_itc_at_risk_books_only_and_mismatch"], "INR 1800.00, USD 18.00")
-        self.assertEqual(inp_sum["itc_at_risk_by_currency"], {"INR": "1800.00", "USD": "18.00"})
+        expected = {"INR": "1800.00", "KWD": "0.001"}
+        self.assertEqual(inp_sum["total_itc_at_risk_books_only_and_mismatch"], "INR 1800.00, KWD 0.001")
+        self.assertEqual(inp_sum["itc_at_risk_by_currency"], expected)
         fup = inp_sum["vendor_followup_summary"][0]
-        self.assertEqual(fup["itc_at_risk"], "INR 1800.00, USD 18.00")
-        self.assertEqual(fup["itc_at_risk_by_currency"], {"INR": "1800.00", "USD": "18.00"})
+        self.assertEqual(fup["itc_at_risk"], "INR 1800.00, KWD 0.001")
+        self.assertEqual(fup["itc_at_risk_by_currency"], expected)
 
     def test_triage_rank_key_deterministic_tie_breaker(self) -> None:
         """Triage ranking key must provide deterministic tie-breaking on identical impact/status/kind."""

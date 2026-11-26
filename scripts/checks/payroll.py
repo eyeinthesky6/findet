@@ -10,7 +10,7 @@ from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_account,
@@ -100,7 +100,14 @@ def check_payroll_reconciliation(
     reg_by_name: dict[str, list[dict[str, Any]]] = defaultdict(list)
     reg_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
-    statutory_deducted: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    statutory_fields = {
+        "epf": ("epf", "pf", "pf_deduction"),
+        "esic": ("esic", "esi"),
+        "pt": ("pt", "professional_tax"),
+        "tds": ("tds", "tds_24q"),
+    }
+    statutory_deducted: dict[str, Decimal] = defaultdict(Decimal)
+    statutory_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     for row in payroll_register:
         eid = _emp_id(row)
@@ -115,32 +122,32 @@ def check_payroll_reconciliation(
             reg_by_name[nname].append(row)
         reg_by_key[ekey].append(row)
 
-        statutory_deducted["epf"] += parse_optional_decimal(row.get("epf") or row.get("pf") or row.get("pf_deduction"), "epf", Decimal("0"))
-        statutory_deducted["esic"] += parse_optional_decimal(row.get("esic") or row.get("esi"), "esic", Decimal("0"))
-        statutory_deducted["pt"] += parse_optional_decimal(row.get("pt") or row.get("professional_tax"), "pt", Decimal("0"))
-        statutory_deducted["tds"] += parse_optional_decimal(row.get("tds") or row.get("tds_24q"), "tds", Decimal("0"))
+        for head, fields in statutory_fields.items():
+            amount = parse_optional_decimal(first_supplied(row, *fields), head)
+            if amount:
+                statutory_deducted[head] += amount
+                statutory_rows[head].append(row)
 
-    # 1. Duplicate overtime/allowance rows within current payroll register
+    # 1. Repeated entries for the same payroll component.
     for ekey, erows in sorted(reg_by_key.items()):
-        ot_rows = [
-            r for r in erows
-            if parse_optional_decimal(r.get("overtime") or r.get("allowance") or r.get("reimbursement"), "overtime", Decimal("0")) > Decimal("0")
-        ]
-        if len(ot_rows) > 1:
-            tot_ot = sum((
-                parse_optional_decimal(r.get("overtime") or r.get("allowance") or r.get("reimbursement"), "overtime", Decimal("0"))
-                for r in ot_rows
-            ), Decimal("0"))
+        if len(erows) < 2:
+            continue
+        for field in ("overtime", "allowance", "reimbursement"):
+            positive = [(row, parse_optional_decimal(row.get(field), field)) for row in erows]
+            entries = [(row, amount) for row, amount in positive if amount > 0]
+            if len(entries) < 2:
+                continue
+            total = sum((amount for _, amount in entries), Decimal(0))
             findings.append({
                 "kind": "duplicate_payroll_overtime_or_allowance",
-                "status": "corroborated_suspicion",
+                "status": "unexplained_anomaly",
                 "severity": "medium",
                 "employee_key": ekey,
                 "currency": currency,
-                "excess_amount": str(quantize_money(tot_ot)),
-                "calculation": f"Employee {ekey} has {len(ot_rows)} separate overtime/allowance entries totaling {fmt_money(tot_ot)} in the same period.",
+                "excess_amount": None,
+                "calculation": f"Employee {ekey} has {len(entries)} {field} entries totaling {fmt_report_amount(total, currency)} in the supplied register. Check the earning dates and approvals for repeated payments.",
                 "innocent_alternatives": ["Split pay-cycle adjustment or separate shift-differential batch."],
-                "citations": [make_citation(r, "duplicate OT/allowance") for r in ot_rows[:5]],
+                "citations": [make_citation(row, f"{field} entry") for row, _ in entries],
             })
 
     # 2. Payroll Register vs Bank Disbursements
@@ -175,10 +182,10 @@ def check_payroll_reconciliation(
                     "severity": "high",
                     "employee_id": eid or _emp_name(brow),
                     "currency": resolve_currency(brow, currency),
-                    "excess_amount": str(quantize_money(amt)),
-                    "calculation": f"Bank payroll disbursement of {fmt_money(amt)} to '{_emp_name(brow) or eid}' is missing from the HR-approved payroll register.",
+                    "excess_amount": fmt_report_amount(amt, currency),
+                    "calculation": f"Bank payroll disbursement of {fmt_report_amount(amt, currency)} to '{_emp_name(brow) or eid}' is missing from the HR-approved payroll register.",
                     "innocent_alternatives": ["Off-cycle contractor/intern payout or manual advance not routed through HR payroll."],
-                    "citations": [make_citation(brow, f"unregistered bank payout {fmt_money(amt)}")],
+                    "citations": [make_citation(brow, f"unregistered bank payout {fmt_report_amount(amt, currency)}")],
                 })
             else:
                 target_key = next(iter(matched_keys))
@@ -198,8 +205,8 @@ def check_payroll_reconciliation(
                     "severity": "high",
                     "employee_key": ekey,
                     "currency": currency,
-                    "excess_amount": str(quantize_money(abs(diff))),
-                    "calculation": f"Employee {ekey}: matched payments in the supplied bank export total {fmt_money(paid_net)} vs. HR payroll net pay {fmt_money(reg_net)} (diff {fmt_money(abs(diff))}).",
+                    "excess_amount": fmt_report_amount(abs(diff), currency),
+                    "calculation": f"Employee {ekey}: matched payments in the supplied bank export total {fmt_report_amount(paid_net, currency)} vs. HR payroll net pay {fmt_report_amount(reg_net, currency)} (diff {fmt_report_amount(abs(diff), currency)}).",
                     "innocent_alternatives": ["Separate reimbursement or TDS/advance adjustment paid in another bank batch."],
                     "citations": [make_citation(reg_rows[0], "HR net pay")] + [make_citation(b, "bank payout") for b in bank_rows_by_ekey[ekey][:3]],
                 })
@@ -230,10 +237,10 @@ def check_payroll_reconciliation(
                         "severity": "medium",
                         "employee_key": ekey,
                         "currency": currency,
-                        "excess_amount": str(quantize_money(delta)),
+                        "excess_amount": fmt_report_amount(delta, currency),
                         "calculation": (
                             f"Employee {ekey} gross pay jumped +{quantize_money(pct)}% "
-                            f"({fmt_money(pri_gross)} -> {fmt_money(cur_gross)}, +{fmt_money(delta)})."
+                            f"({fmt_report_amount(pri_gross, currency)} -> {fmt_report_amount(cur_gross, currency)}, +{fmt_report_amount(delta, currency)})."
                         ),
                         "innocent_alternatives": ["Annual appraisal increment, sales commission, or approved joining/retention bonus."],
                         "citations": [make_citation(reg_rows[0], f"+{quantize_money(pct)}% MoM pay jump")],
@@ -248,11 +255,11 @@ def check_payroll_reconciliation(
         for crow in statutory_challans:
             raw_head = str(crow.get("statutory_head") or crow.get("head") or crow.get("challan_type") or crow.get("type") or "").strip().lower().replace(" ", "_")
             head = _STATUTORY_HEAD_MAP.get(raw_head, raw_head)
-            amt = parse_optional_decimal(crow.get("amount") or crow.get("paid_amount") or crow.get("challan_amount"), "challan_amount", Decimal("0"))
+            amt = parse_optional_decimal(first_supplied(crow, "amount", "paid_amount", "challan_amount"), "challan_amount", Decimal("0"))
             if head:
                 challan_paid[head] += amt
-                challan_cites[head].append(make_citation(crow, f"{head} challan {fmt_money(amt)}"))
-        for head in ("epf", "esic", "pt", "tds"):
+                challan_cites[head].append(make_citation(crow, f"{head} challan {fmt_report_amount(amt, currency)}"))
+        for head in statutory_fields:
             ded = statutory_deducted.get(head, Decimal("0"))
             paid = challan_paid.get(head, Decimal("0"))
             if ded > tolerance and (ded - paid) > tolerance:
@@ -263,10 +270,11 @@ def check_payroll_reconciliation(
                     "severity": "high",
                     "statutory_head": head.upper(),
                     "currency": currency,
-                    "excess_amount": str(quantize_money(shortfall)),
-                    "calculation": f"Payroll deducted {head.upper()} {fmt_money(ded)} vs. challan paid {fmt_money(paid)}; unpaid shortfall = {fmt_money(shortfall)}.",
+                    "excess_amount": fmt_report_amount(shortfall, currency),
+                    "calculation": f"Payroll deducted {head.upper()} {fmt_report_amount(ded, currency)} vs. challan paid {fmt_report_amount(paid, currency)}; unpaid shortfall = {fmt_report_amount(shortfall, currency)}.",
                     "innocent_alternatives": ["Challan payment scheduled before statutory due date (15th for EPF/ESIC, 7th for TDS) not yet exported."],
-                    "citations": challan_cites.get(head, [make_citation(payroll_register[0], f"{head.upper()} deducted")]),
+                    "citations": [make_citation(row, f"{head.upper()} deduction") for row in statutory_rows[head]]
+                    + challan_cites[head],
                 })
     else:
         coverage.append({"kind": "statutory_challans_missing", "detail": "No --challans provided; EPF/ESIC/PT/TDS challan tie-out skipped."})
@@ -277,14 +285,14 @@ def check_payroll_reconciliation(
         if str(r.get("status") or r.get("employment_status") or "").strip().lower() in _EXITED_TOKENS
     ]
     for frow in fnf_rows:
-        payout = parse_optional_decimal(frow.get("fnf_payout") or frow.get("net_pay") or frow.get("amount"), "fnf_payout", Decimal("0"))
+        payout = parse_optional_decimal(first_supplied(frow, "fnf_payout", "net_pay", "amount"), "fnf_payout", Decimal("0"))
         if payout <= Decimal("0"):
             continue
-        notice_due = parse_optional_decimal(frow.get("notice_shortfall_amount") or frow.get("notice_recovery_due"), "notice_shortfall_amount", Decimal("0"))
-        adv_due = parse_optional_decimal(frow.get("salary_advance_balance") or frow.get("advance_due"), "salary_advance_balance", Decimal("0"))
-        asset_due = parse_optional_decimal(frow.get("unreturned_assets_value") or frow.get("asset_recovery_due"), "unreturned_assets_value", Decimal("0"))
+        notice_due = parse_optional_decimal(first_supplied(frow, "notice_shortfall_amount", "notice_recovery_due"), "notice_shortfall_amount", Decimal("0"))
+        adv_due = parse_optional_decimal(first_supplied(frow, "salary_advance_balance", "advance_due"), "salary_advance_balance", Decimal("0"))
+        asset_due = parse_optional_decimal(first_supplied(frow, "unreturned_assets_value", "asset_recovery_due"), "unreturned_assets_value", Decimal("0"))
         expected_rec = notice_due + adv_due + asset_due
-        actual_rec = parse_optional_decimal(frow.get("recovery_deducted") or frow.get("recoveries"), "recovery_deducted", Decimal("0"))
+        actual_rec = parse_optional_decimal(first_supplied(frow, "recovery_deducted", "recoveries"), "recovery_deducted", Decimal("0"))
         if expected_rec > tolerance and (expected_rec - actual_rec) > tolerance:
             leak = expected_rec - actual_rec
             findings.append({
@@ -293,13 +301,13 @@ def check_payroll_reconciliation(
                 "severity": "high",
                 "employee_id": _emp_id(frow) or _emp_name(frow),
                 "currency": resolve_currency(frow, currency),
-                "excess_amount": str(quantize_money(leak)),
+                "excess_amount": fmt_report_amount(leak, currency),
                 "calculation": (
-                    f"F&F payout {fmt_money(payout)} for '{_emp_name(frow) or _emp_id(frow)}' recovered only "
-                    f"{fmt_money(actual_rec)} against {fmt_money(expected_rec)} due (notice/advance/asset shortfall {fmt_money(leak)})."
+                    f"F&F payout {fmt_report_amount(payout, currency)} for '{_emp_name(frow) or _emp_id(frow)}' recovered only "
+                    f"{fmt_report_amount(actual_rec, currency)} against {fmt_report_amount(expected_rec, currency)} due (notice/advance/asset shortfall {fmt_report_amount(leak, currency)})."
                 ),
                 "innocent_alternatives": ["HR/Management granted formal notice-period waiver or asset was returned after F&F sheet export."],
-                "citations": [make_citation(frow, f"F&F unrecovered {fmt_money(leak)}")],
+                "citations": [make_citation(frow, f"F&F unrecovered {fmt_report_amount(leak, currency)}")],
             })
 
     return make_check_result(

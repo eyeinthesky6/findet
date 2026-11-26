@@ -78,8 +78,12 @@ def test_reregistering_changed_evidence_keeps_the_original_hash(tmp_path: Path) 
     assert manifest["evidence"][0]["sha256"] == registered["sha256"]
 
 
-def _start(case: Path, tmp_path: Path, *, incorrect_locators: bool = False) -> tuple[str | Path, ...]:
-    row = {**PAYMENT, "source_file": "other.csv", "source_row": "9999"} if incorrect_locators else PAYMENT
+def _start(
+    case: Path, tmp_path: Path, *, incorrect_locators: bool = False, payment: dict[str, str] | None = None,
+) -> tuple[str | Path, ...]:
+    row = dict(payment if payment is not None else PAYMENT)
+    if incorrect_locators:
+        row.update(source_file="other.csv", source_row="9999")
     bank = _write(tmp_path / "bank.csv", row)
     master = _write(tmp_path / "vendor_master.csv", MASTER)
     _register(case, bank, "independent_financial", "--role", "vendor_payment")
@@ -149,7 +153,7 @@ def test_interrupted_payout_reassessment_blocks_review_until_retry(
 
 def test_case_changes_its_explanation_and_blocks_stale_reports(tmp_path: Path) -> None:
     case = _case(tmp_path)
-    args = _start(case, tmp_path, incorrect_locators=True)
+    args = _start(case, tmp_path, incorrect_locators=True, payment={**PAYMENT, "currency": "KWD", "amount": "0.001"})
     initial = _json("case_manager.py", *args)
     pending = initial["assessment"]
     assert pending["state"] == "awaiting_change_log"
@@ -186,7 +190,8 @@ def test_case_changes_its_explanation_and_blocks_stale_reports(tmp_path: Path) -
     assert reopened["active_finding_id"] == initial["active_finding_id"]
     assert reopened["assessment"]["state"] == "account_mismatch"
     assert reopened["assessment"]["alternative_status"] == "refuted"
-    assert reopened["assessment"]["amount"] == "50000.00"
+    assert reopened["assessment"]["amount"] == "0.001"
+    assert "KWD 0.001" in reopened["assessment"]["summary"]
     assert not any(citation.get("record_id") == "C3" for citation in reopened["assessment"]["citations"])
     assert "payout_report_drift" in _run("review_report.py", *flags).stdout
     _json("case_manager.py", *report_args)

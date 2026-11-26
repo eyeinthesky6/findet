@@ -7,12 +7,14 @@ import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from finmath import (
+    first_supplied,
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     id_similarity,
     is_credit_or_reversal,
     is_valid_indian_gstin,
@@ -360,7 +362,7 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
 def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dict[str, Any]:
     gstin = str(row.get("supplier_gstin") or row.get("gstin") or row.get("ctin") or "").strip().upper()
     inv_no = str(row.get("invoice_no") or row.get("inum") or row.get("ntnum") or row.get("invoice_id") or "").strip()
-    taxable = parse_optional_decimal(row.get("taxable_value") or row.get("txval"), "taxable_value")
+    taxable = parse_optional_decimal(first_supplied(row, "taxable_value", "txval"), "taxable_value")
     igst = parse_optional_decimal(row.get("igst"), "igst")
     cgst = parse_optional_decimal(row.get("cgst"), "cgst")
     sgst = parse_optional_decimal(row.get("sgst"), "sgst")
@@ -559,8 +561,8 @@ def _aggregate_multiline_rows(
                 "gstin": merged["gstin"],
                 "invoice_no": merged["invoice_no"],
                 "line_count": len(grp),
-                "taxable_value": fmt_money(merged["taxable"]),
-                "total_tax": fmt_money(merged["total_tax"]),
+                "taxable_value": fmt_report_amount(merged["taxable"], merged['currency']),
+                "total_tax": fmt_report_amount(merged["total_tax"], merged['currency']),
                 "currency": merged["currency"],
                 "reason": f"Combined {len(grp)} slab/line rows for invoice {merged['invoice_no']} before reconciliation.",
                 "citations": [make_citation(r) for r in merged["rows"]],
@@ -683,8 +685,9 @@ def _format_currency_dict(d: dict[str, Decimal]) -> str:
     if not d:
         return "0.00"
     if len(d) == 1:
-        return fmt_money(next(iter(d.values())))
-    return ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(d.items()))
+        currency, amount = next(iter(d.items()))
+        return fmt_report_amount(amount, currency)
+    return ", ".join(f"{c} {fmt_report_amount(a, c)}" for c, a in sorted(d.items()))
 
 
 def _record_followup(
@@ -706,7 +709,6 @@ def _record_followup(
             "issue_docs": [],
             "issue_types": [],
             "_doc_risks": {},
-            "itc_at_risk": Decimal("0"),
             "itc_at_risk_by_currency": {},
         }
     entry = vendor_followup[fkey]
@@ -717,20 +719,14 @@ def _record_followup(
     if issue_type and issue_type not in entry["issue_types"]:
         entry["issue_types"].append(issue_type)
     doc_key = f"DOC:{doc_no.upper()}" if doc_no else f"UNKEYED:{len(entry['_doc_risks']) + 1}:{issue_type}"
-    prev_cur, prev_amt = entry["_doc_risks"].get(doc_key, (currency, Decimal("0")))
-    if itc_at_risk > prev_amt:
-        entry["_doc_risks"][doc_key] = (currency, itc_at_risk)
+    risk_key = (doc_key, currency)
+    if itc_at_risk > entry["_doc_risks"].get(risk_key, Decimal("0")):
+        entry["_doc_risks"][risk_key] = itc_at_risk
 
     by_cur: dict[str, Decimal] = defaultdict(Decimal)
-    for c_code, amt in entry["_doc_risks"].values():
+    for (_, c_code), amt in entry["_doc_risks"].items():
         by_cur[c_code] += amt
     entry["itc_at_risk_by_currency"] = dict(by_cur)
-    if len(by_cur) == 1:
-        entry["itc_at_risk"] = next(iter(by_cur.values()))
-    elif not by_cur:
-        entry["itc_at_risk"] = Decimal("0")
-    else:
-        entry["itc_at_risk"] = Decimal("0")
 
 
 def _receipt_invoice_key(row: dict[str, Any], date_format: str) -> tuple[str, str, str, date] | None:
@@ -803,9 +799,9 @@ def _check_itc_receipt_evidence(
         findings.append({
             "kind": "gst_itc_claim_receipt_exception", "status": "unexplained_anomaly", "evidence_confidence": "medium",
             "gstin": supplier, "recipient_gstin": recipient, "invoice_no": invoice, "currency": currency,
-            "excess_amount": fmt_money(amount),
+            "excess_amount": fmt_report_amount(amount, currency),
             "calculation": (
-                f"Books record {currency} {fmt_money(amount)} ITC availed for {invoice} on {claim_date.isoformat()}. "
+                f"Books record {currency} {fmt_report_amount(amount, currency)} ITC availed for {invoice} on {claim_date.isoformat()}. "
                 f"The latest linked receiving evidence on or before that date ({last_date.isoformat()}) says {status.replace('_', ' ')}. "
                 "The amount is the claim under review."
             ),
@@ -913,10 +909,10 @@ def check_gst_itc_reconciliation(
                 "gstin": grp["gstin"],
                 "invoice_no": grp["invoice_no"],
                 "currency": grp["currency"],
-                "excess_amount": fmt_money(grp["tax"]),
+                "excess_amount": fmt_report_amount(grp["tax"], grp['currency']),
                 "calculation": (
                     f"Supplier GSTIN '{grp['gstin']}' in {src_labels} fails {fail_desc} "
-                    f"(tax amount = {grp['currency']} {fmt_money(grp['tax'])})."
+                    f"(tax amount = {grp['currency']} {fmt_report_amount(grp['tax'], grp['currency'])})."
                 ),
                 "citations": [make_citation(r, f"invalid GSTIN={grp['gstin']}") for r in grp["rows"]],
                 "alternative_explanations": [
@@ -939,7 +935,7 @@ def check_gst_itc_reconciliation(
                     "vendor_name": item["vendor_name"],
                     "invoice_no": item["invoice_no"],
                     "doc_type": item["doc_type"],
-                    "total_tax": fmt_money(signed_rcm),
+                    "total_tax": fmt_report_amount(signed_rcm, item['currency']),
                     "currency": item["currency"],
                     "citations": [make_citation(r, "RCM=Y") for r in item["rows"]],
                 }
@@ -986,7 +982,7 @@ def check_gst_itc_reconciliation(
                         "vendor_name": b_item["vendor_name"],
                         "invoice_no": b_item["invoice_no"],
                         "doc_type": b_item["doc_type"],
-                        "total_tax": fmt_money(b_item["total_tax"]),
+                        "total_tax": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                         "currency": b_item["currency"],
                         "citations": [make_citation(r, "RCM=Y (self-invoice / books)") for r in b_item["rows"]],
                     }
@@ -997,7 +993,7 @@ def check_gst_itc_reconciliation(
                         "gstin": b_item["gstin"],
                         "invoice_no": b_item["invoice_no"],
                         "currency": b_item["currency"],
-                        "total_tax": fmt_money(b_item["total_tax"]),
+                        "total_tax": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                         "reason": (
                             "Reverse Charge (RCM) book entry excluded from standard GSTR-2B missing-in-portal alert; "
                             "verify Sec 31(3)(f) self-invoice and GSTR-3B Table 3.1(d) payment / Table 4(A)(2)-(3) ITC claim."
@@ -1019,12 +1015,12 @@ def check_gst_itc_reconciliation(
                     "vendor_name": b_item["vendor_name"],
                     "invoice_no": b_item["invoice_no"],
                     "currency": b_item["currency"],
-                    "excess_amount": fmt_money(b_item["total_tax"]),
+                    "excess_amount": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                     "calculation": (
                         f"Invoice {b_item['invoice_no']} ({b_item['gstin']}) in books with ITC "
-                        f"{b_item['currency']} {fmt_money(b_item['total_tax'])} is absent from GSTR-2B."
+                        f"{b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])} is absent from GSTR-2B."
                     ),
-                    "citations": [make_citation(r, f"ITC={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
+                    "citations": [make_citation(r, f"ITC={fmt_report_amount(b_item['total_tax'], b_item['currency'])}") for r in b_item["rows"]],
                     "alternative_explanations": [
                         "Supplier filed GSTR-1 after cutoff or files quarterly under QRMP scheme.",
                         "Invoice number or GSTIN recorded with formatting error in purchase register.",
@@ -1065,7 +1061,7 @@ def check_gst_itc_reconciliation(
                     "excess_amount": "0.00",
                     "calculation": (
                         f"Probable invoice-number typo under same GSTIN {b_item['gstin']} and matching taxable/tax amounts "
-                        f"({b_item['currency']} {fmt_money(b_item['total_tax'])}): books='{b_item['invoice_no']}' vs "
+                        f"({b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])}): books='{b_item['invoice_no']}' vs "
                         f"GSTR-2B='{g_item['invoice_no']}' (similarity={sim_score:.2f})."
                     ),
                     "citations": [
@@ -1101,10 +1097,10 @@ def check_gst_itc_reconciliation(
                     "vendor_name": vname,
                     "invoice_no": b_item["invoice_no"],
                     "currency": b_item["currency"],
-                    "excess_amount": fmt_money(b_item["total_tax"]),
+                    "excess_amount": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                     "calculation": (
                         f"Invoice {b_item['invoice_no']} ({b_item['gstin']}) has mismatched currencies: "
-                        f"books={b_item['currency']} {fmt_money(b_item['total_tax'])} vs GSTR-2B={g_item['currency']} {fmt_money(g_item['total_tax'])}."
+                        f"books={b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])} vs GSTR-2B={g_item['currency']} {fmt_report_amount(g_item['total_tax'], g_item['currency'])}."
                     ),
                     "citations": [make_citation(r, "books currency") for r in b_item["rows"]]
                     + [make_citation(r, "gstr2b currency") for r in g_item["rows"]],
@@ -1134,8 +1130,8 @@ def check_gst_itc_reconciliation(
             finding_seq += 1
             rsn_note = f" (GSTR-2B reason: {g_item['itc_reason']})" if g_item["itc_reason"] else ""
             head_note = (
-                f" Also note tax-head swap: books IGST={fmt_money(b_item['igst'])}, CGST+SGST={fmt_money(b_item['cgst'] + b_item['sgst'])} "
-                f"vs GSTR-2B IGST={fmt_money(g_item['igst'])}, CGST+SGST={fmt_money(g_item['cgst'] + g_item['sgst'])}."
+                f" Also note tax-head swap: books IGST={fmt_report_amount(b_item['igst'], b_item['currency'])}, CGST+SGST={fmt_report_amount(b_item['cgst'] + b_item['sgst'], b_item['currency'])} "
+                f"vs GSTR-2B IGST={fmt_report_amount(g_item['igst'], g_item['currency'])}, CGST+SGST={fmt_report_amount(g_item['cgst'] + g_item['sgst'], g_item['currency'])}."
                 if head_mismatch
                 else ""
             )
@@ -1149,13 +1145,13 @@ def check_gst_itc_reconciliation(
                     "vendor_name": vname,
                     "invoice_no": b_item["invoice_no"],
                     "currency": b_item["currency"],
-                    "excess_amount": fmt_money(b_item["total_tax"]),
+                    "excess_amount": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                     "calculation": (
                         f"Invoice {b_item['invoice_no']} ({b_item['gstin']}) is present in GSTR-2B with itcavl='N'{rsn_note}; "
-                        f"books tax of {b_item['currency']} {fmt_money(b_item['total_tax'])} is marked ineligible for ITC.{head_note}"
+                        f"books tax of {b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])} is marked ineligible for ITC.{head_note}"
                     ),
                     "citations": [
-                        *[make_citation(r, f"books tax={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"books tax={fmt_report_amount(b_item['total_tax'], b_item['currency'])}") for r in b_item["rows"]],
                         *[make_citation(r, f"itcavl=N{' rsn=' + g_item['itc_reason'] if g_item['itc_reason'] else ''}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
@@ -1193,11 +1189,11 @@ def check_gst_itc_reconciliation(
                         "vendor_name": vname,
                         "invoice_no": b_item["invoice_no"],
                         "currency": b_item["currency"],
-                        "excess_amount": fmt_money(b_item["total_tax"]),
+                        "excess_amount": fmt_report_amount(b_item["total_tax"], b_item['currency']),
                         "calculation": (
-                            f"Invoice {b_item['invoice_no']} ({b_item['gstin']}): total tax matches ({fmt_money(b_item['total_tax'])}) "
-                            f"but tax heads swap IGST vs CGST/SGST (books IGST={fmt_money(b_item['igst'])}, CGST+SGST={fmt_money(b_item['cgst'] + b_item['sgst'])} "
-                            f"vs GSTR-2B IGST={fmt_money(g_item['igst'])}, CGST+SGST={fmt_money(g_item['cgst'] + g_item['sgst'])})."
+                            f"Invoice {b_item['invoice_no']} ({b_item['gstin']}): total tax matches ({fmt_report_amount(b_item['total_tax'], b_item['currency'])}) "
+                            f"but tax heads swap IGST vs CGST/SGST (books IGST={fmt_report_amount(b_item['igst'], b_item['currency'])}, CGST+SGST={fmt_report_amount(b_item['cgst'] + b_item['sgst'], b_item['currency'])} "
+                            f"vs GSTR-2B IGST={fmt_report_amount(g_item['igst'], g_item['currency'])}, CGST+SGST={fmt_report_amount(g_item['cgst'] + g_item['sgst'], g_item['currency'])})."
                         ),
                         "citations": [
                             *[make_citation(r, "books tax-head") for r in b_item["rows"]],
@@ -1226,7 +1222,7 @@ def check_gst_itc_reconciliation(
                             "gstin": b_item["gstin"],
                             "books_invoice_no": b_item["invoice_no"],
                             "gstr2b_invoice_no": g_item["invoice_no"],
-                            "tax_diff": fmt_money(abs(tax_diff)),
+                            "tax_diff": fmt_report_amount(abs(tax_diff), b_item['currency']),
                             "currency": b_item["currency"],
                             "reason": "Books and GSTR-2B match within ₹1 rounding / normalized invoice format tolerance.",
                             "citations": [make_citation(r) for r in b_item["rows"]] + [make_citation(r) for r in g_item["rows"]],
@@ -1238,7 +1234,7 @@ def check_gst_itc_reconciliation(
             matched_tax_at_risk += itc_risk
             matched_tax_at_risk_by_cur[b_item["currency"]] += itc_risk
             finding_seq += 1
-            extra_under = f"; potential underclaimed ITC = {fmt_money(underclaimed)}" if underclaimed > Decimal("0") else ""
+            extra_under = f"; potential underclaimed ITC = {fmt_report_amount(underclaimed, b_item['currency'])}" if underclaimed > Decimal("0") else ""
             findings.append(
                 {
                     "id": f"GST-{finding_seq:03d}",
@@ -1249,16 +1245,16 @@ def check_gst_itc_reconciliation(
                     "vendor_name": vname,
                     "invoice_no": b_item["invoice_no"],
                     "currency": b_item["currency"],
-                    "excess_amount": fmt_money(itc_risk),
-                    "underclaimed_itc": fmt_money(underclaimed) if underclaimed > Decimal("0") else None,
+                    "excess_amount": fmt_report_amount(itc_risk, b_item['currency']),
+                    "underclaimed_itc": fmt_report_amount(underclaimed, b_item['currency']) if underclaimed > Decimal("0") else None,
                     "calculation": (
-                        f"Invoice {b_item['invoice_no']} ({b_item['gstin']}): books taxable={fmt_money(b_item['taxable'])}, "
-                        f"tax={fmt_money(b_item['total_tax'])} vs GSTR-2B taxable={fmt_money(g_item['taxable'])}, "
-                        f"tax={fmt_money(g_item['total_tax'])} (excess ITC claimed in books = {fmt_money(itc_risk)}{extra_under})."
+                        f"Invoice {b_item['invoice_no']} ({b_item['gstin']}): books taxable={fmt_report_amount(b_item['taxable'], b_item['currency'])}, "
+                        f"tax={fmt_report_amount(b_item['total_tax'], b_item['currency'])} vs GSTR-2B taxable={fmt_report_amount(g_item['taxable'], g_item['currency'])}, "
+                        f"tax={fmt_report_amount(g_item['total_tax'], g_item['currency'])} (excess ITC claimed in books = {fmt_report_amount(itc_risk, b_item['currency'])}{extra_under})."
                     ),
                     "citations": [
-                        *[make_citation(r, f"books tax={fmt_money(b_item['total_tax'])}") for r in b_item["rows"]],
-                        *[make_citation(r, f"gstr2b tax={fmt_money(g_item['total_tax'])}") for r in g_item["rows"]],
+                        *[make_citation(r, f"books tax={fmt_report_amount(b_item['total_tax'], b_item['currency'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"gstr2b tax={fmt_report_amount(g_item['total_tax'], g_item['currency'])}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
                         "Supplier amended or split the invoice in GSTR-1, or only partial ITC is eligible under Rule 42/43.",
@@ -1293,10 +1289,10 @@ def check_gst_itc_reconciliation(
                 "vendor_name": g_item["vendor_name"],
                 "invoice_no": g_item["invoice_no"],
                 "currency": g_item["currency"],
-                "excess_amount": fmt_money(g_item["total_tax"]),
+                "excess_amount": fmt_report_amount(g_item["total_tax"], g_item['currency']),
                 "calculation": (
                     f"Invoice {g_item['invoice_no']} ({g_item['gstin']}, {g_item['vendor_name']}) with tax "
-                    f"{g_item['currency']} {fmt_money(g_item['total_tax'])} appears in GSTR-2B but is missing in books."
+                    f"{g_item['currency']} {fmt_report_amount(g_item['total_tax'], g_item['currency'])} appears in GSTR-2B but is missing in books."
                 ),
                 "citations": [make_citation(r, "in GSTR-2B only") for r in g_item["rows"]],
                 "alternative_explanations": [
@@ -1324,13 +1320,13 @@ def check_gst_itc_reconciliation(
                     "vendor_name": g_item["vendor_name"],
                     "invoice_no": g_item["invoice_no"],
                     "currency": g_item["currency"],
-                    "excess_amount": fmt_money(g_item["abs_total_tax"]),
+                    "excess_amount": fmt_report_amount(g_item["abs_total_tax"], g_item['currency']),
                     "calculation": (
                         f"Supplier credit note {g_item['invoice_no']} ({g_item['gstin']}, {g_item['vendor_name']}) reducing ITC by "
-                        f"{g_item['currency']} {fmt_money(g_item['abs_total_tax'])} appears in GSTR-2B CDNR but is missing in books."
+                        f"{g_item['currency']} {fmt_report_amount(g_item['abs_total_tax'], g_item['currency'])} appears in GSTR-2B CDNR but is missing in books."
                     ),
                     "citations": [
-                        make_citation(r, f"CN tax={fmt_money(g_item['abs_total_tax'])} itcavl={g_item['itcavl']}")
+                        make_citation(r, f"CN tax={fmt_report_amount(g_item['abs_total_tax'], g_item['currency'])} itcavl={g_item['itcavl']}")
                         for r in g_item["rows"]
                     ],
                     "alternative_explanations": [
@@ -1374,7 +1370,7 @@ def check_gst_itc_reconciliation(
                     "currency": b_item["currency"],
                     "excess_amount": "0.00",
                     "calculation": (
-                        f"Credit note {b_item['invoice_no']} ({b_item['gstin']}, reversal tax {fmt_money(b_item['abs_total_tax'])}) "
+                        f"Credit note {b_item['invoice_no']} ({b_item['gstin']}, reversal tax {fmt_report_amount(b_item['abs_total_tax'], b_item['currency'])}) "
                         "is marked itcavl='N' in GSTR-2B CDNR; confirm whether reversal impact is handled outside ITC availability."
                     ),
                     "citations": [
@@ -1403,7 +1399,7 @@ def check_gst_itc_reconciliation(
                         "vendor_name": vname,
                         "invoice_no": b_item["invoice_no"],
                         "currency": b_item["currency"],
-                        "excess_amount": fmt_money(b_item["abs_total_tax"]),
+                        "excess_amount": fmt_report_amount(b_item["abs_total_tax"], b_item['currency']),
                         "calculation": (
                             f"Credit note {b_item['invoice_no']} ({b_item['gstin']}): total tax matches "
                             "but IGST vs CGST/SGST tax heads differ between books and GSTR-2B CDNR."
@@ -1424,7 +1420,7 @@ def check_gst_itc_reconciliation(
                             "gstin": b_item["gstin"],
                             "books_invoice_no": b_item["invoice_no"],
                             "gstr2b_invoice_no": g_item["invoice_no"],
-                            "tax_diff": fmt_money(cn_tax_diff),
+                            "tax_diff": fmt_report_amount(cn_tax_diff, b_item['currency']),
                             "currency": b_item["currency"],
                             "reason": "Credit note matched between purchase register and GSTR-2B CDNR within tolerance.",
                             "citations": [make_citation(r) for r in b_item["rows"]] + [make_citation(r) for r in g_item["rows"]],
@@ -1445,14 +1441,14 @@ def check_gst_itc_reconciliation(
                     "vendor_name": vname,
                     "invoice_no": b_item["invoice_no"],
                     "currency": b_item["currency"],
-                    "excess_amount": fmt_money(itc_risk),
+                    "excess_amount": fmt_report_amount(itc_risk, b_item['currency']),
                     "calculation": (
-                        f"Credit note {b_item['invoice_no']} ({b_item['gstin']}): books tax={fmt_money(b_item['abs_total_tax'])} vs "
-                        f"GSTR-2B CDNR tax={fmt_money(g_item['abs_total_tax'])} (unreversed ITC risk = {fmt_money(itc_risk)})."
+                        f"Credit note {b_item['invoice_no']} ({b_item['gstin']}): books tax={fmt_report_amount(b_item['abs_total_tax'], b_item['currency'])} vs "
+                        f"GSTR-2B CDNR tax={fmt_report_amount(g_item['abs_total_tax'], g_item['currency'])} (unreversed ITC risk = {fmt_report_amount(itc_risk, b_item['currency'])})."
                     ),
                     "citations": [
-                        *[make_citation(r, f"books CN tax={fmt_money(b_item['abs_total_tax'])}") for r in b_item["rows"]],
-                        *[make_citation(r, f"gstr2b CN tax={fmt_money(g_item['abs_total_tax'])}") for r in g_item["rows"]],
+                        *[make_citation(r, f"books CN tax={fmt_report_amount(b_item['abs_total_tax'], b_item['currency'])}") for r in b_item["rows"]],
+                        *[make_citation(r, f"gstr2b CN tax={fmt_report_amount(g_item['abs_total_tax'], g_item['currency'])}") for r in g_item["rows"]],
                     ],
                     "alternative_explanations": [
                         "Partial credit note booked in purchase register or split across GST periods.",
@@ -1484,9 +1480,9 @@ def check_gst_itc_reconciliation(
                 "vendor_name": b_item["vendor_name"],
                 "invoice_no": b_item["invoice_no"],
                 "currency": b_item["currency"],
-                "excess_amount": fmt_money(b_item["abs_total_tax"]),
+                "excess_amount": fmt_report_amount(b_item["abs_total_tax"], b_item['currency']),
                 "calculation": (
-                    f"Credit note {b_item['invoice_no']} ({b_item['gstin']}) reversing {b_item['currency']} {fmt_money(b_item['abs_total_tax'])} "
+                    f"Credit note {b_item['invoice_no']} ({b_item['gstin']}) reversing {b_item['currency']} {fmt_report_amount(b_item['abs_total_tax'], b_item['currency'])} "
                     "is recorded in books but absent from GSTR-2B CDNR."
                 ),
                 "citations": [make_citation(r, "books CN absent in CDNR") for r in b_item["rows"]],
@@ -1540,14 +1536,14 @@ def check_gst_itc_reconciliation(
                         "matched_term": hit.group(0).lower() if hit else "",
                         "matched_hsn_sac": matched_code,
                         "currency": item["currency"],
-                        "excess_amount": fmt_money(item["abs_total_tax"]),
+                        "excess_amount": fmt_report_amount(item["abs_total_tax"], item['currency']),
                         "calculation": (
                             f"Purchase register invoice {item['invoice_no']} ({item['vendor_name'] or item['gstin']}) "
-                            f"claims ITC of {item['currency']} {fmt_money(item['abs_total_tax'])} matching "
+                            f"claims ITC of {item['currency']} {fmt_report_amount(item['abs_total_tax'], item['currency'])} matching "
                             f"CGST Sec 17(5) blocked-credit {' and '.join(reasons_17_5)}."
                         ),
                         "citations": [
-                            make_citation(r, f"Sec 17(5) {', '.join(cite_tags)}, tax={fmt_money(item['abs_total_tax'])}")
+                            make_citation(r, f"Sec 17(5) {', '.join(cite_tags)}, tax={fmt_report_amount(item['abs_total_tax'], item['currency'])}")
                             for r in item["rows"]
                         ],
                         "alternative_explanations": [
@@ -1588,10 +1584,10 @@ def check_gst_itc_reconciliation(
                             "financial_year": fy_label,
                             "cutoff_date": cutoff_dt_16.isoformat(),
                             "currency": item["currency"],
-                            "excess_amount": fmt_money(item["abs_total_tax"]),
+                            "excess_amount": fmt_report_amount(item["abs_total_tax"], item['currency']),
                             "calculation": (
                                 f"Invoice {item['invoice_no']} ({item['vendor_name'] or item['gstin']}, dated {inv_dt.isoformat()}, {fy_label}) "
-                                f"with tax {item['currency']} {fmt_money(item['abs_total_tax'])} exceeds the CGST Sec 16(4) November 30 statutory ITC cutoff "
+                                f"with tax {item['currency']} {fmt_report_amount(item['abs_total_tax'], item['currency'])} exceeds the CGST Sec 16(4) November 30 statutory ITC cutoff "
                                 f"({cutoff_dt_16.isoformat()}) as of {ref16_dt.isoformat()}."
                             ),
                             "citations": [
@@ -1626,10 +1622,10 @@ def check_gst_itc_reconciliation(
                     "invoice_no": g_item["invoice_no"],
                     "supplier_3b_status": g_item.get("supplier_3b_status"),
                     "currency": g_item["currency"],
-                    "excess_amount": fmt_money(g_item["abs_total_tax"]),
+                    "excess_amount": fmt_report_amount(g_item["abs_total_tax"], g_item['currency']),
                     "calculation": (
                         f"Supplier {g_item['vendor_name'] or g_item['gstin']} reported invoice {g_item['invoice_no']} in GSTR-1/2B "
-                        f"({g_item['currency']} {fmt_money(g_item['abs_total_tax'])}) but supplier GSTR-3B status is '{g_item['supplier_3b_status']}'. "
+                        f"({g_item['currency']} {fmt_report_amount(g_item['abs_total_tax'], g_item['currency'])}) but supplier GSTR-3B status is '{g_item['supplier_3b_status']}'. "
                         "For Rule 37A, verify the financial year the buyer availed the credit and whether the supplier filed "
                         "by 30 September following that year before determining any 30 November reversal."
                     ),
@@ -1741,12 +1737,12 @@ def check_gst_itc_reconciliation(
                 rem_rev -= ded
 
         if cross_border_pays:
-            cur_summary = ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(cross_border_pays.items()))
+            cur_summary = ", ".join(f"{c} {fmt_report_amount(a, c)}" for c, a in sorted(cross_border_pays.items()))
             coverage.append(
                 {
                     "kind": "cross_border_import_of_services_rcm_advisory",
                     "payment_count": cross_border_count,
-                    "amounts_by_currency": {c: fmt_money(a) for c, a in sorted(cross_border_pays.items())},
+                    "amounts_by_currency": {c: fmt_report_amount(a, c) for c, a in sorted(cross_border_pays.items())},
                     "detail": (
                         f"Payments include {cross_border_count} cross-border non-INR disbursement(s) without Indian GSTIN ({cur_summary}). "
                         "Cross-border import of services from overseas suppliers is not reported in GSTR-2B but attracts "
@@ -1853,7 +1849,7 @@ def check_gst_itc_reconciliation(
                         "kind": "rule37_on_account_payment_offset",
                         "gstin": item["gstin"],
                         "invoice_no": item["invoice_no"],
-                        "reason": f"Unlinked on-account supplier payments totaling {item['currency']} {fmt_money(on_acct_sum)} settled within 180 days.",
+                        "reason": f"Unlinked on-account supplier payments totaling {item['currency']} {fmt_report_amount(on_acct_sum, item['currency'])} settled within 180 days.",
                         "citations": [make_citation(r) for r in item["rows"]]
                         + [make_citation(p["row"]) for p, _ in unlinked_used[:3]],
                     }
@@ -1867,10 +1863,11 @@ def check_gst_itc_reconciliation(
                         allocated = min(p["rem"], inv_gross - paid_within - paid_late)
                         p["rem"] -= allocated
                         paid_late += allocated
-                unpaid_ratio = ((inv_gross - paid_within) / inv_gross) if paid_within > Decimal("0") else Decimal("1")
-                if unpaid_ratio > Decimal("1"):
-                    unpaid_ratio = Decimal("1")
-                itc_risk = quantize_money(item["abs_total_tax"] * unpaid_ratio)
+                unpaid_amount = min(inv_gross, inv_gross - paid_within)
+                itc_risk = quantize_money(
+                    Fraction(item["abs_total_tax"]) * Fraction(unpaid_amount) / Fraction(inv_gross),
+                    item["currency"],
+                )
                 rule37_tax += itc_risk
                 rule37_by_cur[item["currency"]] += itc_risk
                 finding_seq += 1
@@ -1887,22 +1884,22 @@ def check_gst_itc_reconciliation(
                         "invoice_no": item["invoice_no"],
                         "invoice_date": inv_dt.isoformat(),
                         "days_elapsed": days_old,
-                        "paid_within_180_days": fmt_money(paid_within),
+                        "paid_within_180_days": fmt_report_amount(paid_within, item['currency']),
                         "currency": item["currency"],
-                        "excess_amount": fmt_money(itc_risk),
+                        "excess_amount": fmt_report_amount(itc_risk, item['currency']),
                         "calculation": (
                             f"Invoice {item['invoice_no']} ({item['vendor_name'] or item['gstin']}, dated {inv_dt.isoformat()}) "
                             f"has {days_old} days elapsed as of {ref_dt.isoformat()} (>180 days) with "
-                            f"{item['currency']} {fmt_money(paid_within)} paid within 180 days against gross {fmt_money(inv_gross)}; "
-                            f"CGST Rule 37 puts {item['currency']} {fmt_money(itc_risk)} ITC at reversal/interest risk."
-                            + (f" (Late payment of {fmt_money(paid_late)} recorded after day 180; eligible for re-availment once settled.)" if paid_late > Decimal("0") else "")
+                            f"{item['currency']} {fmt_report_amount(paid_within, item['currency'])} paid within 180 days against gross {fmt_report_amount(inv_gross, item['currency'])}; "
+                            f"CGST Rule 37 puts {item['currency']} {fmt_report_amount(itc_risk, item['currency'])} ITC at reversal/interest risk."
+                            + (f" (Late payment of {fmt_report_amount(paid_late, item['currency'])} recorded after day 180; eligible for re-availment once settled.)" if paid_late > Decimal("0") else "")
                         ),
                         "citations": [
-                            make_citation(r, f"inv_date={inv_dt.isoformat()}, tax={fmt_money(item['abs_total_tax'])}")
+                            make_citation(r, f"inv_date={inv_dt.isoformat()}, tax={fmt_report_amount(item['abs_total_tax'], item['currency'])}")
                             for r in item["rows"]
                         ]
-                        + [make_citation(p["row"], f"paid={fmt_money(p['amount'])}") for p in linked_pays[:3]]
-                        + [make_citation(p["row"], f"allocated_unlinked={fmt_money(alloc)}") for p, alloc in unlinked_used[:3]],
+                        + [make_citation(p["row"], f"paid={fmt_report_amount(p['amount'], item['currency'])}") for p in linked_pays[:3]]
+                        + [make_citation(p["row"], f"allocated_unlinked={fmt_report_amount(alloc, item['currency'])}") for p, alloc in unlinked_used[:3]],
                         "alternative_explanations": [
                             "Payment made from another bank account, journal adjustment, or retention/security deposit agreement not yet settled.",
                             "Confirm credit note, write-off, or late payment settlement date before reversing & re-availing ITC in GSTR-3B Table 4(B)(2).",
@@ -1934,12 +1931,8 @@ def check_gst_itc_reconciliation(
             "issue_count": len(v["issue_docs"]),
             "issue_docs": v["issue_docs"],
             "issue_types": sorted(v["issue_types"]),
-            "itc_at_risk": (
-                fmt_money(v["itc_at_risk"])
-                if len(v.get("itc_at_risk_by_currency", {})) <= 1
-                else ", ".join(f"{c} {fmt_money(a)}" for c, a in sorted(v["itc_at_risk_by_currency"].items()))
-            ),
-            "itc_at_risk_by_currency": {c: fmt_money(a) for c, a in sorted(v.get("itc_at_risk_by_currency", {}).items())},
+            "itc_at_risk": _format_currency_dict(v.get("itc_at_risk_by_currency", {})),
+            "itc_at_risk_by_currency": {c: fmt_report_amount(a, c) for c, a in sorted(v.get("itc_at_risk_by_currency", {}).items())},
         }
         for v in sorted(
             vendor_followup.values(),
@@ -1959,7 +1952,7 @@ def check_gst_itc_reconciliation(
     return make_check_result(
         check_name="gst_itc",
         parameters={
-            "tolerance": fmt_money(tolerance),
+            "tolerance": fmt_report_amount(tolerance, default_currency or ""),
             "default_currency": default_currency,
             "verify_gstin_checksum": verify_gstin_checksum,
             "screen_blocked_credits": screen_blocked_credits,
@@ -1985,7 +1978,7 @@ def check_gst_itc_reconciliation(
             "rcm_tax_total": _format_currency_dict(rcm_tax_by_cur),
             "rcm_entries": rcm_entries,
             "total_itc_at_risk_books_only_and_mismatch": _format_currency_dict(total_itc_risk_by_cur),
-            "itc_at_risk_by_currency": {c: fmt_money(a) for c, a in sorted(total_itc_risk_by_cur.items())},
+            "itc_at_risk_by_currency": {c: fmt_report_amount(a, c) for c, a in sorted(total_itc_risk_by_cur.items())},
             "total_sec17_5_blocked_credit_risk": _format_currency_dict(sec17_5_by_cur),
             "total_sec16_4_time_barred_itc": _format_currency_dict(sec16_4_by_cur),
             "total_rule37_180d_itc_risk": _format_currency_dict(rule37_by_cur),

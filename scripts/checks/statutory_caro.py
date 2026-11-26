@@ -10,7 +10,7 @@ from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_name,
@@ -107,8 +107,8 @@ def _check_related_party_funding(
             findings.append({
                 "kind": "rpt_funding_governance_exception", "status": "unexplained_anomaly", "evidence_confidence": "medium",
                 "entity_id": key[0], "counterparty_id": key[1], "transaction_id": key[2],
-                "currency": "INR", "excess_amount": fmt_money(amount),
-                "calculation": f"Funding transfer {key[2]} of INR {fmt_money(amount)} matches an active relationship. " + ". ".join(issue.capitalize() for issue in issues) + ". The amount is the transfer under review.",
+                "currency": "INR", "excess_amount": fmt_report_amount(amount, 'INR'),
+                "calculation": f"Funding transfer {key[2]} of INR {fmt_report_amount(amount, 'INR')} matches an active relationship. " + ". ".join(issue.capitalize() for issue in issues) + ". The amount is the transfer under review.",
                 "citations": [make_citation(row, "Funding transfer"), make_citation(relation, "Independent relationship register")]
                 + [make_citation(approval, "Provided approval record") for approval in approvals_for_transfer],
                 "alternative_explanations": ["An authorized approval or correct related-party classification may be recorded in a separate group register."],
@@ -146,13 +146,38 @@ def check_statutory_caro_audit(
     if (relationships is not None and transactions is None) or (rpt_approvals is not None and relationships is None):
         raise FinDataError("Related-party funding review requires transactions and a relationship register.")
 
-    all_rows = (transactions or []) + (msme_payables or []) + (dp_inputs or [])
-    warnings = detect_prompt_injection_markers(all_rows + (relationships or []) + (rpt_approvals or []))
+    transaction_rows = transactions or []
+    other_rows = (msme_payables or []) + (dp_inputs or [])
+    warnings = detect_prompt_injection_markers(transaction_rows + other_rows + (relationships or []) + (rpt_approvals or []))
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
 
-    currency = require_single_currency(all_rows, default_currency or "INR")
+    as_dt = parse_date(as_of_date, fmt=date_format, field_name="as_of_date") if as_of_date else None
+    after_cutoff = 0
+    if as_dt and transaction_rows:
+        dated_rows = [(row, first_supplied(row, "date", "transaction_date", "txn_date", "posting_date")) for row in transaction_rows]
+        if not any(raw_date is not None for _, raw_date in dated_rows):
+            coverage.append({"kind": "statutory_transaction_dates_missing", "count": len(transaction_rows),
+                             "detail": "The transaction screens used the supplied undated snapshot. Supply transaction dates to verify its cutoff."})
+        else:
+            transaction_rows = []
+            invalid_date = 0
+            for row, raw_date in dated_rows:
+                try:
+                    posted = parse_date(raw_date, field_name="transaction_date", fmt=date_format)
+                except FinDataError:
+                    invalid_date += 1
+                    continue
+                if posted <= as_dt:
+                    transaction_rows.append(row)
+                else:
+                    after_cutoff += 1
+            if invalid_date:
+                coverage.append({"kind": "statutory_transaction_dates_invalid", "count": invalid_date,
+                                 "detail": "Excluded rows with missing or invalid transaction dates from the dated screens."})
+
+    currency = require_single_currency(transaction_rows + other_rows, default_currency or "INR")
     if currency != "INR":
         raise FinDataError("Indian statutory amounts must use INR reporting currency.")
     if any(resolve_currency(row, currency) != currency for row in rpt_approvals or []):
@@ -163,18 +188,18 @@ def check_statutory_caro_audit(
         coverage.extend(funding_coverage)
 
     # 1. Related-Party (RPT) Arm's-Length Rate Check & Sec 269SS/269T Cash Loan Limits
-    if transactions:
-        third_party_rates: dict[str, list[Decimal]] = defaultdict(list)
+    if transaction_rows:
+        third_party_rates: dict[str, list[tuple[dict[str, Any], Decimal]]] = defaultdict(list)
         rpt_rows: list[dict[str, Any]] = []
-        for row in transactions:
+        for row in transaction_rows:
             is_rpt = str(row.get("is_related_party") or row.get("related_party") or "").strip().lower() in {"true", "1", "yes", "y"}
             item = normalize_name(str(row.get("item_code") or row.get("description") or row.get("service") or ""))
-            rate = parse_optional_decimal(row.get("unit_price") or row.get("rate"), "unit_price", Decimal("0"))
+            rate = parse_optional_decimal(first_supplied(row, "unit_price", "rate"), "unit_price", Decimal("0"))
             if item and rate > Decimal("0"):
                 if is_rpt:
                     rpt_rows.append(row)
                 else:
-                    third_party_rates[item].append(rate)
+                    third_party_rates[item].append((row, rate))
 
             # Sec 269SS / 269T cash loan/deposit >= 20,000
             mode = str(row.get("payment_mode") or row.get("mode") or "").strip().lower().replace(" ", "_")
@@ -186,41 +211,43 @@ def check_statutory_caro_audit(
                     "status": "verified_discrepancy",
                     "severity": "high",
                     "currency": resolve_currency(row, currency),
-                    "excess_amount": str(quantize_money(amt)),
-                    "calculation": f"Cash {ttype} of {fmt_money(amt)} meets/exceeds Sec 269SS/269T limit {fmt_money(sec_269_limit)}.",
+                    "excess_amount": fmt_report_amount(amt, currency),
+                    "calculation": f"Cash {ttype} of {fmt_report_amount(amt, currency)} meets/exceeds Sec 269SS/269T limit {fmt_report_amount(sec_269_limit, currency)}.",
                     "innocent_alternatives": ["Journal adjustment mislabeled as 'cash' in export."],
                     "citations": [make_citation(row, f"Sec 269SS/269T cash {ttype}")],
                 })
 
         for rrow in rpt_rows:
             item = normalize_name(str(rrow.get("item_code") or rrow.get("description") or rrow.get("service") or ""))
-            rate = parse_optional_decimal(rrow.get("unit_price") or rrow.get("rate"), "unit_price", Decimal("0"))
+            rate = parse_optional_decimal(first_supplied(rrow, "unit_price", "rate"), "unit_price", Decimal("0"))
             bench_list = third_party_rates.get(item)
             if not bench_list:
                 continue
-            avg_bench = sum(bench_list) / Decimal(len(bench_list))
+            avg_bench = sum((benchmark_rate for _, benchmark_rate in bench_list), Decimal(0)) / Decimal(len(bench_list))
             dev_pct = (abs(rate - avg_bench) / avg_bench) * Decimal("100")
             if dev_pct >= rpt_rate_dev_pct:
-                qty = parse_optional_decimal(rrow.get("qty") or rrow.get("quantity"), "qty", Decimal("1"))
-                impact = abs(rate - avg_bench) * qty
+                qty = parse_optional_decimal(first_supplied(rrow, "qty", "quantity"), "qty")
+                impact = abs(rate - avg_bench) * qty if qty > 0 else None
                 findings.append({
                     "kind": "rpt_arms_length_rate_deviation",
-                    "status": "corroborated_suspicion",
+                    "status": "unexplained_anomaly",
                     "severity": "high",
                     "item": item,
                     "currency": resolve_currency(rrow, currency),
-                    "excess_amount": str(quantize_money(impact)),
+                    "excess_amount": fmt_report_amount(impact, currency) if impact is not None else None,
                     "calculation": (
-                        f"Related-party rate {fmt_money(rate)} for '{item}' deviates {quantize_money(dev_pct)}% "
-                        f"from third-party average {fmt_money(avg_bench)} (impact {fmt_money(impact)})."
+                        f"Related-party rate {fmt_report_amount(rate, currency)} for '{item}' deviates {quantize_money(dev_pct)}% "
+                        f"from third-party average {fmt_report_amount(avg_bench, currency)}."
+                        + (f" Rate difference on the recorded quantity is {fmt_report_amount(impact, currency)}." if impact is not None
+                           else " Supply a positive quantity to value the rate difference.")
                     ),
                     "innocent_alternatives": ["Volume commitment, custom SLA, or priority delivery terms in RPT agreement."],
-                    "citations": [make_citation(rrow, f"RPT rate deviation {quantize_money(dev_pct)}%")],
+                    "citations": [make_citation(rrow, f"RPT rate deviation {quantize_money(dev_pct)}%")]
+                    + [make_citation(row, f"third-party rate {fmt_report_amount(benchmark_rate, currency)}") for row, benchmark_rate in bench_list],
                 })
 
     # 2. MSMED Sec 16 Compound Interest Provisioning (3x RBI Bank Rate)
-    if msme_payables and as_of_date:
-        as_dt = parse_date(as_of_date, fmt=date_format, field_name="as_of_date")
+    if msme_payables and as_dt:
         annual_rate = (rbi_bank_rate_pct * Decimal("3")) / Decimal("100")
         for mrow in msme_payables:
             cat = str(mrow.get("msme_category") or mrow.get("enterprise_type") or "").strip().lower()
@@ -251,22 +278,22 @@ def check_statutory_caro_audit(
                     "severity": "high",
                     "vendor_name": str(mrow.get("vendor_name") or ""),
                     "currency": resolve_currency(mrow, currency),
-                    "excess_amount": str(quantize_money(unprov)),
+                    "excess_amount": fmt_report_amount(unprov, currency),
                     "calculation": (
-                        f"MSME ({cat}) outstanding amount {fmt_money(principal)} is {overdue_days} days past the invoice-date-plus-45-days screening date. "
-                        f"The interest estimate at {quantize_money(annual_rate * Decimal('100'))}% per year is {fmt_money(est_interest)} using 30-day compounding periods, "
-                        f"against {fmt_money(provided)} provided. The screening difference is {fmt_money(unprov)}. Confirm acceptance, agreed terms, rates and payment history."
+                        f"MSME ({cat}) outstanding amount {fmt_report_amount(principal, currency)} is {overdue_days} days past the invoice-date-plus-45-days screening date. "
+                        f"The interest estimate at {quantize_money(annual_rate * Decimal('100'))}% per year is {fmt_report_amount(est_interest, currency)} using 30-day compounding periods, "
+                        f"against {fmt_report_amount(provided, currency)} provided. The screening difference is {fmt_report_amount(unprov, currency)}. Confirm acceptance, agreed terms, rates and payment history."
                     ),
                     "innocent_alternatives": ["Written dispute raised before appointed day or credit-note pending."],
-                    "citations": [make_citation(mrow, f"MSME Sec 16 interest {fmt_money(unprov)}")],
+                    "citations": [make_citation(mrow, f"MSME Sec 16 interest {fmt_report_amount(unprov, currency)}")],
                 })
 
     # 3. CC / OD Drawing Power (DP) Covenant Check
     for drow in (dp_inputs or []):
-        stock = parse_optional_decimal(drow.get("stock_value") or drow.get("inventory"), "stock_value", Decimal("0"))
-        elig_ar = parse_optional_decimal(drow.get("eligible_ar") or drow.get("receivables_under_90d"), "eligible_ar", Decimal("0"))
-        creditors = parse_optional_decimal(drow.get("creditors") or drow.get("payables"), "creditors", Decimal("0"))
-        utilized = parse_optional_decimal(drow.get("cc_utilized") or drow.get("od_utilized") or drow.get("bank_borrowing"), "cc_utilized", Decimal("0"))
+        stock = parse_optional_decimal(first_supplied(drow, "stock_value", "inventory"), "stock_value", Decimal("0"))
+        elig_ar = parse_optional_decimal(first_supplied(drow, "eligible_ar", "receivables_under_90d"), "eligible_ar", Decimal("0"))
+        creditors = parse_optional_decimal(first_supplied(drow, "creditors", "payables"), "creditors", Decimal("0"))
+        utilized = parse_optional_decimal(first_supplied(drow, "cc_utilized", "od_utilized", "bank_borrowing"), "cc_utilized", Decimal("0"))
         keep_ratio = Decimal("1") - (dp_margin_pct / Decimal("100"))
         paid_stock = max(Decimal("0"), stock - creditors)
         dp = (paid_stock * keep_ratio) + (elig_ar * keep_ratio)
@@ -277,19 +304,20 @@ def check_statutory_caro_audit(
                 "status": "verified_discrepancy",
                 "severity": "high",
                 "currency": resolve_currency(drow, currency),
-                "excess_amount": str(quantize_money(excess_draw)),
+                "excess_amount": fmt_report_amount(excess_draw, currency),
                 "calculation": (
-                    f"CC/OD utilized ({fmt_money(utilized)}) exceeds computed Drawing Power ({fmt_money(dp)} "
-                    f"at {dp_margin_pct}% margin); shortfall = {fmt_money(excess_draw)}."
+                    f"CC/OD utilized ({fmt_report_amount(utilized, currency)}) exceeds computed Drawing Power ({fmt_report_amount(dp, currency)} "
+                    f"at {dp_margin_pct}% margin); shortfall = {fmt_report_amount(excess_draw, currency)}."
                 ),
                 "innocent_alternatives": ["Temporary ad-hoc limit or export packing credit sub-limit sanctioned by bank."],
-                "citations": [make_citation(drow, f"DP shortfall {fmt_money(excess_draw)}")],
+                "citations": [make_citation(drow, f"DP shortfall {fmt_report_amount(excess_draw, currency)}")],
             })
 
     return make_check_result(
         check_name="statutory_audit",
         parameters={"rpt_rate_dev_pct": str(rpt_rate_dev_pct), "sec_269_limit": str(sec_269_limit), "rbi_bank_rate_pct": str(rbi_bank_rate_pct), "dp_margin_pct": str(dp_margin_pct)},
-        input_summary={"transactions_rows": len(transactions or []), "msme_payables_rows": len(msme_payables or []), "dp_inputs_rows": len(dp_inputs or []),
+        input_summary={"transactions_rows": len(transactions or []), "transactions_after_as_of": after_cutoff,
+                       "msme_payables_rows": len(msme_payables or []), "dp_inputs_rows": len(dp_inputs or []),
                        "relationship_rows": len(relationships) if relationships is not None else None,
                        "rpt_approval_rows": len(rpt_approvals) if rpt_approvals is not None else None},
         findings=findings,

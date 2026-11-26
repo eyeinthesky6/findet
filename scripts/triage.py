@@ -20,9 +20,9 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, read_case_correlations, require_case_task, save_triage_findings
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, largest_active_impact_by_currency, read_case_correlations, require_case_task, save_triage_findings
 from checks.operational_review import RULES as OPERATIONAL_REVIEW_RULES
-from finmath import FinDataError, atomic_write_text, fmt_money, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto, workspace_output_path
+from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto, workspace_output_path
 from founder_report import recorded_connections
 from incidents import bind_incident_links, decision_reference, incident_reference, operational_review_key
 from profile_manager import load_profile
@@ -772,7 +772,7 @@ def _compute_detective_correlations(
         fids: list[str] = []
         seen_fids: set[str] = set()
         merged_cits: list[dict[str, Any]] = []
-        exp_by_cur: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        linked_findings: list[dict[str, Any]] = []
         for _, cf, _, _ in entries:
             fid = cf["id"]
             if fid in seen_fids:
@@ -780,12 +780,10 @@ def _compute_detective_correlations(
             seen_fids.add(fid)
             fids.append(fid)
             merged_cits = _merge_citations(merged_cits, cf.get("citations", []))
-            if cf.get("financial_impact") is not None and cf.get("currency"):
-                cur = str(cf["currency"]).strip().upper()
-                amount = parse_decimal(cf["financial_impact"], "financial_impact")
-                exp_by_cur[cur] = max(exp_by_cur[cur], amount)
+            linked_findings.append(cf)
 
-        exp_formatted = {c: fmt_money(a) for c, a in sorted(exp_by_cur.items())}
+        exp_by_cur = largest_active_impact_by_currency(linked_findings)
+        exp_formatted = {c: fmt_report_amount(a, c) for c, a in sorted(exp_by_cur.items())}
         exp_prose = ", ".join(f"{c} {v}" for c, v in exp_formatted.items()) or "unquantified"
         entity_convergence.append(
             {

@@ -412,7 +412,7 @@ def test_paid_assets_usage_and_critical_payables_reach_one_report(tmp_path: Path
         {**window, "asset_id": "A4", "coverage_complete": "true"},
     ])
     ap = _csv(tmp_path / "payables.csv", [
-        {**current, "payable_id": "AP1", "open_balance": "24000", "currency": "INR", "due_date": "2026-04-28"},
+        {**current, "payable_id": "AP1", "open_balance": "0.001", "currency": "KWD", "due_date": "2026-04-28"},
         {**current, "payable_id": "AP2", "open_balance": "200000", "currency": "INR", "due_date": "2026-04-01"},
     ])
     terms = _csv(tmp_path / "terms.csv", [
@@ -449,7 +449,7 @@ def test_paid_assets_usage_and_critical_payables_reach_one_report(tmp_path: Path
     assert result["asset_inventory"][0]["linked_settled_acquisitions"] == 1
     (operating,) = [f for f in findings if f["kind"] == "critical_payable_clearance"]
     assert operating["decision"]["due_date"] == "2026-04-17"
-    assert operating["decision"]["open_balance"] == "24000.00"
+    assert operating["decision"]["open_balance"] == "0.001"
     assert "excess_amount" not in operating
     triaged = run_json("triage.py", "--input", output, "--case-dir", case)
     assert triaged["substantive_count"] == 1
@@ -458,7 +458,7 @@ def test_paid_assets_usage_and_critical_payables_reach_one_report(tmp_path: Path
     overview = markdown.split("<details>", 1)[0]
     assert "Issue 1 · Confirm settlement for a critical payable" in overview
     assert "Act by 2026-04-17" in overview and "Service could be suspended" in overview
-    assert "Open balance INR 24,000.00" in overview and "200,000" not in overview
+    assert "Open balance KWD 0.001" in overview and "200,000" not in overview
     assert "Review an idle operating asset" in overview
     assert run_json("review_report.py", "--case-dir", case)["passed"]
 

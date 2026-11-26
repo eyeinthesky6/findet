@@ -11,7 +11,7 @@ from finmath import (
     detect_prompt_injection_markers,
     first_supplied,
     fmt_decimal,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_id,
@@ -286,11 +286,11 @@ def check_amount_qty_rate(
                     "evidence_confidence": "high",
                     "invoice_id": inv_id,
                     "currency": cur,
-                    "excess_amount": fmt_money(abs(math_diff)),
+                    "excess_amount": fmt_report_amount(abs(math_diff), cur),
                     "calculation": (
-                        f"Line {row.get('line_no', '?')} of {inv_id}: {fmt_decimal(qty)} * {fmt_money(unit_price)} + "
-                        f"{fmt_money(tax)} = {fmt_money(expected_total)}, but line_total is {fmt_money(line_total)} "
-                        f"(diff = {fmt_money(math_diff)})."
+                        f"Line {row.get('line_no', '?')} of {inv_id}: {fmt_decimal(qty)} * {fmt_report_amount(unit_price, cur)} + "
+                        f"{fmt_report_amount(tax, cur)} = {fmt_report_amount(expected_total, cur)}, but line_total is {fmt_report_amount(line_total, cur)} "
+                        f"(diff = {fmt_report_amount(math_diff, cur)})."
                     ),
                     "citations": [make_citation(row, f"line_no={row.get('line_no', '?')}")],
                     "alternative_explanations": [
@@ -382,7 +382,7 @@ def check_amount_qty_rate(
             rate_diff = unit_price - contracted_price
             line_impact = qty * rate_diff
             rate_sources = [
-                make_citation(entry["row"], f"{ref_source} rate {fmt_money(entry['unit_price'])}")
+                make_citation(entry["row"], f"{ref_source} rate {fmt_report_amount(entry['unit_price'], cur)}")
                 for entry in ref_entry.get("contributors", [ref_entry])
             ] if line_impact > amount_tolerance or (flag_underpricing and line_impact < -amount_tolerance) else []
             if line_impact > amount_tolerance:
@@ -399,13 +399,13 @@ def check_amount_qty_rate(
                         "item_code": parsed_line["item_raw"],
                         "vendor_key": vkey,
                         "currency": cur,
-                        "excess_amount": fmt_money(overbill),
+                        "excess_amount": fmt_report_amount(overbill, cur),
                         "calculation": (
-                            f"Billed unit price {cur} {fmt_money(unit_price)} vs {ref_source} {fmt_money(contracted_price)} "
+                            f"Billed unit price {cur} {fmt_report_amount(unit_price, cur)} vs {ref_source} {fmt_report_amount(contracted_price, cur)} "
                             f"for {fmt_decimal(qty)} units of {parsed_line['item_raw']}: "
-                            f"{fmt_decimal(qty)} * ({fmt_money(unit_price)} - {fmt_money(contracted_price)}) = {fmt_money(overbill)}."
+                            f"{fmt_decimal(qty)} * ({fmt_report_amount(unit_price, cur)} - {fmt_report_amount(contracted_price, cur)}) = {fmt_report_amount(overbill, cur)}."
                         ),
-                        "citations": [make_citation(row, f"billed rate {fmt_money(unit_price)}")] + rate_sources,
+                        "citations": [make_citation(row, f"billed rate {fmt_report_amount(unit_price, cur)}")] + rate_sources,
                         "alternative_explanations": [
                             "Approved price revision, emergency expedite fee, or specification upgrade not yet updated in PO/rate card.",
                         ],
@@ -426,13 +426,13 @@ def check_amount_qty_rate(
                             "item_code": parsed_line["item_raw"],
                             "vendor_key": vkey,
                             "currency": cur,
-                            "excess_amount": fmt_money(underbill),
+                            "excess_amount": fmt_report_amount(underbill, cur),
                             "calculation": (
-                                f"Billed unit price {cur} {fmt_money(unit_price)} vs {ref_source} {fmt_money(contracted_price)} "
+                                f"Billed unit price {cur} {fmt_report_amount(unit_price, cur)} vs {ref_source} {fmt_report_amount(contracted_price, cur)} "
                                 f"for {fmt_decimal(qty)} units: revenue variance = "
-                                f"{fmt_decimal(qty)} * ({fmt_money(contracted_price)} - {fmt_money(unit_price)}) = {fmt_money(underbill)}."
+                                f"{fmt_decimal(qty)} * ({fmt_report_amount(contracted_price, cur)} - {fmt_report_amount(unit_price, cur)}) = {fmt_report_amount(underbill, cur)}."
                             ),
-                            "citations": [make_citation(row, f"billed rate {fmt_money(unit_price)}")] + rate_sources,
+                            "citations": [make_citation(row, f"billed rate {fmt_report_amount(unit_price, cur)}")] + rate_sources,
                             "alternative_explanations": [
                                 "Approved promotional discount, volume tier rebate, or management-authorized price concession.",
                             ],
@@ -503,13 +503,13 @@ def check_amount_qty_rate(
                         "evidence_confidence": "high",
                         "invoice_id": inv_id,
                         "currency": cur,
-                        "excess_amount": fmt_money(abs(diff)),
+                        "excess_amount": fmt_report_amount(abs(diff), cur),
                         "calculation": (
-                            f"Invoice {inv_id} header total {cur} {fmt_money(header_total)} differs from sum of lines "
-                            f"{fmt_money(lines_sum)} by {fmt_money(diff)}."
+                            f"Invoice {inv_id} header total {cur} {fmt_report_amount(header_total, cur)} differs from sum of lines "
+                            f"{fmt_report_amount(lines_sum, cur)} by {fmt_report_amount(diff, cur)}."
                         ),
                         "citations": [make_citation(inv_row, "header total")]
-                        + [make_citation(ln["row"], f"line_total={fmt_money(ln['line_total'])}") for ln in inv_line_list],
+                        + [make_citation(ln["row"], f"line_total={fmt_report_amount(ln['line_total'], cur)}") for ln in inv_line_list],
                         "alternative_explanations": [
                             "Header-level freight, handling charge, or tax rounding not broken out as a line item.",
                         ],
@@ -619,7 +619,7 @@ def check_amount_qty_rate(
                 cur = rep_inv["currency"]
                 impact = excess_qty * reference_price if reference_price is not None else None
                 valuation = (
-                    f" * {cur} {fmt_money(reference_price)} = {fmt_money(impact)}."
+                    f" * {cur} {fmt_report_amount(reference_price, cur)} = {fmt_report_amount(impact, cur)}."
                     if reference_price is not None and impact is not None else ". The monetary amount needs line-level rates and quantities."
                 )
                 finding_seq += 1
@@ -635,7 +635,7 @@ def check_amount_qty_rate(
                         "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "excess_qty": fmt_decimal(excess_qty),
-                        "excess_amount": fmt_money(impact) if impact is not None else None,
+                        "excess_amount": fmt_report_amount(impact, cur) if impact is not None else None,
                         "calculation": (
                             f"PO {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: cumulative billed qty "
                             f"{fmt_decimal(billed_qty)} exceeds delivered GRN qty {fmt_decimal(recv_qty)} by "
@@ -643,7 +643,7 @@ def check_amount_qty_rate(
                         ),
                         "citations": [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines]
                         + [make_citation(gr["row"], f"received qty={fmt_decimal(gr['qty'])}") for gr in grn_rows]
-                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in po_rows],
+                        + [make_citation(entry["row"], f"PO rate={fmt_report_amount(entry['unit_price'], cur)}") for entry in po_rows],
                         "alternative_explanations": [
                             "Remaining shipment still in transit or goods receipt posted under a different PO/reference.",
                             "Advance milestone billing permitted under supplier contract.",
@@ -655,7 +655,7 @@ def check_amount_qty_rate(
                 cur = rep_inv["currency"]
                 impact = unbilled_qty * reference_price if reference_price is not None else None
                 valuation = (
-                    f" * {cur} {fmt_money(reference_price)} = {fmt_money(impact)}."
+                    f" * {cur} {fmt_report_amount(reference_price, cur)} = {fmt_report_amount(impact, cur)}."
                     if reference_price is not None and impact is not None else ". The monetary amount needs line-level rates and quantities."
                 )
                 finding_seq += 1
@@ -671,7 +671,7 @@ def check_amount_qty_rate(
                         "vendor_key": rep_inv["vendor_key"],
                         "currency": cur,
                         "unbilled_qty": fmt_decimal(unbilled_qty),
-                        "excess_amount": fmt_money(impact) if impact is not None else None,
+                        "excess_amount": fmt_report_amount(impact, cur) if impact is not None else None,
                         "calculation": (
                             f"Order {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: delivered qty "
                             f"{fmt_decimal(recv_qty)} exceeds billed qty {fmt_decimal(billed_qty)} by "
@@ -679,7 +679,7 @@ def check_amount_qty_rate(
                         ),
                         "citations": [make_citation(gr["row"], f"dispatched qty={fmt_decimal(gr['qty'])}") for gr in grn_rows]
                         + [make_citation(ln["row"], f"billed qty={fmt_decimal(ln['qty'])}") for ln in inv_lines]
-                        + [make_citation(entry["row"], f"PO rate={fmt_money(entry['unit_price'])}") for entry in po_rows],
+                        + [make_citation(entry["row"], f"PO rate={fmt_report_amount(entry['unit_price'], cur)}") for entry in po_rows],
                         "alternative_explanations": [
                             "Timing cutoff where the final shipment was invoiced in the next billing cycle.",
                             "Free-of-charge warranty replacement or quality-shortage credit.",
@@ -720,11 +720,11 @@ def check_amount_qty_rate(
                     "vendor_key": vkey,
                     "currency": cur,
                     "unbilled_qty": fmt_decimal(recv_qty),
-                    "excess_amount": fmt_money(impact_val) if impact_val is not None else None,
+                    "excess_amount": fmt_report_amount(impact_val, cur) if impact_val is not None else None,
                     "calculation": (
                         f"Order {po_raw}{line_label} item {item_raw}: delivered qty {fmt_decimal(recv_qty)} has zero billed invoice lines"
                         + (
-                            f" ({fmt_decimal(recv_qty)} * {cur} {fmt_money(ref_price)} = {fmt_money(impact_val)})."
+                            f" ({fmt_decimal(recv_qty)} * {cur} {fmt_report_amount(ref_price, cur)} = {fmt_report_amount(impact_val, cur)})."
                             if ref_price is not None and impact_val is not None
                             else "."
                         )
@@ -742,7 +742,7 @@ def check_amount_qty_rate(
             excess_qty = billed_qty - po_qty
             cur = rep_inv["currency"]
             impact = excess_qty * reference_price if reference_price is not None else None
-            valuation = f" = {cur} {fmt_money(impact)}." if impact is not None else ". The monetary amount needs line-level rates and quantities."
+            valuation = f" = {cur} {fmt_report_amount(impact, cur)}." if impact is not None else ". The monetary amount needs line-level rates and quantities."
             finding_seq += 1
             findings.append(
                 {
@@ -756,7 +756,7 @@ def check_amount_qty_rate(
                     "vendor_key": rep_inv["vendor_key"],
                     "currency": cur,
                     "excess_qty": fmt_decimal(excess_qty),
-                    "excess_amount": fmt_money(impact) if impact is not None else None,
+                    "excess_amount": fmt_report_amount(impact, cur) if impact is not None else None,
                     "calculation": (
                         f"PO {rep_inv['po_raw']}{line_label} item {rep_inv['item_raw']}: billed qty {fmt_decimal(billed_qty)} "
                         f"> PO qty {fmt_decimal(po_qty)} by {fmt_decimal(excess_qty)} units{valuation}"
@@ -812,7 +812,7 @@ def check_amount_qty_rate(
     return make_check_result(
         check_name="discrepancies",
         parameters={
-            "amount_tolerance": fmt_money(amount_tolerance),
+            "amount_tolerance": fmt_report_amount(amount_tolerance, ""),
             "flag_underpricing": flag_underpricing,
             "flag_underbilled_delivery": flag_underbilled_delivery,
             "default_currency": default_currency,

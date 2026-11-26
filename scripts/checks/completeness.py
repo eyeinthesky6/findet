@@ -10,7 +10,7 @@ from typing import Any
 
 from finmath import (
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     is_credit_or_reversal,
     is_valid_indian_gstin,
     make_check_result,
@@ -331,9 +331,9 @@ def check_completeness_and_controls(
                     "vendor_key": vendor_key(row),
                     "vendor_name": str(row.get("vendor_name") or "").strip(),
                     "currency": cur,
-                    "excess_amount": fmt_money(amt),
+                    "excess_amount": fmt_report_amount(amt, cur),
                     "calculation": (
-                        f"PO-backed invoice {record_id_of(row)} ({cur} {fmt_money(amt)}, PO {row.get('po_id')}) "
+                        f"PO-backed invoice {record_id_of(row)} ({cur} {fmt_report_amount(amt, cur)}, PO {row.get('po_id')}) "
                         "has zero matching Goods Receipt records."
                     ),
                     "citations": [make_citation(row, f"no GRN for PO {row.get('po_id')}")],
@@ -410,9 +410,9 @@ def check_completeness_and_controls(
                         finding_seq += 1
                         diff_over = total_amt - thresh
                         thresh_clause = (
-                            f"exceeding threshold by {fmt_money(diff_over)}"
+                            f"exceeding threshold by {fmt_report_amount(diff_over, cur)}"
                             if diff_over > Decimal("0")
-                            else f"reaching approval threshold of {fmt_money(thresh)}"
+                            else f"reaching approval threshold of {fmt_report_amount(thresh, cur)}"
                         )
                         vnames = sorted({w["vendor_name"] for w in window if w["vendor_name"]})
                         vname_disp = " / ".join(vnames) if vnames else window[0]["vendor_name"]
@@ -431,15 +431,15 @@ def check_completeness_and_controls(
                                 "vendor_name": vname_disp,
                                 "currency": cur,
                                 "record_ids": [w["id"] for w in window],
-                                "threshold": fmt_money(thresh),
-                                "combined_amount": fmt_money(total_amt),
-                                "excess_amount": fmt_money(total_amt),
+                                "threshold": fmt_report_amount(thresh, cur),
+                                "combined_amount": fmt_report_amount(total_amt, cur),
+                                "excess_amount": fmt_report_amount(total_amt, cur),
                                 "calculation": (
-                                    f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_money(thresh)} "
-                                    f"sum to {cur} {fmt_money(total_amt)} ({thresh_clause}){pan_note}."
+                                    f"{len(window)} documents in {split_window_days} days each under {cur} {fmt_report_amount(thresh, cur)} "
+                                    f"sum to {cur} {fmt_report_amount(total_amt, cur)} ({thresh_clause}){pan_note}."
                                 ),
                                 "citations": [
-                                    make_citation(w["row"], f"{cur} {fmt_money(w['amount'])} on {w['date'].isoformat()}")
+                                    make_citation(w["row"], f"{cur} {fmt_report_amount(w['amount'], cur)} on {w['date'].isoformat()}")
                                     for w in window
                                 ],
                                 "alternative_explanations": [
@@ -501,11 +501,11 @@ def check_completeness_and_controls(
                     "actor": str(maker).strip(),
                     "approver": str(checker).strip(),
                     "currency": cur,
-                    "excess_amount": fmt_money(abs(amt)) if amt != Decimal("0") else None,
+                    "excess_amount": fmt_report_amount(abs(amt), cur) if amt != Decimal("0") else None,
                     "calculation": (
                         f"Segregation of Duties violation in {tbl_name} record {rid}: "
                         f"maker '{str(maker).strip()}' matches approver '{str(checker).strip()}'"
-                        + (f" ({cur} {fmt_money(abs(amt))})." if amt != Decimal("0") else ".")
+                        + (f" ({cur} {fmt_report_amount(abs(amt), cur)})." if amt != Decimal("0") else ".")
                     ),
                     "citations": [make_citation(row, f"maker={maker}, approver={checker}")],
                     "alternative_explanations": [
@@ -550,7 +550,7 @@ def check_completeness_and_controls(
                     "entry_date": post_dt.isoformat(),
                     "lag_days": lag_days,
                     "currency": cur,
-                    "excess_amount": fmt_money(abs(amt)) if amt != Decimal("0") else None,
+                    "excess_amount": fmt_report_amount(abs(amt), cur) if amt != Decimal("0") else None,
                     "calculation": (
                         f"Document {rid} in {tbl_name} dated {doc_dt.isoformat()} was posted {lag_days} days later "
                         f"on {post_dt.isoformat()} (>30-day backdating threshold)."
@@ -565,7 +565,7 @@ def check_completeness_and_controls(
     return make_check_result(
         check_name="completeness",
         parameters={
-            "approval_threshold": fmt_money(approval_threshold) if approval_threshold is not None else None,
+            "approval_threshold": fmt_report_amount(approval_threshold, default_currency or "") if approval_threshold is not None else None,
             "split_window_days": split_window_days,
             "split_lower_ratio": str(split_lower_ratio),
             "expected_start": expected_start,

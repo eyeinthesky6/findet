@@ -10,7 +10,7 @@ from typing import Any
 from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
-    fmt_money,
+    fmt_report_amount,
     indian_pan_entity_type,
     is_credit_or_reversal,
     is_petty_cash,
@@ -219,7 +219,7 @@ def check_vendor_beneficiaries(
                     "kind": "petty_cash_excluded",
                     "payment_id": record_id_of(row),
                     "vendor_name": vname,
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, cur),
                     "currency": cur,
                     "reason": "Petty cash disbursement excluded from bank-account beneficiary validation.",
                     "citations": [make_citation(row)],
@@ -233,7 +233,7 @@ def check_vendor_beneficiaries(
                     "kind": "credit_or_reversal_payment_excluded",
                     "payment_id": record_id_of(row),
                     "vendor_name": vname,
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, cur),
                     "currency": cur,
                     "reason": "Credit note, refund, or bank reversal payment excluded from outflow beneficiary totals.",
                     "citations": [make_citation(row)],
@@ -367,9 +367,9 @@ def check_vendor_beneficiaries(
                 "currency": cur,
                 "master_bank_account": v_entry["raw_bank_account"],
                 "payment_beneficiary_account": items[0]["raw_ben"],
-                "excess_amount": fmt_money(total_amt),
+                "excess_amount": fmt_report_amount(total_amt, cur),
                 "calculation": (
-                    f"{len(items)} payment(s) totaling {cur} {fmt_money(total_amt)} sent to {items[0]['raw_ben']} "
+                    f"{len(items)} payment(s) totaling {cur} {fmt_report_amount(total_amt, cur)} sent to {items[0]['raw_ben']} "
                     f"instead of vendor master {v_entry['raw_bank_account']} with no approved change record."
                 ),
                 "citations": [make_citation(v_entry["row"], "vendor master bank")]
@@ -392,9 +392,9 @@ def check_vendor_beneficiaries(
                 "evidence_confidence": "medium",
                 "vendor_id": vid,
                 "currency": cur,
-                "excess_amount": fmt_money(total_amt),
+                "excess_amount": fmt_report_amount(total_amt, cur),
                 "reason": items[0]["reason"],
-                "calculation": f"{len(items)} payment(s) totaling {cur} {fmt_money(total_amt)} to vendor {vid} ({items[0]['reason']}).",
+                "calculation": f"{len(items)} payment(s) totaling {cur} {fmt_report_amount(total_amt, cur)} to vendor {vid} ({items[0]['reason']}).",
                 "citations": [make_citation(i["row"]) for i in items],
                 "alternative_explanations": [
                     "One-time vendor or recently deactivated supplier receiving settlement for a valid prior obligation.",
@@ -470,10 +470,10 @@ def check_vendor_beneficiaries(
                 "vendor_names": [v["vendor_name"] for v in v_list],
                 "shared_fields": shared_fields,
                 "currency": primary_cur,
-                "excess_amount": fmt_money(total_spend),
+                "excess_amount": fmt_report_amount(total_spend, primary_cur),
                 "calculation": (
                     f"Distinct vendor entities {', '.join(vids_tuple)} share {', '.join(shared_fields)}; "
-                    f"combined observed payments = {primary_cur} {fmt_money(total_spend)}."
+                    f"combined observed payments = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
                 ),
                 "citations": [make_citation(v["row"], f"shared {kind_label}={ident}") for v in v_list],
                 "alternative_explanations": [
@@ -482,7 +482,7 @@ def check_vendor_beneficiaries(
                 ],
             }
             if len(spend_by_cur) > 1:
-                shared_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+                shared_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(spend_by_cur.items())}
             findings.append(shared_finding)
 
     for b_acct, v_list in sorted(bank_to_vendors.items()):
@@ -504,10 +504,10 @@ def check_vendor_beneficiaries(
                 "vendor_names": [v["vendor_name"] for v in v_list],
                 "bank_account": v_list[0]["raw_bank_account"],
                 "currency": primary_cur,
-                "excess_amount": fmt_money(total_spend),
+                "excess_amount": fmt_report_amount(total_spend, primary_cur),
                 "calculation": (
                     f"Vendor(s) {', '.join(v['effective_vendor_id'] for v in v_list)} share bank account "
-                    f"with {len(emp_rows)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                    f"with {len(emp_rows)} employee record(s); paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
                 ),
                 "citations": [make_citation(v["row"], "vendor bank") for v in v_list]
                 + [make_citation(er, "employee payroll bank") for er in emp_rows],
@@ -516,7 +516,7 @@ def check_vendor_beneficiaries(
                 ],
             }
             if len(emp_spend_by_cur) > 1:
-                emp_bank_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(emp_spend_by_cur.items())}
+                emp_bank_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(emp_spend_by_cur.items())}
             findings.append(emp_bank_finding)
 
     for v in all_vendors:
@@ -545,10 +545,10 @@ def check_vendor_beneficiaries(
             "vendor_names": [v["vendor_name"]],
             "shared_fields": matched_fields,
             "currency": primary_cur,
-            "excess_amount": fmt_money(total_spend),
+            "excess_amount": fmt_report_amount(total_spend, primary_cur),
             "calculation": (
                 f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares {', '.join(matched_fields)} "
-                f"with {len(emp_list)} employee record(s); paid spend = {primary_cur} {fmt_money(total_spend)}."
+                f"with {len(emp_list)} employee record(s); paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
             ),
             "citations": [make_citation(v["row"], f"shared {', '.join(matched_fields)}")]
             + [make_citation(er, "employee contact/address") for er in emp_list],
@@ -558,7 +558,7 @@ def check_vendor_beneficiaries(
             ],
         }
         if len(spend_by_cur) > 1:
-            emp_contact_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+            emp_contact_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(spend_by_cur.items())}
         findings.append(emp_contact_finding)
 
     for v in all_vendors:
@@ -580,11 +580,11 @@ def check_vendor_beneficiaries(
                 "shared_pan": v_pan,
                 "pan_entity_type": entity_type,
                 "currency": primary_cur,
-                "excess_amount": fmt_money(total_spend),
+                "excess_amount": fmt_report_amount(total_spend, primary_cur),
                 "calculation": (
                     f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
                     f"(PAN entity: {entity_type}; direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); "
-                    f"paid spend = {primary_cur} {fmt_money(total_spend)}."
+                    f"paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
                 ),
                 "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
                 + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],
@@ -594,7 +594,7 @@ def check_vendor_beneficiaries(
                 ],
             }
             if len(spend_by_cur) > 1:
-                emp_pan_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(spend_by_cur.items())}
+                emp_pan_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(spend_by_cur.items())}
             findings.append(emp_pan_finding)
 
     # Check Indian IFSC syntax when populated in vendor master (RBI 11-char format: AAAA0XXXXXX)
@@ -623,7 +623,7 @@ def check_vendor_beneficiaries(
                     "vendor_name": v_entry["vendor_name"],
                     "ifsc": raw_ifsc,
                     "currency": primary_cur,
-                    "excess_amount": fmt_money(spend_by_cur[primary_cur]) if primary_cur in spend_by_cur else None,
+                    "excess_amount": fmt_report_amount(spend_by_cur[primary_cur], primary_cur) if primary_cur in spend_by_cur else None,
                     "calculation": (
                         f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists IFSC '{raw_ifsc}' "
                         "which violates the 11-character RBI Indian IFSC format (4 letters + '0' + 6 alphanumeric chars)."
@@ -651,9 +651,9 @@ def check_vendor_beneficiaries(
                 "vendor_name": v_entry["vendor_name"],
                 "payment_beneficiary_account": items[0]["raw_ben"],
                 "currency": cur,
-                "excess_amount": fmt_money(total_amt),
+                "excess_amount": fmt_report_amount(total_amt, cur),
                 "calculation": (
-                    f"{len(items)} payment(s) totaling {cur} {fmt_money(total_amt)} routed to changed beneficiary account "
+                    f"{len(items)} payment(s) totaling {cur} {fmt_report_amount(total_amt, cur)} routed to changed beneficiary account "
                     f"{items[0]['raw_ben']} after bank-change entry with SoD actor conflict ({items[0]['reason']})."
                 ),
                 "citations": [make_citation(ch["row"], f"change date={ch['change_date'].isoformat()}")]
@@ -694,7 +694,7 @@ def check_vendor_beneficiaries(
                     "pan": p,
                     "gstin_embedded_pan": g[2:12],
                     "currency": primary_cur,
-                    "excess_amount": fmt_money(spend_by_cur[primary_cur]) if primary_cur in spend_by_cur else None,
+                    "excess_amount": fmt_report_amount(spend_by_cur[primary_cur], primary_cur) if primary_cur in spend_by_cur else None,
                     "calculation": (
                         f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists GSTIN '{g}' (embedded PAN '{g[2:12]}') "
                         f"which conflicts with vendor PAN '{p}'."
@@ -745,10 +745,10 @@ def check_vendor_beneficiaries(
             cits = [
                 make_citation(ch1["row"], f"change {ch1['raw_old']}->{ch1['raw_new']} on {ch1['change_date'].isoformat()}"),
                 make_citation(ch2["row"], f"revert {ch2['raw_old']}->{ch2['raw_new']} on {ch2['change_date'].isoformat()}"),
-            ] + [make_citation(p["row"], f"paid {p['currency']} {fmt_money(p['amount'])} to temp {p['raw_ben']}") for p in temp_pays]
+            ] + [make_citation(p["row"], f"paid {p['currency']} {fmt_report_amount(p['amount'], p['currency'])} to temp {p['raw_ben']}") for p in temp_pays]
 
             payout_summary = (
-                f" with {len(temp_pays)} payout(s) totaling {ping_cur} {fmt_money(diverted_amt)} routed to temporary account '{ch1['raw_new']}'"
+                f" with {len(temp_pays)} payout(s) totaling {ping_cur} {fmt_report_amount(diverted_amt, ping_cur or '')} routed to temporary account '{ch1['raw_new']}'"
                 if diverted_amt is not None
                 else (
                     f" with {len(temp_pays)} payout(s) routed to temporary account '{ch1['raw_new']}'"
@@ -773,7 +773,7 @@ def check_vendor_beneficiaries(
                 "approved_by_change": ch1["approved_by"],
                 "approved_by_revert": ch2["approved_by"],
                 "currency": ping_cur,
-                "excess_amount": fmt_money(diverted_amt) if diverted_amt is not None else None,
+                "excess_amount": fmt_report_amount(diverted_amt, ping_cur or "") if diverted_amt is not None else None,
                 "calculation": (
                     f"Vendor '{disp_vname or eff_vid}' bank account switched '{ch1['raw_old']}' -> '{ch1['raw_new']}' "
                     f"on {ch1['change_date'].isoformat()} and reverted back to '{ch2['raw_new']}' {span_days}d later "
@@ -790,7 +790,7 @@ def check_vendor_beneficiaries(
                 ],
             }
             if len(ping_spend_by_cur) > 1:
-                pp_finding["spend_by_currency"] = {c: fmt_money(a) for c, a in sorted(ping_spend_by_cur.items())}
+                pp_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(ping_spend_by_cur.items())}
             findings.append(pp_finding)
 
     if vendor_changes is None:

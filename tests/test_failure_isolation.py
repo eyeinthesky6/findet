@@ -707,6 +707,43 @@ def test_markdown_and_excel_cannot_share_an_output_file(tmp_path: Path) -> None:
     assert not path.exists()
 
 
+def test_three_decimal_fx_impact_survives_paired_report_and_review(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    source = tmp_path / "fx.csv"
+    source.write_text("record_id,fc_amount,closing_rate,booked_home_amount\nF1,1,1.2345,KWD 1.234\n", encoding="utf-8")
+    scope = ("--case-dir", case)
+    commands: tuple[tuple[str | Path, ...], ...] = (
+        ("case_manager.py", "add-evidence", *scope, "--file", source, "--source-owner", "Accounts",
+         "--period", "2026-04", "--independence", "internal_accounting"),
+        ("verify_checks.py", "treasury-audit", *scope, "--fx-open-items", source, "--default-currency", "KWD",
+         "--tolerance", "0", "--out", case / "working" / "fx.json"),
+        ("triage.py", *scope, "--input", case / "working" / "fx.json"),
+        ("case_manager.py", "report", *scope, "--xlsx"),
+    )
+    for script, *arguments in commands:
+        run = _run(str(script), *arguments)
+        assert run.returncode == 0, run.stdout + run.stderr
+    report = case / "reports" / "isolation-report.md"
+    assert report.read_text(encoding="utf-8").count("KWD 0.001") >= 2
+    summary = case / "working" / "fx-summary.md"
+    summary.write_text("The flagged impact is KWD 0.001.\n", encoding="utf-8")
+    approved = _run("review_report.py", *scope, "--summary-file", summary)
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+
+    for incorrect in ("KWD 0.00", "KWD 0.001e3"):
+        summary.write_text(f"The flagged impact is {incorrect}.\n", encoding="utf-8")
+        rejected = _run("review_report.py", *scope, "--summary-file", summary)
+        assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+        assert "ungrounded_summary_amount" in rejected.stdout
+
+    original_report = report.read_text(encoding="utf-8")
+    for incorrect in ("KWD 0.00", "KWD 0.001e3"):
+        report.write_text(original_report.replace("KWD 0.001", incorrect), encoding="utf-8")
+        rejected = _run("review_report.py", *scope)
+        assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+        assert "report_impact_mismatch" in rejected.stdout
+
+
 def test_tampered_evidence_blocks_both_review_modes(tmp_path: Path) -> None:
     case = _case(tmp_path)
     source = tmp_path / "payments.csv"

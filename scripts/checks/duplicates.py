@@ -10,7 +10,7 @@ from typing import Any
 
 from finmath import (
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     id_similarity,
     is_credit_or_reversal,
     is_petty_cash,
@@ -105,7 +105,7 @@ def check_duplicates(
                     "kind": "petty_cash_excluded",
                     "record_id": item["id"],
                     "vendor": vname or vkey,
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, cur),
                     "currency": cur,
                     "date": dt.isoformat(),
                     "reason": "Cash/imprest transaction excluded from identical-entry duplicate check.",
@@ -120,7 +120,7 @@ def check_duplicates(
                     "kind": "zero_amount_entry_excluded",
                     "record_id": item["id"],
                     "vendor": vname or vkey,
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, cur),
                     "currency": cur,
                     "date": dt.isoformat(),
                     "reason": "Zero-value accounting line excluded from duplicate charge detection.",
@@ -200,7 +200,7 @@ def check_duplicates(
                     "kind": "credit_note_reversal",
                     "vendor": cred["vendor_name"] or cred["vendor_key"],
                     "currency": cred["currency"],
-                    "amount": fmt_money(abs_c),
+                    "amount": fmt_report_amount(abs_c, cred['currency']),
                     "cancelled_record_id": parsed[chosen_idx]["id"],
                     "credit_note_id": cred["id"],
                     "reason": "Duplicate or erroneous entry offset by a recorded credit note / reversal.",
@@ -243,7 +243,7 @@ def check_duplicates(
                     "kind": "recurring_periodic_charge",
                     "vendor": active[ordered[0]]["vendor_name"] or vkey,
                     "currency": cur,
-                    "amount": fmt_money(amt),
+                    "amount": fmt_report_amount(amt, cur),
                     "count": len(ordered),
                     "cadence": "monthly" if is_monthly else ("quarterly" if is_quarterly else "weekly"),
                     "reason": "Identical amounts recur at regular calendar intervals with distinct sequential invoice IDs.",
@@ -285,11 +285,11 @@ def check_duplicates(
                 "currency": first["currency"],
                 "record_ids": [active[i]["id"] for i in ordered],
                 "invoice_numbers": [active[i]["invoice_no"] for i in ordered],
-                "excess_amount": fmt_money(excess_amt),
+                "excess_amount": fmt_report_amount(excess_amt, first['currency']),
                 "calculation": (
-                    f"{len(ordered)} identical entries of {first['currency']} {fmt_money(first['amount'])} "
-                    f"sum to {fmt_money(total_amt)}; excess over 1 genuine charge = "
-                    f"{fmt_money(total_amt)} - {fmt_money(first['amount'])} = {fmt_money(excess_amt)}"
+                    f"{len(ordered)} identical entries of {first['currency']} {fmt_report_amount(first['amount'], first['currency'])} "
+                    f"sum to {fmt_report_amount(total_amt, first['currency'])}; excess over 1 genuine charge = "
+                    f"{fmt_report_amount(total_amt, first['currency'])} - {fmt_report_amount(first['amount'], first['currency'])} = {fmt_report_amount(excess_amt, first['currency'])}"
                 ),
                 "citations": [make_citation(active[i]["row"], f"date={active[i]['date'].isoformat()}") for i in ordered],
                 "alternative_explanations": [
@@ -341,7 +341,7 @@ def check_duplicates(
                     reason_tag = "" if (norm_equal or sim_match) else "same_vendor_same_amount_within_7d; "
                     pair_key = (ia, ib) if ia < ib else (ib, ia)
                     pair_reasons[pair_key] = (
-                        f"{reason_tag}day_gap={day_gap}, amount_diff={fmt_money(amt_diff)}, id_similarity={sim:.2f}"
+                        f"{reason_tag}day_gap={day_gap}, amount_diff={fmt_report_amount(amt_diff, a['currency'])}, id_similarity={sim:.2f}"
                     )
 
     visited: set[int] = set()
@@ -399,11 +399,11 @@ def check_duplicates(
                     "currency": first["currency"],
                     "record_ids": [active[i]["id"] for i in sub],
                     "invoice_numbers": [active[i]["invoice_no"] for i in sub],
-                    "excess_amount": fmt_money(excess_amt),
+                    "excess_amount": fmt_report_amount(excess_amt, first['currency']),
                     "match_signals": reasons,
                     "calculation": (
                         f"{len(sub)} near-duplicate entries within {date_window_days} days sum to "
-                        f"{first['currency']} {fmt_money(total_amt)}; potential excess over 1 charge = {fmt_money(excess_amt)}"
+                        f"{first['currency']} {fmt_report_amount(total_amt, first['currency'])}; potential excess over 1 charge = {fmt_report_amount(excess_amt, first['currency'])}"
                     ),
                     "citations": [
                         make_citation(active[i]["row"], f"inv={active[i]['invoice_no']} date={active[i]['date'].isoformat()}")
@@ -472,11 +472,11 @@ def check_duplicates(
                     "currency": cur,
                     "record_ids": [active[i]["id"] for i in rep_cl],
                     "invoice_numbers": [active[i]["invoice_no"] for i in rep_cl],
-                    "excess_amount": fmt_money(excess_amt),
+                    "excess_amount": fmt_report_amount(excess_amt, cur),
                     "calculation": (
-                        f"Identical normalized invoice reference '{first['invoice_no']}' for {cur} {fmt_money(amt)} "
+                        f"Identical normalized invoice reference '{first['invoice_no']}' for {cur} {fmt_report_amount(amt, cur)} "
                         f"appears across {len(distinct_vkeys)} distinct vendor profiles ({', '.join(distinct_vkeys)}) within {xv_window} days; "
-                        f"excess over 1 unique bill = {fmt_money(excess_amt)}."
+                        f"excess over 1 unique bill = {fmt_report_amount(excess_amt, cur)}."
                     ),
                     "citations": [
                         make_citation(active[i]["row"], f"vendor={active[i]['vendor_key']} inv={active[i]['invoice_no']}")
@@ -493,7 +493,7 @@ def check_duplicates(
         check_name="duplicates",
         parameters={
             "date_window_days": date_window_days,
-            "amount_tolerance": fmt_money(amount_tolerance),
+            "amount_tolerance": fmt_report_amount(amount_tolerance, default_currency or ""),
             "id_similarity_threshold": id_similarity_threshold,
             "exclude_cash": exclude_cash,
             "default_currency": default_currency,

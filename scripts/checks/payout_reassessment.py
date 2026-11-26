@@ -7,7 +7,7 @@ from typing import Any
 from checks.vendors import bank_change_approval_date
 from finmath import (
     FinDataError,
-    fmt_money,
+    fmt_report_amount,
     is_credit_or_reversal,
     make_citation,
     normalize_account,
@@ -41,6 +41,7 @@ def assess_payout(
     amount = parse_decimal(payment.get("amount"), "payment.amount")
     paid = parse_date(payment.get("date"), "payment.date", fmt=date_format)
     currency = resolve_currency(payment, None)
+    amount_text = fmt_report_amount(amount, currency)
     vendor_id = str(payment.get("vendor_id") or "").strip().upper()
     beneficiary = normalize_account(payment.get("beneficiary_account") or "")
     if amount <= 0 or not vendor_id or not beneficiary or is_credit_or_reversal(payment, amount):
@@ -56,7 +57,7 @@ def assess_payout(
             "summary": summary, "citations": citations, "next_evidence": hint,
             "finding_kind": None if hypothesis_status == "refuted" else kind,
             "finding_status": finding_status,
-            "amount": fmt_money(amount), "currency": currency,
+            "amount": amount_text, "currency": currency,
         }
 
     baselines = [row for row in masters if str(row.get("vendor_id") or "").strip().upper() == vendor_id]
@@ -126,7 +127,7 @@ def assess_payout(
 
     if beneficiary != expected:
         return decision("account_mismatch", "supported", "refuted",
-                        f"The {currency} {fmt_money(amount)} payout differs from the account reconstructed from the supplied records as of the payout date. The amount is the payout under review.",
+                        f"The {currency} {amount_text} payout differs from the account reconstructed from the supplied records as of the payout date. The amount is the payout under review.",
                         "Check for a separately authorized assignment, direct beneficiary confirmation, or a missing workflow event.",
                         "payout_effective_account_mismatch", "verified_discrepancy")
     if approved:
@@ -139,7 +140,7 @@ def assess_payout(
                             "Supply both actor IDs from the workflow log.")
         if maker == approver:
             return decision("self_approved_change", "supported", "refuted",
-                            f"The {currency} {fmt_money(amount)} payout matches the changed account. The workflow records the same account '{last_change['approved_by']}' as maker and approver. The amount is the payout under review.",
+                            f"The {currency} {amount_text} payout matches the changed account. The workflow records the same account '{last_change['approved_by']}' as maker and approver. The amount is the payout under review.",
                             "Verify who controlled the recorded login and obtain any separately authorized exception.",
                             "payout_bank_change_same_actor", "verified_discrepancy")
         return decision("approved_change_explains_payout", "refuted", "supported",

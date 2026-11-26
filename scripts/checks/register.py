@@ -11,7 +11,7 @@ from typing import Any
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     parse_date,
@@ -95,7 +95,7 @@ def _movement_finding(
 ) -> dict[str, Any]:
     finding = {
         "kind": kind, "status": status, "location_id": key[0], "event_id": key[1],
-        "currency": movements[0].currency, "excess_amount": fmt_money(amount) if amount is not None else None,
+        "currency": movements[0].currency, "excess_amount": fmt_report_amount(amount, movements[0].currency) if amount is not None else None,
         "calculation": message, "citations": [make_citation(movement.row) for movement in movements],
         "alternative_explanations": alternatives,
     }
@@ -161,7 +161,7 @@ def check_register_reconciliation(
                     suffix = "sale_missing_from_books" if table == "books" and event.kind == "sale" else f"movement_missing_from_{table}"
                     findings.append(_movement_finding(
                         key, f"register_{suffix}", "unexplained_anomaly",
-                        f"Register {event.kind} {key[1]} ({event.currency} {fmt_money(event.amount)}) has no linked {table} row by {as_of.isoformat()}.",
+                        f"Register {event.kind} {key[1]} ({event.currency} {fmt_report_amount(event.amount, event.currency)}) has no linked {table} row by {as_of.isoformat()}.",
                         [event], ["Posting or settlement may be late, grouped, or filed under a different event reference."], event.amount,
                     ))
                 elif counter is not None:
@@ -175,7 +175,7 @@ def check_register_reconciliation(
                     elif abs(event.amount - counter.amount) > tolerance:
                         findings.append(_movement_finding(
                             key, "register_gross_amount_mismatch", "verified_discrepancy",
-                            f"Register {event.kind} {key[1]} shows {event.currency} {fmt_money(event.amount)}, while linked {table} show {event.currency} {fmt_money(counter.amount)}.",
+                            f"Register {event.kind} {key[1]} shows {event.currency} {fmt_report_amount(event.amount, event.currency)}, while linked {table} show {event.currency} {fmt_report_amount(counter.amount, event.currency)}.",
                             [event, counter], ["An export may report net fees, split tender, taxes, or a different gross basis."], abs(event.amount - counter.amount),
                         ))
         if event.kind != "refund":
@@ -215,7 +215,7 @@ def check_register_reconciliation(
             explanation = "a different tender without an independent exception" if changed_tender and not authorized else "incomplete return or independent approval evidence"
             findings.append(_movement_finding(
                 key, "register_settled_refund_support_gap", "unexplained_anomaly",
-                f"Settled refund {key[1]} ({event.currency} {fmt_money(event.amount)}) has {explanation}.",
+                f"Settled refund {key[1]} ({event.currency} {fmt_report_amount(event.amount, event.currency)}) has {explanation}.",
                 linked, ["A legitimate return or tender change may be documented outside the supplied export."],
                 event.amount if changed_tender and not authorized else unsupported,
             ))
@@ -226,7 +226,7 @@ def check_register_reconciliation(
         if any(refund.date >= scope_start for refund in refunds) and total - original.amount > tolerance:
             findings.append(_movement_finding(
                 original_key, "register_cumulative_refund_exceeds_sale", "verified_discrepancy",
-                f"Refunds linked to sale {original_key[1]} total {original.currency} {fmt_money(total)} against a gross sale of {fmt_money(original.amount)}.",
+                f"Refunds linked to sale {original_key[1]} total {original.currency} {fmt_report_amount(total, original.currency)} against a gross sale of {fmt_report_amount(original.amount, original.currency)}.",
                 [original, *refunds], ["Multiple sales or an approved adjustment may need to be linked to this refund series."], total - original.amount,
             ))
 
@@ -238,7 +238,7 @@ def check_register_reconciliation(
             missing = "register or books event" if books_also_missing else "register event"
             findings.append(_movement_finding(
                 key, "register_settled_sale_missing_from_register", "unexplained_anomaly",
-                f"Tender records show a {settled.currency} {fmt_money(settled.amount)} sale for {key[1]} with no keyed {missing}.",
+                f"Tender records show a {settled.currency} {fmt_report_amount(settled.amount, settled.currency)} sale for {key[1]} with no keyed {missing}.",
                 [settled], ["The sale may belong to a separate channel, or the source event reference may differ between exports."], settled.amount,
             ))
     if unresolved_originals:

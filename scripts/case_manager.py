@@ -50,11 +50,11 @@ from finmath import (
     atomic_write_bytes,
     atomic_write_text,
     configured_workspace,
+    fmt_report_amount,
     iter_jsonl_lines,
     load_records,
     parse_decimal,
     protect_inputs,
-    quantize_money,
     read_text_auto,
     sha256_file,
     workspace_output_path,
@@ -2037,7 +2037,9 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         if insufficient or ev_gaps or not has_operational:
             lines.append("**Coverage gap.** Some decisions lack evidence or independent operational proof.")
         if impact_by_currency:
-            totals_str = ", ".join(f"{cur} {quantize_money(amt):,.2f}" for cur, amt in sorted(impact_by_currency.items()))
+            totals_str = ", ".join(
+                f"{cur} {fmt_report_amount(amt, cur, grouped=True)}" for cur, amt in sorted(impact_by_currency.items())
+            )
             lines.append(f"- **Largest active flagged amount by currency:** {totals_str}")
         lines.extend([
             "",
@@ -2095,7 +2097,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 for ec in ent_corrs:
                     exp_map = ec.get("largest_flagged_amount_by_currency") or {}
                     exp_str = ", ".join(
-                        f"{str(c).strip().upper()} {quantize_money(Decimal(str(a))):,.2f}"
+                        f"{str(c).strip().upper()} {fmt_report_amount(Decimal(str(a)), str(c).strip().upper(), grouped=True)}"
                         for c, a in sorted(exp_map.items())
                     ) or "N/A"
                     lines.append(
@@ -2123,8 +2125,9 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         if not findings:
             lines.append("_No findings recorded._")
         for f in sorted(findings, key=lambda item: (issue_by_finding.get(item["id"], len(findings) + 1), item["rank"], item["id"])):
+            currency = str(f.get("currency") or "").strip().upper()
             imp = (
-                f"{str(f['currency']).strip().upper()} {quantize_money(Decimal(str(f['financial_impact']))):,.2f}"
+                f"{currency} {fmt_report_amount(Decimal(str(f['financial_impact'])), currency, grouped=True)}"
                 if f.get("financial_impact") is not None
                 else "Not quantified"
             )

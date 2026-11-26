@@ -568,7 +568,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             as_of_date=args.as_of_date or None,
             horizon_weeks=args.horizon_weeks,
             min_runway_weeks=parse_decimal(args.min_runway_weeks, "min_runway_weeks"),
-            min_cash_buffer=parse_decimal(raw_buf or "0", "min_cash_buffer"),
+            min_cash_buffer=raw_buf or "0",
             default_currency=default_cur,
             date_format=date_fmt,
         )

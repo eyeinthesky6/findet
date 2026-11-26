@@ -15,6 +15,11 @@ from finmath import (
 _DEFAULT_WATCH_COLS = ("bank_account", "ifsc", "msme_category", "status", "pan", "gstin", "salary", "credit_limit")
 
 
+def _field_text(row: dict[str, Any], field: str) -> str:
+    value = row.get(field)
+    return "" if value is None else str(value).strip()
+
+
 def check_delta_watchlist(
     current_rows: list[dict[str, Any]],
     prior_rows: list[dict[str, Any]],
@@ -31,21 +36,22 @@ def check_delta_watchlist(
     coverage: list[dict[str, Any]] = []
     cols = tuple(watch_cols) if watch_cols else _DEFAULT_WATCH_COLS
 
-    def _row_key(r: dict[str, Any]) -> str:
+    def _row_key(r: dict[str, Any]) -> tuple[str, str] | None:
         if key_col:
-            return str(r.get(key_col) or "").strip().upper()
+            value = _field_text(r, key_col)
+            return (key_col, value.upper()) if value else None
         for k in ("vendor_id", "employee_id", "customer_id", "account_code", "id"):
-            if str(r.get(k) or "").strip():
-                return str(r[k]).strip().upper()
+            if value := _field_text(r, k):
+                return k, value.upper()
         for k in ("vendor_name", "employee_name", "customer_name", "account_name", "name"):
-            if str(r.get(k) or "").strip():
-                return normalize_name(str(r[k]))
-        return ""
+            if value := normalize_name(_field_text(r, k)):
+                return k, value
+        return None
 
-    excluded_keys: set[str] = set()
+    excluded_keys: set[tuple[str, str]] = set()
     missing_key_count = 0
-    prior_map: dict[str, dict[str, Any]] = {}
-    cur_map: dict[str, dict[str, Any]] = {}
+    prior_map: dict[tuple[str, str], dict[str, Any]] = {}
+    cur_map: dict[tuple[str, str], dict[str, Any]] = {}
     for rows, index in ((prior_rows, prior_map), (current_rows, cur_map)):
         for row in rows:
             key = _row_key(row)
@@ -61,26 +67,28 @@ def check_delta_watchlist(
             "detail": f"Excluded {len(excluded_keys)} duplicated key(s) and {missing_key_count} row(s) without a key.",
         })
 
-    for k in sorted(cur_map.keys() - excluded_keys):
-        crow = cur_map[k]
-        if k not in prior_map:
+    for key in sorted(cur_map.keys() - excluded_keys):
+        key_field, k = key
+        crow = cur_map[key]
+        if key not in prior_map:
             findings.append({
                 "kind": "delta_new_master_record",
                 "status": "unexplained_anomaly",
                 "severity": "medium",
                 "record_key": k,
+                "key_field": key_field,
                 "calculation": f"New record '{k}' appeared in current period export (absent in prior period).",
                 "innocent_alternatives": ["Approved new vendor, employee hire, or customer onboarding."],
                 "citations": [make_citation(crow, f"new record {k}")],
             })
             continue
-        prow = prior_map[k]
+        prow = prior_map[key]
         changed: list[str] = []
         for col in cols:
             if col not in crow and col not in prow:
                 continue
-            old_v = str(prow.get(col) or "").strip()
-            new_v = str(crow.get(col) or "").strip()
+            old_v = _field_text(prow, col)
+            new_v = _field_text(crow, col)
             if old_v != new_v:
                 changed.append(f"{col}: '{old_v}' -> '{new_v}'")
         if changed:
@@ -89,6 +97,7 @@ def check_delta_watchlist(
                 "status": "corroborated_suspicion",
                 "severity": "high" if any(c.startswith(("bank_account", "ifsc", "pan")) for c in changed) else "medium",
                 "record_key": k,
+                "key_field": key_field,
                 "changes": changed,
                 "calculation": f"Record '{k}' changed sensitive field(s): {'; '.join(changed)}.",
                 "innocent_alternatives": ["Approved vendor bank mandate update or annual MSME Udyam renewal."],

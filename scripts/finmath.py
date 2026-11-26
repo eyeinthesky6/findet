@@ -62,8 +62,20 @@ _CASH_WORD_RE = re.compile(
     r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
     re.IGNORECASE,
 )
+# SIX ISO 4217 List One (2026-09-17). Listed currencies with numeric minor units
+# other than two. The default also preserves the existing convention for custom units.
+CURRENCY_MINOR_DIGITS = {
+    **dict.fromkeys(("BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG",
+                     "RWF", "UGX", "UYI", "VND", "VUV", "XAF", "XOF", "XPF"), 0),
+    **dict.fromkeys(("BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
+    **dict.fromkeys(("CLF", "UYW"), 4),
+}
+CURRENCY_CODE_PATTERN = "|".join(sorted(
+    {"INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "CHF", "HKD", "NZD", "CNY"}
+    | CURRENCY_MINOR_DIGITS.keys()
+))
 _CURRENCY_PREFIX_RE = re.compile(
-    r"^([+-]?)([$€£₹]|Rs\.?|(?:INR|USD|EUR|GBP|AED|SGD|AUD|CAD|JPY|CHF|HKD|NZD|CNY)(?=\s|[+-]?\d|\())\s*(.+)$",
+    rf"^([+-]?)([$€£₹]|Rs\.?|(?:{CURRENCY_CODE_PATTERN})(?=\s|[+-]?\d|\())\s*(.+)$",
     re.IGNORECASE,
 )
 _CORP_SUFFIX_RE = re.compile(
@@ -180,17 +192,29 @@ def parse_optional_decimal(value: Any, field_name: str = "amount", default: Deci
     return parse_decimal(value, field_name=field_name)
 
 
-def quantize_money(value: Decimal | Fraction) -> Decimal:
+def currency_minor_unit(currency: str) -> Decimal:
+    return Decimal(1).scaleb(-CURRENCY_MINOR_DIGITS.get(currency, 2))
+
+
+def quantize_money(value: Decimal | Fraction, currency: str = "") -> Decimal:
+    digits = CURRENCY_MINOR_DIGITS.get(currency, 2)
     if isinstance(value, Fraction):
         # Round the exact ratio to minor units without first approximating it as a Decimal.
-        cents, remainder = divmod(abs(value.numerator) * 100, value.denominator)
-        rounded = Decimal(cents + int(2 * remainder >= value.denominator)).scaleb(-2)
+        units, remainder = divmod(abs(value.numerator) * 10**digits, value.denominator)
+        rounded = Decimal(units + int(2 * remainder >= value.denominator)).scaleb(-digits)
         return rounded.copy_negate() if value < 0 else rounded
-    return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return value.quantize(currency_minor_unit(currency), rounding=ROUND_HALF_UP)
 
 
 def fmt_money(value: Decimal) -> str:
     return format(quantize_money(value), "f")
+
+
+def fmt_report_amount(value: Decimal, currency: str, *, grouped: bool = False) -> str:
+    """Display a monetary amount exactly, padding to the currency's minor unit."""
+    whole, _, fraction = format(value, ",f" if grouped else "f").partition(".")
+    fraction = fraction.rstrip("0").ljust(CURRENCY_MINOR_DIGITS.get(currency, 2), "0")
+    return f"{whole}.{fraction}" if fraction else whole
 
 
 def fmt_decimal(value: Decimal) -> str:

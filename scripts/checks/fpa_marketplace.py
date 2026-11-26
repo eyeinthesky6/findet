@@ -11,7 +11,7 @@ from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
     first_supplied,
-    fmt_money,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     normalize_name,
@@ -124,13 +124,14 @@ def _check_marketplace_settlements(
             "severity": "high",
             "batch_id": batch or None,
             "currency": currency,
-            "excess_amount": fmt_money(abs(shortfall)),
-            "expected_net": fmt_money(expected),
-            "actual_settled": fmt_money(settled),
+            "excess_amount": fmt_report_amount(abs(shortfall), currency),
+            "expected_net": fmt_report_amount(expected, currency),
+            "actual_settled": fmt_report_amount(settled, currency),
             "calculation": (
-                f"{scope} expected net ({fmt_money(expected)} = GMV {fmt_money(gross)} - "
-                f"Returns/RTO {fmt_money(returns)} - Fees {fmt_money(fees)}) vs. actual settled {fmt_money(settled)}. "
-                f"The recorded {direction} is {fmt_money(abs(shortfall))}."
+                f"{scope} expected net ({fmt_report_amount(expected, currency)} = GMV {fmt_report_amount(gross, currency)} - "
+                f"Returns/RTO {fmt_report_amount(returns, currency)} - Fees {fmt_report_amount(fees, currency)}) "
+                f"vs. actual settled {fmt_report_amount(settled, currency)}. "
+                f"The recorded {direction} is {fmt_report_amount(abs(shortfall), currency)}."
             ),
             "innocent_alternatives": ["Rolling reserve holdback, ad-spend deduction, an incomplete export, or an unmapped COD payout."],
             "citations": [make_citation(row, "Order amount and deductions") for row in order_rows]
@@ -205,19 +206,19 @@ def check_fpa_and_marketplace(
                     })
                 elif b_qty > 0 and a_qty > 0:
                     exact_vol = (Fraction(a_qty) - Fraction(b_qty)) * Fraction(b_amt) / Fraction(b_qty)
-                    vol_var = quantize_money(exact_vol)
-                    price_var = quantize_money(diff) - vol_var
-                    bridge_txt = f" [Volume var: {fmt_money(vol_var)}, Price var: {fmt_money(price_var)}]"
+                    vol_var = quantize_money(exact_vol, currency)
+                    price_var = diff - vol_var
+                    bridge_txt = f" [Volume var: {fmt_report_amount(vol_var, currency)}, Price var: {fmt_report_amount(price_var, currency)}]"
                 findings.append({
                     "kind": "bva_variance_outlier",
                     "status": "unexplained_anomaly",
                     "severity": "medium",
                     "category": k,
                     "currency": currency,
-                    "excess_amount": str(quantize_money(abs(diff))),
+                    "excess_amount": fmt_report_amount(abs(diff), currency),
                     "calculation": (
-                        f"BVA '{k}': Actual {fmt_money(a_amt)} vs. Budget {fmt_money(b_amt)} "
-                        f"(variance {fmt_money(diff)}, {quantize_money(pct)}%).{bridge_txt}"
+                        f"BVA '{k}': Actual {fmt_report_amount(a_amt, currency)} vs. Budget {fmt_report_amount(b_amt, currency)} "
+                        f"(variance {fmt_report_amount(diff, currency)}, {quantize_money(pct)}%).{bridge_txt}"
                     ),
                     "innocent_alternatives": ["Approved mid-quarter hiring/campaign shift or timing difference."],
                     "citations": [make_citation(row, "Budget") for row in b_map.get(k, {}).get("rows", [])]
@@ -265,8 +266,9 @@ def check_fpa_and_marketplace(
                         "detail": "Supply valid billed and recognized amounts.", "citations": [make_citation(crow)],
                     })
                     continue
-                earned = quantize_money(Fraction(billed) * elapsed_days / total_days)
-                recognized = quantize_money(recog)
+                contract_currency = resolve_currency(crow, currency)
+                earned = quantize_money(Fraction(billed) * elapsed_days / total_days, contract_currency)
+                recognized = quantize_money(recog, contract_currency)
                 over_rec = recognized - earned
                 if over_rec > tolerance:
                     findings.append({
@@ -274,15 +276,15 @@ def check_fpa_and_marketplace(
                         "status": "verified_discrepancy",
                         "severity": "high",
                         "contract_id": contract_id,
-                        "currency": resolve_currency(crow, currency),
+                        "currency": contract_currency,
                         "excess_amount": str(over_rec),
                         "calculation": (
-                            f"Contract recognized {fmt_money(recognized)} by {cutoff_dt.isoformat()} vs. pro-rata earned "
-                            f"{fmt_money(earned)} ({elapsed_days}/{total_days}d of {fmt_money(billed)}); "
-                            f"premature recognition = {fmt_money(over_rec)}."
+                            f"Contract recognized {recognized:f} by {cutoff_dt.isoformat()} vs. pro-rata earned "
+                            f"{earned:f} ({elapsed_days}/{total_days}d of {fmt_report_amount(billed, contract_currency)}); "
+                            f"premature recognition = {over_rec:f}."
                         ),
                         "innocent_alternatives": ["Distinct upfront implementation/onboarding milestone deliverable completed at Day 1."],
-                        "citations": [make_citation(crow, f"over-recognized {fmt_money(over_rec)}")],
+                        "citations": [make_citation(crow, f"over-recognized {over_rec:f}")],
                     })
 
     # 3. Marketplace / D2C 3-Way Settlement Tie-Out

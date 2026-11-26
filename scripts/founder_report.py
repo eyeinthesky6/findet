@@ -9,7 +9,7 @@ from typing import Any
 
 from checks.asset_continuity import ACTIONS, CRITICAL_PAYABLE
 from checks.operational_review import RULES
-from finmath import quantize_money
+from finmath import fmt_report_amount
 from incidents import CONTINUITY_IMPACTS, LINK_LABELS, PROMOTED_KINDS, active_finding, incident_key
 
 OVERVIEW_START = "<!-- findet:founder-overview -->"
@@ -209,7 +209,9 @@ def render_founder_overview(
                 if decision.get("continuity_impact") in CONTINUITY_IMPACTS:
                     text += f" {CONTINUITY_IMPACTS[decision['continuity_impact']]}."
                     if decision.get("open_balance"):
-                        text += f" Open balance {decision['currency']} {Decimal(decision['open_balance']):,.2f} as of {decision['as_of']}."
+                        currency = decision["currency"]
+                        balance = fmt_report_amount(Decimal(decision["open_balance"]), currency, grouped=True)
+                        text += f" Open balance {currency} {balance} as of {decision['as_of']}."
                 if also:
                     text += f" Also involves {', '.join(also)}."
                 amounts: dict[str, Decimal] = {}
@@ -220,7 +222,8 @@ def render_founder_overview(
                         amounts[currency] = max(amount, amounts.get(currency, amount), key=lambda n: (abs(n), n))
                 if amounts:
                     text += " Largest flagged amount · " + ", ".join(
-                        f"{currency} {quantize_money(amount):,.2f}" for currency, amount in sorted(amounts.items())
+                        f"{currency} {fmt_report_amount(amount, currency, grouped=True)}"
+                        for currency, amount in sorted(amounts.items())
                     ) + "."
                 if remaining:
                     text += f" {remaining[0]}"

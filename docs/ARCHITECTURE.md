@@ -3,6 +3,8 @@
 ## Principle
 Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
 
+The [evidence and capability map](EVIDENCE-AND-CAPABILITY-MAP.md) ties bank statements, books, payroll and operating records to the checks they support. It also sets the evidence required to close Bank Statement Review and the criteria for adopting an external engine.
+
 ## Layers
 1. **Agent skill:** concise entrypoint (`SKILL.md` + `agents/openai.yaml`); adaptive depth (quick check / monthly founder review / deep forensic), anti-gap protocol, one-command transactional installer (`scripts/install_skill.py`, safe on Windows NTFS junctions across Python 3.9+).
 2. **Case & company memory (`scripts/case_manager.py`, `scripts/profile_manager.py`):** durable local Case Brief, verbatim `user-inputs.jsonl`, `tasks.json` request ledger with exact-boundary `check-gaps` gate, read-only SHA-256 evidence manifest, hypotheses, cross-process locked tool-run journal, findings, local feedback, cross-month company profiles (currency, limits, presets, `benign_exceptions`), and declarative recipes (`recipes/*.json`).
@@ -28,7 +30,7 @@ Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet 
   profile.json
   recipes/*.json
 ```
-Case workspace must not default to the Git repository, shared folders or automatically synchronized directories. Original files remain in place; use references and hashes, never edit originals. Hashes establish integrity since capture, not original authenticity. Protect case files with OS access controls; evaluate encryption before sensitive real-world pilots.
+Case workspace must not default to the Git repository, shared folders or automatically synchronized directories. Original files remain in place; use references and hashes, never edit originals. Hashes establish integrity since capture, not original authenticity. Protect case files with OS access controls. Case-directory encryption is not required (ADR-014).
 
 ## State ownership
 FinDet's local case files are authoritative. Agent conversation memory is supplemental. Each resume reads case state, confirms accessible paths, and continues from pending work. The operating system releases the case lock when its owner exits. The lock file stays in the case so every session locks the same file. Finish older FinDet sessions on the same case before using the upgraded version.
@@ -37,9 +39,11 @@ Case journal updates preserve record order and replace the file atomically. Read
 
 Case setup writes the evidence manifest after the other state files are ready. If setup stops early, the same `init` arguments can finish it. A review decision and its history are saved together in `findings.json`. Older cases can still read their existing `feedback.jsonl` history.
 
-The case taskboard uses the existing request ledger and investigation journal. A case-scoped task ID can associate verification, triage and manual analysis with the work it supports. Resume derives what is ready. A reopened or corrected prerequisite returns active and completed dependents to pending, and report review compares the visible taskboard to the current case. A task transition changes case state. The agent executes work during a user-directed session. Any future background investigation requires explicit user opt-in.
+The case taskboard uses the existing request ledger and investigation journal. A case-scoped task ID associates verification, triage and manual analysis with the work they support. An unmet prerequisite prevents task closure. Verification and triage can use available evidence under the same task ID while the prerequisite is open. A reopened or corrected prerequisite can requeue affected conclusions. Report review compares the visible taskboard to the current case. The agent executes work during a user-directed session. Any future background investigation requires explicit user opt-in.
 
-The Founder Queue and connection map in the case report are views of `findings.json` and recorded correlations. Triage retains each signal and its evidence. When checks share a verified company-scoped incident reference, the report renders one row for the underlying event and keeps the signals in the same report's case evidence. Connections between different incidents appear as anonymous relationships. Dated operational reassessments retain findings, citations and resolutions in the same case state.
+The review queue and connection map in the case report are views of `findings.json` and recorded correlations. Triage retains each signal and its evidence. When checks share a verified company-scoped incident reference, the report renders one row for the underlying event and keeps the signals in the same report's case evidence. Connections between different incidents appear as anonymous relationships. Dated operational reassessments retain findings, citations and resolutions in the same case state.
+
+The [money map](../playbooks/money-map.md) traces links between source records. It reads the case's registered evidence and an optional extension to the existing business-flow model, saves a derived JSON and Mermaid view under `working/`, and journals coverage. It uses declared exact keys and relationship cardinalities. The existing checks and case records handle reconciliation, financial conclusions and issue consolidation.
 
 The agent chooses the next investigation step from the case objective, evidence, consequences and authorization. The scripts own repeatable comparisons, provenance, report ordering and review. Business windows are taken from a case override, the approved company profile, or the check defaults. Report presentation preferences are recorded with the report generation so review can reproduce the same view.
 
@@ -55,4 +59,4 @@ Start with direct local CLI invocation and structured outputs; add MCP only if i
 For case-specific intake, the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md) uses the host agent's already available app, MCP, API, or computer-use tools with scoped authorization. Native exports and bounded snapshots enter the same evidence manifest, mapping, verification and reporting workflow. FinDet's local CLI performs the checks on those inputs.
 
 ## Future options (deferred)
-Local UI, browser demo, SaaS, OAuth gateway/accounting integrations, encrypted storage, offline local-model inference, organization workflows. (High-volume SMB analytics above 25,000 rows are already supported via opt-in `requirements-scale.txt` `duckdb` + `rapidfuzz`.)
+Local UI, browser demo, SaaS, OAuth gateway/accounting integrations, offline local-model inference, organization workflows. (High-volume SMB analytics above 25,000 rows are already supported via opt-in `requirements-scale.txt` `duckdb` + `rapidfuzz`.)

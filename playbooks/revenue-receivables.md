@@ -19,6 +19,13 @@ Prioritize independent operational proof over billing ledgers:
 
 If operational logs or price lists are missing, mark unbilled-delivery or rate hypotheses as `insufficient_evidence` rather than inferring completeness from invoice totals alone.
 
+## Trace invoice to bank
+
+1. Start with the issued invoice, its currency and agreed due date. Use `match` with the customer identifier mapped consistently to `vendor_id` on both inputs. Keep the original invoice ID and receipt rows. Check signed credit notes, split receipts, payments covering several invoices, and on-account receipts against the actual allocation record. Use `ar-close` to screen a receipt applied to another customer and follow up on authorized group payments or approved write-offs.
+2. Link recorded receipts to the provider's individual capture or the cash deposit batch. Compare gross collections with net settlement after fees and included tax, refunds, chargebacks, reserves and other documented adjustments. Add each deduction once. A checkout record opens this trace. It takes a posted bank credit to confirm the deposit.
+3. Use `bank-activity` to validate the statement signs and remove confirmed export copies. Match the settlement to the posted credit by the bank reference or UTR, account, currency and period. Use `fpa-audit` to compare amounts where both exports carry a common batch or payout key, and `money_map.py` to retain the full trace. Request the settlement or bank record when two rows have the same amount with different references.
+4. Age the remaining customer balance as of the close after applying supported receipts and credits. Pass that balance and the agreed due date to `spend-summary --open-invoices` with `ledger_side=AR`. Keep deposits in transit, unapplied cash and open disputes visible with the next evidence and its owner.
+
 ## Deterministic checks (`"<SKILL_DIR>/scripts/verify_checks.py"`)
 Map messy exports via `"<SKILL_DIR>/scripts/map_table.py"` into `<case-dir>/working/` preserving `source_file` and `source_row`, and pass explicit `--default-currency` / `--date-format` if rows omit currency or use non-ISO dates:
 1. `discrepancies`: Pass sales invoice lines as `--invoice-lines`, sales headers as `--invoices`, approved customer price lists as `--rate-cards`, and dispatch/shipment logs as `--goods-receipts`, **with both `--flag-underpricing` and `--flag-underbilled-delivery`** enabled so unbilled deliveries (`dispatched_qty > billed_qty`) and unauthorized rate discounts (`billed_rate < price_list`) are flagged.

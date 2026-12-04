@@ -21,7 +21,10 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, largest_active_impact_by_currency, read_case_correlations, require_case_task, save_triage_findings
+from checks.asset_continuity import ACTIONS as ASSET_ACTIONS
+from checks.expense_claims import EXPENSE_TITLES
 from checks.operational_review import RULES as OPERATIONAL_REVIEW_RULES
+from checks.spend_channels import CHANNEL_TITLES
 from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto, workspace_output_path
 from founder_report import recorded_connections
 from incidents import bind_incident_links, decision_reference, incident_reference, operational_review_key
@@ -277,6 +280,12 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return OPERATIONAL_REVIEW_RULES[kind].title
     if raw.get("decision") and raw.get("title"):
         return str(raw["title"])
+    if title := CHANNEL_TITLES.get(kind) or EXPENSE_TITLES.get(kind):
+        return title
+    if kind in ASSET_ACTIONS:
+        return ASSET_ACTIONS[kind][0]
+    if kind == "customer_receipt_lapping":
+        return "Receipt applied to a different customer's invoice"
     if kind == "exact_duplicate_invoice_or_payment":
         refs = [x for x in raw.get("invoice_numbers", []) if x] or raw.get("record_ids", [])
         return f"Duplicate payment/invoice on {', '.join(refs)}"
@@ -288,6 +297,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Unlisted beneficiary account for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "self_approved_bank_change_payout":
         return f"Bank-change SoD conflict on payout to {raw.get('vendor_name') or raw.get('vendor_id')}"
+    if kind == "payment_before_agreed_due_date":
+        return "Payment made before the agreed due date"
     if kind == "vendor_gstin_pan_mismatch":
         return f"Vendor GSTIN-PAN mismatch for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "shared_beneficiary_or_tax_id":
@@ -314,11 +325,11 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         ref = raw.get("invoice_id") or raw.get("invoice_no") or raw.get("po_id") or raw.get("vendor_name") or fid
         return f"Currency mismatch on {ref}"
     if kind == "missing_independent_delivery_proof":
-        return f"Paid PO invoice {raw.get('invoice_id')} lacks GRN delivery proof"
+        return f"Verify goods receipt for invoice {raw.get('invoice_id')}"
     if kind == "possible_approval_threshold_splitting":
         return f"Multiple near-threshold invoices for {raw.get('vendor_name')} within window"
     if kind == "unmatched_payment":
-        return f"Unmatched payment {raw.get('payment_id')} without invoice"
+        return f"Verify the invoice link for payment {raw.get('payment_id')}"
     if kind == "overpayment":
         return f"Payment exceeds billed amount on {', '.join(raw.get('invoice_ids', []))}"
     if kind == "document_sequence_gap":
@@ -495,6 +506,7 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
 _EXCEPTION_SCOPE: dict[str, set[str] | None] = {
     "recurring_vendor": {
         "exact_duplicate_invoice_or_payment",
+        "possible_duplicate_without_invoice_reference",
         "near_duplicate_invoice_variant",
         "vendor_spend_spike",
         "round_sum_high_value_anomalies",
@@ -890,6 +902,7 @@ def consolidate_check_results(
     profile: dict[str, Any] | None = None,
     emit_correlation_findings: bool = False,
     incident_links: list[dict[str, Any]] | None = None,
+    incident_link_error: str = "",
 ) -> dict[str, Any]:
     """Deduplicate overlapping findings across checks, apply profile exceptions, and rank leads."""
     dup_by_sig: dict[tuple[str, _SourceClaim], dict[str, Any]] = {}
@@ -905,6 +918,9 @@ def consolidate_check_results(
 
     for res in results:
         check_name = res.get("check", "")
+        # The current bank review receipt owns these outcomes in the case report.
+        if check_name == "bank_patterns":
+            continue
         lookalikes_count += len(res.get("lookalikes_filtered", []))
         prompt_warnings.extend(res.get("untrusted_text_warnings", []))
         for cov in res.get("coverage_limitations", []):
@@ -1096,6 +1112,24 @@ def consolidate_check_results(
         for p_item in promoted_raw:
             detective_correlations["tier_counts"][classify_pattern_tier(p_item["kind"])] += 1
 
+    if incident_links:
+        # Publish the optional grouping only if the full index can be applied.
+        linked = [dict(finding) for finding in substantive_findings]
+        try:
+            bind_incident_links(linked, incident_links)
+        except FinDataError as exc:
+            incident_link_error = str(exc)
+        else:
+            substantive_findings = linked
+    if incident_link_error:
+        coverage_items.append({
+            "kind": "incident_links_unavailable",
+            "detail": (
+                f"Optional source-row links were skipped. {incident_link_error} "
+                "The individual findings are available. Check the source-row index before using it to group them."
+            ),
+        })
+
     insufficient_findings: list[dict[str, Any]] = []
     for cov in coverage_items:
         seq += 1
@@ -1124,8 +1158,6 @@ def consolidate_check_results(
             }
         )
 
-    if incident_links:
-        bind_incident_links(substantive_findings, incident_links)
     all_findings = substantive_findings + insufficient_findings
     return {
         "playbook": playbook,
@@ -1182,7 +1214,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        task_id = require_case_task(args.case_dir, args.task_id, ready=True)
+        task_id = require_case_task(args.case_dir, args.task_id)
         profile = load_profile(Path(args.profile_dir)) if args.profile_dir else None
         inputs = [*args.input, *([args.incident_links] if args.incident_links else [])]
         out_p = workspace_output_path(args.out, args.case_dir) if args.out else None
@@ -1197,12 +1229,23 @@ def main(argv: list[str] | None = None) -> int:
             text, _ = read_text_auto(p)
             loaded.append(json.loads(text, parse_float=Decimal))
 
+        incident_links = None
+        incident_link_error = ""
+        if args.incident_links:
+            try:
+                incident_links = load_records(args.incident_links)
+            except (OSError, FinDataError, UnicodeError, json.JSONDecodeError):
+                incident_link_error = "The supplied incident index could not be read."
+            else:
+                if not incident_links:
+                    incident_link_error = "The supplied incident index contains no rows."
         triaged = consolidate_check_results(
             loaded,
             playbook=args.playbook,
             profile=profile,
             emit_correlation_findings=args.emit_correlation_findings,
-            incident_links=load_records(args.incident_links) if args.incident_links else None,
+            incident_links=incident_links,
+            incident_link_error=incident_link_error,
         )
 
         if args.case_dir:

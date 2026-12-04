@@ -13,7 +13,6 @@ import csv
 import importlib.util
 import io
 import json
-import os
 import re
 import sys
 from datetime import date, datetime
@@ -29,6 +28,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
 from finmath import FinDataError, atomic_write_text, clean_text_cell, configured_workspace, protect_inputs, sha256_file, workspace_output_path  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
+from pdf_access import add_pdf_password_options, resolve_pdf_password  # noqa: E402
 from security_guard import (  # noqa: E402
     DEFAULT_MAX_DUCKDB_FILE_BYTES,
     scan_pdf_safety,
@@ -196,7 +196,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
-    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
+    pdf_password = resolve_pdf_password(args)
     records: list[dict[str, Any]] = []
     total_text_chars = 0
     try:
@@ -208,14 +208,15 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "code": "PASSWORD_PROTECTED_PDF",
                 "error": (
                     f"[PASSWORD_PROTECTED_PDF] PDF '{src.name}' is password-protected. "
-                    "Ask the user for the password and rerun with --pdf-password or FINDET_PDF_PASSWORD."
+                    "Confirm the document password and use --prompt-pdf-password in a local terminal."
                 ),
             }
         raise
 
     with pdf_ctx as pdf:
         page_count = len(pdf.pages)
-        for p_idx, page in enumerate(pdf.pages, start=1):
+        for p_idx, original_page in enumerate(pdf.pages, start=1):
+            page = original_page.dedupe_chars()
             page_text = page.extract_text() or ""
             total_text_chars += len(page_text.strip())
             if args.mode == "tables":
@@ -355,7 +356,7 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, [src])
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
-    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
+    pdf_password = resolve_pdf_password(args)
     try:
         _, rows_with_hdr, notice = _read_scanned_pdf_ocr_trial(src, pdf_password=pdf_password)
     except FinDataError as exc:
@@ -782,14 +783,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf.add_argument("--input", required=True)
     p_pdf.add_argument("--out", required=True)
     p_pdf.add_argument("--mode", choices=("tables", "lines"), default="tables")
-    p_pdf.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
+    add_pdf_password_options(p_pdf)
     p_pdf.add_argument("--case-dir", default="")
     p_pdf.add_argument("--allow-non-private-dir", action="store_true")
 
     p_ocr = sub.add_parser("ocr-pdf", help="Run opt-in local CPU OCR on a scanned image-only PDF (requires pypdfium2 + rapidocr-onnxruntime).")
     p_ocr.add_argument("--input", required=True)
     p_ocr.add_argument("--out", required=True)
-    p_ocr.add_argument("--pdf-password", default="", help="Optional password for protected PDF files (or set FINDET_PDF_PASSWORD).")
+    add_pdf_password_options(p_ocr)
     p_ocr.add_argument("--case-dir", default="")
     p_ocr.add_argument("--allow-non-private-dir", action="store_true")
 

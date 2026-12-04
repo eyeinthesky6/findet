@@ -5,16 +5,74 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from decimal import Decimal
+from html import escape
+from pathlib import PurePath
 from typing import Any
 
 from checks.asset_continuity import ACTIONS, CRITICAL_PAYABLE
+from checks.expense_claims import EXPENSE_TITLES
 from checks.operational_review import RULES
-from finmath import fmt_report_amount
+from checks.spend_channels import CHANNEL_TITLES
+from finmath import fmt_report_amount, parse_decimal
 from incidents import CONTINUITY_IMPACTS, LINK_LABELS, PROMOTED_KINDS, active_finding, incident_key
 
 OVERVIEW_START = "<!-- findet:founder-overview -->"
 OVERVIEW_END = "<!-- findet:end-founder-overview -->"
+AUDIT_COVERAGE_START = "<!-- findet:audit-coverage -->"
+AUDIT_COVERAGE_END = "<!-- findet:end-audit-coverage -->"
+AUDIT_COVERAGE_HEADER = ["Audit area", "Latest recorded results", "Evidence to check"]
+COMMON_CAUSE_HEADER = ["Hypothesis", "Possible explanation", "Scope tested", "Result", "What supports it or what to check", "Source rows"]
+COMMON_CAUSE_OUTCOMES = {
+    "explains": "Explains the difference",
+    "ruled_out": "Ruled out in this scope",
+    "needs_evidence": "Needs evidence",
+}
 DEFAULT_QUEUE_LIMIT = 5
+AUDIT_AREAS = (
+    ("Money out and duplicate payments", ("match", "duplicates", "discrepancies", "invoice-forensics"),
+     "Bank debits, payables, invoices, credits and refunds."),
+    ("Payee and bank-account changes", ("vendors", "payout_reassessment", "check-delta"),
+     "Bank beneficiary, vendor master history and independent approval."),
+    ("Payments made early", ("contract-payment-timing",),
+     "Agreed due dates, bank debits, and any discounts or advance-payment approvals."),
+    ("Purchasing, delivery and operating controls", ("completeness", "procurement", "operational-review", "asset-continuity"),
+     "Purchase terms, approvals, delivery or usage evidence and operating procedures."),
+    ("Sales, collections and refunds", ("register", "ar-close"),
+     "Orders, returns, settlement detail and bank credits."),
+    ("Bank statement activity", ("bank-activity",), "Posted bank movements for the supplied account and dates."),
+    ("Consolidated cash and spending", ("bank-register",), "Posted statements, same-owner account details and balance boundaries."),
+    ("Bills, bank charges and renewals", ("bank-review",), "Paid statements, itemized bills, effective rates, usage and follow-up evidence."),
+    ("Bank-to-cash-book close", ("bank-close",), "The statement, cash book, published balances and supported timing items."),
+    ("Bank returns, recurring debits and internal transfers", ("bank-patterns",),
+     "Posted statement rows, bank or supplier notices, statement coverage and confirmed account ownership."),
+    ("Payroll and contract labour", ("payroll",),
+     "Eligible staff, work or attendance, approved earnings and bank payouts."),
+    ("Tax and statutory controls", ("gst-itc", "tax-crossfile", "statutory-audit"),
+     "Books, filings, applicable rules and the underlying transaction evidence."),
+    ("Cash, treasury and expense claims", ("spend-summary", "cfo-cashflow", "treasury-audit", "fpa-audit"),
+     "Bank balances, open items, budgets, expense approvals and original support."),
+)
+AUDIT_SCOPE_COUNTS = {
+    "money-map": (("flows_mapped", "money flows mapped"), ("links_reviewed", "relationships checked")),
+    "bank-activity": (("rows_counted", "rows counted"), ("rows_excluded", "rows excluded"),
+                      ("repeated_copies", "repeated copies removed")),
+    "bank-patterns": (("return_cases_reviewed", "expected returns reviewed"), ("overdue_returns", "overdue returns"),
+                      ("returned_cases", "confirmed returned"), ("recurring_comparisons", "monthly charge comparisons"),
+                      ("recurring_increases", "charge increases"), ("transfer_refs_checked", "transfer references reviewed"),
+                      ("own_transfers_confirmed", "confirmed own-account transfers")),
+    "treasury-audit": (("unique_claims_screened", "unique claims screened"),
+                       ("original_receipts_reviewed", "receipts reviewed"), ("card_rows", "card rows"),
+                       ("petty_cash_rows", "cash float snapshots"), ("bank_fee_rows", "bank fee rows")),
+    "spend-summary": (("expense_heads_with_rows", "expense heads with rows"),
+                      ("expense_heads_without_rows", "heads with no supplied rows"),
+                      ("unmapped_expense_rows", "rows needing an expense-head mapping")),
+    "match": (("invoices_total", "invoice rows"), ("payments_total", "payment rows"),
+              ("matched_exact", "invoice amounts matched")),
+    "duplicates": (("total_records", "records screened"),),
+    "vendors": (("vendors_total", "vendor rows"), ("payments_total", "payment rows")),
+    "operational-review": (("reviews", "items reviewed"), ("proof_rows", "supporting rows")),
+    "asset-continuity": (("registered_assets", "registered assets"), ("in_scope_payables", "payables in scope")),
+}
 STATUS_LABELS = {
     "verified_discrepancy": "Verified discrepancy",
     "corroborated_suspicion": "Corroborated concern",
@@ -32,6 +90,10 @@ def _workflow(finding: dict[str, Any]) -> tuple[str, str]:
         return finding["incident"]["function"], finding["incident"]["flow"]
     kind = str(finding.get("check_kind") or "")
     family = str(finding.get("check_family") or "")
+    if kind in EXPENSE_TITLES:
+        return "Employee expenses", "Payables"
+    if kind in CHANNEL_TITLES:
+        return "Treasury", "Payables"
     if family == "payroll" or any(word in kind for word in ("payroll", "employee", "fnf")):
         return "Payroll", "Payroll payouts"
     if family in {"register", "ar-close"} or kind.startswith(("register_", "customer_receipt_", "ar_")):
@@ -41,11 +103,15 @@ def _workflow(finding: dict[str, Any]) -> tuple[str, str]:
     if "inventory" in kind or "delivery_proof" in kind:
         return "Operations", "Controls"
     if family in {"vendors", "duplicates", "match", "invoice-forensics", "discrepancies"} or any(
-        word in kind for word in ("vendor", "beneficiary", "overbilling", "overpayment")
+        word in kind for word in ("vendor", "beneficiary", "overbilling", "overpayment", "payment_before_agreed")
     ):
         return "Procurement", "Payables"
     if family in {"controller", "gst-itc", "tax-crossfile", "statutory-audit", "treasury-audit", "cfo-cashflow"}:
         return "Finance", "Controls"
+    if finding.get("playbook") == "revenue-receivables":
+        return "Sales", "Receivables"
+    if finding.get("playbook") == "vendor-payments":
+        return "Procurement", "Payables"
     return "Unassigned", "Controls"
 
 
@@ -57,6 +123,247 @@ def _priority(finding: dict[str, Any], focus_finding: str) -> tuple[str, bool, b
     )
 
 
+def _inline_text(value: str) -> str:
+    return re.sub(r"([\\`*_\[\]~|])", r"\\\1", escape(" ".join(value.split()), quote=False))
+
+
+def latest_bank_close_runs(journal: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    current: dict[tuple[str, ...], dict[str, Any]] = {}
+    for entry in journal:
+        if entry.get("action") != "verify_bank-close":
+            continue
+        outputs = entry.get("outputs") or {}
+        close = outputs.get("bank_close_review")
+        if isinstance(close, dict):
+            scope = tuple(close[field] for field in ("entity_id", "bank_account_id", "currency", "period_from", "period_through"))
+            current[scope] = outputs
+    return [current[scope] for scope in sorted(current)]
+
+
+def _bank_close_result(run: dict[str, Any]) -> str:
+    close = run["bank_close_review"]
+    currency = close["currency"]
+    status = {
+        "reconciled": "The bank and cash book reconcile.",
+        "reconciled_with_timing": "The difference is explained by documented timing items.",
+        "open": "Resolve the outstanding checks before closing this period.",
+    }[close["state"]]
+    action = close["next_action"]
+    result = f"{close['entity_id']} / {close['bank_account_id']}. {close['period_from']} to {close['period_through']}. {status} "
+    if close.get("previous_close_verified"):
+        count = close["cleared_brought_forward"]
+        noun = "item" if count == 1 else "items"
+        result += f"Opening balances agree with the prior close. {count} carried {noun} cleared. "
+    for label, field in (("Bank closing", "bank_closing_amount"), ("Cash-book closing", "book_closing_amount"),
+                         ("Documented timing adjustment", "supported_timing_amount"),
+                         ("Remaining difference", "closing_unexplained_amount")):
+        if close[field] is not None:
+            result += f"{label} {currency} {close[field]}. "
+    if gap := close.get("closing_unexplained_amount"):
+        if gap.startswith("-"):
+            result += f"After documented timing adjustments, the bank shows {currency} {gap[1:]} more than the cash book. "
+        elif parse_decimal(gap, "bank close gap") > 0:
+            result += f"After documented timing adjustments, the cash book shows {currency} {gap} more than the bank. "
+    voucher = close.get("voucher_review", {})
+    if voucher.get("state", "not_supplied") == "not_supplied":
+        result += "Voucher support was outside the scope of this check. "
+    else:
+        result += f"Vouchers matched {voucher['supported_postings']} of {voucher['cash_book_postings']} cash-book postings. "
+        if voucher["state"] == "open":
+            result += "Voucher checks are still open. "
+    result += (
+        f"{close['matched_postings']} matched postings, {close['outstanding_timing_items']} timing items, "
+        f"{close['unresolved_checks']} unresolved checks. {action['owner']} should act next. {action['detail']}"
+    )
+    if source := next(iter(action["citations"]), None):
+        result += f" Source {source['file']}:{source['row']}."
+    if sources := close["balance_sources"]:
+        result += " Balance sources " + ", ".join(f"{source['file']}:{source['row']}" for source in sources) + "."
+    return result + f" ({PurePath(run['out_file']).name})"
+
+
+def audit_coverage_rows(journal: list[dict[str, Any]]) -> list[list[str]]:
+    """Show what the case actually ran alongside unresolved core questions."""
+    runs: dict[str, dict[str, Any]] = {}
+    for entry in journal:
+        action = str(entry.get("action", ""))
+        outputs = entry.get("outputs")
+        if not action.startswith("verify_") or not isinstance(outputs, dict):
+            continue
+        check = action.removeprefix("verify_")
+        if check == "payout_reassessment" or all(
+            type(outputs.get(field)) is int and outputs[field] >= 0
+            for field in ("findings_count", "coverage_limitations_count")
+        ):
+            runs[check] = outputs
+        if check == "match":
+            timing = outputs.get("contract_payment_timing")
+            if isinstance(timing, dict) and all(
+                type(timing.get(field)) is int and timing[field] >= 0
+                for field in ("exact_pairs_checked", "early_payments", "invoice_rows_unchecked")
+            ):
+                runs["contract-payment-timing"] = {**timing, "out_file": outputs.get("out_file")}
+            else:
+                runs.pop("contract-payment-timing", None)
+
+    rows = [AUDIT_COVERAGE_HEADER]
+    extra = sorted(set(runs) - {check for _, checks, _ in AUDIT_AREAS for check in checks})
+    audit_areas = (*AUDIT_AREAS, ("Other checks run", tuple(extra), "See the saved check results.")) if extra else AUDIT_AREAS
+    for area, checks, evidence in audit_areas:
+        results: list[str] = []
+        for check in checks:
+            if check == "bank-close":
+                results.extend(_bank_close_result(run) for run in latest_bank_close_runs(journal))
+                continue
+            if check not in runs:
+                continue
+            run = runs[check]
+            if check == "payout_reassessment":
+                result = "Specific payout reviewed. See its reassessment below."
+            elif check == "contract-payment-timing":
+                result = (
+                    f"{run['exact_pairs_checked']} exact invoice and payment pairs compared with agreed due dates. "
+                    f"{run['early_payments']} paid early. {run['invoice_rows_unchecked']} invoice rows had no timing result."
+                )
+            else:
+                count_text = f"{run['findings_count']} flags, " if check not in {"bank-activity", "bank-close"} else ""
+                result = f"{check.replace('-', ' ').capitalize()} · {count_text}{run['coverage_limitations_count']} coverage limits"
+                scope = run.get("scope_counts")
+                if isinstance(scope, dict):
+                    counts = [
+                        f"{scope[field]:,} {label}" for field, label in AUDIT_SCOPE_COUNTS.get(check, ())
+                        if type(scope.get(field)) is int and scope[field] >= 0
+                    ]
+                    if counts:
+                        result += ". " + ", ".join(counts) + "."
+                if check == "bank-activity" and "statement_activity" in run:
+                    for item in run["statement_activity"]:
+                        currency = item["currency"]
+                        result += (
+                            f" {item['first_posting']} to {item['last_posting']}. "
+                            f"Money in {currency} {item['inflow']}, money out {currency} {item['outflow']}. "
+                            f"Net movement {currency} {item['net_cash_movement']}. "
+                            f"Source rows {item['first_source']['file']}:{item['first_source']['row']} to "
+                            f"{item['last_source']['file']}:{item['last_source']['row']}."
+                        )
+                    for balance in run.get("statement_balances", []):
+                        currency = balance["currency"]
+                        if balance["period_status"] == "matched":
+                            result += f" The supplied closing balance ties at {currency} {balance['closing_amount']}."
+                        elif balance["period_status"] == "difference":
+                            result += (
+                                f" Expected closing balance {currency} {balance['expected_closing_amount']}. "
+                                f" Supplied closing balance {currency} {balance['closing_amount']}."
+                            )
+                        if references := balance.get("boundary_sources"):
+                            result += " Balance sources " + ", ".join(f"{ref['file']}:{ref['row']}" for ref in references) + "."
+                        for total in balance.get("printed_total_comparisons", []):
+                            if total["status"] == "matched":
+                                result += f" Printed {total['side']} agree at {currency} {total['printed_amount']}."
+                            else:
+                                result += (
+                                    f" Rows give {currency} {total['calculated_amount']} in {total['side']}. "
+                                    f"The printed total is {currency} {total['printed_amount']}."
+                                )
+                        if total_source := balance.get("printed_totals_source"):
+                            result += f" Printed totals source {total_source['file']}:{total_source['row']}."
+                        if first := balance.get("first_difference"):
+                            source = first["source"]
+                            result += (
+                                f" First running balance difference at {source['file']}:{source['row']}. "
+                                f"Expected {currency} {first['expected_amount']}, printed {currency} {first['printed_amount']}."
+                            )
+                        elif balance.get("running_rows_checked"):
+                            result += f" {balance['running_rows_checked']} posted balance comparisons agree."
+                            if balance["running_status"] == "partial":
+                                result += " The running balance sequence was partially checked."
+                        if low := balance.get("lowest_balance_source"):
+                            result += (
+                                f" Lowest printed running balance {currency} {balance['lowest_printed_balance']}"
+                                f" on {balance['lowest_balance_posting']} at {low['file']}:{low['row']}."
+                            )
+                    result += f" Next evidence. {run['next_evidence']}"
+                if check == "bank-patterns" and "bank_pattern_review" in run:
+                    bank = run["bank_pattern_review"]
+                    result += f" As of {bank['as_of']}."
+                    for currency, amount in bank["internal_transfer_amount_by_currency"].items():
+                        result += f" Confirmed own-account transfers {currency} {amount}, counted once."
+                    if bank["priority"]:
+                        result += " " + " ".join(bank["priority"])
+                if check == "bank-register" and "cash_register_review" in run:
+                    register = run["cash_register_review"]
+                    result += (f". {register['posted_movements']} unique posted movements. "
+                               f"{register['paired_transfers']} own-account transfers and {register['paired_card_payments']} card payments linked. "
+                               f"{register['unresolved_movements']} movements still need classification.")
+                    for currency, amounts in register["by_currency"].items():
+                        result += (f" Observed external inflows {currency} {amounts['observed_inflows']}, "
+                                   f"outflows {currency} {amounts['observed_outflows']}.")
+                if check == "bank-review" and "bank_review_summary" in run:
+                    review = run["bank_review_summary"]
+                    result += (f". {review['bills_compared']} paid bills compared, {review['monthly_charges']} recurring charges inventoried, "
+                               f"{review['actionable_items']} actions.")
+                    if review.get("invoice_summaries_checked"):
+                        result += f" {review['invoice_summaries_checked']} invoice summaries checked, {review['invoice_differences']} needing explanation."
+                    gaps = review["register_coverage_checks"]
+                    if gaps is None:
+                        result += " Statement settlement still needs a matching bank or card posting."
+                    else:
+                        result += f" {gaps} cash-register coverage gaps."
+                    for item in review["priority"]:
+                        result += " " + item["detail"]
+                        if source := next(iter(item["citations"]), None):
+                            result += f" Source {source['file']}:{source['row']}."
+            output = run.get("out_file")
+            if isinstance(output, str) and output:
+                result += f" ({PurePath(output).name})"
+            results.append(result)
+        rows.append([area, "\n".join(results) or "No built-in check recorded for this area.", evidence])
+    return rows
+
+
+def render_audit_coverage(journal: list[dict[str, Any]]) -> str:
+    lines = [
+        AUDIT_COVERAGE_START, "## Audit coverage", "",
+        "The latest recorded run of each built-in check is shown here. Counts refer to individual runs and can overlap. "
+        "The review queue groups related findings. A run with no flags only describes the records and tests it covered. "
+        "Follow-up tests are recorded in the hypothesis register.",
+        "",
+        "| " + " | ".join(AUDIT_COVERAGE_HEADER) + " |",
+        "| --- | --- | --- |",
+    ]
+    for area, result, evidence in audit_coverage_rows(journal)[1:]:
+        display = "<br>".join(_inline_text(item) for item in result.splitlines())
+        lines.append(f"| {area} | {display} | {evidence} |")
+    lines.extend(["", AUDIT_COVERAGE_END])
+    return "\n".join(lines)
+
+
+def common_cause_rows(hypotheses: list[dict[str, Any]]) -> list[list[str]]:
+    rows = [COMMON_CAUSE_HEADER]
+    for hypothesis in hypotheses:
+        for test in hypothesis.get("common_cause_tests", []):
+            sources = ", ".join(f"{citation['file']}:{citation['row']}" for citation in test["citations"])
+            rows.append([
+                hypothesis["id"], test["cause"], test["scope"], COMMON_CAUSE_OUTCOMES[test["outcome"]],
+                test["basis"], sources or "Evidence pending",
+            ])
+    return rows
+
+
+def render_common_causes(rows: list[list[str]]) -> str:
+    table = ["| " + " | ".join(_inline_text(cell) for cell in row) + " |" for row in rows]
+    table.insert(1, "| " + " | ".join("---" for _ in rows[0]) + " |")
+    return "\n".join(["## Common explanations tested", "", *table])
+
+
+def _first_source(finding: dict[str, Any]) -> str:
+    for citation in finding.get("citations", []):
+        file, row = citation.get("file"), citation.get("row")
+        if isinstance(file, str) and file not in {"", "unknown"} and type(row) is int and row > 0:
+            return _inline_text(f"{file}:{row}")
+    return ""
+
+
 def _next_evidence(finding: dict[str, Any]) -> str:
     kind = finding.get("check_kind", "")
     if not finding.get("decision") and not finding.get("missing_evidence"):
@@ -65,7 +372,8 @@ def _next_evidence(finding: dict[str, Any]) -> str:
         return RULES[kind].evidence
     if kind in ACTIONS:
         return ACTIONS[kind][2]
-    return ""
+    missing = finding.get("missing_evidence") or []
+    return _inline_text(missing[0]) if missing else ""
 
 
 def _incident_groups(findings: list[dict[str, Any]], focus_finding: str = "") -> list[list[dict[str, Any]]]:
@@ -158,7 +466,8 @@ def render_founder_overview(
     limit: int = DEFAULT_QUEUE_LIMIT, focus_finding: str = "",
 ) -> str:
     groups = _incident_groups(findings, focus_finding)
-    lines = [OVERVIEW_START, "## Founder queue", ""]
+    lines = [OVERVIEW_START, "## Review queue", ""]
+    shown_evidence = set()
     if not groups:
         lines.append("There are no open incidents in the reviewed records. Coverage and source integrity are recorded below.")
     else:
@@ -189,8 +498,9 @@ def render_founder_overview(
                 kind = str(lead.get("check_kind") or "")
                 action = ACTIONS.get(kind)
                 title = rule.title if rule else action[0] if action else (
-                    kind.replace("_", " ").capitalize()
-                    if re.fullmatch(r"[a-z][a-z0-9_]*", kind) else "Review issue"
+                    EXPENSE_TITLES.get(kind, CHANNEL_TITLES.get(kind, kind.replace("_", " ").capitalize()))
+                    if re.fullmatch(r"[a-z][a-z0-9_]*", kind)
+                    else _inline_text(str(lead.get("title") or "Review issue")).rstrip(".")
                 )
                 status = next(
                     label for key, label in STATUS_LABELS.items() if any(f["status"] == key for f in group)
@@ -201,7 +511,13 @@ def render_founder_overview(
                 lead_status = STATUS_LABELS[lead["status"]]
                 if kind == CRITICAL_PAYABLE and decision.get("continuity_impact"):
                     lead_status = "Settlement to confirm"
+                elif kind == "payment_before_agreed_due_date":
+                    lead_status = "Date difference verified"
                 text = f"- **Issue {number} · {title}.** {lead_status}."
+                if kind in EXPENSE_TITLES or kind in CHANNEL_TITLES or kind == "payment_before_agreed_due_date" or (
+                    rule and (lead["status"] != "insufficient_evidence" or any(c.get("excerpt") for c in lead.get("citations", [])))
+                ):
+                    text += f" {_inline_text(lead['summary'])}"
                 if STATUS_LABELS[lead["status"]] != status:
                     text += f" Related finding · {status.lower()}."
                 if decision.get("due_date") and (rule or action):
@@ -227,6 +543,7 @@ def render_founder_overview(
                     ) + "."
                 if remaining:
                     text += f" {remaining[0]}"
+                    shown_evidence.add(remaining[0])
                     if len(remaining) > 1:
                         text += f" See the evidence record for {len(remaining) - 1} more follow-ups."
                 elif any(f.get("missing_evidence") for f in group):
@@ -234,8 +551,22 @@ def render_founder_overview(
                 refs = ", ".join(finding["id"] for finding in group if re.fullmatch(r"F-\d+", finding["id"]))
                 if refs:
                     text += f" ({refs})"
+                source = next((location for finding in group if (location := _first_source(finding))), "")
+                if source:
+                    text += f" Evidence · {source}."
                 lines.append(text)
             lines.append("")
+    coverage_requests = dict.fromkeys(
+        _inline_text(request)
+        for finding in findings
+        if finding.get("coverage_gap") and active_finding(finding)
+        for request in finding.get("missing_evidence", [])
+    )
+    requests = [request for request in coverage_requests if request and request not in shown_evidence]
+    if requests:
+        lines.extend(["### Evidence needed to finish", "", *(f"- {request}" for request in requests[:limit]), ""])
+        if len(requests) > limit:
+            lines.extend([f"See the coverage record for {len(requests) - limit} more requests.", ""])
     lines.extend(_connection_lines(groups, correlations))
     lines.extend(["", OVERVIEW_END])
     return "\n".join(lines)

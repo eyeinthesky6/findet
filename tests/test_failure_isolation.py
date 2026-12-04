@@ -44,10 +44,262 @@ def _input(case: Path, name: str, rows: list[dict[str, Any]] | dict[str, Any]) -
     return path
 
 
+def test_founder_queue_shows_the_named_evidence_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from founder_report import render_founder_overview
+
+    findings: list[dict[str, Any]] = [
+        {
+            "id": "F-001", "status": "unexplained_anomaly", "title": "Order value differs from the payment",
+            "playbook": "revenue-receivables",
+            "citations": [{"file": "receivables.xlsx#Settlement", "row": 12}],
+            "missing_evidence": ["Get the itemized processor settlement for the cited order."],
+        },
+        {
+            "id": "F-002", "status": "insufficient_evidence", "coverage_gap": True,
+            "missing_evidence": ["Get the itemized processor settlement for the cited order.",
+                                 "Get the bank <credit> and refund records."],
+        },
+        {
+            "id": "F-003", "status": "insufficient_evidence", "coverage_gap": True,
+            "feedback_outcome": "dismissed", "missing_evidence": ["Obsolete request."],
+        },
+    ]
+    overview = render_founder_overview(findings, {})
+    assert "## Review queue" in overview
+    assert "Order value differs from the payment" in overview
+    assert "Sales · Receivables" in overview
+    assert "receivables.xlsx#Settlement:12" in overview
+    assert overview.count("Get the itemized processor settlement") == 1
+    assert "### Evidence needed to finish" in overview
+    assert "Get the bank &lt;credit&gt; and refund records." in overview
+    assert "Obsolete request." not in overview
+
+
+@pytest.mark.parametrize("second_date", ["2026-04-22", "2026-04-24"])
+def test_duplicate_screen_with_no_invoice_reference_does_not_claim_a_loss(
+    monkeypatch: pytest.MonkeyPatch, second_date: str,
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks.duplicates import check_duplicates
+
+    common = {"date": "2026-04-22", "amount": "1200", "vendor_id": "V-1", "currency": "USD"}
+    result = check_duplicates([dict(common, record_id="P-1"), dict(common, record_id="P-2", date=second_date)])
+    finding, = result["findings"]
+    assert finding["kind"] == "possible_duplicate_without_invoice_reference"
+    assert finding["status"] == "unexplained_anomaly"
+    assert finding["record_ids"] == ["P-1", "P-2"]
+    assert not finding.get("excess_amount")
+    assert "invoice references" in finding["missing_evidence"][0]
+
+
+@pytest.mark.parametrize("same_payment_id", [True, False])
+def test_matching_counts_replayed_export_row_once(
+    monkeypatch: pytest.MonkeyPatch, same_payment_id: bool,
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks.matching import check_invoice_payment_matching
+
+    common = {"vendor_id": "V1", "currency": "INR", "amount": "1000"}
+    invoice = dict(common, invoice_id="I-501", date="2026-10-01")
+    payment = dict(common, payment_id="P-501", invoice_ref="I-501", date="2026-10-02",
+                   _source_file="bank.csv", _source_row=2)
+    second = dict(payment, _source_row=3, payment_id="P-501" if same_payment_id else "P-502")
+    result = check_invoice_payment_matching([invoice], [payment, second])
+    assert result["input_summary"]["payments_total"] == 2
+    if same_payment_id:
+        assert result["input_summary"]["matched_exact"] == 1
+        assert result["input_summary"]["repeated_payment_rows_excluded"] == 1
+        assert result["findings"] == []
+        replay, = result["lookalikes_filtered"]
+        assert replay["kind"] == "repeated_payment_export_row"
+        assert [cit["row"] for cit in replay["citations"]] == [2, 3]
+        same_object = check_invoice_payment_matching([invoice], [payment, payment])
+        assert same_object["input_summary"]["repeated_payment_rows_excluded"] == 1
+    else:
+        assert result["input_summary"]["repeated_payment_rows_excluded"] == 0
+        finding, = result["findings"]
+        assert finding["kind"] == "overpayment"
+        assert finding["excess_amount"] == "1000.00"
+
+
+def test_duplicate_screen_and_matching_count_each_exported_event_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks.duplicates import check_duplicates
+    from checks.matching import check_invoice_payment_matching
+
+    invoice = {"invoice_id": "I1", "invoice_no": "BILL-1", "vendor_id": "V1", "currency": "INR",
+               "date": "2026-09-03", "amount": "1000.01", "_source_file": "ap-september.csv", "_source_row": 2}
+    invoice_copy = dict(invoice, _source_file="ap-october.csv", _source_row=9)
+    first_debit = {"payment_id": "P1", "invoice_ref": "BILL-1", "vendor_id": "V1", "currency": "INR",
+                   "date": "2026-09-04", "amount": "1000.01", "_source_file": "bank.csv", "_source_row": 2}
+    debit_copy = dict(first_debit, _source_row=3)
+    second_debit = dict(first_debit, payment_id="P2", _source_row=4)
+
+    assert check_duplicates([invoice, invoice_copy])["findings"] == []
+    assert check_duplicates([first_debit, debit_copy])["findings"] == []
+    duplicate, = check_duplicates([first_debit, debit_copy, second_debit])["findings"]
+    assert duplicate["record_ids"] == ["P1", "P2"]
+    assert duplicate["excess_amount"] == "1000.01"
+    result = check_invoice_payment_matching([invoice, invoice_copy], [first_debit, debit_copy, second_debit])
+    assert result["input_summary"]["repeated_invoice_rows_excluded"] == 1
+    assert result["input_summary"]["repeated_payment_rows_excluded"] == 1
+    overpayment, = result["findings"]
+    assert overpayment["kind"] == "overpayment"
+    assert overpayment["excess_amount"] == "1000.01"
+
+
+def test_receipt_explicitly_linked_to_one_invoice_does_not_cover_another(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks.completeness import check_completeness_and_controls
+
+    common = {"po_id": "PO-1", "vendor_id": "V1", "currency": "INR", "date": "2026-09-03"}
+    invoices = [dict(common, invoice_id="I1", amount="100"), dict(common, invoice_id="I2", amount="300")]
+    receipts = [dict(common, grn_id="G1", invoice_id="I1", received_qty="1")]
+    result = check_completeness_and_controls(invoices=invoices, goods_receipts=receipts)
+
+    gap, = [item for item in result["findings"] if item["kind"] == "missing_independent_delivery_proof"]
+    assert gap["invoice_id"] == "I2"
+    assert gap["status"] == "insufficient_evidence"
+    assert gap["invoice_amount"] == "300.00"
+    assert "excess_amount" not in gap
+
+
+def test_report_summary_cannot_use_a_check_parameter_as_an_amount(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    _input(case, "check-output", {
+        "check": "example", "parameters": {"currency": "INR", "amount_tolerance": "34719.00"},
+        "input_summary": {"currency": "INR", "total_amount": "4537.00"},
+    })
+    report = _run("case_manager.py", "report", "--case-dir", case)
+    assert report.returncode == 0, report.stderr
+    summary = case / "working" / "draft.md"
+    summary.write_text("The reviewed total is INR 4537.00.\n", encoding="utf-8")
+    args = ("--case-dir", case, "--markdown-only", "--summary-file", summary)
+    assert _run("review_report.py", *args).returncode == 0
+    summary.write_text("The reviewed total is INR 34719.00.\n", encoding="utf-8")
+    rejected = _run("review_report.py", *args)
+    assert rejected.returncode == 1, rejected.stdout + rejected.stderr
+    assert "ungrounded_summary_amount" in rejected.stdout
+
+
+def test_payment_join_gaps_show_the_fix_before_any_loss_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from checks.matching import check_invoice_payment_matching
+
+    invoice = {"vendor_id": "V1", "currency": "INR", "amount": "1000", "date": "2026-10-01"}
+    payment = dict(invoice, date="2026-10-02")
+    result = check_invoice_payment_matching(
+        [dict(invoice, invoice_id="INV-1"), dict(invoice, record_id="no-reference")],
+        [dict(payment, payment_id="wrong-ref", invoice_ref="NOT-IN-BOOKS"),
+         dict(payment, payment_id="wrong-currency", invoice_ref="INV-1", currency="USD"),
+         dict(payment, payment_id="wrong-vendor", invoice_ref="INV-1", vendor_id="V2")],
+    )
+    assert result["input_summary"]["matched_exact"] == 0
+    expected = {
+        "wrong-ref": "invoice_reference_outside_extract",
+        "wrong-currency": "invoice_currency_disagrees",
+        "wrong-vendor": "invoice_supplier_disagrees",
+    }
+    assert {f["payment_id"]: f["join_issue"] for f in result["findings"]} == expected
+    assert result["join_diagnostics"]["unresolved_payment_rows_by_reason"] == dict.fromkeys(expected.values(), 1)
+    for finding in result["findings"]:
+        assert finding["status"] == "unexplained_anomaly"
+        assert finding["payment_amount"] == "1000.00"
+        assert "excess_amount" not in finding
+        assert finding["recommended_corroboration"]
+    coverage = {g["kind"] for g in result["coverage_limitations"]}
+    assert set(expected.values()) <= coverage
+
+
 def _check(case: Path, command: str, *args: str | Path) -> dict[str, Any]:
     result = _run("verify_checks.py", command, "--case-dir", case, "--default-currency", "INR", *args)
     assert result.returncode == 0, result.stderr
     return json.loads(result.stdout)
+
+
+def test_audit_report_distinguishes_early_cash_from_loss_and_checks_its_proof(tmp_path: Path) -> None:
+    case = _case(tmp_path)
+    invoices, payments = tmp_path / "invoice-terms.csv", tmp_path / "bank-debits.csv"
+    invoices.write_text(
+        "invoice_id,vendor_id,currency,date,amount,contract_due_date\n"
+        "I-1,V1,INR,2026-04-01,12000,2026-04-30\n"
+        "I-2,V1,INR,2026-04-01,100,2026-04-10\n"
+        "I-3,V1,INR,2026-04-01,500,invalid\n",
+        encoding="utf-8",
+    )
+    payments.write_text(
+        "payment_id,invoice_ref,vendor_id,currency,date,amount\n"
+        "P-1,I-1,V1,INR,2026-04-10,12000\n"
+        "P-2,I-2,V1,INR,2026-04-10,100\n"
+        "P-3,I-3,V1,INR,2026-04-10,500\n",
+        encoding="utf-8",
+    )
+    for path, owner, independence in (
+        (invoices, "Purchasing", "internal_accounting"),
+        (payments, "Bank", "independent_financial"),
+    ):
+        added = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path,
+                     "--source-owner", owner, "--independence", independence, "--period", "2026-04")
+        assert added.returncode == 0, added.stderr
+
+    receipt = case / "working" / "payments-match.json"
+    checks = _check(case, "match", "--invoices", invoices, "--payments", payments, "--out", receipt)
+    assert checks["input_summary"]["matched_exact"] == 3
+    assert checks["contract_payment_timing"] == {
+        "exact_pairs_checked": 2, "early_payments": 1, "invoice_rows_unchecked": 1,
+    }
+    finding, = checks["findings"]
+    assert (finding["payment_amount"], finding["days_before_due"]) == ("12000.00", 20)
+    assert "excess_amount" not in finding
+
+    triage = _run("triage.py", "--case-dir", case, "--input", receipt)
+    assert triage.returncode == 0, triage.stderr
+    record, = [item for item in json.loads(triage.stdout)["findings"] if item.get("check_kind") == finding["kind"]]
+    assert record["financial_impact"] is None
+    hypothesis = _run("case_manager.py", "add-hypothesis", "--case-dir", case, "--id", "H-1",
+                      "--statement", "Check if the disbursement was earlier than agreed",
+                      "--alternative", "An approved early-payment discount",
+                      "--status", "supported",
+                      "--notes", "Compare invoice-terms.csv:2 and bank-debits.csv:2. April 10 is 20 days before April 30.",
+                      "--required-evidence", "Purchasing approval and discounts earned")
+    assert hypothesis.returncode == 0, hypothesis.stderr
+    record["hypothesis_ids"] = ["H-1"]
+    record_path = tmp_path / "timing-finding.json"
+    record_path.write_text(json.dumps(record), encoding="utf-8")
+    saved = _run("case_manager.py", "upsert-finding", "--case-dir", case, "--json-file", record_path)
+    assert saved.returncode == 0, saved.stderr
+
+    report = _run("case_manager.py", "report", "--case-dir", case, "--xlsx")
+    assert report.returncode == 0, report.stderr
+    report_path = Path(json.loads(report.stdout)["report_path"])
+    content = report_path.read_text(encoding="utf-8")
+    assert "## Audit coverage" in content
+    assert "3 invoice amounts matched" in content
+    assert "2 exact invoice and payment pairs" in content
+    assert "No built-in check recorded for this area." in content
+    assert "### Procurement · Payables" in content
+    assert "20 calendar day(s) before the agreed due date" in content
+    assert "April 10 is 20 days before April 30." in content
+
+    summary_path = case / "working" / "summary.md"
+    summary = "INR 12,000.00 left 20 days early. See invoice-terms.csv:2 and bank-debits.csv:2.\n"
+    summary_path.write_text(summary, encoding="utf-8")
+    review_args = ("--case-dir", case, "--strict-evidence", "--summary-file", summary_path)
+    passed = _run("review_report.py", *review_args)
+    assert passed.returncode == 0, passed.stdout + passed.stderr
+    summary_path.write_text(summary.replace("12,000.00", "54,321.00"), encoding="utf-8")
+    rejected = _run("review_report.py", *review_args)
+    assert rejected.returncode == 1 and "ungrounded_summary_amount" in rejected.stdout
+    summary_path.write_text(summary, encoding="utf-8")
+    report_path.write_text(content.replace("1 paid early", "2 paid early"), encoding="utf-8")
+    rejected = _run("review_report.py", *review_args)
+    assert rejected.returncode == 1 and "audit_coverage_drift" in rejected.stdout
+    report_path.write_text(content, encoding="utf-8")
+
+    receipt.write_text(receipt.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    rejected = _run("review_report.py", *review_args)
+    assert rejected.returncode == 1 and "unverified_payment_timing" in rejected.stdout
 
 
 def test_missing_employee_identity_leaves_only_affected_amounts_unresolved(tmp_path: Path) -> None:
@@ -341,7 +593,7 @@ def test_triage_merges_overpayment_only_when_duplicate_proves_the_same_payment(
     payment = {"invoice_ref": "A1", "invoice_no": "A1", "vendor_id": "V1", "amount": 500, "date": "2026-04-02"}
     paid_rows = [{**payment, "payment_id": "P1"}, {**payment, "payment_id": "P2"}]
     payments = _input(case, "paid", paid_rows)
-    duplicate_input = _input(case, "books", [invoice, invoice]) if overlap == "same-reference-only" else payments
+    duplicate_input = _input(case, "books", [invoice, {**invoice, "invoice_id": "A2"}]) if overlap == "same-reference-only" else payments
     duplicate = _check(case, "duplicates", "--input", duplicate_input)
     if overlap == "changed-snapshot":
         paid_rows[0]["note"] = "Updated export"
@@ -726,11 +978,11 @@ def test_three_decimal_fx_impact_survives_paired_report_and_review(tmp_path: Pat
     report = case / "reports" / "isolation-report.md"
     assert report.read_text(encoding="utf-8").count("KWD 0.001") >= 2
     summary = case / "working" / "fx-summary.md"
-    summary.write_text("The flagged impact is KWD 0.001.\n", encoding="utf-8")
+    summary.write_text("The flagged impact is KWD 0.001.\nTry 2 files and review the top 5 rows.\n", encoding="utf-8")
     approved = _run("review_report.py", *scope, "--summary-file", summary)
     assert approved.returncode == 0, approved.stdout + approved.stderr
 
-    for incorrect in ("KWD 0.00", "KWD 0.001e3"):
+    for incorrect in ("KWD 0.00", "KWD 0.001e3", "BRL 987654321.89", "25,148.13 UAH"):
         summary.write_text(f"The flagged impact is {incorrect}.\n", encoding="utf-8")
         rejected = _run("review_report.py", *scope, "--summary-file", summary)
         assert rejected.returncode == 1, rejected.stdout + rejected.stderr

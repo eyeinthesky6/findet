@@ -124,6 +124,12 @@ def _vendor_lookup_maps(vendors: list[dict[str, Any]]) -> tuple[dict[str, dict[s
     return by_id, by_name
 
 
+def _vendor_spend_summary(currency: str, amount: Decimal | None) -> str:
+    if amount is None:
+        return "Payment exposure is unknown."
+    return f"Observed payments total {currency} {fmt_report_amount(amount, currency)}."
+
+
 def check_vendor_beneficiaries(
     vendors: list[dict[str, Any]],
     payments: list[dict[str, Any]],
@@ -450,7 +456,7 @@ def check_vendor_beneficiaries(
                 for cur, amt in spend_by_vendor.get(vid, {}).items():
                     spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-            total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+            total_spend = spend_by_cur.get(primary_cur)
 
             shared_fields = [kind_label]
             other_tax = {v["tax_id"] for v in v_list if v["tax_id"]}
@@ -464,16 +470,16 @@ def check_vendor_beneficiaries(
             shared_finding: dict[str, Any] = {
                 "id": f"VND-{finding_seq:03d}",
                 "kind": "shared_beneficiary_or_tax_id",
-                "status": "corroborated_suspicion",
+                "status": "corroborated_suspicion" if payments else "unexplained_anomaly",
                 "evidence_confidence": "high",
                 "vendor_ids": list(vids_tuple),
                 "vendor_names": [v["vendor_name"] for v in v_list],
                 "shared_fields": shared_fields,
-                "currency": primary_cur,
-                "excess_amount": fmt_report_amount(total_spend, primary_cur),
+                "currency": primary_cur if total_spend is not None else None,
+                "excess_amount": fmt_report_amount(total_spend, primary_cur) if total_spend is not None else None,
                 "calculation": (
-                    f"Distinct vendor entities {', '.join(vids_tuple)} share {', '.join(shared_fields)}; "
-                    f"combined observed payments = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
+                    f"Distinct vendor entities {', '.join(vids_tuple)} share {', '.join(shared_fields)}. "
+                    + _vendor_spend_summary(primary_cur, total_spend)
                 ),
                 "citations": [make_citation(v["row"], f"shared {kind_label}={ident}") for v in v_list],
                 "alternative_explanations": [
@@ -494,7 +500,7 @@ def check_vendor_beneficiaries(
                 for cur, amt in spend_by_vendor.get(vid, {}).items():
                     emp_spend_by_cur[cur] += amt
             primary_cur = next(iter(sorted(emp_spend_by_cur.keys())), fallback_cur)
-            total_spend = emp_spend_by_cur.get(primary_cur, Decimal("0"))
+            total_spend = emp_spend_by_cur.get(primary_cur)
             emp_bank_finding: dict[str, Any] = {
                 "id": f"VND-{finding_seq:03d}",
                 "kind": "vendor_employee_bank_overlap",
@@ -503,11 +509,11 @@ def check_vendor_beneficiaries(
                 "vendor_ids": [v["effective_vendor_id"] for v in v_list],
                 "vendor_names": [v["vendor_name"] for v in v_list],
                 "bank_account": v_list[0]["raw_bank_account"],
-                "currency": primary_cur,
-                "excess_amount": fmt_report_amount(total_spend, primary_cur),
+                "currency": primary_cur if total_spend is not None else None,
+                "excess_amount": fmt_report_amount(total_spend, primary_cur) if total_spend is not None else None,
                 "calculation": (
                     f"Vendor(s) {', '.join(v['effective_vendor_id'] for v in v_list)} share bank account "
-                    f"with {len(emp_rows)} employee record(s); paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
+                    f"with {len(emp_rows)} employee record(s). " + _vendor_spend_summary(primary_cur, total_spend)
                 ),
                 "citations": [make_citation(v["row"], "vendor bank") for v in v_list]
                 + [make_citation(er, "employee payroll bank") for er in emp_rows],
@@ -533,7 +539,7 @@ def check_vendor_beneficiaries(
             continue
         spend_by_cur = dict(spend_by_vendor.get(v["effective_vendor_id"], {}))
         primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-        total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+        total_spend = spend_by_cur.get(primary_cur)
         emp_list = list(matched_emp_rows.values())
         finding_seq += 1
         emp_contact_finding: dict[str, Any] = {
@@ -544,11 +550,11 @@ def check_vendor_beneficiaries(
             "vendor_ids": [v["effective_vendor_id"]],
             "vendor_names": [v["vendor_name"]],
             "shared_fields": matched_fields,
-            "currency": primary_cur,
-            "excess_amount": fmt_report_amount(total_spend, primary_cur),
+            "currency": primary_cur if total_spend is not None else None,
+            "excess_amount": fmt_report_amount(total_spend, primary_cur) if total_spend is not None else None,
             "calculation": (
                 f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares {', '.join(matched_fields)} "
-                f"with {len(emp_list)} employee record(s); paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
+                f"with {len(emp_list)} employee record(s). " + _vendor_spend_summary(primary_cur, total_spend)
             ),
             "citations": [make_citation(v["row"], f"shared {', '.join(matched_fields)}")]
             + [make_citation(er, "employee contact/address") for er in emp_list],
@@ -567,7 +573,7 @@ def check_vendor_beneficiaries(
             pan_emps = emp_pans[v_pan]
             spend_by_cur = dict(spend_by_vendor.get(v["effective_vendor_id"], {}))
             primary_cur = next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-            total_spend = spend_by_cur.get(primary_cur, Decimal("0"))
+            total_spend = spend_by_cur.get(primary_cur)
             finding_seq += 1
             entity_type = indian_pan_entity_type(v_pan) or "Unknown"
             emp_pan_finding: dict[str, Any] = {
@@ -579,12 +585,12 @@ def check_vendor_beneficiaries(
                 "vendor_names": [v["vendor_name"]],
                 "shared_pan": v_pan,
                 "pan_entity_type": entity_type,
-                "currency": primary_cur,
-                "excess_amount": fmt_report_amount(total_spend, primary_cur),
+                "currency": primary_cur if total_spend is not None else None,
+                "excess_amount": fmt_report_amount(total_spend, primary_cur) if total_spend is not None else None,
                 "calculation": (
                     f"Vendor {v['effective_vendor_id']} ({v['vendor_name']}) shares 10-char PAN {v_pan} "
-                    f"(PAN entity: {entity_type}; direct or embedded in GSTIN) with {len(pan_emps)} employee record(s); "
-                    f"paid spend = {primary_cur} {fmt_report_amount(total_spend, primary_cur)}."
+                    f"(PAN entity: {entity_type}; direct or embedded in GSTIN) with {len(pan_emps)} employee record(s). "
+                    + _vendor_spend_summary(primary_cur, total_spend)
                 ),
                 "citations": [make_citation(v["row"], f"vendor PAN={v_pan}")]
                 + [make_citation(er, f"employee PAN={v_pan}") for er in pan_emps],
@@ -607,11 +613,7 @@ def check_vendor_beneficiaries(
                 continue
             seen_bad_ifsc.add(ikey)
             spend_by_cur = dict(spend_by_vendor.get(v_entry["effective_vendor_id"], {}))
-            primary_cur = (
-                next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-                if spend_by_cur
-                else resolve_currency(v_entry["row"], default_currency)
-            )
+            primary_cur = min(spend_by_cur, default="")
             finding_seq += 1
             findings.append(
                 {
@@ -622,7 +624,7 @@ def check_vendor_beneficiaries(
                     "vendor_id": v_entry["vendor_id"] or v_entry["effective_vendor_id"],
                     "vendor_name": v_entry["vendor_name"],
                     "ifsc": raw_ifsc,
-                    "currency": primary_cur,
+                    "currency": primary_cur or None,
                     "excess_amount": fmt_report_amount(spend_by_cur[primary_cur], primary_cur) if primary_cur in spend_by_cur else None,
                     "calculation": (
                         f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists IFSC '{raw_ifsc}' "
@@ -676,11 +678,7 @@ def check_vendor_beneficiaries(
                 continue
             seen_gstin_pan.add(gp_key)
             spend_by_cur = dict(spend_by_vendor.get(v_entry["effective_vendor_id"], {}))
-            primary_cur = (
-                next(iter(sorted(spend_by_cur.keys())), fallback_cur)
-                if spend_by_cur
-                else resolve_currency(v_entry["row"], default_currency)
-            )
+            primary_cur = min(spend_by_cur, default="")
             finding_seq += 1
             findings.append(
                 {
@@ -693,7 +691,7 @@ def check_vendor_beneficiaries(
                     "gstin": g,
                     "pan": p,
                     "gstin_embedded_pan": g[2:12],
-                    "currency": primary_cur,
+                    "currency": primary_cur or None,
                     "excess_amount": fmt_report_amount(spend_by_cur[primary_cur], primary_cur) if primary_cur in spend_by_cur else None,
                     "calculation": (
                         f"Vendor '{v_entry['vendor_name'] or v_entry['effective_vendor_id']}' lists GSTIN '{g}' (embedded PAN '{g[2:12]}') "
@@ -793,6 +791,11 @@ def check_vendor_beneficiaries(
                 pp_finding["spend_by_currency"] = {c: fmt_report_amount(a, c) for c, a in sorted(ping_spend_by_cur.items())}
             findings.append(pp_finding)
 
+    if not payments:
+        coverage.append({
+            "kind": "vendor_payments_missing",
+            "detail": "No payment rows supplied. Vendor records can be screened. Checking who was paid requires bank or payout records.",
+        })
     if vendor_changes is None:
         coverage.append(
             {

@@ -5,6 +5,22 @@
 
 ---
 
+## Actual Indian company bank exhibits
+
+These regulator exhibits reproduce records from actual company accounts. Both replays used a private temporary case, registered the original publication and retained its locators. The reports and Excel workbooks passed strict review.
+
+| Published records | Result | Coverage |
+| --- | --- | --- |
+| **Sawaca Business Machines Limited.** SEBI order, paragraph 4, reproduces 29 bank rows from 5 January 2000. | The published table has a ₹3.60 crore conflict. Transaction row 23 says ₹4 crore came in. The running balance rose by ₹40 lakh. DuckDB independently added the printed rows. | Substituting the implied ₹40 lakh made all 28 balance checks pass and brought the credit total to the stated ₹4.80 crore. The published entry is unreliable for decision-making until the bank confirms it. Keep the original value and the test calculation in separate evidence. [SEBI Sawaca order](https://www.sebi.gov.in/enforcement/orders/jul-2004/order-against-sawaca-business-machines-ltd_11176.html) |
+| **Inter Globe Finance Limited.** SEBI order, PDF pages 15–16. | The same transaction appeared on both pages and was counted once. The 10 unique movements passed all nine running-balance comparisons available from the excerpt. | The excerpt passes the arithmetic check. Any investigation into the reason for a transfer belongs with the evidence owner and needs the complete statement and the linked accounting voucher. [SEBI Inter Globe order, pp. 15–16](https://www.sebi.gov.in/sebi_data/attachdocs/mar-2018/1519907110132.pdf#page=15) |
+
+These exhibits verify posted arithmetic, duplicate handling and follow-up against authentic Indian source records. The [bank release evidence](EVIDENCE-AND-CAPABILITY-MAP.md#bank-release-evidence) describes the additional data needed to verify late refunds, recurring charges, confirmed transfers and a full bank-to-books close for one company.
+
+### Bank-to-cash-book close
+
+- **Controlled consecutive months.** The March books included a ₹100 cheque that cleared the bank in April. The receipt tied both April opening balances and the cheque back to March. April stayed open with a ₹17 unrecorded bank charge, identified by its exact statement row. The corrected cash book closed at ₹1,433, equal to the bank. DuckDB independently added both months' postings. Strict report review checks the current and previous close receipts.
+- **Public Indian balance comparison.** FinDet and DuckDB reproduced all four closing differences in CAG Manipur Table 2.2.7, printed page 71. The largest was ₹1,20,33,157, with the bank higher. All four cases stayed open because the table provides closing totals and omits the opening balances and transaction-level records required to explain the differences. These are public-agency aggregates. [CAG Manipur, Table 2.2.7](https://cag.gov.in/webroot/uploads/download_audit_report/2017/Chapter_2_General_Sector_of_Report_No_2_of_2018_-_Social_and_General_Sectors_Government_of_Manipur.pdf)
+
 ## 1. End-to-End Open Indian Datasets Validated Outside Repo
 
 All pilots ran **completely outside the Git repository** against a freshly copied skill directory installed via `scripts/install_skill.py --target codex --copy --with-doc-libs` (and earlier V1.2 `--copy`):

@@ -8,6 +8,8 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
+from checks.expense_claims import check_expense_claim_support, expense_amount_samples
+from checks.spend_channels import check_spend_channels
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
@@ -52,6 +54,8 @@ def check_treasury_and_inventory(
     inventory_items: list[dict[str, Any]] | None = None,
     card_txns: list[dict[str, Any]] | None = None,
     reimbursements: list[dict[str, Any]] | None = None,
+    petty_cash: list[dict[str, Any]] | None = None,
+    bank_charges: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
     home_currency: str = "INR",
     stale_cheque_days: int = 90,
@@ -59,13 +63,17 @@ def check_treasury_and_inventory(
     slow_inventory_days: int = 180,
     tolerance: Decimal = Decimal("1.00"),
     date_format: str = "%Y-%m-%d",
+    expense_samples: int = 0,
 ) -> dict[str, Any]:
     """Run BRS stale items, FX revaluation, slow-moving/NRV inventory, and T&E card-vs-cash double-dip checks."""
-    if not any((brs_items, fx_open_items, inventory_items, card_txns, reimbursements)):
+    if not any((brs_items, fx_open_items, inventory_items, card_txns, reimbursements, petty_cash, bank_charges)):
         raise FinDataError("Supply at least one input for treasury-audit.")
+    if expense_samples < 0:
+        raise FinDataError("Expense samples must be non-negative.")
     home_currency = resolve_currency({}, home_currency)
 
     all_rows = (brs_items or []) + (fx_open_items or []) + (inventory_items or []) + (card_txns or []) + (reimbursements or [])
+    all_rows += (petty_cash or []) + (bank_charges or [])
     warnings = detect_prompt_injection_markers(all_rows)
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
@@ -215,12 +223,40 @@ def check_treasury_and_inventory(
                 + [make_citation(row, "corporate card") for row in cards[key]],
             })
 
+    expense_counts: dict[str, int] = {}
+    if reimbursements:
+        expense_findings, expense_coverage, expense_counts = check_expense_claim_support(reimbursements, home_currency, date_format)
+        findings.extend(expense_findings)
+        coverage.extend(expense_coverage)
+        if not card_txns:
+            coverage.append({
+                "kind": "expense_card_data_missing",
+                "detail": "Supply company card transactions to check whether reimbursed expenses were also paid by card.",
+            })
+
+    extra = {}
+    if expense_samples:
+        extra["expense_amount_samples"] = expense_amount_samples(reimbursements or [], home_currency, date_format, expense_samples)
+    if card_txns or petty_cash or bank_charges:
+        channel_findings, channel_coverage, channel_summary = check_spend_channels(
+            card_txns or [], petty_cash or [], bank_charges or [], home_currency, date_format,
+        )
+        findings.extend(channel_findings)
+        coverage.extend(channel_coverage)
+        extra.update(channel_summary)
+
     return make_check_result(
         check_name="treasury_audit",
         parameters={"home_currency": home_currency, "stale_cheque_days": stale_cheque_days, "stale_deposit_days": stale_deposit_days, "slow_inventory_days": slow_inventory_days},
-        input_summary={"brs_rows": len(brs_items or []), "fx_rows": len(fx_open_items or []), "inventory_rows": len(inventory_items or []), "card_rows": len(card_txns or []), "reimbursement_rows": len(reimbursements or [])},
+        input_summary={
+            "brs_rows": len(brs_items or []), "fx_rows": len(fx_open_items or []),
+            "inventory_rows": len(inventory_items or []), "card_rows": len(card_txns or []),
+            "reimbursement_rows": len(reimbursements or []), "petty_cash_rows": len(petty_cash or []),
+            "bank_fee_rows": len(bank_charges or []), **expense_counts,
+        },
         findings=findings,
         lookalikes_filtered=lookalikes,
         coverage_limitations=coverage,
         untrusted_text_warnings=warnings,
+        extra=extra or None,
     )

@@ -777,8 +777,16 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
     kind_mismatches: list[str] = []
     impact_evaluations_total = 0
     impact_mismatches: list[dict[str, Any]] = []
+    recorded_payment_mismatches: list[str] = []
+    payment_receipts = [
+        row for path in (case_dir / "working").glob("*_match.json")
+        for row in json.loads(path.read_text(encoding="utf-8")).get("findings", [])
+        if row.get("kind") == "unmatched_payment"
+    ]
     for sch in verifiable:
-        id_hits = [f for f in substantive if _finding_matches_ids(f, sch["expected_record_ids"])]
+        expected_status = sch.get("expected_status")
+        candidates = [f for f in findings if f["status"] == expected_status] if expected_status else substantive
+        id_hits = [f for f in candidates if _finding_matches_ids(f, sch["expected_record_ids"])]
         aligned_hits = [f for f in id_hits if _kind_aligned(f, sch["kind"])]
         if sch.get("expected_impact") is not None:
             impact_evaluations_total += 1
@@ -795,6 +803,20 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
                     "scheme": sch["id"], "expected_currency": currency_expected,
                     "expected_impact": str(amount_expected), "actual": amounts_found,
                 })
+        if sch.get("expected_status") == "insufficient_evidence" and any(
+            f.get("financial_impact") is not None for f in aligned_hits
+        ):
+            impact_mismatches.append({"scheme": sch["id"], "expected_impact": None})
+        if recorded := sch.get("expected_recorded_payment"):
+            has_receipt = any(
+                row.get("payment_id") in sch["expected_record_ids"]
+                and row.get("currency") == answer_key["expected_currency"]
+                and row.get("payment_amount") is not None
+                and Decimal(row["payment_amount"]) == Decimal(recorded)
+                for row in payment_receipts
+            )
+            if not has_receipt or any(f.get("financial_impact") is not None for f in aligned_hits):
+                recorded_payment_mismatches.append(sch["id"])
         if aligned_hits:
             matched_schemes.append(sch["id"])
         else:
@@ -858,6 +880,7 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
         "kind_mismatches": kind_mismatches,
         "impact_evaluations_total": impact_evaluations_total,
         "impact_mismatches": impact_mismatches,
+        "recorded_payment_mismatches": recorded_payment_mismatches,
         "substantive_findings_count": len(substantive),
         "insufficient_evidence_findings_count": len(insufficient),
         "top_5_count": len(top5),
@@ -999,6 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
         case["missed_schemes"]
         or case["kind_mismatches"]
         or case["impact_mismatches"]
+        or case["recorded_payment_mismatches"]
         or case["lookalike_false_positives"]
         or case["source_citations_verified"] != case["source_citations_total"]
         or not all(case[field] for field in (

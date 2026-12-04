@@ -189,6 +189,8 @@ def _self_check(skill_dir: Path) -> None:
         "case_manager.py",
         "profile_manager.py",
         "verify_checks.py",
+        "propose_hypotheses.py",
+        "money_map.py",
         "map_table.py",
         "triage.py",
         "export_excel.py",

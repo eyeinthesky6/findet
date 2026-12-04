@@ -14,7 +14,6 @@ import csv
 import importlib.util
 import io
 import json
-import os
 import posixpath
 import re
 import sys
@@ -48,6 +47,7 @@ from finmath import (
     read_text_auto,
     sha256_file,
 )
+from pdf_access import add_pdf_password_options, resolve_pdf_password
 from security_guard import (
     compile_safe_regex,
     reject_unsafe_xml_declarations,
@@ -605,7 +605,7 @@ def _read_scanned_pdf_ocr_trial(
         if "password" in err_msg or "encrypted" in err_msg or "decrypt" in err_msg:
             raise FinDataError(
                 f"[PASSWORD_PROTECTED_PDF] PDF '{path.name}' is password-protected. "
-                "Ask the user for the password and rerun with --pdf-password or FINDET_PDF_PASSWORD."
+                "Confirm the document password and use --prompt-pdf-password in a local terminal."
             ) from exc
         raise
 
@@ -750,12 +750,13 @@ def _read_pdf_rows(
         if "password" in err_msg or "encrypted" in err_msg or "decrypt" in err_msg:
             raise FinDataError(
                 f"[PASSWORD_PROTECTED_PDF] PDF '{path.name}' is password-protected "
-                "(common on HDFC/ICICI/SBI bank statements). Ask the user for the password and rerun with --pdf-password."
+                "Confirm the document password and use --prompt-pdf-password in a local terminal."
             ) from exc
         raise
 
     with pdf_ctx as pdf:
-        for p_idx, page in enumerate(pdf.pages, start=1):
+        for p_idx, original_page in enumerate(pdf.pages, start=1):
+            page = original_page.dedupe_chars()
             page_text = page.extract_text() or ""
             total_text_chars += len(page_text.strip())
             if page_text.strip():
@@ -1244,7 +1245,7 @@ def _excel_serial_to_iso(value: str, *, date1904: bool = False) -> str:
 
 def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     path = Path(args.input).expanduser().resolve()
-    pdf_password = str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or "")
+    pdf_password = resolve_pdf_password(args)
     parsed = _read_raw_table(
         path,
         sheet=args.sheet,
@@ -1360,7 +1361,6 @@ def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
         "default_cur": default_cur,
         "require_cols": require_cols,
         "drop_row_regex": drop_row_regex,
-        "pdf_password": str(getattr(args, "pdf_password", "") or os.environ.get("FINDET_PDF_PASSWORD", "") or ""),
         "ocr_trial": bool(getattr(args, "ocr_trial", False)),
         "allow_macro_readonly": bool(getattr(args, "allow_macro_readonly", False)),
     }
@@ -1464,6 +1464,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         raise FinDataError("The same source was supplied more than once. Include each input file once.")
     out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, paths)
+    pdf_password = resolve_pdf_password(args)
     col_map = opts["col_map"]
     static_vals = opts["static_vals"]
     date_cols = opts["date_cols"]
@@ -1512,7 +1513,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             path,
             sheet=opts["sheet"],
             skip_rows=opts["skip_rows"],
-            pdf_password=opts["pdf_password"],
+            pdf_password=pdf_password,
             ocr_trial=opts["ocr_trial"],
             allow_macro_readonly=opts["allow_macro_readonly"],
         )
@@ -1685,7 +1686,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--skip-rows", type=int, default=0)
     p_insp.add_argument("--rows", type=int, default=5)
     p_insp.add_argument("--preview-rows", type=int, default=15)
-    p_insp.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
+    add_pdf_password_options(p_insp)
     p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
     p_insp.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell inspection via xlrd when an OLE2 .xls contains VBA macro streams.")
 
@@ -1709,7 +1710,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--drop-row-regex", default="", help="Case-insensitive regex against joined raw row cells to skip footers/totals.")
     p_map.add_argument("--default-currency", default="")
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
-    p_map.add_argument("--pdf-password", default="", help="Optional password for protected bank PDF statements.")
+    add_pdf_password_options(p_map)
     p_map.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
     p_map.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell mapping via xlrd when an OLE2 .xls contains VBA macro streams.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")

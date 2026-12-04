@@ -298,7 +298,7 @@ def check_completeness_and_controls(
                 continue
             p_id = normalize_id(r.get("po_id") or "")
             i_id = normalize_id(r.get("invoice_id") or "")
-            if p_id:
+            if p_id and not i_id:
                 grn_po_ids[p_id].add(vendor_key(r))
             if i_id:
                 grn_inv_ids[i_id].add(vendor_key(r))
@@ -340,23 +340,24 @@ def check_completeness_and_controls(
                 {
                     "id": f"CMP-{finding_seq:03d}",
                     "kind": "missing_independent_delivery_proof",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
+                    "status": "insufficient_evidence",
+                    "evidence_confidence": "low",
                     "invoice_id": record_id_of(row),
                     "po_id": str(row.get("po_id") or ""),
                     "vendor_key": vendor_key(row),
                     "vendor_name": str(row.get("vendor_name") or "").strip(),
                     "currency": cur,
-                    "excess_amount": fmt_report_amount(amt, cur),
+                    "invoice_amount": fmt_report_amount(amt, cur),
                     "calculation": (
                         f"PO-backed invoice {record_id_of(row)} ({cur} {fmt_report_amount(amt, cur)}, PO {row.get('po_id')}) "
-                        "has zero matching Goods Receipt records."
+                        "has no matching goods receipt in the supplied records."
                     ),
                     "citations": [make_citation(row, f"no GRN for PO {row.get('po_id')}")],
                     "alternative_explanations": [
                         "Service/intangible milestone or direct drop-shipment bypassed warehouse GRN entry.",
                         "Receiving log was entered in a separate system or delayed past period cutoff.",
                     ],
+                    "missing_evidence": ["Ask Receiving or the service owner for the receipt or acceptance linked to this invoice."],
                 }
             )
 

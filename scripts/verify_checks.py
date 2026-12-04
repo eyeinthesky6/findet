@@ -2,6 +2,11 @@
 """Deterministic CLI entrypoint for FinDet verification checks.
 
 Subcommands:
+  bank-activity  - posted cash movements and statement balance checks
+  bank-close     - explain the close between bank postings and the cash book
+  bank-patterns  - missing returns, recurring debit increases and internal transfers
+  bank-register  - consolidate posted bank and card activity
+  bank-review    - compare bills to terms and review recurring charges
   duplicates     - exact and near-duplicate invoices/payments (lookalike-aware)
   match          - invoice-to-payment matching (credit/TDS/PG netted & subset-sum)
   vendors        - beneficiary mismatches, approved changes, shared bank/tax/PAN IDs
@@ -42,8 +47,13 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, check_safe_private_dir, require_case_task
+from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_json, require_case_task
 from checks.ar_close import check_ar_close_controls
+from checks.bank_activity import check_bank_activity
+from checks.bank_close import check_bank_close
+from checks.bank_patterns import check_bank_patterns
+from checks.bank_register import check_bank_register, forecast_movements
+from checks.bank_review import check_bank_review
 from checks.completeness import check_completeness_and_controls
 from checks.controller import check_controller_audit
 from checks.delta_watch import check_delta_watchlist
@@ -57,6 +67,7 @@ from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_recor
 from checks.invoice_forensics import check_invoice_forensics
 from checks.matching import check_invoice_payment_matching
 from checks.payroll import check_payroll_reconciliation
+from checks.operational_intake import load_operational_packet
 from checks.operational_review import check_operational_review
 from checks.procurement import check_procurement_bids
 from checks.register import check_register_reconciliation
@@ -64,7 +75,9 @@ from checks.statutory_caro import check_statutory_caro_audit
 from checks.tax_crossfile import check_tax_crossfile_reconciliation
 from checks.treasury_inventory import check_treasury_and_inventory
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, atomic_write_text, load_json_object, load_records, parse_date, parse_decimal, protect_inputs, workspace_output_path
+from finmath import FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
+from founder_report import latest_bank_close_runs
+from incidents import evidence_source_index
 from profile_manager import load_profile
 
 
@@ -92,6 +105,58 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="FinDet deterministic financial verification checks.")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    p_bank = sub.add_parser("bank-activity", help="Summarize posted cash movements from one mapped bank statement.")
+    p_bank.add_argument("--input", required=True)
+    p_bank.add_argument("--positive-means", choices=("inflow", "outflow"), required=True)
+    p_bank.add_argument("--movement-id-field", default="", help="Column with a confirmed unique ID per posted movement in this account.")
+    p_bank.add_argument("--opening-balance", default="", help="Printed opening balance for this statement and currency.")
+    p_bank.add_argument("--closing-balance", default="", help="Printed closing balance for this statement and currency.")
+    p_bank.add_argument("--opening-row", default="", help="Original source locator for the printed opening balance.")
+    p_bank.add_argument("--closing-row", default="", help="Original source locator for the printed closing balance.")
+    p_bank.add_argument("--running-balance-field", default="", help="Column with the printed balance after each posting.")
+    p_bank.add_argument("--statement-order", choices=("oldest-first", "newest-first"), default="")
+    p_bank.add_argument("--printed-debits", default="", help="Printed gross debit total for the same statement scope.")
+    p_bank.add_argument("--printed-credits", default="", help="Printed gross credit total for the same statement scope.")
+    p_bank.add_argument("--totals-row", default="", help="Original source locator of the printed totals.")
+    _add_common_flags(p_bank)
+
+    p_close = sub.add_parser("bank-close", help="Reconcile an account's posted statement against its cash book for one period.")
+    p_close.add_argument("--bank-statement", required=True)
+    p_close.add_argument("--cash-book", required=True)
+    p_close.add_argument("--vouchers", default="", help="Posted supporting vouchers for this cash book and period.")
+    p_close.add_argument("--close-balances", required=True, help="One scope row with source opening and closing balances.")
+    p_close.add_argument("--timing-items", default="", help="Supported deposits in transit and outstanding cheques.")
+    p_close.add_argument("--previous-close", default="", help="Saved bank-close receipt for the preceding period.")
+    _add_common_flags(p_close)
+
+    p_patterns = sub.add_parser("bank-patterns", help="Review posted bank returns, recurring debits and transfers between company accounts.")
+    p_patterns.add_argument("--bank-statements", action="append", required=True, help="Mapped posted statement. Repeat for another account or period.")
+    p_patterns.add_argument("--positive-means", choices=("inflow", "outflow"), required=True)
+    p_patterns.add_argument("--as-of-date", required=True)
+    p_patterns.add_argument("--return-expectations", default="", help="Confirmed refund or failed-transfer notices mapped to the original debit.")
+    p_patterns.add_argument("--bank-coverage", default="", help="Verified account, currency, original statement and posted date coverage.")
+    p_patterns.add_argument("--owned-accounts", default="", help="Confirmed legal entity and bank account identifiers.")
+    p_patterns.add_argument("--transfer-days", type=int, default=7, help="Maximum posting separation for an exactly referenced transfer.")
+    _add_common_flags(p_patterns)
+
+    p_register_cash = sub.add_parser("bank-register", help="Consolidate posted bank and card exports for one owner.")
+    p_register_cash.add_argument("--bank-statements", action="append", required=True)
+    p_register_cash.add_argument("--owned-accounts", required=True)
+    p_register_cash.add_argument("--statement-controls", default="")
+    p_register_cash.add_argument("--positive-means", choices=("inflow", "outflow"), required=True)
+    p_register_cash.add_argument("--as-of-date", required=True)
+    p_register_cash.add_argument("--transfer-days", type=int, default=7)
+    _add_common_flags(p_register_cash)
+
+    p_review_cash = sub.add_parser("bank-review", help="Check paid bills and recurring purchases against supplied evidence.")
+    p_review_cash.add_argument("--cash-register", default="")
+    p_review_cash.add_argument("--invoice-summaries", default="", help="Printed bill summaries for arithmetic checks before a payment can be linked.")
+    p_review_cash.add_argument("--as-of-date", default="", help="Review date for invoice summaries. Required for an invoice-only review.")
+    p_review_cash.add_argument("--bill-lines", default="")
+    p_review_cash.add_argument("--rates", default="")
+    p_review_cash.add_argument("--renewals", default="")
+    _add_common_flags(p_review_cash)
+
     p_dup = sub.add_parser("duplicates", help="Check duplicate and near-duplicate records.")
     p_dup.add_argument("--input", required=True)
     p_dup.add_argument("--date-window", type=int, default=14)
@@ -101,8 +166,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_dup)
 
     p_match = sub.add_parser("match", help="Reconcile invoices against payments.")
-    p_match.add_argument("--invoices", required=True)
-    p_match.add_argument("--payments", required=True)
+    p_match.add_argument("--invoices", help="Invoice records. Supply whichever side is available for a coverage result.")
+    p_match.add_argument("--payments", help="Payment records. Both sides are needed to reconcile amounts.")
     p_match.add_argument("--tolerance", default="0.00")
     p_match.add_argument("--min-days-before", type=int, default=5)
     p_match.add_argument("--max-days-after", type=int, default=120)
@@ -115,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_vnd = sub.add_parser("vendors", help="Check vendor master, beneficiary accounts, and shared IDs.")
     p_vnd.add_argument("--vendors", required=True)
-    p_vnd.add_argument("--payments", required=True)
+    p_vnd.add_argument("--payments", help="Payment records for beneficiary verification. Vendor master checks can run without them.")
     p_vnd.add_argument("--vendor-changes", default="")
     p_vnd.add_argument("--employees", default="")
     _add_common_flags(p_vnd)
@@ -149,7 +214,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_proc)
 
     p_oper = sub.add_parser("operational-review", help="Verify commitments, operational use and payout eligibility.")
-    p_oper.add_argument("--reviews", required=True)
+    operational_source = p_oper.add_mutually_exclusive_group(required=True)
+    operational_source.add_argument("--reviews")
+    operational_source.add_argument("--evidence-packet", default="", help="Agent-prepared observations linked to registered original documents.")
     p_oper.add_argument("--operational-proof", default="")
     p_oper.add_argument("--as-of-date", required=True)
     _add_common_flags(p_oper)
@@ -189,6 +256,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_ops = sub.add_parser("spend-summary", help="Monthly spend/burn spikes, AR/AP ageing, and daily cash limits.")
     p_ops.add_argument("--input", required=True)
+    p_ops.add_argument("--review-expense-heads", action="store_true", help="Roll up every observed expense head from a single accounting basis.")
+    p_ops.add_argument("--expense-heads", default="", help="Optional scoped account register for showing expense heads with no supplied postings.")
     p_ops.add_argument("--open-invoices", default="")
     p_ops.add_argument("--as-of-date", default="")
     p_ops.add_argument("--spike-pct", default=None)
@@ -214,7 +283,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common_flags(p_ops)
 
     p_cfo = sub.add_parser("cfo-cashflow", help="Build historical burn/runway metrics and a 13-week rolling cash flow forecast.")
-    p_cfo.add_argument("--input", default="", help="Historical cash/bank transactions CSV/JSON.")
+    cfo_history = p_cfo.add_mutually_exclusive_group()
+    cfo_history.add_argument("--input", default="", help="Historical cash/bank transactions CSV/JSON.")
+    cfo_history.add_argument("--cash-register", default="", help="Saved bank-register result, with bank-to-bank transfers excluded.")
     p_cfo.add_argument("--open-invoices", default="", help="Open AR/AP items CSV/JSON for 13-week cash timing.")
     p_cfo.add_argument("--cash-balance", default="", help="Opening cash balance in primary currency.")
     p_cfo.add_argument("--cash-balance-date", default="")
@@ -336,6 +407,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trs.add_argument("--inventory", default="")
     p_trs.add_argument("--card-txns", default="")
     p_trs.add_argument("--reimbursements", default="")
+    p_trs.add_argument("--petty-cash", default="", help="Dated petty cash float and physical count snapshots.")
+    p_trs.add_argument("--bank-charges", default="", help="Bank statement fees, with applicable tariff amounts when confirmed.")
+    p_trs.add_argument("--expense-samples", type=int, default=0, help="Return repeated-amount samples for investigation without flagging them as findings.")
     p_trs.add_argument("--as-of-date", default="")
     p_trs.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_trs)
@@ -370,12 +444,79 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         or None
     )
     date_fmt = args.date_format
+    if args.command == "bank-activity":
+        return check_bank_activity(
+            load_records(args.input), positive_means=args.positive_means, movement_id_field=args.movement_id_field,
+            default_currency=default_cur, date_format=date_fmt,
+            opening_balance=args.opening_balance, closing_balance=args.closing_balance,
+            opening_row=args.opening_row, closing_row=args.closing_row,
+            running_balance_field=args.running_balance_field, statement_order=args.statement_order,
+            printed_debits=args.printed_debits, printed_credits=args.printed_credits, totals_row=args.totals_row,
+        )
+    if args.command == "bank-patterns":
+        _require_distinct_inputs(*args.bank_statements, args.return_expectations, args.bank_coverage, args.owned_accounts)
+        return check_bank_patterns(
+            [row for path in args.bank_statements for row in load_records(path)],
+            as_of=parse_date(args.as_of_date), positive_means=args.positive_means, transfer_days=args.transfer_days,
+            expectations=load_records(args.return_expectations) if args.return_expectations else None,
+            coverage=load_records(args.bank_coverage) if args.bank_coverage else None,
+            owners=load_records(args.owned_accounts) if args.owned_accounts else None,
+            default_currency=default_cur, date_format=date_fmt,
+        )
+    if args.command == "bank-close":
+        _require_distinct_inputs(args.bank_statement, args.cash_book, args.close_balances, args.timing_items, args.previous_close, args.vouchers)
+        balances = load_records(args.close_balances)
+        timing = load_records(args.timing_items) if args.timing_items else []
+        vouchers = load_records(args.vouchers) if args.vouchers else None
+        originals, source_problems = _bank_close_evidence(args.case_dir, balances, timing, vouchers, args.vouchers)
+        previous, previous_sha256 = _previous_bank_close(args.previous_close, args.case_dir)
+        result = check_bank_close(
+            load_records(args.bank_statement), load_records(args.cash_book), balances,
+            timing_rows=timing, date_format=date_fmt, source_problems=source_problems,
+            previous_receipt=previous, voucher_rows=vouchers,
+        )
+        if result["bank_close_review"]["previous_close_verified"]:
+            result["bank_close_review"]["previous_close_receipt"] = {
+                "path": str(Path(args.previous_close).expanduser().resolve()), "sha256": previous_sha256,
+            }
+        return {**result, "original_evidence_files": originals}
+    if args.command == "bank-register":
+        _require_distinct_inputs(*args.bank_statements, args.owned_accounts, args.statement_controls)
+        return check_bank_register(
+            [row for path in args.bank_statements for row in load_records(path)], load_records(args.owned_accounts),
+            load_records(args.statement_controls) if args.statement_controls else [],
+            as_of=parse_date(args.as_of_date), positive_means=args.positive_means, date_format=date_fmt, transfer_days=args.transfer_days,
+            supplied_files={Path(path).name for path in args.bank_statements},
+        )
+    if args.command == "bank-review":
+        _require_distinct_inputs(args.cash_register, args.bill_lines, args.rates, args.renewals, args.invoice_summaries)
+        document, receipt = _read_cash_register(args.cash_register, args.case_dir) if args.cash_register else (None, None)
+        review = check_bank_review(
+            document,
+            load_records(args.bill_lines) if args.bill_lines else [],
+            load_records(args.rates) if args.rates else [],
+            load_records(args.renewals) if args.renewals else [],
+            load_records(args.invoice_summaries) if args.invoice_summaries else [],
+            review_date=parse_date(args.as_of_date) if args.as_of_date else None,
+        )
+        return {**review, "cash_register_source": receipt} if receipt is not None else review
     if args.command == "procurement":
         _require_distinct_inputs(args.bids, args.awards)
         return check_procurement_bids(
             load_records(args.bids), awards=load_records(args.awards) if args.awards else None, date_format=date_fmt,
         )
     if args.command == "operational-review":
+        if args.evidence_packet:
+            if not args.case_dir or args.operational_proof:
+                raise FinDataError("Use --case-dir with --evidence-packet and include any proof inside the packet.")
+            claims, proofs, limitations, sources = load_operational_packet(
+                Path(args.evidence_packet).expanduser(), Path(args.case_dir).expanduser(), date_format=date_fmt,
+            )
+            as_of = parse_date(args.as_of_date, fmt=date_fmt)
+            result = check_operational_review(claims, proofs, as_of=as_of, date_format=date_fmt, allow_empty=True)
+            result["coverage_limitations"].extend(limitations)
+            result["original_evidence_files"] = sources
+            return result
         _require_distinct_inputs(args.reviews, args.operational_proof)
         return check_operational_review(
             load_records(args.reviews),
@@ -423,6 +564,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         result["comparison_source"] = duplicate_input
         return result
     if args.command == "match":
+        if not (args.invoices or args.payments):
+            raise FinDataError("Supply --invoices, --payments, or both for invoice-to-payment matching.")
         rates = (
             [parse_decimal(x, "deduction_rate") for x in args.deduction_rates.split(",") if x.strip()]
             if args.deduction_rates.strip()
@@ -430,8 +573,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         )
         payment_input: dict[str, str] = {}
         result = check_invoice_payment_matching(
-            load_records(args.invoices),
-            load_records(args.payments, input_snapshot=payment_input),
+            load_records(args.invoices) if args.invoices else [],
+            load_records(args.payments, input_snapshot=payment_input) if args.payments else [],
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             min_days_before_invoice=args.min_days_before,
             max_days_after_invoice=args.max_days_after,
@@ -448,7 +591,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "vendors":
         return check_vendor_beneficiaries(
             load_records(args.vendors),
-            load_records(args.payments),
+            load_records(args.payments) if args.payments else [],
             vendor_changes=load_records(args.vendor_changes) if args.vendor_changes else None,
             employees=load_records(args.employees) if args.employees else None,
             default_currency=default_cur,
@@ -537,6 +680,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
 
         return check_finance_ops_summary(
             load_records(args.input),
+            review_expense_heads=args.review_expense_heads,
+            expense_heads=load_records(args.expense_heads) if args.expense_heads else None,
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
             as_of_date=args.as_of_date or None,
             spike_pct=parse_decimal(raw_spike_pct, "spike_pct"),
@@ -550,28 +695,62 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "cfo-cashflow":
-        if not any((args.input, args.open_invoices)):
+        if not any((args.input, args.cash_register, args.open_invoices)):
             raise FinDataError(
-                "Supply at least one input (--input or --open-invoices) for cfo-cashflow forecast."
+                "Supply at least one input (--input, --cash-register or --open-invoices) for cfo-cashflow forecast."
             )
+        register, forecast_receipt = _read_cash_register(args.cash_register, args.case_dir) if args.cash_register else (None, None)
+        invoices = load_records(args.open_invoices) if args.open_invoices else None
+        history = forecast_movements(register) if register is not None else (load_records(args.input) if args.input else [])
+        register_cutoff = forecast_cutoff = None
+        if register is not None:
+            review_scope = register["cash_register_review"]
+            register_cutoff = parse_date(review_scope["as_of"])
+            forecast_cutoff = register_cutoff
+            if args.as_of_date:
+                try:
+                    forecast_cutoff = parse_date(args.as_of_date, fmt=date_fmt)
+                except (FinDataError, ValueError):
+                    forecast_cutoff = parse_date(args.as_of_date)
+            if forecast_cutoff < register_cutoff:
+                raise FinDataError("Rebuild the cash register at the older forecast cutoff so later transfer legs cannot alter that date's history.")
+            if any(str(row.get("entity_id") or "").strip() not in {"", review_scope["entity_id"]} for row in (invoices or [])):
+                raise FinDataError("Use forecast open items for the same entity as the cash register.")
+            history = [{**row, "date": parse_date(row["date"]).strftime(date_fmt)} for row in history]
         raw_cash_bal = args.cash_balance
+        raw_cash_bal_date = args.cash_balance_date
+        if register is not None and not raw_cash_bal and not raw_cash_bal_date:
+            register_summary = register["cash_register_review"]
+            balances = register_summary["bank_closing_by_currency"]
+            chosen_currency = default_cur or (next(iter(balances)) if len(balances) == 1 else None)
+            if chosen_currency in balances and forecast_cutoff == register_cutoff:
+                raw_cash_bal, raw_cash_bal_date = f"{chosen_currency} {balances[chosen_currency]}", register_summary["as_of"]
         if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
             raw_cash_bal = str(profile["cash_balance"])
         raw_buf = args.min_cash_buffer
         if raw_buf == "" and profile and profile.get("min_cash_buffer") not in (None, ""):
             raw_buf = str(profile["min_cash_buffer"])
-        return check_cfo_cashflow_forecast(
-            load_records(args.input) if args.input else [],
-            open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
+        result = check_cfo_cashflow_forecast(
+            history,
+            open_invoices=invoices,
             cash_balance=raw_cash_bal or None,
-            cash_balance_date=args.cash_balance_date or None,
-            as_of_date=args.as_of_date or None,
+            cash_balance_date=raw_cash_bal_date or None,
+            as_of_date=args.as_of_date or (register["cash_register_review"]["as_of"] if register is not None else None),
             horizon_weeks=args.horizon_weeks,
             min_runway_weeks=parse_decimal(args.min_runway_weeks, "min_runway_weeks"),
             min_cash_buffer=raw_buf or "0",
             default_currency=default_cur,
             date_format=date_fmt,
         )
+        if register is not None:
+            result["coverage_limitations"].extend(register["coverage_limitations"])
+            if parse_date(result["parameters"]["as_of_date"]) > parse_date(register["cash_register_review"]["as_of"]):
+                result["coverage_limitations"].append({"kind": "cash_register_forecast_history_gap",
+                                                       "detail": "Get the posted bank movements through the forecast as-of date."})
+            result["input_summary"]["cash_history_basis"] = "Bank-account postings after removing proved internal bank transfers. Bank payments to cards remain cash outflows."
+            result["input_summary"]["cash_history_status"] = "provisional" if result["coverage_limitations"] else "checked"
+            result["cash_register_source"] = forecast_receipt
+        return result
     if args.command == "custom-rules":
         recipe_path = _resolve_recipe_path(args.recipe, getattr(args, "profile_dir", ""))
         return check_declarative_rules(
@@ -708,6 +887,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             inventory_items=load_records(args.inventory) if args.inventory else None,
             card_txns=load_records(args.card_txns) if args.card_txns else None,
             reimbursements=load_records(args.reimbursements) if args.reimbursements else None,
+            petty_cash=load_records(args.petty_cash) if args.petty_cash else None,
+            bank_charges=load_records(args.bank_charges) if args.bank_charges else None,
+            expense_samples=args.expense_samples,
             as_of_date=args.as_of_date or None,
             home_currency=default_cur or "INR",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
@@ -734,6 +916,94 @@ def _invoice_doc_paths(args: argparse.Namespace) -> list[str | Path]:
     return list(dict.fromkeys(paths))
 
 
+def _read_cash_register(path: str, case_dir: str) -> tuple[dict[str, Any], dict[str, str]]:
+    receipt = Path(path).expanduser().resolve()
+    raw = receipt.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if case_dir:
+        journal = _read_jsonl(Path(case_dir).expanduser() / "investigation-log.jsonl")
+        latest = next((entry.get("outputs") or {} for entry in reversed(journal) if entry.get("action") == "verify_bank-register"), {})
+        if latest.get("out_file") != str(receipt) or latest.get("out_sha256") != digest:
+            raise FinDataError("Use the case's latest saved bank-register result, or rerun bank-register.")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        raise FinDataError("Supply the JSON output from bank-register.")
+    return doc, {"path": str(receipt), "sha256": digest}
+
+
+def _previous_bank_close(path: str, case_dir: str) -> tuple[dict[str, Any] | None, str]:
+    if not path:
+        return None, ""
+    receipt = Path(path).expanduser().resolve()
+    if not receipt.is_file():
+        return {}, ""
+    raw = receipt.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if case_dir:
+        journal = _read_jsonl(Path(case_dir).expanduser() / "investigation-log.jsonl")
+        if not any(run.get("out_file") == str(receipt) and run.get("out_sha256") == digest
+                   for run in latest_bank_close_runs(journal)):
+            return {}, ""
+    try:
+        parsed = json.loads(raw)
+    except (UnicodeError, ValueError):
+        return {}, ""
+    return (parsed, digest) if isinstance(parsed, dict) else ({}, "")
+
+
+def _bank_close_evidence(
+    case_dir: str, balances: list[dict[str, Any]], timing: list[dict[str, Any]],
+    vouchers: list[dict[str, Any]] | None, voucher_path: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    if not case_dir or len(balances) != 1:
+        return [], []
+    evidence = read_json(Path(case_dir).expanduser() / "evidence-manifest.json").get("evidence", [])
+    aliases = evidence_source_index(evidence)
+    by_path = {Path(item["resolved_path"]): item for item in evidence}
+    originals: set[str] = set()
+    owners: dict[str, str] = {}
+    book_path: Path | None = None
+    problems = []
+    control = balances[0]
+    requests = [
+        ("bank statement", str(control.get("bank_source_file") or ""), "independent_financial", "Treasury", control),
+        ("cash book", str(control.get("book_source_file") or ""), "internal_accounting", "Accounting", control),
+    ]
+    schedules = {str(row.get("_source_file") or ""): row for row in timing}
+    requests.extend(("approved timing schedule", source, "internal_accounting", "Treasury", row)
+                    for source, row in schedules.items())
+    if vouchers is not None:
+        sources = {str(row.get("_source_file") or ""): row for row in vouchers} or {
+            Path(voucher_path).expanduser().resolve().as_posix(): control,
+        }
+        requests.extend(("voucher export", source, "internal_accounting", "Accounting", row)
+                        for source, row in sources.items())
+    for label, source, expected, owner, row in requests:
+        token = source.replace("\\", "/").strip().casefold()
+        paths = aliases.get(token) or aliases.get(token.rpartition("#")[0], set())
+        if len(paths) == 1:
+            path = next(iter(paths))
+            entry = by_path[path]
+            source_owner = str(entry.get("source_owner") or "").strip().casefold()
+            distinct = label != "voucher export" or path != book_path
+            if (distinct and source_owner and entry.get("independence") == expected and not entry.get("coverage_gaps")
+                    and path.is_file() and sha256_file(path) == entry.get("sha256")):
+                originals.add(str(path))
+                owners[label] = source_owner
+                if label == "cash book":
+                    book_path = path
+                continue
+        kind = "bank_close_voucher_source_unverified" if label == "voucher export" else "bank_close_source_unverified"
+        problems.append({"kind": kind, "owner": owner,
+                         "detail": f"Register the complete original {label} with its source owner, then rerun the close.",
+                         "citations": [make_citation(row)]})
+    if owners.get("bank statement") and owners.get("bank statement") == owners.get("cash book"):
+        problems.append({"kind": "bank_close_source_unverified", "owner": "Treasury",
+                         "detail": "Get the bank-issued statement and register its bank as the source owner, separately from the cash book.",
+                         "citations": [make_citation(control)]})
+    return sorted(originals), problems
+
+
 def _require_distinct_inputs(*inputs: str) -> None:
     prior: list[Path] = []
     for value in inputs:
@@ -756,9 +1026,13 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "ar_receipts", "ar_credit_notes", "ar_invoices", "fixed_assets",
         "budget", "actual", "contracts", "orders", "settlements",
         "transactions", "relationship_register", "rpt_approvals", "msme_payables", "dp_inputs",
-        "brs_items", "fx_open_items", "inventory", "card_txns", "reimbursements",
+        "brs_items", "fx_open_items", "inventory", "card_txns", "reimbursements", "petty_cash", "bank_charges", "expense_heads",
         "current", "prior", "reviews", "operational_proof",
+        "evidence_packet",
         "asset_purchases", "asset_register", "asset_usage", "open_payables", "operating_dependencies",
+        "return_expectations", "bank_coverage", "owned_accounts",
+        "bank_statement", "cash_book", "close_balances", "timing_items", "previous_close", "vouchers",
+        "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
     )
     resolved: list[str] = []
     for attr in path_attrs:
@@ -771,6 +1045,10 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         resolved.append(str(Path(resolved_recipe).expanduser().resolve()))
     if args.command == "invoice-forensics":
         resolved.extend(map(str, _invoice_doc_paths(args)))
+    if args.command == "operational-review" and args.evidence_packet and args.case_dir:
+        resolved.append(str((Path(args.case_dir).expanduser() / "evidence-manifest.json").resolve()))
+    if args.command in {"bank-patterns", "bank-register"}:
+        resolved.extend(str(Path(path).expanduser().resolve()) for path in args.bank_statements)
     return resolved
 
 
@@ -780,13 +1058,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if hasattr(args, "tolerance") and parse_decimal(args.tolerance, "tolerance") < 0:
             raise FinDataError("Tolerance must be nonnegative.")
-        task_id = require_case_task(args.case_dir, args.task_id, ready=True)
+        task_id = require_case_task(args.case_dir, args.task_id)
         input_paths = _collect_input_paths(args)
         out_path = workspace_output_path(args.out, args.case_dir) if args.out else None
         if out_path is not None:
             protect_inputs(out_path, input_paths)
             check_safe_private_dir(out_path.parent, allow_non_private=args.allow_non_private_dir)
         result = _run_command(args)
+        if args.command == "bank-close" or (args.command == "operational-review" and args.evidence_packet):
+            original_inputs = result["original_evidence_files"]
+            if out_path is not None:
+                protect_inputs(out_path, original_inputs)
+            input_paths.extend(original_inputs)
         serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
         if out_path is not None:
             atomic_write_text(out_path, serialized)
@@ -804,6 +1087,21 @@ def main(argv: list[str] | None = None) -> int:
                         "findings_count": len(result.get("findings", [])),
                         "lookalikes_filtered_count": len(result.get("lookalikes_filtered", [])),
                         "coverage_limitations_count": len(result.get("coverage_limitations", [])),
+                        "scope_counts": {
+                            name: value for name, value in result.get("input_summary", {}).items()
+                            if type(value) is int and value >= 0
+                        },
+                        **({"contract_payment_timing": result["contract_payment_timing"]}
+                           if args.command == "match" and "contract_payment_timing" in result else {}),
+                        **({key: result[key] for key in ("statement_activity", "statement_balances", "next_evidence")}
+                           if args.command == "bank-activity" and out_path is not None else {}),
+                        **({"bank_pattern_review": result["bank_pattern_review"]}
+                           if args.command == "bank-patterns" and out_path is not None else {}),
+                        **({key: result[key] for key in ("cash_register_review", "bank_review_summary") if key in result}
+                           if args.command in {"bank-register", "bank-review"} and out_path is not None else {}),
+                        **({"cash_register_source": result["cash_register_source"]} if "cash_register_source" in result else {}),
+                        **({"bank_close_review": result["bank_close_review"]}
+                           if args.command == "bank-close" and out_path is not None else {}),
                         "untrusted_text_warnings_count": len(result.get("untrusted_text_warnings", [])),
                         "out_file": str(out_path) if out_path is not None else None,
                         "out_sha256": hashlib.sha256(serialized.encode("utf-8")).hexdigest() if out_path is not None else None,

@@ -27,3 +27,16 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
    - Use the closing trial balance to verify any account movement flagged by `forensics --journals`. The journal figure measures the movement in the supplied rows. It carries no confirmed financial impact in the case report.
    - Trace a rise in the fixed-asset balance to additions, disposals, or transfers before treating it as spending. The cost mix screen compares account balances with operating expenses for the supplied periods.
 4. **Consolidate & validate:** Pass `--input "<working/controller.json>"` into `triage.py`, generate deliverables (`case_manager.py report --xlsx`), and run `review_report.py` before presenting numbers.
+
+## Review published statements before testing the close
+
+1. Use `controller --balance-sheet … --pnl …` for one entity, period and reporting perimeter at a time. Preserve the PDF page and row. Exclude duplicate subtotals, keep the sign of credits and losses, and convert lakhs or crores to actual currency units before passing the data to FinDet.
+2. Compare re-presented and original prior-year figures before measuring a year-over-year change. Recompute cash and equity movements from their statements. Include disclosed disposals, distributions, currency effects and other comprehensive income. Use the original unrounded balances to follow up on a displayed rounding difference.
+3. Obtain trial balances and journals for accounts, entries and consolidation checks. Tie reported cash to the original bank statements and reconciliation schedules for the same entity, period and scope. Track each missing source against the specific close control it would support.
+
+## Trace an approved pay run to the bank
+
+1. Start with the signed version of the pay run. Confirm legal entity, period, currency, employee and approved net pay. Keep dated HR eligibility, attendance approvals and changes to destination accounts with the run. Review arrears, final settlements and off-cycle adjustments with their own approvals.
+2. Get the payout release and item-level bank or processor outcomes. Preserve the payroll batch, employee ID, destination token, item reference, amount, currency, posting date, status and any return or reissue link. Use the returned item-level references to resolve a shared batch identifier. The employer statement establishes funding for the batch.
+3. Use `bank-activity` to check posted totals and classify identical copies where stable bank IDs support that conclusion. Use `payroll --payroll-register … --bank-payments …` for one entity, currency and approved run after preparing the posted employee-level rows. Keep rejected or pending instructions and returns visible, and verify the resulting posted net amount before comparing totals. A conflicting explicit account leaves the affected employee unresolved. An amount match alone leaves beneficiary ownership open.
+4. Tie funded, posted, returned and still-pending money back to the batch without counting reissues twice. Use the money map to trace the approved run and individual item references to bank evidence. Record any unresolved employee or batch with the exact source and owner needed for follow-up.

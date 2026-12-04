@@ -44,7 +44,13 @@ The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` i
    - **8 verifiable fraud indicators:** BEC lookalike vendor impersonation (`Meridian Logistics Pvt Ltd` vs `Meridian Logistcs Pvt Ltd`), blank-`vendor_id` contact overlap with employee (`Orbit Advisory Services` <-> `EMP-605`), ghost employee shared bank/PAN (`EMP-610` / `EMP-611`), unbacked high-value round-sum payout (`PAY-FRD-ROUND`, ₹1,50,000), rapid same-day onboarding payout (`PAY-FRD-RAPID`), circular round-trip outflow/inflow (`PAY-FRD-RT` -> `INF-FRD-RT`), weekend manual transfer cluster (`PAY-FRD-W1..3`), and untruncated Benford digit-`5` skew (`N=64` spanning `₹51..₹82k`).
    - **6 innocent lookalikes:** branch/regional variant (`Apex Global Supply Chain Mumbai` vs `Delhi`), ampersand punctuation variant (`Kaveri & Sons Trading` vs `Kaveri and Sons Trading`), recurring monthly `₹60,000` lease (`28–31d` cadence), explicit `record_type=reversal` NEFT bounce inflow, automated weekend `auto_debit` instructions, and address-only shared roommate employees + negative reversal vendor payment. Also exercises `case_manager.py report --xlsx` end-to-end.
 
-The investigator subprocess receives **only `blind_evidence/`**, persists state via `scripts/case_manager.py`, runs every `scripts/verify_checks.py` check **twice** to prove byte-identical reproducibility, tests `case_manager.py resume --json`, generates Markdown (and `.xlsx` on Case 6) reports, records local feedback, and is then graded against `sealed_answer_key/answer_key.json` requiring both record-ID match and `check_kind` alignment (`kind_mismatches = 0`).
+The scripted investigator receives **only `blind_evidence/`**, runs predefined checks, and uses `scripts/case_manager.py` to save, resume, and report the case. The harness repeats checks for byte-identical reproducibility and grades the resulting findings against `sealed_answer_key/answer_key.json` using record IDs and check kinds. This measures the scripted path from supplied evidence through verification and reporting.
+
+### Agent acceptance
+
+Start with the same user request, raw records, authorized connectors, model, and time budget in both runs. Give one run the FinDet skill. Keep confirmed outcomes with the reviewer. Let each agent find the next source, choose its own checks, and prepare its own inputs. Score how much money it verified, the unnecessary disputes it raised, and the time and user prompts needed for an actionable report. Score an amount under investigation, a verified overcharge, and a posted recovery separately.
+
+For a card review, evaluate whether the agent traces the interest charge to the prior bill and repayment, names the merchant using the statement and issuer notices, recognizes which payments have posted, and offers the appropriate action. Include an incomplete case and check whether the agent asks for the specific missing evidence while completing the checks it can. Credit a follow-up action when the agent has authorization and captures the receipt. A submitted request stays open until the issuer responds and any approved credit posts.
 
 ---
 
@@ -86,7 +92,7 @@ Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-
    - **Collusive full-chain fabrication:** If an insider fabricates matching PO, GRN, invoice, vendor master, and bank export together with no independent operational counter-record, deterministic reconciliation will mark the chain clean.
    - **Scanned document OCR limitations:** Opt-in `--with-ocr-trial` (`pypdfium2` + `rapidocr-onnxruntime`) targets simple printed scans only and still emits `[TRIAL_OCR]` warnings requiring manual verification against bank CSV/JSON exports; complex grids/handwriting require an approved external layout/OCR-VLM tool (`references/ocr-and-document-extraction.md`).
    - **Large exports:** At 25,000 rows, `map_table.py inspect` suggests optional local DuckDB profiling and slicing. The public marketplace pilot processed 216,536 financial rows for one order-to-payment comparison. Capacity for other formats and checks depends on the data and machine. [Pilot scope](CODEBASE-MATH-LOGIC-AUDIT.md#evidence-follow-ups)
-   - **Harness-level LLM evaluation:** `eval/run_blind_eval.py` evaluates FinDet's workflow and deterministic tools programmatically without making paid live LLM calls; interactive Claude Code / Codex conversational pilot testing remains for Phase 5.
+   - **Agent investigation quality:** The scripted runs establish checker and case-workflow behavior on these inputs. Measuring source discovery, interpretation, and follow-through requires the [agent acceptance run](#agent-acceptance).
 
 ## 5. Adversarial payout reassessment
 

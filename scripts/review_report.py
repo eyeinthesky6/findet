@@ -38,8 +38,10 @@ from case_manager import (  # noqa: E402
     case_feedback_history,
     evidence_retrieval_report_lines,
     case_taskboard_rows,
+    compute_supplier_credit,
     dir_lock,
     largest_active_impact_by_currency,
+    latest_supplier_credit_entries,
     payout_assessment_rows,
     payout_evidence_scope,
     read_case_correlations,
@@ -48,10 +50,14 @@ from case_manager import (  # noqa: E402
     render_case_taskboard,
     render_finding_review_note,
     render_payout_assessment,
+    render_supplier_credit,
+    supplier_credit_rows,
     superseded_payout_findings,
     utc_now,
+    validate_common_cause_tests,
 )
 from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
+from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
@@ -62,8 +68,22 @@ from finmath import (  # noqa: E402
     parse_decimal,
     read_csv_rows,
     read_text_auto,
+    sha256_file,
 )
-from founder_report import DEFAULT_QUEUE_LIMIT, OVERVIEW_END, OVERVIEW_START, render_founder_overview  # noqa: E402
+from founder_report import (  # noqa: E402
+    AUDIT_COVERAGE_END,
+    AUDIT_COVERAGE_START,
+    DEFAULT_QUEUE_LIMIT,
+    OVERVIEW_END,
+    OVERVIEW_START,
+    audit_coverage_rows,
+    common_cause_rows,
+    latest_bank_close_runs,
+    render_audit_coverage,
+    render_common_causes,
+    render_founder_overview,
+)
+from document_evidence import DOCUMENT_EXTENSIONS, normalized_excerpt, read_document_lines  # noqa: E402
 from incidents import active_finding, has_independent_operational_sources  # noqa: E402
 from map_table import _read_xlsx_rows  # noqa: E402
 
@@ -138,7 +158,7 @@ _CURRENCY_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-_CITATION_EXT = r"\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|json|jsonl|ndjson)"
+_CITATION_EXT = r"\.(?:csv|tsv|xlsx|xlsm|xlsb|xls|ods|pdf|txt|md|eml|json|jsonl|ndjson)"
 _ROW_LOCATOR = r"\d+\b|[a-z]+\[\d+\]\.[a-z]+\[\d+\]"
 _CITATION_IN_TEXT_RE = re.compile(
     rf"`(?P<quoted_file>[^`\r\n]+{_CITATION_EXT}(?:#[^`\r\n]+)?):(?P<quoted_row>{_ROW_LOCATOR})`"
@@ -369,6 +389,10 @@ def _resolve_citation(file_ref: str, tracked: dict[str, set[Path]]) -> tuple[Pat
 
 def _read_citable_rows(path: Path, section: str) -> dict[str, set[str]] | None:
     suffix = path.suffix.lower()
+    if suffix in DOCUMENT_EXTENSIONS:
+        if suffix in {".pdf", ".eml"} and not section:
+            return None  # Legacy citations without a page or body stay unverified.
+        return {line: {normalized_excerpt(text)} for line, text in read_document_lines(path, section).items()}
     rows: list[tuple[str | int, Any]]
     if suffix in {".csv", ".tsv"}:
         text, _ = read_text_auto(path)
@@ -408,6 +432,7 @@ def _read_citable_rows(path: Path, section: str) -> dict[str, set[str]] | None:
 
 def _check_citation_row(
     reference: tuple[Path, str], row: str, record_id: str, cache: dict[tuple[Path, str], dict[str, set[str]] | None],
+    *, excerpt: str = "",
 ) -> str:
     if row.isascii() and row.isdigit():
         if len(row) > 12 or int(row) < 1:
@@ -423,6 +448,8 @@ def _check_citation_row(
         return "citation_locator_unverified" if row.isascii() and row.isdigit() else "invalid_citation_row"
     if row not in available:
         return "invalid_citation_row"
+    if excerpt and normalized_excerpt(excerpt) not in available[row]:
+        return "citation_excerpt_mismatch"
     if record_id and record_id != f"row-{row}" and record_id.casefold() not in available[row]:
         return "citation_record_mismatch"
     return ""
@@ -608,6 +635,62 @@ def review_case_deliverables(
         item for item in reversed(journal) if item.get("action") in {"prepare_report", "generate_report"}
         and report_location and item.get("report_path") == report_location
     ), {})
+    latest_map = next((entry for entry in reversed(journal) if entry.get("action") == "verify_money-map"), {})
+    map_outputs = latest_map.get("outputs", {})
+    for name in ("out", "mermaid"):
+        if filename := map_outputs.get(f"{name}_file"):
+            path = Path(filename).resolve()
+            valid = False
+            if path.is_relative_to((resolved_case_dir / "working").resolve()) and path.is_file():
+                with suppress(OSError):
+                    valid = sha256_file(path) == map_outputs.get(f"{name}_sha256")
+            if not valid:
+                _add_issue(errors, "money_map_receipt_invalid", f"Saved money map file {path.name} differs from the case log. Regenerate it.")
+    bank_runs = []
+    for bank_check, keys in (
+        ("bank-activity", ("statement_activity", "statement_balances", "next_evidence")),
+        ("bank-patterns", ("bank_pattern_review",)),
+        ("bank-register", ("cash_register_review",)),
+        ("bank-review", ("bank_review_summary", "cash_register_source")),
+    ):
+        bank_outputs: dict[str, Any] = next(
+            (entry.get("outputs", {}) for entry in reversed(journal) if entry.get("action") == f"verify_{bank_check}"), {},
+        )
+        if keys[0] in bank_outputs:
+            bank_runs.append((bank_check, keys, bank_outputs))
+    current_closes = latest_bank_close_runs(journal)
+    bank_runs.extend(("bank-close", ("bank_close_review",), outputs) for outputs in current_closes)
+    current_close_receipts = {(Path(run["out_file"]).resolve(), run["out_sha256"]) for run in current_closes}
+    for bank_check, keys, bank_outputs in bank_runs:
+        path = Path(bank_outputs["out_file"]).resolve()
+        valid = False
+        check_name = bank_check.replace("-", "_")
+        if path.is_relative_to(resolved_case_dir) and path.is_file():
+            with suppress(OSError, ValueError, KeyError, TypeError):
+                raw = path.read_bytes()
+                if hashlib.sha256(raw).hexdigest() == bank_outputs.get("out_sha256"):
+                    activity = json.loads(raw)
+                    valid = activity["check"] == check_name and all(activity.get(key) == bank_outputs.get(key) for key in keys)
+        if not valid:
+            _add_issue(errors, f"{check_name}_receipt_invalid", f"Saved bank check file {path.name} differs from the case log. Rerun the bank check.")
+        if bank_check == "bank-close" and bank_outputs["bank_close_review"].get("previous_close_verified"):
+            previous = bank_outputs["bank_close_review"].get("previous_close_receipt", {})
+            prior = Path(previous.get("path", "")).resolve()
+            prior_valid = False
+            if (prior, previous.get("sha256")) in current_close_receipts and prior.is_relative_to(resolved_case_dir) and prior.is_file():
+                with suppress(OSError):
+                    prior_valid = sha256_file(prior) == previous.get("sha256")
+            if not prior_valid:
+                _add_issue(errors, "bank_close_previous_receipt_invalid",
+                           f"The previous close {prior.name} changed or was superseded. Rerun the affected close using the latest verified receipt.")
+    cash_register = next((outputs for check, _, outputs in bank_runs if check == "bank-register"), {})
+    for consumer_name in ("bank-review", "cfo-cashflow"):
+        latest_outputs: dict[str, Any] = next(
+            (entry.get("outputs", {}) for entry in reversed(journal) if entry.get("action") == f"verify_{consumer_name}"), {},
+        )
+        register_source = latest_outputs.get("cash_register_source")
+        if register_source and (register_source["path"], register_source["sha256"]) != (cash_register.get("out_file"), cash_register.get("out_sha256")):
+            _add_issue(errors, "cash_register_consumer_stale", f"Rerun {consumer_name} with the latest cash register before presenting the report.")
     report_text = ""
     if resolved_report is None or not resolved_report.is_file():
         _add_issue(
@@ -742,10 +825,69 @@ def review_case_deliverables(
     # 3. Validate findings.json schema & source citations + non-accusation
     raw_findings = find_doc.get("findings", [])
     payout_rows = _review_payout_assessments(hyp_doc.get("hypotheses", []), raw_findings, manifest, journal, journaled_checks, report_text, errors)
+    credit_rows = supplier_credit_rows(manifest, journal, integrity_rows)
+    for (scope, entry), credit_row in zip(sorted(latest_supplier_credit_entries(journal).items()), credit_rows, strict=True):
+        if credit_row[4] == "needs_recheck":
+            continue
+        try:
+            expected = compute_supplier_credit(manifest, scope, entry["assessment"]["as_of"])
+        except (FinDataError, CaseError, OSError, ValueError) as exc:
+            _add_issue(errors, "supplier_credit_replay_failed", f"Could not recheck supplier credit {scope[-1]}: {exc}")
+        else:
+            if entry["assessment"] != expected:
+                _add_issue(errors, "supplier_credit_drift", f"Reassess supplier credit {scope[-1]}. Its case record differs from the source.")
+    if [line for line in report_text.splitlines() if line.startswith("- **Supplier credit `")] != [
+        render_supplier_credit(row) for row in credit_rows
+    ]:
+        _add_issue(errors, "supplier_credit_report_drift", "Supplier credit outcomes differ from the case. Regenerate the report.")
     validated_findings: list[dict[str, Any]] = []
     hypothesis_ids = {str(h["id"]) for h in hyp_doc.get("hypotheses", [])}
     citation_rows: dict[tuple[Path, str], dict[str, set[str]] | None] = {}
+    tested_hypotheses = []
+    for hypothesis in hyp_doc.get("hypotheses", []):
+        if "common_cause_tests" not in hypothesis:
+            continue
+        hid = hypothesis["id"]
+        try:
+            common_tests = validate_common_cause_tests(hypothesis["common_cause_tests"])
+        except CaseError as exc:
+            _add_issue(errors, "invalid_common_cause_tests", f"{hid}. {exc}", hypothesis_id=hid)
+            continue
+        tested_hypotheses.append({"id": hid, "common_cause_tests": common_tests})
+        for test in common_tests:
+            for citation in test["citations"]:
+                source = _resolve_citation(citation["file"], tracked)
+                if source is None or source[0] not in registered_sources or _check_citation_row(
+                    source, str(citation["row"]), str(citation.get("record_id") or ""), citation_rows,
+                    excerpt=str(citation.get("excerpt") or ""),
+                ):
+                    _add_issue(
+                        errors, "invalid_common_cause_citation",
+                        f"{hid} needs a verified original locator for {citation['file']}:{citation['row']}.",
+                        hypothesis_id=hid,
+                    )
+    tested_causes = common_cause_rows(tested_hypotheses)
     journaled_amounts = _journaled_verified_amounts(journaled_checks, tracked)
+    comparison_proofs: dict[tuple[str, str], list[set[tuple[Path, str, str]]]] = {}
+    for check in journaled_checks:
+        family = check.get("check")
+        if family not in {"match", "operational-review"}:
+            continue
+        for candidate in check.get("findings", []):
+            kind = str(candidate.get("kind") or "")
+            citations = candidate.get("citations", [])
+            if family == "match" and kind != "payment_before_agreed_due_date":
+                continue
+            if family == "operational-review" and (len(citations) != 2 or not all(item.get("excerpt") for item in citations)):
+                continue
+            locations = {
+                (*ref, str(citation["row"]).strip())
+                for citation in citations
+                if citation.get("row") is not None
+                and (ref := _resolve_citation(str(citation.get("file") or ""), tracked)) is not None
+            }
+            if len(locations) == 2 and isinstance(candidate.get("calculation"), str):
+                comparison_proofs.setdefault((kind, candidate["calculation"]), []).append(locations)
     for idx, rf in enumerate(raw_findings):
         try:
             vf = _validate_finding_payload(rf)
@@ -785,7 +927,10 @@ def review_case_deliverables(
             row_val = cit.get("row")
             if row_val is not None:
                 row_str = str(row_val).strip()
-                issue = _check_citation_row(reference, row_str, str(cit.get("record_id") or "").strip(), citation_rows)
+                issue = _check_citation_row(
+                    reference, row_str, str(cit.get("record_id") or "").strip(), citation_rows,
+                    excerpt=str(cit.get("excerpt") or ""),
+                )
                 if issue:
                     _add_issue(
                         warnings if issue == "citation_locator_unverified" else errors,
@@ -819,6 +964,19 @@ def review_case_deliverables(
                         f"Finding '{fid}' needs a journaled check output with the same source rows, amount and currency.",
                         finding_id=fid,
                     )
+            if vf.get("check_kind") == "payment_before_agreed_due_date" and not any(
+                locations <= located_citations
+                for locations in comparison_proofs.get(("payment_before_agreed_due_date", vf["summary"]), [])
+            ):
+                _add_issue(errors, "unverified_payment_timing",
+                           f"Finding '{fid}' needs a saved, journaled date comparison using the same invoice and payment rows.",
+                           finding_id=fid)
+        if strict_evidence and substantive and vf.get("decision") and any(c.get("excerpt") for c in primary_citations):
+            comparison_key = (str(vf.get("check_kind") or ""), vf["summary"])
+            if not any(locations <= located_citations for locations in comparison_proofs.get(comparison_key, [])):
+                _add_issue(errors, "unverified_document_comparison",
+                           f"Finding '{fid}' needs a saved, journaled comparison using the same original document lines.",
+                           finding_id=fid)
         if strict_evidence and vf["status"] == "corroborated_suspicion":
             resolved_sources = {path for path, _, _ in located_citations}
             owners = {
@@ -841,6 +999,10 @@ def review_case_deliverables(
     impact_by_currency = largest_active_impact_by_currency(validated_findings)
 
     if report_text.strip():
+        if len(tested_causes) > 1 and render_common_causes(tested_causes) not in report_text:
+            _add_issue(errors, "common_cause_report_drift", "The common explanations table differs from the case. Regenerate the report.")
+        elif len(tested_causes) == 1 and "## Common explanations tested\n" in report_text:
+            _add_issue(errors, "common_cause_report_drift", "The case has no recorded common-cause tests. Regenerate the report.")
         feedback_section = re.search(r"^## 8\. Local Feedback Log\n.*?(?=^## |\Z)", report_text, re.M | re.S)
         if (feedback or feedback_section) and (
             not feedback_section or feedback_section[0].strip() != render_case_feedback_log(feedback).strip()
@@ -856,7 +1018,14 @@ def review_case_deliverables(
                 limit=queue.get("limit", DEFAULT_QUEUE_LIMIT), focus_finding=queue.get("focus_finding", ""),
             )
             if overview not in report_text or report_text.count(OVERVIEW_START) != 1:
-                _add_issue(errors, "founder_overview_drift", "The founder queue or connection map differs from the current case. Regenerate the report.")
+                _add_issue(errors, "founder_overview_drift", "The review queue or connection map differs from the current case. Regenerate the FinDet report.")
+        if (
+            receipt.get("audit_coverage") or AUDIT_COVERAGE_START in report_text or AUDIT_COVERAGE_END in report_text
+        ) and (
+            render_audit_coverage(journal) not in report_text
+            or any(report_text.count(marker) != 1 for marker in (AUDIT_COVERAGE_START, AUDIT_COVERAGE_END))
+        ):
+            _add_issue(errors, "audit_coverage_drift", "The coverage table differs from the case log. Regenerate the FinDet report.")
         acc_hit = _ACCUSATORY_RE.search(report_text)
         if acc_hit:
             _add_issue(
@@ -942,6 +1111,32 @@ def review_case_deliverables(
     elif resolved_xlsx is not None and resolved_xlsx.is_file():
         try:
             all_sheets, _, xlsx_rows = _read_xlsx_rows(resolved_xlsx, sheet_name="Findings")
+            head_rows = expense_head_workbook_rows(resolved_case_dir, journal)
+            if head_rows or "Expense_Heads" in all_sheets:
+                actual_heads = []
+                if "Expense_Heads" in all_sheets:
+                    _, _, head_sheet = _read_xlsx_rows(resolved_xlsx, sheet_name="Expense_Heads")
+                    actual_heads = [cells for _, cells in head_sheet]
+                expected_heads = [[sanitize_excel_text(cell) for cell in row] for row in head_rows]
+                if actual_heads != expected_heads:
+                    _add_issue(errors, "expense_head_workbook_drift", "The workbook's expense heads differ from the saved check.")
+            if len(tested_causes) > 1 or "Common_Causes" in all_sheets:
+                actual_causes = []
+                if "Common_Causes" in all_sheets:
+                    _, _, cause_rows = _read_xlsx_rows(resolved_xlsx, sheet_name="Common_Causes")
+                    actual_causes = [cells for _, cells in cause_rows]
+                expected_causes = [[sanitize_excel_text(cell) for cell in row] for row in tested_causes]
+                if actual_causes != expected_causes:
+                    _add_issue(errors, "common_cause_xlsx_drift", "The workbook's common explanations differ from the case. Regenerate the workbook.")
+            if receipt.get("audit_coverage") or "Audit_Coverage" in all_sheets:
+                actual_coverage = []
+                if "Audit_Coverage" in all_sheets:
+                    _, _, coverage_sheet = _read_xlsx_rows(resolved_xlsx, sheet_name="Audit_Coverage")
+                    actual_coverage = [cells for _, cells in coverage_sheet]
+                expected_coverage = [[sanitize_excel_text(cell) for cell in row] for row in audit_coverage_rows(journal)]
+                if actual_coverage != expected_coverage:
+                    _add_issue(errors, "audit_coverage_xlsx_drift",
+                               "The workbook coverage table differs from the case log. Regenerate the workbook.")
             if "Task_Ledger" in all_sheets:
                 _, _, actual_tasks = _read_xlsx_rows(resolved_xlsx, sheet_name="Task_Ledger")
                 expected_rows = [[sanitize_excel_text(cell) for cell in row] for row in taskboard]
@@ -957,6 +1152,13 @@ def review_case_deliverables(
                     actual_payout_rows = [cells for _, cells in payout_sheet[1:]]
                 if actual_payout_rows != payout_rows:
                     _add_issue(errors, "payout_xlsx_drift", "Workbook payout reassessments differ from the case. Regenerate the workbook.")
+            if credit_rows or "Supplier_Credits" in all_sheets:
+                actual_credit_rows = []
+                if "Supplier_Credits" in all_sheets:
+                    _, _, credit_sheet = _read_xlsx_rows(resolved_xlsx, sheet_name="Supplier_Credits")
+                    actual_credit_rows = [(cells + [""] * 12)[:12] for _, cells in credit_sheet[1:]]
+                if actual_credit_rows != credit_rows:
+                    _add_issue(errors, "supplier_credit_xlsx_drift", "Workbook supplier credits differ from the case. Regenerate the workbook.")
             missing_sheets = [s for s in _REQUIRED_XLSX_SHEETS if s not in all_sheets]
             if missing_sheets:
                 _add_issue(
@@ -1120,10 +1322,14 @@ def review_case_deliverables(
 
         grounded_decimals: dict[str, set[Decimal]] = {}
         _collect_grounded_decimals(validated_findings, grounded_decimals)
+        for credit_row in credit_rows:
+            for amount in credit_row[6:10]:
+                if amount:
+                    _add_grounded_decimal(grounded_decimals.setdefault(credit_row[5], set()), Decimal(amount))
         for cur, total in impact_by_currency.items():
             _add_grounded_decimal(grounded_decimals.setdefault(cur, set()), total)
         for wdoc in working_json_docs:
-            _collect_grounded_decimals(wdoc, grounded_decimals)
+            _collect_grounded_decimals({key: value for key, value in wdoc.items() if key != "parameters"}, grounded_decimals)
         amounts_by_finding: dict[str, dict[str, set[Decimal]]] = {}
         for finding in validated_findings:
             amounts: dict[str, set[Decimal]] = {}

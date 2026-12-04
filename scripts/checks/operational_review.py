@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
+    fmt_report_amount,
     make_check_result,
     make_citation,
     parse_date,
@@ -42,6 +43,11 @@ RULES = {
         "Procurement", "Payables", "Independent facilities reviewer", "benchmark", "Compare the all-in lease price",
         "Obtain a comparable firm quote or signed lease and normalize location, usable area, fit-out and lease terms.",
         "Fit-out, services or lease flexibility may explain a higher price.",
+    ),
+    "delay_deduction_recovery": ReviewRule(
+        "Procurement", "Payables", "Independent procurement reviewer", "limit", "Check recovery of assessed delay deductions",
+        "Obtain signed terms, dated acceptance, approved extensions or waivers, and settlement, credit or bank records showing recovery.",
+        "A valid extension, independently approved waiver, an earlier deduction or a later credit may explain the difference.",
     ),
     "equipment_acceptance": ReviewRule(
         "Procurement", "Payables", "Independent equipment custodian", "equal", "Verify the equipment delivered",
@@ -129,11 +135,28 @@ def _compare(rule: ReviewRule, review: dict[str, Any], proof: dict[str, Any]) ->
     return billed <= limit
 
 
+def _describe_difference(rule: ReviewRule, review: dict[str, Any], proof: dict[str, Any]) -> str:
+    claimed, supported = str(review["claimed_value"]).strip(), str(proof["supported_value"]).strip()
+    if rule.comparison == "equal":
+        return "The proposed or recorded value differs from the supporting record."
+    billed, allowed = parse_decimal(claimed), parse_decimal(supported)
+    unit = str(review["unit"]).strip()
+    currency = str(review.get("currency") or "").strip().upper()
+    label = f"{currency} " if currency else ""
+    source = "comparable benchmark" if rule.comparison == "benchmark" else "supporting value"
+    record = f"Record {review['incident_id']}. " if review.get("_source_excerpt") else ""
+    return (
+        f"{record}Recorded {label}{fmt_report_amount(billed, currency, grouped=True)} "
+        f"versus {label}{fmt_report_amount(allowed, currency, grouped=True)} in the {source}. "
+        f"Difference {label}{fmt_report_amount(billed - allowed, currency, grouped=True)} on the same basis ({unit})."
+    )
+
+
 def check_operational_review(
-    reviews: list[dict[str, Any]], proof_rows: list[dict[str, Any]], *, as_of: date, date_format: str,
+    reviews: list[dict[str, Any]], proof_rows: list[dict[str, Any]], *, as_of: date, date_format: str, allow_empty: bool = False,
 ) -> dict[str, Any]:
     """Review exact scoped records from independently obtained evidence."""
-    if not reviews:
+    if not reviews and not allow_empty:
         raise FinDataError("Operational review requires at least one review row.")
     proofs = defaultdict(list)
     for proof in proof_rows:
@@ -162,6 +185,8 @@ def check_operational_review(
         seen.add(key)
         due = parse_date(review.get("decision_date"), fmt=date_format)
         citations = [make_citation(review, "Proposed commitment, billed use or payout under review")]
+        if review.get("_source_excerpt"):
+            citations[0]["excerpt"] = review["_source_excerpt"]
         decision = {"as_of": as_of.isoformat(), "due_date": due.isoformat(), "owner_role": rule.owner_role}
         candidates = proofs.get(key, [])
         result = None
@@ -171,19 +196,23 @@ def check_operational_review(
                 if scenario not in APPROVAL_SCENARIOS or (
                         review.get("claimed_value") == "approved" and proof.get("supported_value") in {"approved", "denied"}):
                     result = _compare(rule, review, proof)
-                citations.append(make_citation(proof, "Independent operational evidence supplied for review"))
+                citation = make_citation(proof, "Independent operational evidence supplied for review")
+                if proof.get("_source_excerpt"):
+                    citation["excerpt"] = proof["_source_excerpt"]
+                citations.append(citation)
         if result is True:
             cleared.append({"check_kind": scenario, "incident": incident, "decision": decision, "citations": citations})
             continue
 
         status = "insufficient_evidence"
         summary = "Available records do not resolve this decision."
+        if review.get("_source_excerpt") and rule.comparison != "equal":
+            currency = str(review.get("currency") or "").strip().upper()
+            number = fmt_report_amount(parse_decimal(review["claimed_value"]), currency, grouped=True)
+            summary = f"For {incident['incident_id']}, the cited source records {currency + ' ' if currency else ''}{number}. {summary}"
         if result is False:
             status = "unexplained_anomaly" if rule.comparison == "benchmark" else "verified_discrepancy"
-            summary = (
-                "The proposed price exceeds the supplied comparable benchmark."
-                if rule.comparison == "benchmark" else "The proposed or recorded value differs from the supporting record."
-            )
+            summary = _describe_difference(rule, review, candidates[0])
         findings.append({
             "kind": scenario, "title": rule.title, "status": status,
             "evidence_confidence": "low" if result is None else "medium",

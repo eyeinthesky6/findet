@@ -21,11 +21,30 @@ from finmath import (
     parse_decimal,
     record_id_of,
     resolve_currency,
+    split_export_copies,
     vendor_key,
 )
 
 
 _SEQ_TAIL_RE = re.compile(r"^(.*?)(\d+)$")
+
+
+def _unreferenced_duplicate(group: list[dict[str, Any]], sequence: int) -> dict[str, Any]:
+    first = group[0]
+    return {
+        "id": f"DUP-{sequence:03d}",
+        "kind": "possible_duplicate_without_invoice_reference",
+        "status": "unexplained_anomaly",
+        "evidence_confidence": "low",
+        "vendor_key": first["vendor_key"],
+        "vendor_name": first["vendor_name"],
+        "currency": first["currency"],
+        "record_ids": [item["id"] for item in group],
+        "calculation": "Entries have similar amounts for the same vendor. At least one invoice reference is missing.",
+        "citations": [make_citation(item["row"], f"date={item['date'].isoformat()}") for item in group],
+        "alternative_explanations": ["Separate authorized charges or repeated rows in the export."],
+        "missing_evidence": ["Provide the underlying invoice references and corresponding bank clearing records."],
+    }
 
 
 def _are_strictly_sequential_ids(inv_a: str, inv_b: str) -> bool:
@@ -74,7 +93,15 @@ def check_duplicates(
     parsed: list[dict[str, Any]] = []
     credits: list[dict[str, Any]] = []
 
-    for row in records:
+    unique_records, copies = split_export_copies(records, "record_id", "invoice_id", "payment_id")
+    lookalikes.extend({
+        "kind": "repeated_duplicate_input_export_row",
+        "record_id": record_id_of(copy),
+        "reason": "The same stable ID and fields appear more than once. The identical export row is counted once.",
+        "citations": [make_citation(first, "first row"), make_citation(copy, "repeated row")],
+    } for first, copy in copies)
+
+    for row in unique_records:
         amt = parse_decimal(row.get("amount"), field_name="amount")
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
@@ -251,7 +278,7 @@ def check_duplicates(
                 }
             )
 
-    # 1. Exact duplicate detection (same vendor, currency, amount, and normalized invoice_no; or blank invoice_no + same date).
+    # 1. Exact invoice references and same-day lookalikes without an invoice reference.
     consumed: set[int] = set(recurring_indices)
     exact_groups: dict[tuple[Any, ...], list[int]] = defaultdict(list)
     for idx, item in enumerate(active):
@@ -271,9 +298,12 @@ def check_duplicates(
         for i in ordered:
             consumed.add(i)
         first = active[ordered[0]]
+        finding_seq += 1
+        if not first["norm_inv"]:
+            findings.append(_unreferenced_duplicate([active[i] for i in ordered], finding_seq))
+            continue
         total_amt = sum((active[i]["amount"] for i in ordered), Decimal("0"))
         excess_amt = total_amt - first["amount"]
-        finding_seq += 1
         findings.append(
             {
                 "id": f"DUP-{finding_seq:03d}",
@@ -384,10 +414,13 @@ def check_duplicates(
             ]
             if not reasons:
                 continue
+            finding_seq += 1
+            if any(not active[i]["norm_inv"] for i in sub):
+                findings.append(_unreferenced_duplicate([active[i] for i in sub], finding_seq))
+                continue
             first = active[sub[0]]
             total_amt = sum((active[i]["amount"] for i in sub), Decimal("0"))
             excess_amt = total_amt - first["amount"]
-            finding_seq += 1
             findings.append(
                 {
                     "id": f"DUP-{finding_seq:03d}",
@@ -501,6 +534,7 @@ def check_duplicates(
         },
         input_summary={
             "total_records": len(records),
+            "repeated_export_rows_excluded": len(copies),
             "active_positive_records": len(active),
             "credit_notes_seen": len(credits),
             "credit_notes_applied": len(used_credit_indices),

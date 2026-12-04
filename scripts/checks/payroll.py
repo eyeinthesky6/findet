@@ -171,6 +171,8 @@ def check_payroll_reconciliation(
             matched_keys = {_emp_key(row) for row in matched_rows}
             conflict = bool(eid and not id_matches and any(_emp_id(row) for row in matched_rows))
             conflict |= bool(id_matches and bank_matches and eid not in {_emp_id(row) for row in bank_matches})
+            registered_accounts = {account for row in id_matches if (account := _emp_bank(row))}
+            conflict |= bool(bank and registered_accounts and bank not in registered_accounts)
             if conflict or len(matched_keys) > 1:
                 unresolved_bank_rows.append(brow)
                 unresolved_employee_keys.update(matched_keys | {_emp_key(row) for row in bank_matches})
@@ -213,7 +215,7 @@ def check_payroll_reconciliation(
         if unresolved_bank_rows:
             coverage.append({
                 "kind": "payroll_bank_identity_unresolved", "count": len(unresolved_bank_rows),
-                "detail": "Some bank payments have missing or conflicting employee identity. Confirm their assignment before comparing affected employee totals.",
+                "detail": "Some bank payments have missing or conflicting employee identity or destination account. Confirm their assignment before comparing affected employee totals.",
                 "citations": [make_citation(row, "Bank payout with unresolved employee identity") for row in unresolved_bank_rows],
             })
     else:

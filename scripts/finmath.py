@@ -70,10 +70,27 @@ CURRENCY_MINOR_DIGITS = {
     **dict.fromkeys(("BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"), 3),
     **dict.fromkeys(("CLF", "UYW"), 4),
 }
-CURRENCY_CODE_PATTERN = "|".join(sorted(
+_CASE_INSENSITIVE_CURRENCY_CODES = (
     {"INR", "USD", "EUR", "GBP", "AED", "SGD", "AUD", "CAD", "CHF", "HKD", "NZD", "CNY"}
     | CURRENCY_MINOR_DIGITS.keys()
+)
+# Remaining List One codes with two minor units. Require uppercase for newly
+# recognized codes so ordinary prose such as "try 2 files" is not money.
+_TWO_MINOR_UNIT_CODES = frozenset((
+    "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD", "BDT", "BMD", "BND", "BOB", "BOV", "BRL", "BSD",
+    "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHE", "CHF", "CHW", "CNY", "COP", "COU", "CRC", "CUP", "CVE", "CZK", "DKK", "DOP",
+    "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS", "GIP", "GMD", "GTQ", "GYD", "HKD", "HNL", "HTG", "HUF",
+    "IDR", "ILS", "INR", "IRR", "JMD", "KES", "KGS", "KHR", "KPW", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "MAD", "MDL",
+    "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MXV", "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR",
+    "NZD", "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "QAR", "RON", "RSD", "RUB", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP",
+    "SLE", "SOS", "SRD", "SSP", "STN", "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "USD",
+    "USN", "UYU", "UZS", "VED", "VES", "WST", "XAD", "XCD", "XCG", "YER", "ZAR", "ZMW", "ZWG",
 ))
+_ADDITIONAL_CURRENCY_CODES = _TWO_MINOR_UNIT_CODES - _CASE_INSENSITIVE_CURRENCY_CODES
+CURRENCY_CODE_PATTERN = (
+    "|".join(sorted(_CASE_INSENSITIVE_CURRENCY_CODES))
+    + "|(?-i:" + "|".join(sorted(_ADDITIONAL_CURRENCY_CODES)) + ")"
+)
 _CURRENCY_PREFIX_RE = re.compile(
     rf"^([+-]?)([$€£₹]|Rs\.?|(?:{CURRENCY_CODE_PATTERN})(?=\s|[+-]?\d|\())\s*(.+)$",
     re.IGNORECASE,
@@ -479,6 +496,26 @@ def record_id_of(row: dict[str, Any]) -> str:
         if val:
             return val
     return f"row-{row.get('_source_row', '?')}"
+
+
+def split_export_copies(
+    rows: list[dict[str, Any]], *id_fields: str,
+) -> tuple[list[dict[str, Any]], list[tuple[dict[str, Any], dict[str, Any]]]]:
+    """Keep one copy of each stable ID and identical payload, ignoring source locators."""
+    unique: list[dict[str, Any]] = []
+    copies: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    seen: dict[bytes, dict[str, Any]] = {}
+    for row in rows:
+        if any(str(row.get(field) or "").strip() for field in id_fields):
+            values = {key: value for key, value in row.items()
+                      if key not in {"source_file", "source_row", "_source_file", "_source_row"}}
+            fingerprint = hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode("utf-8")).digest()
+            if fingerprint in seen:
+                copies.append((seen[fingerprint], row))
+                continue
+            seen[fingerprint] = row
+        unique.append(row)
+    return unique, copies
 
 
 def clean_text_cell(value: Any) -> str:

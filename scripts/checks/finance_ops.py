@@ -9,6 +9,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from typing import Any
 
+from checks.expense_heads import NON_EXPENSE_KINDS, expense_entry_kind, summarize_expense_heads
 from finmath import (
     FinDataError,
     decimal_median,
@@ -111,6 +112,8 @@ def check_finance_ops_summary(
     concentration_alert_pct: Decimal | None = None,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    review_expense_heads: bool = False,
+    expense_heads: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Compute monthly burn rollups, vendor spikes, AR/AP ageing, and daily cash limit checks."""
     if ageing_basis not in {"due_date", "invoice_date"}:
@@ -128,12 +131,19 @@ def check_finance_ops_summary(
     cash_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
     cash_receipts_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
     seen_months: set[str] = set()
+    head_entries: list[tuple[dict[str, Any], date, str, Decimal]] = []
+    skipped_settlements = 0
+    review_heads = review_expense_heads or expense_heads is not None
 
     for row in transactions:
+        entry_kind = expense_entry_kind(row) if review_heads else ""
+        if entry_kind in NON_EXPENSE_KINDS:
+            skipped_settlements += 1
+            continue
         amt = parse_decimal(row.get("amount"), field_name="amount")
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
-        is_rev = is_credit_or_reversal(row, amt)
+        is_rev = is_credit_or_reversal(row, amt) or entry_kind == "expense_credit"
         signed_amt = -abs(amt) if is_rev else amt
         ym = dt.strftime("%Y-%m")
         vkey = vendor_key(row)
@@ -146,11 +156,15 @@ def check_finance_ops_summary(
             "IN", "INFLOW", "RECEIPT", "CUSTOMER_PAYMENT", "SALES_RECEIPT",
             "COLLECTION", "CR", "CREDIT", "DEPOSIT", "AR", "AR_RECEIPT",
         } or bool(not direction and row.get("customer_name") and not row.get("vendor_name"))
+        if entry_kind == "expense_credit":
+            is_inflow_receipt = False
         if not is_inflow_receipt:
             seen_months.add(ym)
             monthly_totals[cur][ym] += signed_amt
             vendor_totals[(cur, vname)] += signed_amt
             vendor_monthly[(cur, vkey)][ym].append({"row": row, "amount": signed_amt, "date": dt, "vendor_name": vname})
+            if review_heads:
+                head_entries.append((row, dt, cur, signed_amt))
 
         pmode = str(row.get("payment_mode") or "").strip().lower()
         is_cash_mode = bool(re.search(r"\bcash\b", pmode)) or (
@@ -754,6 +768,14 @@ def check_finance_ops_summary(
         if cur_entry:
             concentration_summary[cur] = cur_entry
 
+    head_counts: dict[str, int] = {}
+    head_result = None
+    if review_heads:
+        inventory, head_counts, head_gaps = summarize_expense_heads(head_entries, expense_heads)
+        head_counts["excluded_non_expense_rows"] = skipped_settlements
+        coverage.extend(head_gaps)
+        head_result = {"expense_heads": inventory}
+
     return make_check_result(
         check_name="spend_summary",
         parameters={
@@ -776,11 +798,13 @@ def check_finance_ops_summary(
             "ageing_buckets_by_side": ageing_summary_by_side,
             "banker_drawing_power_ineligible_ar": banker_dp_ineligible_ar,
             "counterparty_concentration": concentration_summary,
+            **head_counts,
         },
         findings=findings,
         lookalikes_filtered=lookalikes,
         coverage_limitations=coverage,
         untrusted_text_warnings=warnings,
+        extra=head_result,
     )
 
 

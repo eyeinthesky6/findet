@@ -43,6 +43,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from finmath import (
+    CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
     FinDataError,
     VALID_CONFIDENCE,
@@ -55,6 +56,7 @@ from finmath import (
     load_records,
     parse_decimal,
     protect_inputs,
+    read_csv_rows,
     read_text_auto,
     sha256_file,
     workspace_output_path,
@@ -63,7 +65,20 @@ from finmath import (
 )
 from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
 from checks.payout_reassessment import assess_payout
-from founder_report import DEFAULT_QUEUE_LIMIT, incident_numbers, render_founder_overview
+from checks.supplier_credit import REF as CREDIT_REF
+from checks.supplier_credit import SCOPE_FIELDS as CREDIT_SCOPE_FIELDS
+from checks.supplier_credit import SOURCE_FIELDS as CREDIT_SOURCE_FIELDS
+from checks.supplier_credit import SOURCE_TYPES as CREDIT_SOURCE_TYPES
+from checks.supplier_credit import assess_supplier_credit, credit_date
+from founder_report import (
+    COMMON_CAUSE_OUTCOMES,
+    DEFAULT_QUEUE_LIMIT,
+    common_cause_rows,
+    incident_numbers,
+    render_audit_coverage,
+    render_common_causes,
+    render_founder_overview,
+)
 from incidents import (
     active_finding,
     connection_reference,
@@ -83,6 +98,7 @@ VALID_INDEPENDENCE = (
     "unverified",
 )
 PAYOUT_EVIDENCE_ROLES = ("vendor_payment", "vendor_master_baseline", "vendor_bank_change_log")
+SUPPLIER_CREDIT_ACTION = "verify_supplier_credit"
 VALID_HYPOTHESIS_STATUS = (
     "open",
     "supported",
@@ -639,6 +655,31 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             None,
         )
         role = getattr(args, "role", "") or (existing or {}).get("role", "")
+        saved_credit_scope = (existing or {}).get("credit_scope")
+        credit_scope = getattr(args, "credit_scope", None) or saved_credit_scope
+        if role in CREDIT_SOURCE_TYPES and (args.independence not in CREDIT_SOURCE_TYPES[role] or not args.source_owner.strip()):
+            raise CaseError("Use the required source independence and name the original system or document owner for this credit role.")
+        if credit_scope:
+            if role not in {"supplier_credit_offset", "supplier_credit_bank"}:
+                raise CaseError("--credit-scope applies to supplier offset or bank refund evidence.")
+            _credit_scope((*credit_scope, "scope"))
+            if saved_credit_scope and credit_scope != saved_credit_scope:
+                raise CaseError("Register a new snapshot to change its supplier credit coverage scope.")
+        saved_replacements = (existing or {}).get("supersedes_credit_evidence", [])
+        replacements = getattr(args, "supersedes_credit_evidence", None) or saved_replacements
+        if replacements:
+            previous_by_id = {entry["evidence_id"]: entry for entry in evidence_list if entry is not existing}
+            if (
+                role not in CREDIT_SOURCE_TYPES or len(set(replacements)) != len(replacements)
+                or any(
+                    (previous_by_id.get(evidence_id, {}).get("role"), previous_by_id.get(evidence_id, {}).get("source_owner"))
+                    != (role, args.source_owner) for evidence_id in replacements
+                )
+                or (existing is not None and replacements != saved_replacements)
+            ):
+                raise CaseError("A supplier credit correction must use the same evidence role and original source owner.")
+            if not args.description.strip() and existing is None:
+                raise CaseError("Describe the original source's correction when replacing supplier credit evidence.")
         if existing is not None:
             if existing["sha256"] != sha256:
                 raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
@@ -689,6 +730,10 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
         }
         if role:
             entry["role"] = role
+        if credit_scope:
+            entry["credit_scope"] = credit_scope
+        if replacements:
+            entry["supersedes_credit_evidence"] = replacements
         if retrieval:
             entry["retrieval"] = retrieval
         authorized_root = new_root or (existing or {}).get("authorized_root")
@@ -722,6 +767,35 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
         return entry
 
 
+def validate_common_cause_tests(tests: Any) -> list[dict[str, Any]]:
+    if not isinstance(tests, list):
+        raise CaseError("Common-cause tests must be a JSON array.")
+    results = []
+    for test in tests:
+        if not isinstance(test, dict):
+            raise CaseError("Each common-cause test must be an object.")
+        fields = ("cause", "scope", "basis")
+        if any(not isinstance(test.get(field), str) or not test[field].strip() for field in fields):
+            raise CaseError("Each common-cause test needs a cause, scope and evidence summary.")
+        outcome = test.get("outcome")
+        if not isinstance(outcome, str) or outcome not in COMMON_CAUSE_OUTCOMES:
+            raise CaseError("Use explains, ruled_out or needs_evidence for a common-cause test outcome.")
+        citations = test.get("citations", [])
+        if not isinstance(citations, list) or any(
+            not isinstance(citation, dict) or not isinstance(citation.get("file"), str) or not citation["file"].strip()
+            or type(citation.get("row")) is not int or citation["row"] < 1
+            for citation in citations
+        ):
+            raise CaseError("Common-cause citations require an original file and a positive row or line number.")
+        if outcome != "needs_evidence" and not citations:
+            raise CaseError("Cite the original source rows before concluding a common-cause test.")
+        record = {field: test[field].strip() for field in fields}
+        for field, wording in record.items():
+            _check_non_accusatory(wording, f"common-cause {field}")
+        results.append({**record, "outcome": outcome, "citations": citations})
+    return results
+
+
 def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] | None = None) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
@@ -729,6 +803,8 @@ def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] |
     _check_non_accusatory(args.notes or "", "hypothesis notes")
     for alt in args.alternative:
         _check_non_accusatory(str(alt), "hypothesis alternative")
+    common_cause_file = getattr(args, "common_causes_json", "")
+    common_causes = validate_common_cause_tests(_read_json(Path(common_cause_file).expanduser())) if common_cause_file else None
 
     with dir_lock(case_dir):
         hyp_data = _read_json(case_dir / "hypotheses.json")
@@ -751,6 +827,10 @@ def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] |
         }
         if assessment is not None:
             entry["assessment"] = assessment
+        if common_causes is not None:
+            entry["common_cause_tests"] = common_causes
+        elif existing and "common_cause_tests" in existing:
+            entry["common_cause_tests"] = existing["common_cause_tests"]
         if existing is not None:
             hypotheses[hypotheses.index(existing)] = entry
             action = "update_hypothesis"
@@ -767,6 +847,7 @@ def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] |
                 "action": action,
                 "hypothesis_id": args.id,
                 "status": args.status,
+                **({"common_cause_tests": common_causes} if common_causes is not None else {}),
                 "summary": f"{action} {args.id}: {args.statement}",
             },
         )
@@ -774,6 +855,8 @@ def cmd_add_hypothesis(args: argparse.Namespace, *, assessment: dict[str, Any] |
 
 
 def cmd_log(args: argparse.Namespace) -> dict[str, Any]:
+    if args.action.strip().lower() == SUPPLIER_CREDIT_ACTION:
+        raise CaseError("Use reassess-supplier-credit to record a supplier credit result.")
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
     record: dict[str, Any] = {
@@ -952,6 +1035,145 @@ def upsert_finding_record(
             },
         )
         return validated
+
+
+def _credit_scope(values: tuple[str, ...]) -> tuple[str, str, str, str]:
+    entity, supplier, currency, credit_id = values
+    if not all(CREDIT_REF.fullmatch(ref) for ref in (entity, supplier, credit_id)):
+        raise CaseError("Supply exact entity, supplier and credit IDs using letters, digits or reference punctuation.")
+    if not re.fullmatch(CURRENCY_CODE_PATTERN, currency):
+        raise CaseError("Supply the credit currency as an uppercase currency code.")
+    return entity, supplier, currency, credit_id
+
+
+def supplier_credit_sources(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    fields = ("resolved_path", "sha256", "role", "independence", "source_owner", "period", "coverage_gaps", "credit_scope")
+    entries = manifest["evidence"]
+    replaced = {evidence_id for entry in entries for evidence_id in entry.get("supersedes_credit_evidence", [])}
+    return {
+        entry["evidence_id"]: {field: entry.get(field) for field in fields}
+        for entry in entries if entry.get("role") in CREDIT_SOURCE_TYPES and entry["evidence_id"] not in replaced
+    }
+
+
+def compute_supplier_credit(
+    manifest: dict[str, Any], scope: tuple[str, str, str, str], as_of: str,
+) -> dict[str, Any]:
+    sources = supplier_credit_sources(manifest)
+    rows: dict[str, list[dict[str, Any]]] = {role: [] for role in CREDIT_SOURCE_TYPES}
+    periods: dict[str, list[tuple[str, set[str]]]] = {role: [] for role in CREDIT_SOURCE_TYPES}
+    roles_by_hash: dict[str, str] = {}
+    for evidence_id, entry in sorted(sources.items()):
+        path = Path(entry["resolved_path"])
+        role = entry["role"]
+        if (
+            not _is_within_roots(path.resolve(), manifest["authorized_roots"])
+            or entry["independence"] not in CREDIT_SOURCE_TYPES[role]
+            or not entry["source_owner"]
+        ):
+            raise CaseError(f"Evidence {evidence_id} is outside the authorized scope or has the wrong source independence.")
+        validate_safe_input_file(path, max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=CaseError)
+        digest = entry["sha256"]
+        if sha256_file(path) != digest:
+            raise CaseError(f"Evidence {evidence_id} changed since registration.")
+        if roles_by_hash.setdefault(digest, role) != role:
+            raise CaseError("Supplier credit roles must use separate source records.")
+        records = load_records(path, use_mapped_provenance=False)
+        required_fields = {*CREDIT_SCOPE_FIELDS, *CREDIT_SOURCE_FIELDS[role]}
+        complete_scope = entry["credit_scope"] == list(scope[:3]) and not entry["coverage_gaps"] and entry["period"]
+        for record in records:
+            text_fields = (required_fields - {"amount"}) | (record.keys() & {"reverses_event_id"})
+            if (
+                not required_fields.issubset(record)
+                or not all(isinstance(record[key], str) and record[key] == record[key].strip() for key in text_fields)
+                or not all(record[key] for key in ("entity_id", "supplier_id", "date"))
+                or not re.fullmatch(CURRENCY_CODE_PATTERN, record["currency"])
+                or record["amount"] is None or record["amount"] == ""
+            ):
+                raise CaseError(f"Evidence {evidence_id} needs the required {role} fields, exact text IDs, uppercase currency and an amount.")
+        if not records and complete_scope:
+            headers = next(read_csv_rows(read_text_auto(path)[0]), (0, []))[1] if path.suffix.lower() == ".csv" else []
+            if not required_fields.issubset(header.strip() for header in headers):
+                raise CaseError(f"Evidence {evidence_id} needs a header-only CSV with the required fields to certify zero events.")
+        if sha256_file(path) != digest:
+            raise CaseError(f"Evidence {evidence_id} changed while it was being read.")
+        rows[role].extend(records)
+        if complete_scope:
+            periods[role].append((
+                entry["period"],
+                {record["event_id"] for record in records
+                 if tuple(record[key] for key in CREDIT_SCOPE_FIELDS[:3]) == scope[:3]},
+            ))
+    return assess_supplier_credit(scope, as_of, rows, periods)
+
+
+def latest_supplier_credit_entries(journal: list[dict[str, Any]]) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+    latest = {}
+    for entry in journal:
+        if entry.get("action") == SUPPLIER_CREDIT_ACTION:
+            scope = _credit_scope(tuple(entry["assessment"]["scope"]))
+            latest[scope] = entry
+    return latest
+
+
+def cmd_reassess_supplier_credit(args: argparse.Namespace) -> dict[str, Any]:
+    case_dir = Path(args.case_dir).expanduser().resolve()
+    _ensure_case_exists(case_dir)
+    scope = _credit_scope((args.entity_id, args.supplier_id, args.currency, args.credit_id))
+    cutoff = credit_date(args.as_of)
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        journal_path = case_dir / "investigation-log.jsonl"
+        previous = latest_supplier_credit_entries(_read_jsonl(journal_path)).get(scope)
+        task_id = require_case_task(case_dir, args.task_id or (previous or {}).get("task_id", ""))
+        if previous and credit_date(previous["assessment"]["as_of"]) > cutoff:
+            raise CaseError("Use the last review date or a later date for this supplier credit.")
+        evidence = supplier_credit_sources(manifest)
+        assessment = compute_supplier_credit(manifest, scope, args.as_of)
+        if previous is None or (assessment, evidence, task_id) != (
+            previous["assessment"], previous["evidence_scope"], previous.get("task_id", ""),
+        ):
+            _append_jsonl(journal_path, {
+                "action": SUPPLIER_CREDIT_ACTION, "assessment": assessment, "evidence_scope": evidence,
+                "inputs": [entry["resolved_path"] for entry in evidence.values()],
+                "summary": assessment["next_action"], "task_id": task_id,
+            })
+        return {"assessment": assessment}
+
+
+def supplier_credit_rows(
+    manifest: dict[str, Any], journal: list[dict[str, Any]], integrity_rows: list[dict[str, Any]],
+) -> list[list[str]]:
+    latest = latest_supplier_credit_entries(journal)
+    if not latest:
+        return []
+    evidence = supplier_credit_sources(manifest)
+    missing = {row["evidence_id"] for row in integrity_rows if row["integrity"] != "ok"}
+    rows = []
+    for scope, entry in sorted(latest.items()):
+        result = entry["assessment"]
+        if entry["evidence_scope"] != evidence or missing.intersection(evidence):
+            result = {
+                **result, "state": "needs_recheck", "issued": "", "invoice_offsets": "", "bank_refunds": "",
+                "outstanding": "", "citations": [], "next_action": "The evidence changed. Reassess this credit before acting.",
+            }
+        entity, supplier, currency, credit_id = scope
+        sources = ", ".join(f"{citation['file']}:{citation['row']}" for citation in result["citations"])
+        rows.append([
+            entity, supplier, credit_id, result["as_of"], result["state"], currency, result["issued"],
+            result["invoice_offsets"], result["bank_refunds"], result["outstanding"], result["next_action"], sources,
+        ])
+    return rows
+
+
+def render_supplier_credit(row: list[str]) -> str:
+    entity, supplier, credit, as_of, state, currency, issued, offsets, cash, outstanding, action, sources = row
+    status = {"settled": "Settled", "open": "Outstanding", "awaiting_evidence": "Needs evidence", "needs_recheck": "Recheck needed"}
+    result = f"- **Supplier credit `{credit}` ({entity} / {supplier}).** {status[state]} as of {as_of}. "
+    if issued:
+        result += f"Issued {currency} {issued}. Documented invoice offsets {currency} {offsets}. Documented bank refunds {currency} {cash}. "
+        result += f"Outstanding {currency} {outstanding}. " if outstanding else "Outstanding amount unverified. "
+    return f"{result}{action}" + (f" Sources {sources}." if sources else "")
 
 
 def _pending_payout_reassessments(journal: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -1142,7 +1364,7 @@ def _require_registered_operational_proof(case_dir: Path, records: list[dict[str
         sources = set()
         for citation in record["citations"]:
             token = str(citation["file"]).replace("\\", "/").strip().casefold()
-            paths = aliases.get(token, set())
+            paths = aliases.get(token) or aliases.get(token.rpartition("#")[0], set())
             if len(paths) == 1 and citation.get("row"):
                 sources.add(owners_by_path[next(iter(paths))])
         if not has_independent_operational_sources(sources):
@@ -1449,7 +1671,8 @@ def render_case_taskboard(rows: list[list[str]]) -> str:
     return "\n".join(table)
 
 
-def require_case_task(case_dir: str | Path | None, task_id: str, *, ready: bool = False) -> str:
+def require_case_task(case_dir: str | Path | None, task_id: str) -> str:
+    """Validate journal attribution independently of the task's conclusion state."""
     tid = task_id.strip()
     if not tid:
         return ""
@@ -1463,12 +1686,6 @@ def require_case_task(case_dir: str | Path | None, task_id: str, *, ready: bool 
         task = next((task for task in tasks if task["id"] == tid), None)
         if task is None:
             raise CaseError(f"Unknown task ID '{tid}' in this case.")
-        if ready:
-            waiting = unmet_task_dependencies(tasks)[tid]
-            if waiting:
-                raise CaseError(f"Task {tid} is waiting for: {', '.join(waiting)}.")
-            if task["status"] not in {"pending", "in_progress"}:
-                raise CaseError(f"Task {tid} is '{task['status']}'. Resume it before running a check.")
     return tid
 
 
@@ -1566,18 +1783,20 @@ def upsert_task_record(
             tasks.append(entry)
 
         waiting = unmet_task_dependencies(tasks)
-        if waiting[tid] and status in {"in_progress", "done"}:
+        if waiting[tid] and status == "done":
             raise CaseError(f"Task {tid} is waiting for: {', '.join(waiting[tid])}.")
         revised = previous.get("status") == status == "done" and (
             previous.get("outcome", "") != entry["outcome"]
             or any(set(previous.get(key, [])) != set(entry[key]) for key in ("linked_ids", "depends_on"))
         )
-        affected = {task for task, deps in waiting.items() if deps}
-        if revised:
-            affected.update(_dependent_task_ids(tasks, tid))
+        revised_dependents = _dependent_task_ids(tasks, tid) if revised else set()
         requeued = []
         for task in tasks:
-            if task["id"] in affected and task["status"] in {"in_progress", "done"}:
+            dependent_id = task["id"]
+            needs_recheck = dependent_id in revised_dependents or (
+                bool(waiting[dependent_id]) and (task["status"] == "done" or not previous_waiting.get(dependent_id))
+            )
+            if dependent_id != tid and needs_recheck and task["status"] in {"in_progress", "done"}:
                 requeued.append({
                     "id": task["id"], "previous_status": task["status"], "previous_outcome": task.get("outcome", ""),
                 })
@@ -1587,7 +1806,7 @@ def upsert_task_record(
             waiting = unmet_task_dependencies(tasks)
         newly_ready = [
             task["id"] for task in tasks
-            if task["status"] == "pending" and not waiting[task["id"]]
+            if task["status"] in {"pending", "in_progress"} and not waiting[task["id"]]
             and (previous_waiting.get(task["id"]) or task["id"] in requeued_ids)
         ]
 
@@ -1904,6 +2123,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "findings_by_status": finding_counts,
         "journal_entries": len(journal),
         "recent_journal": journal[-5:],
+        "supplier_credit_reviews": supplier_credit_rows(manifest, journal, integrity_rows),
         "feedback_entries": len(feedback),
         "feedback_dismissed_count": sum(1 for fb in feedback if fb.get("outcome") == "dismissed"),
         "feedback_confirmed_count": sum(1 for fb in feedback if fb.get("outcome") == "confirmed"),
@@ -1930,6 +2150,7 @@ class CaseReportData:
     hypotheses: list[dict[str, Any]]
     tasks: list[dict[str, Any]]
     user_inputs: list[dict[str, Any]]
+    journal: list[dict[str, Any]]
     integrity_rows: list[dict[str, Any]]
     gap_summary: dict[str, Any]
 
@@ -1951,6 +2172,9 @@ def load_case_report_data(case_dir: Path) -> CaseReportData:
                 raise CaseError(f"{key}.json must contain a list of {key} records.")
         user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
         journal = _read_jsonl(case_dir / "investigation-log.jsonl")
+        for hypothesis in hyp_doc["hypotheses"]:
+            if "common_cause_tests" in hypothesis:
+                hypothesis["common_cause_tests"] = validate_common_cause_tests(hypothesis["common_cause_tests"])
         integrity_rows = _verify_evidence_integrity(manifest)
         gap_summary = _compute_case_gaps(
             manifest=manifest,
@@ -1967,6 +2191,7 @@ def load_case_report_data(case_dir: Path) -> CaseReportData:
             hypotheses=hyp_doc["hypotheses"],
             tasks=tasks_doc["tasks"],
             user_inputs=user_inputs,
+            journal=journal,
             integrity_rows=integrity_rows,
             gap_summary=gap_summary,
         )
@@ -2021,7 +2246,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             raise CaseError("--focus-finding must identify an open incident finding in the case.")
 
         lines: list[str] = [
-            f"# FinDet Investigation Report — {meta.get('title', case_id)} (`{case_id}`)",
+            f"# FinDet Report — {meta.get('title', case_id)} (`{case_id}`)",
             "",
             f"- **Generated (UTC):** {_utc_now()}",
             f"- **Business / Process:** {meta.get('business', 'N/A')}",
@@ -2045,6 +2270,15 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "",
             render_founder_overview(findings, corr_doc, limit=queue_limit, focus_finding=focus_finding),
             "",
+            render_audit_coverage(case_data.journal),
+            "",
+        ])
+        if credit_rows := supplier_credit_rows(manifest, case_data.journal, case_data.integrity_rows):
+            lines.extend(["### Supplier credit follow-up", "", *(render_supplier_credit(row) for row in credit_rows), ""])
+        tested_causes = common_cause_rows(hypotheses)
+        if len(tested_causes) > 1:
+            lines.extend([render_common_causes(tested_causes), ""])
+        lines.extend([
             "<details>",
             "<summary>Case evidence, coverage, and investigation history</summary>",
             "",
@@ -2142,7 +2376,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             )
             issue = issue_by_finding.get(f["id"])
             if issue:
-                lines.insert(len(lines) - 1, f"- **Founder queue:** Issue {issue}")
+                lines.insert(len(lines) - 1, f"- **Review queue:** Issue {issue}")
             if f["citations"]:
                 for cit in f["citations"]:
                     loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])
@@ -2179,6 +2413,10 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
         else:
             for h in hypotheses:
                 lines.append(f"- **`{h['id']}` [{h['status']}]:** {h['statement']}")
+                if h.get("notes"):
+                    lines.append(f"  - Test and result: {h['notes']}")
+                for record in h.get("required_evidence", []):
+                    lines.append(f"  - Evidence to check: {record}")
             lines.extend(render_payout_assessment(row) for row in payout_assessment_rows(hypotheses))
         lines.append("")
 
@@ -2235,6 +2473,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             "report_path": str(out_path.resolve()),
             "findings_count": len(findings),
             "founder_queue": {"limit": queue_limit, "focus_finding": focus_finding},
+            "audit_coverage": True,
         }
         xlsx_target = None
         if getattr(args, "xlsx", False):
@@ -2569,7 +2808,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--coverage-gaps", default="")
     p_ev.add_argument("--authorize-root", action="store_true")
     p_ev.add_argument("--evidence-id", default="")
-    p_ev.add_argument("--role", choices=PAYOUT_EVIDENCE_ROLES, default="")
+    p_ev.add_argument("--role", choices=(*PAYOUT_EVIDENCE_ROLES, *CREDIT_SOURCE_TYPES), default="")
+    p_ev.add_argument("--credit-scope", nargs=3, metavar=("ENTITY", "SUPPLIER", "CURRENCY"),
+                      help="Company, supplier and currency certified by the scoped offset or bank export.")
+    p_ev.add_argument("--supersedes-credit-evidence", action="append", metavar="EVIDENCE_ID",
+                      help="Replace a same-role supplier credit snapshot after a verified source correction.")
     p_ev.add_argument("--task-id", default="", help="Associate the evidence registration with an existing case task.")
     p_ev.add_argument("--retrieval-json-file", default="", help="Local JSON record of how the scoped evidence was retrieved.")
 
@@ -2582,9 +2825,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_hyp.add_argument("--playbook", default="")
     p_hyp.add_argument("--status", default="open", choices=VALID_HYPOTHESIS_STATUS)
     p_hyp.add_argument("--notes", default="")
+    p_hyp.add_argument("--common-causes-json", default="", help="JSON file with scoped common explanations and their test results.")
 
     p_payout = sub.add_parser("reassess-payout", help="Reassess a payout using registered bank, baseline, and change-log evidence.")
     p_payout.add_argument("--case-dir", required=True)
+    p_credit = sub.add_parser("reassess-supplier-credit", help="Trace an issued supplier credit through offsets and bank refunds.")
+    for option in ("case-dir", "entity-id", "supplier-id", "currency", "credit-id", "as-of"):
+        p_credit.add_argument(f"--{option}", required=True)
+    p_credit.add_argument("--task-id", default="", help="Optional case task that owns this supplier credit follow-up.")
     p_payout.add_argument("--payment-id", required=True)
     p_payout.add_argument("--date-format", default="%Y-%m-%d")
 
@@ -2684,6 +2932,7 @@ def main(argv: list[str] | None = None) -> int:
         "add-evidence": cmd_add_evidence,
         "add-hypothesis": cmd_add_hypothesis,
         "reassess-payout": cmd_reassess_payout,
+        "reassess-supplier-credit": cmd_reassess_supplier_credit,
         "log": cmd_log,
         "upsert-finding": cmd_upsert_finding,
         "resume": cmd_resume,
@@ -2722,7 +2971,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if result["tasks_total"]:
             waiting = len({t["id"] for t in [*result["waiting_on_tasks"], *result["blocked_tasks"]] if t["status"] != "insufficient_evidence"})
-            print(f"Tasks: {len(result['ready_tasks'])} ready or in progress | {waiting} waiting or to recheck")
+            print(f"Tasks: {len(result['pending_tasks'])} pending or in progress | {waiting} waiting on evidence or prerequisites")
         if result["integrity_alerts"]:
             print("INTEGRITY ALERTS:")
             for alert in result["integrity_alerts"]:
@@ -2731,6 +2980,9 @@ def main(argv: list[str] | None = None) -> int:
             print("Open hypotheses:")
             for h in result["open_hypotheses"]:
                 print(f"  - {h['id']}: {h['statement']}")
+        for row in result["supplier_credit_reviews"]:
+            if row[4] != "settled":
+                print(render_supplier_credit(row))
     else:
         print(json.dumps(result, indent=2, ensure_ascii=False, default=_json_default))
     return 2 if args.command == "report" and result["status"] == "partial_report" else 0

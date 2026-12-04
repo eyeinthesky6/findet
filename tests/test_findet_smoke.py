@@ -158,7 +158,8 @@ class TestVerificationChecks(unittest.TestCase):
         self.assertEqual(len(res["findings"]), 1)
         self.assertEqual(res["findings"][0]["kind"], "unmatched_payment")
         self.assertEqual(res["findings"][0]["payment_id"], "P4")
-        self.assertEqual(res["findings"][0]["excess_amount"], "7250.00")
+        self.assertEqual(res["findings"][0]["payment_amount"], "7250.00")
+        self.assertNotIn("excess_amount", res["findings"][0])
         self.assertEqual(res["input_summary"]["matched_split_or_batch"], 2)
 
     def test_vendors_approved_change_vs_unauthorized_and_shared_id(self) -> None:
@@ -1074,7 +1075,7 @@ class TestV12RealWorldUpgrades(unittest.TestCase):
                 self.assertIn("/xl/workbook.xml", ct)
 
             sheets, _, f_rows = _read_xlsx_rows(xlsx_path, sheet_name="Findings")
-            self.assertEqual(sheets, ["Summary", "Findings", "Coverage_Gaps", "Task_Ledger"])
+            self.assertEqual(sheets, ["Summary", "Findings", "Coverage_Gaps", "Audit_Coverage", "Task_Ledger"])
             self.assertTrue(len(f_rows) >= 5)
 
             # 2. Verify extract_optional.py check + install_skill bundles references & requirements-optional

@@ -53,7 +53,16 @@ The agent may reason about many leakage categories but only claim verified detec
 **Chosen:** Recognize that small companies (D2C, retail, B2B distribution, Razorpay/UPI, annual Tally/GSTR-2B ledgers) regularly exceed 25,000–500,000+ rows. Expose MIT-licensed `duckdb>=1.1.0` and `rapidfuzz>=3.9.0` immediately via `requirements-scale.txt` and `install_skill.py --with-scale-libs` (explicit user approval required), surface automatic `scale_advisory` in `map_table.py inspect` at `>= 25,000` rows, dispatch `finmath.id_similarity`/`name_similarity` to `rapidfuzz` automatically when installed (keeping `max(ratio, token_sort_ratio)` with stdlib fallback), and provide read-only `extract_optional.py duckdb-profile` / `duckdb-query` (blocking DDL/DML/IO/stacked SQL).
 **Rejected:** Treating >25k–100k+ row volume as "enterprise-only" or gating `duckdb`/`rapidfuzz` behind an artificial wait when both libraries are mature MIT packages that accelerate real SMB workloads immediately.
 
+## ADR-014 — No case-directory encryption; support the documents a company normally uses (2026-12-04)
+**Decided by the product owner:**
+1. **Case-directory encryption is not required.** Cases rely on operating-system access controls and on the user keeping them in a private folder that is not synced. FinDet will not build encrypted case storage.
+2. **Support the documents a company normally uses:** spreadsheets (`.csv`, `.tsv`, `.xlsx`, `.xlsm`, `.xls`, `.xlsb`, `.ods`, HTML/XML `.xls`), PDFs (digital and scanned), Word documents, images of invoices and receipts, plain text, email and structured exports (`.json`, `.jsonl`).
+3. **Scanned PDFs are read on demand**, when the agent or the user needs one.
+4. **Other file types are out of scope.** Ask for a standard export instead of adding a parser for database backups, proprietary ERP files or media.
+
+**Still to build against this decision:** Word documents and images cannot be read yet. `invoice-forensics` only inspects image metadata, and scanned PDFs currently need the opt-in trial OCR install (`references/ocr-and-document-extraction.md`).
+
 ## Open decisions
 Release audience, license and commercial terms for the [versioned Agent Skills package](GTM-STRATEGY.md#4-distribution-and-updates). The package works locally, with the release channel and any host listings still to be chosen. Hosted MCP depends on a confirmed need for a remotely executable tool.
 
-Offline case-directory encryption; minimum supported unstructured file types (PDF/XLSX extraction boundaries); performance and context budgets above 50k rows.
+Performance and context budgets above 50k rows.

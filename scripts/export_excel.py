@@ -33,8 +33,11 @@ from case_manager import (  # noqa: E402
     load_case_report_data,
     payout_assessment_rows,
     report_output_path,
+    supplier_credit_rows,
 )
+from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from finmath import _os_replace_with_retry, clean_text_cell, read_text_auto, workspace_write_path  # noqa: E402
+from founder_report import audit_coverage_rows, common_cause_rows  # noqa: E402
 from security_guard import strip_bidi_controls  # noqa: E402
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r", "|")
@@ -368,13 +371,25 @@ def export_case_workbook(
         ("Summary", summary_rows),
         ("Findings", findings_rows),
         ("Coverage_Gaps", coverage_rows),
+        ("Audit_Coverage", audit_coverage_rows(case_data.journal)),
         ("Task_Ledger", task_rows),
     ]
+    tested_causes = common_cause_rows(case_data.hypotheses)
+    if len(tested_causes) > 1:
+        sheets.append(("Common_Causes", tested_causes))
+    if head_rows := expense_head_workbook_rows(cdir, case_data.journal):
+        sheets.append(("Expense_Heads", head_rows))
     payout_rows = payout_assessment_rows(case_data.hypotheses)
     if payout_rows:
         sheets.append(("Payout_Review", [
             ["Hypothesis ID", "Status", "Outcome", "Alternative Status", "Explanation", "Next Evidence", "Source Rows"],
             *payout_rows,
+        ]))
+    if credit_rows := supplier_credit_rows(case_data.manifest, case_data.journal, case_data.integrity_rows):
+        sheets.append(("Supplier_Credits", [
+            ["Entity", "Supplier", "Credit ID", "As of", "Status", "Currency", "Issued",
+             "Invoice offsets", "Bank refunds", "Outstanding", "Next action", "Source rows"],
+            *credit_rows,
         ]))
 
     # Collect Vendor_Followup and RCM schedule from gst_itc working JSONs (newest first, deduplicated)

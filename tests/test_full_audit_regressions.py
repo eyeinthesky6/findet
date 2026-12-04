@@ -138,6 +138,28 @@ def test_payroll_does_not_give_one_employee_the_shared_account_payment(tmp_path:
         assert any(gap["kind"] == "payroll_bank_identity_unresolved" and gap["count"] == 2 for gap in result["coverage_limitations"])
 
 
+def test_payroll_employee_id_does_not_clear_a_conflicting_destination(tmp_path: Path) -> None:
+    staff = [
+        {"employee_id": "E1", "bank_account": "APPROVED", "net_pay": "100.00"},
+        {"employee_id": "E2", "bank_account": "OTHER", "net_pay": "200.00"},
+    ]
+    payments = [
+        {"employee_id": "E1", "bank_account": "UNLISTED", "amount": "100.00"},
+        {"employee_id": "E2", "amount": "195.00"},
+    ]
+
+    result = _check(tmp_path, "payroll", payroll_register=staff, bank_payments=payments)
+    gap, = [g for g in result["coverage_limitations"] if g["kind"] == "payroll_bank_identity_unresolved"]
+    assert (gap["kind"], gap["count"]) == ("payroll_bank_identity_unresolved", 1)
+    mismatch, = result["findings"]
+    assert (mismatch["employee_key"], mismatch["excess_amount"]) == ("ID:E2", "5.00")
+
+    payments[0]["bank_account"] = "APPROVED"
+    result = _check(tmp_path, "payroll", payroll_register=staff, bank_payments=payments)
+    assert all(g["kind"] != "payroll_bank_identity_unresolved" for g in result["coverage_limitations"])
+    assert result["findings"] == [mismatch]
+
+
 def test_outward_gst_totals_cannot_offset_across_return_periods(tmp_path: Path) -> None:
     periods = ("2026-01", "2026-02")
     sales = [{"return_period": period, "taxable_value": "1000"} for period in periods]

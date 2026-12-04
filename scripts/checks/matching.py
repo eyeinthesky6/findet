@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
@@ -13,6 +13,7 @@ from typing import Any
 
 from checks.india_tds import load_tds_rate_sections, tds_screen_rates
 from finmath import (
+    FinDataError,
     currency_minor_unit,
     detect_prompt_injection_markers,
     extract_indian_pan,
@@ -29,6 +30,7 @@ from finmath import (
     quantize_money,
     record_id_of,
     resolve_currency,
+    split_export_copies,
     vendor_key,
 )
 
@@ -36,6 +38,30 @@ _ADVANCE_MARKER_RE = re.compile(
     r"\b(?:advance|prepayment|prepaid|security\s+deposit|emd|earnest\s+money|mobilisation|mobilization|on\s+account)\b",
     re.IGNORECASE,
 )
+
+_PAYMENT_LINK_EVIDENCE = {
+    "payment_reference_missing": "Link the bank transaction reference to an invoice using the remittance advice or payment allocation export.",
+    "invoice_reference_outside_extract": "Find this exact invoice reference in the supplier subledger, including prior periods, credits and reversals.",
+    "invoice_currency_disagrees": "Check both original currencies and get the bank or processor FX settlement details before matching these amounts.",
+    "invoice_supplier_disagrees": "Verify the supplier ID and its aliases against the invoice and bank remittance. Use an approved crosswalk to rerun the join.",
+    "invoice_reference_netting_unresolved": "Compare the linked invoice, payments, credits and deductions to find which amount is still unallocated.",
+}
+
+
+def _payment_link_issue(
+    payment: dict[str, Any], invoice_scopes: dict[str, set[tuple[str, str]]],
+) -> str:
+    ref = payment["norm_ref"]
+    if not ref:
+        return "payment_reference_missing"
+    scopes = invoice_scopes.get(ref, set())
+    if not scopes:
+        return "invoice_reference_outside_extract"
+    if (payment["vendor_key"], payment["currency"]) in scopes:
+        return "invoice_reference_netting_unresolved"
+    if any(vendor == payment["vendor_key"] for vendor, _ in scopes):
+        return "invoice_currency_disagrees"
+    return "invoice_supplier_disagrees"
 
 
 def _is_quarter_end_window(d: date) -> bool:
@@ -300,10 +326,25 @@ def check_invoice_payment_matching(
             extra={"reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services."},
         )
 
+    unique_invoices, invoice_copies = split_export_copies(invoices, "invoice_id", "record_id")
+    unique_payments, payment_copies = split_export_copies(payments, "payment_id")
+    lookalikes.extend({
+        "kind": "repeated_invoice_export_row",
+        "invoice_id": record_id_of(copy),
+        "reason": "The same invoice or adjustment ID and fields appear more than once. The identical export row is counted once.",
+        "citations": [make_citation(first, "first row"), make_citation(copy, "repeated row")],
+    } for first, copy in invoice_copies)
+    lookalikes.extend({
+        "kind": "repeated_payment_export_row",
+        "payment_id": str(copy["payment_id"]),
+        "reason": "The same payment ID and fields appear more than once. The identical export row is counted once.",
+        "citations": [make_citation(first, "first row"), make_citation(copy, "repeated row")],
+    } for first, copy in payment_copies)
+
     tds_rate_sections = load_tds_rate_sections() if deduction_rates else {}
     pos_invs: list[dict[str, Any]] = []
     credit_invs: list[dict[str, Any]] = []
-    for row in invoices:
+    for row in unique_invoices:
         amt = parse_decimal(row.get("amount"), field_name="invoice.amount")
         dt = parse_date(row.get("date"), field_name="invoice.date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
@@ -335,7 +376,7 @@ def check_invoice_payment_matching(
             pos_invs.append(item)
 
     referenced_pay_keys: set[tuple[str, str, str]] = set()
-    for prow in payments:
+    for prow in unique_payments:
         pref = normalize_id(prow.get("invoice_ref") or "")
         if not pref:
             continue
@@ -513,7 +554,7 @@ def check_invoice_payment_matching(
 
     pos_pays: list[dict[str, Any]] = []
     rev_pays: list[dict[str, Any]] = []
-    for row in payments:
+    for row in unique_payments:
         amt = parse_decimal(row.get("amount"), field_name="payment.amount")
         dt = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
@@ -634,6 +675,10 @@ def check_invoice_payment_matching(
     matched_net_deduction_count = 0
     partial_multi_open_count = 0
     early_payment_anomalies: list[dict[str, Any]] = []
+    has_contract_dates = any(str(row.get("contract_due_date") or "").strip() for row in invoices)
+    exact_timing_pairs = 0
+    early_contract_payments = 0
+    payment_ids = Counter((p["vendor_key"], p["currency"], p["id"]) for p in pos_pays) if has_contract_dates else {}
 
     # Pass 1: Referenced grouping by (vendor_key, currency, norm_invoice_no).
     inv_groups: dict[tuple[str, str, str], list[int]] = defaultdict(list)
@@ -675,6 +720,58 @@ def check_invoice_payment_matching(
                 )
             else:
                 matched_exact_count += len(i_idxs)
+            if has_contract_dates and len(i_idxs) == len(p_idxs) == 1:
+                payment = parsed_pays[p_idxs[0]]
+                terms_date = first_inv["row"].get("contract_due_date")
+                if (
+                    terms_date and first_inv["vendor_key"].startswith("ID:")
+                    and first_inv["invoice_no"] == payment["invoice_ref"]
+                    and str(payment["row"].get("payment_id") or "").strip()
+                    and payment_ids[(payment["vendor_key"], payment["currency"], payment["id"])] == 1
+                    and diff == 0
+                    and first_inv["amount"] == first_inv["original_amount"]
+                    and payment["amount"] == parse_decimal(payment["row"]["amount"], "payment.amount")
+                ):
+                    try:
+                        due_date = parse_date(terms_date, "invoice.contract_due_date", fmt=date_format)
+                    except FinDataError:
+                        # Leave this row in the timing coverage gap. Keep the amount match.
+                        due_date = None
+                    if due_date is not None and due_date >= first_inv["date"]:
+                        exact_timing_pairs += 1
+                        days_early = (due_date - payment["date"]).days
+                        if days_early > 0:
+                            early_contract_payments += 1
+                            finding_seq += 1
+                            currency = payment["currency"]
+                            paid = fmt_report_amount(payment["amount"], currency)
+                            findings.append({
+                                "id": f"MCH-{finding_seq:03d}",
+                                "kind": "payment_before_agreed_due_date",
+                                "status": "verified_discrepancy",
+                                "evidence_confidence": "high",
+                                "vendor_key": first_inv["vendor_key"],
+                                "currency": currency,
+                                "invoice_ids": [first_inv["id"]],
+                                "payment_ids": [payment["id"]],
+                                "payment_amount": paid,
+                                "days_before_due": days_early,
+                                "calculation": (
+                                    f"Recorded payment of {currency} {paid} on {payment['date']} was {days_early} "
+                                    f"calendar day(s) before the agreed due date of {due_date}."
+                                ),
+                                "citations": [
+                                    make_citation(first_inv["row"], "agreed due date"),
+                                    make_citation(payment["row"], "recorded payment date and amount"),
+                                ],
+                                "alternative_explanations": [
+                                    "An early-payment discount, an approved advance, or an operating deadline may justify the date.",
+                                ],
+                                "missing_evidence": [
+                                    "Ask Accounts Payable to confirm the signed terms, any due-date amendment, and the bank debit. "
+                                    "Then compare payment approval, discount actually earned and operating deadlines before changing the schedule.",
+                                ],
+                            })
             if (earliest_inv_date - earliest_pay_date).days > min_days_before_invoice:
                 early_payment_anomalies.append(
                     {
@@ -822,7 +919,7 @@ def check_invoice_payment_matching(
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]
-                if pay["norm_ref"] and inv["norm_no"] and pay["norm_ref"] != inv["norm_no"]:
+                if pay["norm_ref"] and pay["norm_ref"] != inv["norm_no"]:
                     continue
                 day_diff = (pay["date"] - inv["date"]).days
                 if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
@@ -874,7 +971,7 @@ def check_invoice_payment_matching(
                 if iidx in matched_inv_idxs:
                     continue
                 inv = active_invs[iidx]
-                if pay["norm_ref"] and inv["norm_no"] and pay["norm_ref"] != inv["norm_no"]:
+                if pay["norm_ref"] and pay["norm_ref"] != inv["norm_no"]:
                     continue
                 day_diff = (pay["date"] - inv["date"]).days
                 if -min_days_before_invoice <= day_diff <= max_days_after_invoice:
@@ -1089,8 +1186,16 @@ def check_invoice_payment_matching(
     ]
     ref_date = parsed_as_of or (max(all_doc_dates) if all_doc_dates else None)
     residual_payments = [p for p in range(len(parsed_pays)) if p not in matched_pay_idxs]
+    invoice_scopes: dict[str, set[tuple[str, str]]] = defaultdict(set)
+    if residual_payments:
+        for invoice in pos_invs + credit_invs:
+            if invoice["norm_no"]:
+                invoice_scopes[invoice["norm_no"]].add((invoice["vendor_key"], invoice["currency"]))
+    payment_link_issues: Counter[str] = Counter()
     for pidx in residual_payments:
         pay = parsed_pays[pidx]
+        join_issue = _payment_link_issue(pay, invoice_scopes)
+        payment_link_issues[join_issue] += 1
         adv_text = " ".join(
             str(pay["row"].get(k) or "") for k in ("memo", "category", "record_type", "description", "narration")
         )
@@ -1130,31 +1235,59 @@ def check_invoice_payment_matching(
                 }
             )
         else:
+            recorded_amount = fmt_report_amount(pay["amount"], pay["currency"])
             findings.append(
                 {
                     "id": f"MCH-{finding_seq:03d}",
                     "kind": "unmatched_payment",
-                    "status": "corroborated_suspicion",
+                    "status": "unexplained_anomaly",
                     "evidence_confidence": "medium",
                     "vendor_key": pay["vendor_key"],
                     "vendor_name": pay["vendor_name"],
                     "currency": pay["currency"],
                     "payment_id": pay["id"],
                     "invoice_ref": pay["invoice_ref"],
-                    "excess_amount": fmt_report_amount(pay["amount"], pay["currency"]),
-                    "calculation": f"Payment {pay['id']} of {pay['currency']} {fmt_report_amount(pay['amount'], pay['currency'])} on {pay['date'].isoformat()} has no matching invoice.",
+                    "join_issue": join_issue,
+                    "payment_amount": recorded_amount,
+                    "calculation": f"The supplied records leave payment {pay['id']} of {pay['currency']} {recorded_amount} on {pay['date'].isoformat()} unreconciled.",
                     "citations": [make_citation(pay["row"], f"invoice_ref={pay['invoice_ref'] or 'blank'}")],
                     "alternative_explanations": [
                         "Advance payment / prepayment for an invoice issued after the extract cutoff.",
                         "Invoice missing from extracted AP subledger or recorded under a different vendor alias.",
                     ],
+                    "recommended_corroboration": [
+                        f"Reconcile the recorded {pay['currency']} {recorded_amount} payment. {_PAYMENT_LINK_EVIDENCE[join_issue]}"
+                    ],
                 }
             )
+
+    for issue, count in sorted(payment_link_issues.items()):
+        coverage.append({
+            "kind": issue,
+            "detail": f"{count} payment row(s) could not be reconciled. {_PAYMENT_LINK_EVIDENCE[issue]}",
+        })
 
     residual_invoices = [active_invs[i] for i in range(len(active_invs)) if i not in matched_inv_idxs]
     partial_open_count = partial_multi_open_count + sum(
         1 for i in partial_applied_inv_idxs if i not in matched_inv_idxs
     )
+    timing_summary = None
+    if has_contract_dates:
+        unchecked = len(invoices) - exact_timing_pairs
+        timing_summary = {
+            "exact_pairs_checked": exact_timing_pairs,
+            "early_payments": early_contract_payments,
+            "invoice_rows_unchecked": unchecked,
+        }
+        if unchecked:
+            coverage.append({
+                "kind": "contract_payment_timing_incomplete",
+                "detail": (
+                    f"{unchecked} invoice row(s) did not have both a usable agreed due date and an exact "
+                    "single-invoice, single-payment link without adjustments. Check those rows against signed terms "
+                    "and bank payment allocations before concluding how early they were paid."
+                ),
+            })
 
     return make_check_result(
         check_name="match",
@@ -1174,6 +1307,8 @@ def check_invoice_payment_matching(
             "invoices_total": len(invoices),
             "active_invoices": len(active_invs),
             "payments_total": len(payments),
+            "repeated_invoice_rows_excluded": len(invoice_copies),
+            "repeated_payment_rows_excluded": len(payment_copies),
             "matched_exact": matched_exact_count,
             "matched_split_or_batch": matched_split_count,
             "matched_net_of_deduction": matched_net_deduction_count,
@@ -1191,6 +1326,8 @@ def check_invoice_payment_matching(
         coverage_limitations=coverage,
         untrusted_text_warnings=warnings,
         extra={
-            "reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services."
+            "reconciliation_note": "Numerical matching does not prove vendor legitimacy or delivery of goods/services.",
+            "join_diagnostics": {"unresolved_payment_rows_by_reason": dict(sorted(payment_link_issues.items()))},
+            **({"contract_payment_timing": timing_summary} if timing_summary is not None else {}),
         },
     )

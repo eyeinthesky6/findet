@@ -1,5 +1,17 @@
 # Execution plan and gates
 
+## Capability review order
+
+FinDet serves Indian small businesses and startups, including founders, small finance teams, and their chartered accountants. For the Controller review, start with audited corporate statements to verify formats and accounting calculations. Then use messy small-business records to test whether FinDet helps the founder decide what to verify before paying, what to recover or collect, and which missing record would change the decision. Use bank exports, Tally or Zoho reports, invoice PDFs, payment-processor files, and approval or delivery evidence where available. The finance owner confirms whether the findings hold up and change a decision.
+
+| Capability | Review status | Follow-up |
+| --- | --- | --- |
+| Bank statements and account review | Reviewed for now | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#bank-release-evidence). Run consecutive monthly closes on one authorized Indian company's original bank exports, cash book, and vouchers. Track this as a usage pilot outside the code backlog. |
+| Supplier payments and payables | Reviewed on public and controlled evidence | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#supplier-payment-review). Run the draft-to-bank workflow across two consecutive closes on authorized company records. Have the finance owner confirm holds, allocations, exceptions and recoveries. |
+| Customer receipts and receivables | Public checkout and remittance evidence reviewed. Controlled invoice-to-bank trace passed. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#customer-receipts-and-receivables-review). Run two consecutive closes using one Indian company's original invoices, receipt allocations, settlement details and posted bank credits. Have the finance owner confirm outstanding balances, cutoff differences and later recoveries. |
+| Payroll and employee payouts | Company evidence reviewed. Individual bank settlement remains open. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#payroll-and-employee-payout-review). Trace two approved company pay runs to individual posted bank or processor payouts and reconcile each batch to company bank funding. Have the finance owner confirm returns, reissues, approved adjustments and unresolved destinations. |
+| Financial Controller checks | Tata Motors established the arithmetic baseline. Jalan Transolutions' FY25 and FY26 SME filings tested calculation exceptions and produced lender, collections and cash follow-ups. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#financial-controller-review). Trace two small-business or startup closes from the trial balance to journals, vouchers, subledgers and bank statements. Have the finance owner confirm the findings and which decisions changed. |
+
 ## Phase 0 — Foundation (complete)
 Create charter, architecture, ADRs, evaluation plan and repository hygiene. **Gate:** decisions and scope are documented.
 

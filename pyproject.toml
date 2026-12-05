@@ -1,3 +1,48 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "findet"
+version = "1.6.0"
+description = "India-first, local-first Financial Controller & Forensic Detective AI skill for founders, finance teams, and CAs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+keywords = [
+    "agent-skills",
+    "claude-code",
+    "codex",
+    "financial-controller",
+    "forensic-accounting",
+    "gst-reconciliation",
+    "tds",
+    "msme",
+    "audit",
+    "fintech",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Financial and Insurance Industry",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
+dependencies = []
+
+[project.optional-dependencies]
+docs = ["xlrd>=2.0.1", "pdfplumber>=0.11.0", "python-calamine>=0.3.0"]
+scale = ["duckdb>=1.1.0", "rapidfuzz>=3.9.0"]
+
+[project.urls]
+Homepage = "https://github.com/eyeinthesky6/findet"
+Repository = "https://github.com/eyeinthesky6/findet"
+Issues = "https://github.com/eyeinthesky6/findet/issues"
+
 [tool.ruff]
 target-version = "py39"
 line-length = 120

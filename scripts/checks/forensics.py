@@ -824,13 +824,20 @@ def check_forensic_red_flags(
                     pay_type_txt = " ".join(
                         str(x) for x in (p["memo"], p["category"], p["row"].get("payment_type") or "") if x
                     )
-                    if days_after <= 45 and _FNF_SETTLEMENT_RE.search(pay_type_txt):
+                    if _FNF_SETTLEMENT_RE.search(pay_type_txt):
                         lookalikes.append(
                             {
                                 "kind": "post_termination_payroll_payment",
                                 "employee_id": emp_id or emp_name,
-                                "reason": f"Legitimate Full & Final (F&F) / exit settlement {days_after}d after exit_date ({exit_dt.isoformat()}).",
-                                "citations": [make_citation(erow, "exit_date"), make_citation(p["row"], "F&F settlement")],
+                                "days_after_exit": days_after,
+                                "amount": fmt_report_amount(p["amount"], p["currency"]),
+                                "currency": p["currency"],
+                                "reason": (
+                                    f"Full & Final (F&F) / gratuity / exit settlement paid {days_after}d after "
+                                    f"exit_date ({exit_dt.isoformat()}); delayed F&F is non-fraudulent unless "
+                                    f"contradicted by HR records (agent may verify)."
+                                ),
+                                "citations": [make_citation(erow, "exit_date"), make_citation(p["row"], f"F&F settlement +{days_after}d")],
                             }
                         )
                         continue

@@ -40,6 +40,18 @@ def _actor_of(row: dict[str, Any]) -> str:
     )
 
 
+def _resolve_journal_role(row: dict[str, Any], coa_roles: dict[str, str] | None) -> str:
+    for rfld in ("journal_role", "account_role", "role"):
+        val = str(row.get(rfld) or "").strip().lower().replace(" ", "_").replace("-", "_")
+        if val:
+            return val
+    if coa_roles:
+        acct = normalize_name(str(row.get("account_name") or row.get("narration") or row.get("description") or ""))
+        if acct in coa_roles:
+            return str(coa_roles[acct]).strip().lower().replace(" ", "_").replace("-", "_")
+    return ""
+
+
 def check_ar_close_controls(
     *,
     ar_receipts: list[dict[str, Any]] | None = None,
@@ -47,6 +59,7 @@ def check_ar_close_controls(
     ar_invoices: list[dict[str, Any]] | None = None,
     journals: list[dict[str, Any]] | None = None,
     fixed_assets: list[dict[str, Any]] | None = None,
+    coa_roles: dict[str, str] | None = None,
     approval_threshold: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
@@ -155,14 +168,15 @@ def check_ar_close_controls(
         ), Decimal("0"))
         if active_nbv > tolerance and journals is not None:
             has_dep = any(
-                _DEPRECIATION_RE.search(str(j.get("narration") or j.get("description") or j.get("account_name") or ""))
+                _resolve_journal_role(j, coa_roles) == "depreciation"
+                or (_resolve_journal_role(j, coa_roles) == "" and _DEPRECIATION_RE.search(str(j.get("narration") or j.get("description") or j.get("account_name") or "")))
                 for j in journals
             )
             if not has_dep:
                 findings.append({
                     "kind": "missing_depreciation_or_amortization_run",
-                    "status": "verified_discrepancy",
-                    "severity": "high",
+                    "status": "unexplained_anomaly",
+                    "severity": "medium",
                     "currency": currency,
                     "excess_amount": fmt_report_amount(active_nbv, currency),
                     "calculation": f"Active Fixed Assets / Prepaids total {fmt_report_amount(active_nbv, currency)}, but zero depreciation/amortization JEs were posted in journals.",
@@ -186,9 +200,10 @@ def check_ar_close_controls(
             amt = max(dr_v, cr_v, am_v)
             if amt <= Decimal("0"):
                 continue
-            if _REVERSAL_RE.search(txt):
+            jrole = _resolve_journal_role(j, coa_roles)
+            if jrole == "reversal" or (jrole == "" and _REVERSAL_RE.search(txt)):
                 reversals.append((jdt, amt))
-            elif _ACCRUAL_RE.search(txt) and jdt.day >= 25:
+            elif (jrole == "accrual" or (jrole == "" and _ACCRUAL_RE.search(txt))) and jdt.day >= 25:
                 accruals.append((jdt, txt, amt, j))
 
         if accruals:

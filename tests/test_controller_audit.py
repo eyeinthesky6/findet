@@ -167,6 +167,23 @@ class TestControllerAudit(unittest.TestCase):
             self.assertEqual(len(payload["findings"]), 1)
             self.assertEqual(payload["findings"][0]["kind"], "persistent_suspense_or_clearing_balance")
 
+    def test_agent_coa_roles_override_regex_for_messy_tally_names(self) -> None:
+        tb = [
+            _row("Cash at Bank", "asset", debit="100000", row_no=2),
+            _row("Diff in Op Bal", "asset", debit="25000", row_no=3),
+            _row("Kotak OD 4412", "asset", credit="40000", row_no=4),
+            _row("Share Capital", "equity", credit="85000", row_no=5),
+        ]
+        coa_roles = {
+            "diff in op bal": "suspense",
+            "kotak od 4412": "contra_asset",
+        }
+        res = check_controller_audit(tb, coa_roles=coa_roles, default_currency="INR")
+        kinds = {f["kind"] for f in res["findings"]}
+        self.assertEqual(kinds, {"persistent_suspense_or_clearing_balance"})
+        self.assertEqual(len(res["lookalikes_filtered"]), 1)
+        self.assertEqual(res["lookalikes_filtered"][0]["account_name"], "Kotak OD 4412")
+
 
 if __name__ == "__main__":
     unittest.main()

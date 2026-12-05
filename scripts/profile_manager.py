@@ -316,6 +316,48 @@ def cmd_show(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+VALID_COA_ROLES = frozenset({
+    "cash_bank",
+    "capex",
+    "cogs",
+    "suspense",
+    "intercompany",
+    "inventory",
+    "retained_earnings",
+    "drawings_dividends",
+    "contra_asset",
+    "contra_liability",
+    "contra_revenue",
+    "contra_expense",
+    "depreciation",
+    "accrual",
+    "reversal",
+    "normal",
+})
+
+
+def cmd_save_coa_map(args: argparse.Namespace) -> dict[str, Any]:
+    profile_dir = Path(args.profile_dir).expanduser()
+    pfile = _ensure_profile(profile_dir)
+    raw_doc = load_json_object(args.coa_map_json)
+    if not isinstance(raw_doc, dict):
+        raise CaseError("COA map JSON must be an object mapping account_name -> role.")
+    profile = read_json(pfile)
+    coa_roles: dict[str, str] = dict(profile.get("coa_roles") or {})
+    for raw_name, raw_role in raw_doc.items():
+        norm_name = " ".join(str(raw_name or "").strip().lower().split())
+        role = str(raw_role or "").strip().lower().replace(" ", "_").replace("-", "_")
+        if not norm_name:
+            raise CaseError("COA map account name cannot be empty.")
+        if role not in VALID_COA_ROLES:
+            raise CaseError(f"Unsupported COA role '{raw_role}'. Valid: {sorted(VALID_COA_ROLES)}")
+        coa_roles[norm_name] = role
+    profile["coa_roles"] = coa_roles
+    profile["updated_at"] = utc_now()
+    atomic_write_json(pfile, profile)
+    return {"status": "coa_map_saved", "profile_dir": str(profile_dir.resolve()), "coa_roles_count": len(coa_roles)}
+
+
 def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
     profile_dir = Path(args.profile_dir).expanduser()
     pfile = _ensure_profile(profile_dir)
@@ -330,6 +372,16 @@ def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
             "cash_daily_limit",
             "cash_receipt_daily_limit",
             "concentration_alert_pct",
+            "flux_min_amount",
+            "flux_pct",
+            "capex_jump_pct",
+            "mom_min_amount",
+            "mom_spike_pct",
+            "min_variance_amount",
+            "variance_pct",
+            "rpt_rate_dev_pct",
+            "rbi_bank_rate_pct",
+            "dp_margin_pct",
         ):
             d = parse_decimal(v, k)
             if d < Decimal("0"):
@@ -348,7 +400,9 @@ def cmd_set_thresholds(args: argparse.Namespace) -> dict[str, Any]:
         else:
             raise CaseError(
                 f"Unsupported threshold key '{k}'. Supported keys: spend_spike_pct, min_spike_amount, "
-                "cash_daily_limit, cash_receipt_daily_limit, concentration_alert_pct, overdue_alert_days, "
+                "cash_daily_limit, cash_receipt_daily_limit, concentration_alert_pct, flux_min_amount, flux_pct, "
+                "capex_jump_pct, mom_min_amount, mom_spike_pct, min_variance_amount, variance_pct, "
+                "rpt_rate_dev_pct, rbi_bank_rate_pct, dp_margin_pct, overdue_alert_days, "
                 "benford_min_sample_size, round_trip_window_days, asset_idle_days, critical_payable_horizon_days."
             )
 
@@ -401,6 +455,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_th.add_argument("--profile-dir", required=True)
     p_th.add_argument("--thresholds-json", required=True, help="JSON string or file containing threshold key-values.")
 
+    p_coa = sub.add_parser("save-coa-map", help="Save agent-classified Chart-of-Accounts & journal role mappings.")
+    p_coa.add_argument("--profile-dir", required=True)
+    p_coa.add_argument("--coa-map-json", required=True, help="JSON string or file mapping account_name -> role.")
+
     return parser
 
 
@@ -414,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         "save-recipe": cmd_save_recipe,
         "show": cmd_show,
         "set-thresholds": cmd_set_thresholds,
+        "save-coa-map": cmd_save_coa_map,
     }
     try:
         res = dispatch[args.command](args)

@@ -164,6 +164,31 @@ class TestV16CompleteSuite(unittest.TestCase):
                 {"account_name": "Bank", "account_type": "asset", "debit": "100", "credit": "0", "currency": "USD", "_source_file": "tb.csv", "_source_row": 3},
             ])
 
+    def test_profile_thresholds_override_defaults_for_statutory_and_controller(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            pdir = tdir / "prof"
+            dp_csv = tdir / "dp.csv"
+            with dp_csv.open("w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=["stock_value", "eligible_ar", "creditors", "cc_utilized", "currency"])
+                w.writeheader()
+                w.writerow({"stock_value": "1000000", "eligible_ar": "0", "creditors": "0", "cc_utilized": "800000", "currency": "INR"})
+
+            pm = SCRIPTS_DIR / "profile_manager.py"
+            subprocess.run([sys.executable, str(pm), "init", "--profile-dir", str(pdir), "--company", "BigCo", "--currency", "INR", "--allow-non-private-dir"], check=True, capture_output=True)
+            # Sanction letter DP margin 15% (DP = 850,000 > 800,000 utilized -> NO shortfall; default 25% would flag 50,000 shortfall!)
+            subprocess.run([sys.executable, str(pm), "set-thresholds", "--profile-dir", str(pdir), "--thresholds-json", json.dumps({"dp_margin_pct": "15", "rbi_bank_rate_pct": "6.0", "flux_min_amount": "500000"})], check=True, capture_output=True)
+
+            out_json = tdir / "stat.json"
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / "verify_checks.py"), "statutory-audit", "--dp-inputs", str(dp_csv), "--profile-dir", str(pdir), "--allow-non-private-dir", "--out", str(out_json)],
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            payload = json.loads(out_json.read_text(encoding="utf-8"))
+            self.assertEqual(payload["parameters"]["dp_margin_pct"], "15")
+            self.assertEqual(payload["findings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

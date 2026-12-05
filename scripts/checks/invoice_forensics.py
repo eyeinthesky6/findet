@@ -26,10 +26,17 @@ from finmath import (
     vendor_key,
 )
 
-_SUSPICIOUS_TOOL_RE = re.compile(
-    r"(?:adobe\s*photoshop|photoshop|canva|gimp|illustrator|figma|lightroom|coreldraw|"
-    r"ilovepdf|smallpdf|sejda|pdfescape|foxit\s*phantom|nitro\s*pdf|"
+_HIGH_RISK_EDITOR_OR_AI_RE = re.compile(
+    r"(?:adobe\s*photoshop|photoshop|gimp|"
     r"chatgpt|openai|dall[\s_-]*e|midjourney|stable\s*diffusion|gemini|imagen|ai[\s_-]*generated|remove\.bg)",
+    re.IGNORECASE,
+)
+_CONTEXTUAL_DESIGN_OR_PDF_RE = re.compile(
+    r"(?:canva|figma|illustrator|coreldraw|lightroom|ilovepdf|smallpdf|sejda|pdfescape|foxit\s*phantom|nitro\s*pdf)",
+    re.IGNORECASE,
+)
+_SUSPICIOUS_TOOL_RE = re.compile(
+    _HIGH_RISK_EDITOR_OR_AI_RE.pattern + r"|" + _CONTEXTUAL_DESIGN_OR_PDF_RE.pattern,
     re.IGNORECASE,
 )
 
@@ -172,24 +179,38 @@ def check_invoice_forensics(
             meta = _inspect_pdf_bytes(raw)
             info = meta["info"]
             if meta["tool_hits"]:
-                findings.append({
-                    "kind": "invoice_document_editor_or_ai_metadata",
-                    "status": "corroborated_suspicion",
-                    "severity": "high",
-                    "document": fpath.name,
-                    "currency": currency,
-                    "tools_detected": meta["tool_hits"],
-                    "producer": info.get("Producer", ""),
-                    "creator": info.get("Creator", ""),
-                    "calculation": (
-                        f"PDF '{fpath.name}' metadata contains image/PDF editor or AI-tool signature(s): "
-                        f"{', '.join(meta['tool_hits'])}."
-                    ),
-                    "innocent_alternatives": [
-                        "Vendor designed invoice letterhead in Canva/Figma or compressed PDF using iLovePDF/Smallpdf.",
-                    ],
-                    "citations": [cite],
-                })
+                high_hits = [t for t in meta["tool_hits"] if _HIGH_RISK_EDITOR_OR_AI_RE.search(t)]
+                ctx_hits = [t for t in meta["tool_hits"] if not _HIGH_RISK_EDITOR_OR_AI_RE.search(t)]
+                if high_hits:
+                    findings.append({
+                        "kind": "invoice_document_editor_or_ai_metadata",
+                        "status": "corroborated_suspicion",
+                        "severity": "high",
+                        "document": fpath.name,
+                        "currency": currency,
+                        "tools_detected": high_hits,
+                        "producer": info.get("Producer", ""),
+                        "creator": info.get("Creator", ""),
+                        "calculation": (
+                            f"PDF '{fpath.name}' metadata contains image-manipulation or AI-tool signature(s): "
+                            f"{', '.join(high_hits)}."
+                        ),
+                        "innocent_alternatives": [
+                            "Legitimate vendor scanned or re-exported receipt using an image tool.",
+                        ],
+                        "citations": [cite],
+                    })
+                if ctx_hits:
+                    lookalikes.append({
+                        "kind": "invoice_document_editor_or_ai_metadata",
+                        "document": fpath.name,
+                        "tools_detected": ctx_hits,
+                        "reason": (
+                            f"Design/PDF-utility tool ({', '.join(ctx_hits)}) detected in '{fpath.name}'; "
+                            "normal for freelancers/SMBs—agent should weigh against vendor type."
+                        ),
+                        "citations": [cite],
+                    })
             c_dt = _parse_pdf_date(info.get("CreationDate", ""))
             m_dt = _parse_pdf_date(info.get("ModDate", ""))
             if c_dt and m_dt and (m_dt - c_dt).days > mod_delay_days:
@@ -231,21 +252,35 @@ def check_invoice_forensics(
         else:
             img_hits = _inspect_image_bytes(raw)
             if img_hits:
-                findings.append({
-                    "kind": "invoice_document_editor_or_ai_metadata",
-                    "status": "corroborated_suspicion",
-                    "severity": "high",
-                    "document": fpath.name,
-                    "currency": currency,
-                    "tools_detected": img_hits,
-                    "calculation": (
-                        f"Image '{fpath.name}' metadata contains editing/AI software tag(s): {', '.join(img_hits)}."
-                    ),
-                    "innocent_alternatives": [
-                        "Receipt photo cropped or annotated in an image editor before reimbursement upload.",
-                    ],
-                    "citations": [cite],
-                })
+                high_img = [t for t in img_hits if _HIGH_RISK_EDITOR_OR_AI_RE.search(t)]
+                ctx_img = [t for t in img_hits if not _HIGH_RISK_EDITOR_OR_AI_RE.search(t)]
+                if high_img:
+                    findings.append({
+                        "kind": "invoice_document_editor_or_ai_metadata",
+                        "status": "corroborated_suspicion",
+                        "severity": "high",
+                        "document": fpath.name,
+                        "currency": currency,
+                        "tools_detected": high_img,
+                        "calculation": (
+                            f"Image '{fpath.name}' metadata contains editing/AI software tag(s): {', '.join(high_img)}."
+                        ),
+                        "innocent_alternatives": [
+                            "Receipt photo cropped or annotated in an image editor before reimbursement upload.",
+                        ],
+                        "citations": [cite],
+                    })
+                if ctx_img:
+                    lookalikes.append({
+                        "kind": "invoice_document_editor_or_ai_metadata",
+                        "document": fpath.name,
+                        "tools_detected": ctx_img,
+                        "reason": (
+                            f"Design/photo-utility tool ({', '.join(ctx_img)}) detected in '{fpath.name}'; "
+                            "agent should weigh against vendor/expense context."
+                        ),
+                        "citations": [cite],
+                    })
 
     # 2. Tabular invoice fraud checks
     if inv_rows:

@@ -1630,6 +1630,103 @@ def _generate_forensic_fraud_suite_case(base_dir: Path) -> dict[str, Any]:
     return answer_key
 
 
+def _generate_v16_controller_suite_case(case_dir: Path) -> dict[str, Any]:
+    """Generate Case 7: V1.6 Controller, Payroll, Tax Cross-File, AR/Close, FP&A, Statutory, Treasury & Invoice Forensics."""
+    ev_dir = case_dir / "blind_evidence"
+    key_dir = case_dir / "sealed_answer_key"
+    ev_dir.mkdir(parents=True, exist_ok=True)
+    key_dir.mkdir(parents=True, exist_ok=True)
+
+    # 1. Trial Balance (Suspense balance + legitimate contra-assets Accumulated Depreciation & Input GST Receivable)
+    _write_csv(
+        ev_dir / "trial_balance.csv",
+        ["record_id", "account_name", "account_type", "debit", "credit", "currency"],
+        [
+            {"record_id": "TB-701", "account_name": "Cash at Bank - HDFC", "account_type": "asset", "debit": "500000", "credit": "0", "currency": "INR"},
+            {"record_id": "TB-702", "account_name": "Plant & Machinery", "account_type": "asset", "debit": "400000", "credit": "0", "currency": "INR"},
+            {"record_id": "TB-703", "account_name": "Accumulated Depreciation", "account_type": "asset", "debit": "0", "credit": "100000", "currency": "INR"},
+            {"record_id": "TB-704", "account_name": "Input GST Receivable", "account_type": "liability", "debit": "25000", "credit": "0", "currency": "INR"},
+            {"record_id": "TB-705", "account_name": "Suspense Clearing Account", "account_type": "asset", "debit": "45000", "credit": "0", "currency": "INR"},
+            {"record_id": "TB-706", "account_name": "Trade Payables", "account_type": "liability", "debit": "0", "credit": "270000", "currency": "INR"},
+            {"record_id": "TB-707", "account_name": "Share Capital", "account_type": "equity", "debit": "0", "credit": "600000", "currency": "INR"},
+        ],
+    )
+    # 2. Payroll + F&F recovery leakage
+    _write_csv(
+        ev_dir / "payroll.csv",
+        ["record_id", "employee_id", "employee_name", "net_pay", "currency"],
+        [{"record_id": "PAYR-701", "employee_id": "EMP-701", "employee_name": "Anil Kapoor", "net_pay": "80000", "currency": "INR"}],
+    )
+    _write_csv(
+        ev_dir / "fnf.csv",
+        ["record_id", "employee_id", "employee_name", "fnf_payout", "notice_shortfall_amount", "salary_advance_balance", "recovery_deducted", "currency"],
+        [{"record_id": "FNF-702", "employee_id": "EMP-702", "employee_name": "Ritu Sharma", "fnf_payout": "60000", "notice_shortfall_amount": "25000", "salary_advance_balance": "0", "recovery_deducted": "0", "currency": "INR"}],
+    )
+    # 3. GSTR-3B RCM mismatch
+    _write_csv(
+        ev_dir / "gstr3b.csv",
+        ["record_id", "taxable_value", "igst", "rcm_tax_paid", "rcm_itc_claimed", "currency"],
+        [{"record_id": "G3B-701", "taxable_value": "100000", "igst": "18000", "rcm_tax_paid": "5000", "rcm_itc_claimed": "15000", "currency": "INR"}],
+    )
+    # 4. AR Lapping
+    _write_csv(
+        ev_dir / "ar_invoices.csv",
+        ["record_id", "invoice_id", "customer_id", "currency"],
+        [{"record_id": "INV-AR-701", "invoice_id": "INV-AR-701", "customer_id": "CUST-A", "currency": "INR"}],
+    )
+    _write_csv(
+        ev_dir / "ar_receipts.csv",
+        ["record_id", "receipt_id", "customer_id", "invoice_id", "amount", "posted_by", "currency"],
+        [{"record_id": "REC-701", "receipt_id": "REC-701", "customer_id": "CUST-B", "invoice_id": "INV-AR-701", "amount": "30000", "posted_by": "ar_user_1", "currency": "INR"}],
+    )
+    # 5. SaaS Deferred Revenue Cutoff
+    _write_csv(
+        ev_dir / "contracts.csv",
+        ["record_id", "contract_id", "start_date", "end_date", "billed_amount", "recognized_revenue", "currency"],
+        [{"record_id": "SAAS-701", "contract_id": "SAAS-701", "start_date": "2026-04-01", "end_date": "2027-03-31", "billed_amount": "120000", "recognized_revenue": "120000", "currency": "INR"}],
+    )
+    # 6. MSME Sec 16 Interest
+    _write_csv(
+        ev_dir / "msme_payables.csv",
+        ["record_id", "vendor_id", "vendor_name", "msme_category", "invoice_date", "amount", "interest_provided", "currency"],
+        [{"record_id": "V-MSME-701", "vendor_id": "V-MSME-701", "vendor_name": "Micro Precision Co", "msme_category": "micro", "invoice_date": "2026-01-01", "amount": "200000", "interest_provided": "0", "currency": "INR"}],
+    )
+    # 7. FX Revaluation
+    _write_csv(
+        ev_dir / "fx_open_items.csv",
+        ["record_id", "doc_id", "fc_amount", "closing_rate", "booked_home_amount", "currency"],
+        [{"record_id": "FX-701", "doc_id": "FX-701", "fc_amount": "1000", "closing_rate": "85.00", "booked_home_amount": "80000", "currency": "USD"}],
+    )
+    # 8. Invoice PDF Metadata (1 forged Photoshop PDF + 1 clean TallyPrime PDF)
+    (ev_dir / "tally_clean.pdf").write_bytes(
+        b"%PDF-1.4\n1 0 obj\n<< /Producer (TallyPrime) /CreationDate (D:20260501100000) /ModDate (D:20260501100000) >>\nendobj\n<< /Font << /F1 2 0 R >> >>\nBT (Invoice) Tj ET\n%%EOF"
+    )
+    (ev_dir / "forged_vendor.pdf").write_bytes(
+        b"%PDF-1.4\n1 0 obj\n<< /Producer (Adobe Photoshop 25.0) /CreationDate (D:20260501100000) /ModDate (D:20260501100000) >>\nendobj\n<< /Font << /F1 2 0 R >> >>\nBT (Invoice) Tj ET\n%%EOF"
+    )
+
+    answer_key = {
+        "case_name": "case_v16_controller_suite",
+        "period": "2026-04-01..2026-06-30",
+        "verifiable_schemes": [
+            {"id": "V16-01", "kind": "persistent_suspense_or_clearing_balance", "expected_record_ids": ["TB-705"], "verifiable": True},
+            {"id": "V16-02", "kind": "fnf_recovery_leakage", "expected_record_ids": ["FNF-702"], "verifiable": True},
+            {"id": "V16-03", "kind": "gst_rcm_3b_table_mismatch", "expected_record_ids": ["G3B-701"], "verifiable": True},
+            {"id": "V16-04", "kind": "customer_receipt_lapping", "expected_record_ids": ["REC-701"], "verifiable": True},
+            {"id": "V16-05", "kind": "deferred_revenue_cutoff_violation", "expected_record_ids": ["SAAS-701"], "verifiable": True},
+            {"id": "V16-06", "kind": "msmed_sec16_interest_exposure", "expected_record_ids": ["V-MSME-701"], "verifiable": True},
+            {"id": "V16-07", "kind": "fx_revaluation_missing_or_mismatch", "expected_record_ids": ["FX-701"], "verifiable": True},
+            {"id": "V16-08", "kind": "invoice_document_editor_or_ai_metadata", "expected_record_ids": ["forged_vendor.pdf"], "verifiable": True},
+        ],
+        "innocent_lookalikes": [
+            {"id": "V16-LK-01", "description": "Accumulated Depreciation & Input GST Receivable contra accounts", "forbidden_ids": ["TB-703", "TB-704"]},
+            {"id": "V16-LK-02", "description": "Clean TallyPrime PDF invoice", "forbidden_ids": ["tally_clean.pdf"]},
+        ],
+    }
+    (key_dir / "answer_key.json").write_text(json.dumps(answer_key, indent=2) + "\n", encoding="utf-8")
+    return answer_key
+
+
 def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     rng = random.Random(seed)
     c1_dir = out_dir / "case_complete_p2p"
@@ -1638,6 +1735,7 @@ def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     c4_dir = out_dir / "case_india_smb_monthly"
     c5_dir = out_dir / "case_messy_indian_pilot"
     c6_dir = out_dir / "case_forensic_fraud_suite"
+    c7_dir = out_dir / "case_v16_controller_suite"
 
     k1 = _generate_complete_p2p(c1_dir, rng)
     k2 = _generate_incomplete_case(c2_dir, c1_dir / "blind_evidence", k1)
@@ -1645,10 +1743,11 @@ def generate_all(out_dir: Path, seed: int = 20261123) -> dict[str, Any]:
     k4 = _generate_india_smb_case(c4_dir)
     k5 = _generate_messy_indian_pilot_case(c5_dir)
     k6 = _generate_forensic_fraud_suite_case(c6_dir)
+    k7 = _generate_v16_controller_suite_case(c7_dir)
     return {
         "seed": seed,
         "out_dir": str(out_dir),
-        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"], k5["case_name"], k6["case_name"]],
+        "cases": [k1["case_name"], k2["case_name"], k3["case_name"], k4["case_name"], k5["case_name"], k6["case_name"], k7["case_name"]],
     }
 
 

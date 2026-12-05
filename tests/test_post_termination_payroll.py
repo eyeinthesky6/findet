@@ -42,16 +42,16 @@ class TestPostTerminationPayroll(unittest.TestCase):
             },
         ]
         payments = [
-            # Legitimate F&F within 45 days for EMP-102 -> must be filtered into lookalikes_filtered
+            # Delayed Gratuity / F&F 65 days after exit_date for EMP-102 -> must be filtered into lookalikes_filtered (not flagged as fraud!)
             {
                 "payment_id": "PAY-1",
-                "date": "2026-05-10",
+                "date": "2026-06-19",
                 "amount": "85000",
                 "currency": "INR",
                 "vendor_name": "Meera Nair",
                 "beneficiary_account": "1122334455",
                 "category": "Payroll",
-                "memo": "Full and Final Settlement + Leave Encashment",
+                "memo": "Delayed Gratuity and Full and Final Settlement",
                 "_source_file": "payments.csv",
                 "_source_row": 2,
             },

@@ -103,7 +103,7 @@ def check_treasury_and_inventory(
                 reported_amount = fmt_report_amount(amt, currency)
                 findings.append({
                     "kind": "brs_stale_cheque_or_deposit",
-                    "status": "verified_discrepancy",
+                    "status": "unexplained_anomaly",
                     "severity": "medium",
                     "currency": currency,
                     "excess_amount": fmt_report_amount(abs(amt), currency),

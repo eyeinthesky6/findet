@@ -39,6 +39,7 @@ import argparse
 import hashlib
 import json
 import sys
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -327,10 +328,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctl.add_argument("--balance-sheet", default="", help="Optional separate Balance Sheet CSV/XLSX/JSON.")
     p_ctl.add_argument("--bank-closing-cash", default="", help="Optional bank statement closing cash balance for tie-out.")
     p_ctl.add_argument("--tolerance", default="1.00", help="Rounding tolerance for TB/BS/cash tie-outs (default 1.00).")
-    p_ctl.add_argument("--flux-pct", default="25", help="MoM/YoY account flux variance threshold %% (default 25).")
-    p_ctl.add_argument("--flux-min-amount", default="50000", help="Minimum monetary delta for flux & CapEx jump alerts (default 50000).")
-    p_ctl.add_argument("--capex-jump-pct", default="30", help="CapEx-vs-OpEx share jump threshold in percentage points (default 30).")
+    p_ctl.add_argument("--flux-pct", default=None, help="MoM/YoY account flux variance threshold %% (inherits profile or default 25).")
+    p_ctl.add_argument("--flux-min-amount", default=None, help="Minimum monetary delta for flux & CapEx jump alerts (inherits profile or default 50000).")
+    p_ctl.add_argument("--capex-jump-pct", default=None, help="CapEx-vs-OpEx share jump threshold in percentage points (inherits profile or default 30).")
     p_ctl.add_argument("--suspense-min-amount", default="1.00", help="Minimum balance to flag suspense/clearing accounts (default 1.00).")
+    p_ctl.add_argument("--coa-map", default="", help="Optional JSON string/file mapping normalized account names to roles (overrides regexes).")
     _add_common_flags(p_ctl)
 
     p_invf = sub.add_parser(
@@ -351,8 +353,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pay.add_argument("--challans", default="")
     p_pay.add_argument("--fnf", default="")
     p_pay.add_argument("--tolerance", default="1.00")
-    p_pay.add_argument("--mom-spike-pct", default="25")
-    p_pay.add_argument("--mom-min-amount", default="5000")
+    p_pay.add_argument("--mom-spike-pct", default=None)
+    p_pay.add_argument("--mom-min-amount", default=None)
     _add_common_flags(p_pay)
 
     p_tax = sub.add_parser("tax-crossfile", help="Cross-reconcile GSTR-1/3B vs Sales, IRN gaps, 26AS vs Books TDS, and 201(1A).")
@@ -374,6 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_arc.add_argument("--fixed-assets", default="")
     p_arc.add_argument("--approval-threshold", default="")
     p_arc.add_argument("--tolerance", default="1.00")
+    p_arc.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account/narration names to journal roles (depreciation/accrual/reversal).")
     _add_common_flags(p_arc)
 
     p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
@@ -383,8 +386,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fpa.add_argument("--orders", default="")
     p_fpa.add_argument("--settlements", default="")
     p_fpa.add_argument("--as-of-date", default="")
-    p_fpa.add_argument("--variance-pct", default="15")
-    p_fpa.add_argument("--min-variance-amount", default="25000")
+    p_fpa.add_argument("--variance-pct", default=None)
+    p_fpa.add_argument("--min-variance-amount", default=None)
     p_fpa.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_fpa)
 
@@ -395,9 +398,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_stat.add_argument("--msme-payables", default="")
     p_stat.add_argument("--dp-inputs", default="")
     p_stat.add_argument("--as-of-date", default="")
-    p_stat.add_argument("--rpt-rate-dev-pct", default="15")
-    p_stat.add_argument("--rbi-bank-rate-pct", default="6.5")
-    p_stat.add_argument("--dp-margin-pct", default="25")
+    p_stat.add_argument("--rpt-rate-dev-pct", default=None)
+    p_stat.add_argument("--rbi-bank-rate-pct", default=None)
+    p_stat.add_argument("--dp-margin-pct", default=None)
     p_stat.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_stat)
 
@@ -411,6 +414,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_trs.add_argument("--bank-charges", default="", help="Bank statement fees, with applicable tariff amounts when confirmed.")
     p_trs.add_argument("--expense-samples", type=int, default=0, help="Return repeated-amount samples for investigation without flagging them as findings.")
     p_trs.add_argument("--as-of-date", default="")
+    p_trs.add_argument("--stale-cheque-days", type=int, default=90)
+    p_trs.add_argument("--stale-deposit-days", type=int, default=15)
+    p_trs.add_argument("--slow-inventory-days", type=int, default=180)
     p_trs.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_trs)
 
@@ -434,6 +440,16 @@ def _resolve_recipe_path(raw_recipe: str, profile_dir: str) -> str:
         if candidate.exists():
             return str(candidate)
     return raw_recipe
+
+
+def _resolve_threshold(raw_val: str | None, profile: dict[str, Any] | None, key: str, fallback: str) -> Decimal:
+    """Resolve a threshold from CLI -> profile investigation_thresholds -> fallback default."""
+    if raw_val not in (None, ""):
+        return parse_decimal(raw_val, key)
+    th = (profile.get("investigation_thresholds") or {}) if profile else {}
+    if th.get(key) not in (None, ""):
+        return parse_decimal(str(th[key]), key)
+    return parse_decimal(fallback, key)
 
 
 def _run_command(args: argparse.Namespace) -> dict[str, Any]:
@@ -791,16 +807,23 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             raise FinDataError(
                 "Supply at least one input (--trial-balance, --pnl, or --balance-sheet) for controller check."
             )
+        coa_roles = dict(profile.get("coa_roles") or {}) if profile else {}
+        if getattr(args, "coa_map", ""):
+            raw_map = load_json_object(args.coa_map)
+            if isinstance(raw_map, dict):
+                for k, v in raw_map.items():
+                    coa_roles[" ".join(str(k).strip().lower().split())] = str(v).strip().lower()
         return check_controller_audit(
             load_records(args.trial_balance) if args.trial_balance else [],
             prior_trial_balance=load_records(args.prior_trial_balance) if args.prior_trial_balance else None,
             pnl_rows=load_records(args.pnl) if args.pnl else None,
             balance_sheet_rows=load_records(args.balance_sheet) if args.balance_sheet else None,
+            coa_roles=coa_roles or None,
             bank_closing_cash=parse_decimal(args.bank_closing_cash, "bank_closing_cash") if args.bank_closing_cash else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            flux_pct=parse_decimal(args.flux_pct, "flux_pct"),
-            flux_min_amount=parse_decimal(args.flux_min_amount, "flux_min_amount"),
-            capex_jump_pct=parse_decimal(args.capex_jump_pct, "capex_jump_pct"),
+            flux_pct=_resolve_threshold(args.flux_pct, profile, "flux_pct", "25"),
+            flux_min_amount=_resolve_threshold(args.flux_min_amount, profile, "flux_min_amount", "50000"),
+            capex_jump_pct=_resolve_threshold(args.capex_jump_pct, profile, "capex_jump_pct", "30"),
             suspense_min_amount=parse_decimal(args.suspense_min_amount, "suspense_min_amount"),
             default_currency=default_cur,
         )
@@ -821,8 +844,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             statutory_challans=load_records(args.challans) if args.challans else None,
             fnf_settlements=load_records(args.fnf) if args.fnf else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            mom_spike_pct=parse_decimal(args.mom_spike_pct, "mom_spike_pct"),
-            mom_min_amount=parse_decimal(args.mom_min_amount, "mom_min_amount"),
+            mom_spike_pct=_resolve_threshold(args.mom_spike_pct, profile, "mom_spike_pct", "25"),
+            mom_min_amount=_resolve_threshold(args.mom_min_amount, profile, "mom_min_amount", "5000"),
             default_currency=default_cur,
         )
     if args.command == "tax-crossfile":
@@ -839,12 +862,19 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "ar-close":
+        coa_roles = dict(profile.get("coa_roles") or {}) if profile else {}
+        if getattr(args, "coa_map", ""):
+            raw_map = load_json_object(args.coa_map)
+            if isinstance(raw_map, dict):
+                for k, v in raw_map.items():
+                    coa_roles[" ".join(str(k).strip().lower().split())] = str(v).strip().lower()
         return check_ar_close_controls(
             ar_receipts=load_records(args.ar_receipts) if args.ar_receipts else None,
             ar_credit_notes=load_records(args.ar_credit_notes) if args.ar_credit_notes else None,
             ar_invoices=load_records(args.ar_invoices) if args.ar_invoices else None,
             journals=load_records(args.journals) if args.journals else None,
             fixed_assets=load_records(args.fixed_assets) if args.fixed_assets else None,
+            coa_roles=coa_roles or None,
             approval_threshold=parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur,
@@ -858,8 +888,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             marketplace_orders=load_records(args.orders) if args.orders else None,
             marketplace_settlements=load_records(args.settlements) if args.settlements else None,
             as_of_date=args.as_of_date or None,
-            variance_pct=parse_decimal(args.variance_pct, "variance_pct"),
-            min_variance_amount=parse_decimal(args.min_variance_amount, "min_variance_amount"),
+            variance_pct=_resolve_threshold(args.variance_pct, profile, "variance_pct", "15"),
+            min_variance_amount=_resolve_threshold(args.min_variance_amount, profile, "min_variance_amount", "25000"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur,
             date_format=date_fmt,
@@ -873,9 +903,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             msme_payables=load_records(args.msme_payables) if args.msme_payables else None,
             dp_inputs=load_records(args.dp_inputs) if args.dp_inputs else None,
             as_of_date=args.as_of_date or None,
-            rpt_rate_dev_pct=parse_decimal(args.rpt_rate_dev_pct, "rpt_rate_dev_pct"),
-            rbi_bank_rate_pct=parse_decimal(args.rbi_bank_rate_pct, "rbi_bank_rate_pct"),
-            dp_margin_pct=parse_decimal(args.dp_margin_pct, "dp_margin_pct"),
+            rpt_rate_dev_pct=_resolve_threshold(args.rpt_rate_dev_pct, profile, "rpt_rate_dev_pct", "15"),
+            rbi_bank_rate_pct=_resolve_threshold(args.rbi_bank_rate_pct, profile, "rbi_bank_rate_pct", "6.5"),
+            dp_margin_pct=_resolve_threshold(args.dp_margin_pct, profile, "dp_margin_pct", "25"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur,
             date_format=date_fmt,
@@ -892,6 +922,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             expense_samples=args.expense_samples,
             as_of_date=args.as_of_date or None,
             home_currency=default_cur or "INR",
+            stale_cheque_days=args.stale_cheque_days,
+            stale_deposit_days=args.stale_deposit_days,
+            slow_inventory_days=args.slow_inventory_days,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             date_format=date_fmt,
         )

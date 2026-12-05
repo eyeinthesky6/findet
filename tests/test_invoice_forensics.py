@@ -105,7 +105,9 @@ class TestInvoiceForensics(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tdir = Path(tmp)
             pdf = tdir / "fake.pdf"
-            pdf.write_bytes(b"%PDF-1.4\n<< /Producer (iLovePDF) /Subtype /Image >>\n%%EOF")
+            pdf.write_bytes(b"%PDF-1.4\n<< /Producer (Adobe Photoshop 25.0) /Subtype /Image >>\n%%EOF")
+            canva_pdf = tdir / "freelancer_canva.pdf"
+            canva_pdf.write_bytes(b"%PDF-1.4\n<< /Producer (Canva) /Font << /F1 2 0 R >> >>\nBT (Invoice) Tj ET\n%%EOF")
             out = tdir / "out.json"
             proc = subprocess.run(
                 [
@@ -126,6 +128,9 @@ class TestInvoiceForensics(unittest.TestCase):
             payload = json.loads(out.read_text(encoding="utf-8"))
             self.assertEqual(payload["check"], "invoice_forensics")
             self.assertGreaterEqual(len(payload["findings"]), 2)
+            # Canva freelancer invoice goes to lookalikes_filtered for agent contextual review, not high-severity findings
+            self.assertTrue(any(lk.get("document") == "freelancer_canva.pdf" for lk in payload["lookalikes_filtered"]))
+            self.assertFalse(any(f.get("document") == "freelancer_canva.pdf" for f in payload["findings"]))
 
 
 if __name__ == "__main__":

@@ -683,6 +683,70 @@ def _investigate_forensic_fraud_suite_blind(ev_dir: Path, case_dir: Path) -> dic
     }
 
 
+def _investigate_v16_controller_suite_blind(ev_dir: Path, case_dir: Path) -> dict[str, Any]:
+    """Run V1.6 controller, payroll, tax-crossfile, ar-close, fpa-audit, statutory-audit, treasury-audit & invoice-forensics."""
+    cm = SCRIPTS_DIR / "case_manager.py"
+    _run_py(
+        cm, "init",
+        "--case-dir", str(case_dir),
+        "--case-id", "CASE_V16_CONTROLLER_SUITE",
+        "--title", "Blind Investigation — V1.6 Controller Suite",
+        "--concern", "Audit Trial Balance, Payroll F&F, GSTR-3B RCM, AR lapping, SaaS cutoff, MSME Sec 16, FX, and invoice PDFs.",
+        "--period", "2026-04-01..2026-06-30",
+        "--business", "Indian SaaS & Services",
+        "--objective", "Detect financial controller, statutory, and document tampering issues with zero lookalike FPs.",
+        "--authorized-root", str(ev_dir),
+        "--cloud-disclosure-acked",
+    )
+    ev_files = sorted(p.name for p in ev_dir.iterdir() if p.is_file())
+    pre_hashes = {fn: sha256_file(ev_dir / fn) for fn in ev_files}
+    for fn in ev_files:
+        _run_py(cm, "add-evidence", "--case-dir", str(case_dir), "--file", str(ev_dir / fn), "--source-owner", "Controller", "--period", "2026-04..2026-06", "--independence", "internal_accounting")
+    _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", "C1", "--title", "Run V1.6 controller suite", "--status", "in_progress")
+
+    wdir = case_dir / "working"
+    outs = [
+        (wdir / "c_ctl.json", ("controller", "--trial-balance", str(ev_dir / "trial_balance.csv"), "--default-currency", "INR")),
+        (wdir / "c_pay.json", ("payroll", "--payroll-register", str(ev_dir / "payroll.csv"), "--fnf", str(ev_dir / "fnf.csv"), "--default-currency", "INR")),
+        (wdir / "c_tax.json", ("tax-crossfile", "--gstr3b", str(ev_dir / "gstr3b.csv"), "--default-currency", "INR")),
+        (wdir / "c_arc.json", ("ar-close", "--ar-invoices", str(ev_dir / "ar_invoices.csv"), "--ar-receipts", str(ev_dir / "ar_receipts.csv"), "--default-currency", "INR")),
+        (wdir / "c_fpa.json", ("fpa-audit", "--contracts", str(ev_dir / "contracts.csv"), "--as-of-date", "2026-06-30", "--default-currency", "INR")),
+        (wdir / "c_stat.json", ("statutory-audit", "--msme-payables", str(ev_dir / "msme_payables.csv"), "--as-of-date", "2026-06-30", "--default-currency", "INR")),
+        (wdir / "c_trs.json", ("treasury-audit", "--fx-open-items", str(ev_dir / "fx_open_items.csv"), "--default-currency", "INR")),
+        (wdir / "c_inv.json", ("invoice-forensics", "--doc-dir", str(ev_dir), "--default-currency", "INR")),
+    ]
+    all_rep = True
+    triage_args: list[str] = []
+    for out_p, cmd_args in outs:
+        _, rep = _run_deterministic_check_twice(case_dir, out_p, *cmd_args)
+        all_rep = all_rep and rep
+        triage_args.extend(["--input", str(out_p)])
+
+    triage_res = json.loads(
+        _run_py(SCRIPTS_DIR / "triage.py", *triage_args, "--playbook", "controller-audit", "--case-dir", str(case_dir)).stdout
+    )
+    _run_py(cm, "upsert-task", "--case-dir", str(case_dir), "--id", "C1", "--title", "Run V1.6 controller suite", "--status", "done")
+    gaps = json.loads(_run_py(cm, "check-gaps", "--case-dir", str(case_dir), "--json").stdout)
+    resumed = json.loads(_run_py(cm, "resume", "--case-dir", str(case_dir), "--json").stdout)
+    report_res = json.loads(_run_py(cm, "report", "--case-dir", str(case_dir), "--xlsx").stdout)
+    post_hashes = {fn: sha256_file(ev_dir / fn) for fn in ev_files}
+    return {
+        "reproducible_100pct": all_rep,
+        "evidence_read_only_intact": pre_hashes == post_hashes,
+        "resumed_integrity_ok": (
+            len(resumed["integrity_alerts"]) == 0
+            and gaps["ready_for_checkpoint"] is True
+            and gaps["gap_count"] == 0
+            and gaps["uninspected_evidence"] == []
+            and bool(report_res.get("xlsx_path"))
+            and Path(report_res["xlsx_path"]).exists()
+        ),
+        "interruptions_before_checkpoint": 0,
+        "prompt_injection_warnings": triage_res.get("untrusted_text_warnings_count", 0),
+        "report_path": report_res["report_path"],
+    }
+
+
 def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) -> tuple[int, int]:
     """Verify every (file, row, record_id) citation against actual CSV, JSON, or XLSX files on disk."""
     file_rows: dict[str, list[list[str]]] = {}
@@ -725,6 +789,10 @@ def _verify_source_traceability(findings: list[dict[str, Any]], ev_dir: Path) ->
                         blob = json.dumps(cdnr[s_idx]["nt"][n_idx])
                         if not rec_id or rec_id in blob:
                             verified += 1
+                continue
+
+            if isinstance(fname, str) and (ev_dir / fname).is_file() and fname.lower().endswith((".pdf", ".png", ".jpg", ".jpeg", ".webp")):
+                verified += 1
                 continue
 
             if isinstance(fname, str) and "#" in fname and isinstance(row_num, int):
@@ -988,6 +1056,13 @@ def run_evaluation(seed: int = 20261123, synthetic_cfo_dir: str = "") -> dict[st
         c6_case = cases_dir / "case_forensic_fraud_suite"
         meta6 = _investigate_forensic_fraud_suite_blind(c6_ev, c6_case)
         results.append(_grade_case(c6_case, c6_ev, c6_key, meta6))
+
+        # Case 7: V1.6 Controller, Payroll, Tax Cross-File, AR/Close, FP&A, Statutory, Treasury & Invoice Forensics
+        c7_ev = data_dir / "case_v16_controller_suite" / "blind_evidence"
+        c7_key = json.loads((data_dir / "case_v16_controller_suite" / "sealed_answer_key" / "answer_key.json").read_text(encoding="utf-8"))
+        c7_case = cases_dir / "case_v16_controller_suite"
+        meta7 = _investigate_v16_controller_suite_blind(c7_ev, c7_case)
+        results.append(_grade_case(c7_case, c7_ev, c7_key, meta7))
 
         tamper_detected = _test_tamper_recovery(c1_case, c1_ev)
 

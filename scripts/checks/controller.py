@@ -210,12 +210,30 @@ def _parse_prior_net(row: dict[str, Any]) -> Decimal | None:
     return parsed[2] if parsed is not None else None
 
 
+def _resolve_account_role(
+    row: dict[str, Any],
+    acct_name: str,
+    coa_roles: dict[str, str] | None,
+) -> str:
+    """Resolve explicit agent/profile role first; fall back to regex only when unmapped."""
+    for rfld in ("account_role", "role", "ledger_role"):
+        val = str(row.get(rfld) or "").strip().lower().replace(" ", "_").replace("-", "_")
+        if val:
+            return val
+    if coa_roles:
+        norm = normalize_name(acct_name)
+        if norm in coa_roles:
+            return str(coa_roles[norm]).strip().lower().replace(" ", "_").replace("-", "_")
+    return ""
+
+
 def check_controller_audit(
     trial_balance: list[dict[str, Any]],
     *,
     prior_trial_balance: list[dict[str, Any]] | None = None,
     pnl_rows: list[dict[str, Any]] | None = None,
     balance_sheet_rows: list[dict[str, Any]] | None = None,
+    coa_roles: dict[str, str] | None = None,
     bank_closing_cash: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     flux_pct: Decimal = Decimal("25"),
@@ -263,6 +281,7 @@ def check_controller_audit(
         subtotal["credit"] += cr
         acct_name = _account_name(row)
         acct_type = _normalize_account_type(row)
+        acct_role = _resolve_account_role(row, acct_name, coa_roles)
         cur = resolve_currency(row, currency)
         if cur != currency:
             raise FinDataError(
@@ -274,7 +293,8 @@ def check_controller_audit(
         if acct_type == "asset":
             has_bs_types = True
             assets_total += net_dr
-            if _CASH_BANK_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
+            is_cash = (acct_role == "cash_bank") or (acct_role == "" and _CASH_BANK_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name))
+            if is_cash:
                 cash_bank_tb_total += net_dr
                 has_cash_bank_account = True
         elif acct_type == "liability":
@@ -282,11 +302,11 @@ def check_controller_audit(
             liabilities_total += -net_dr
         elif acct_type == "equity":
             has_bs_types = True
-            if _DRAWINGS_DIVIDENDS_RE.search(acct_name):
+            if acct_role == "drawings_dividends" or (acct_role == "" and _DRAWINGS_DIVIDENDS_RE.search(acct_name)):
                 drawings_dividends_total += net_dr
             else:
                 equity_total += -net_dr
-                if _RETAINED_EARNINGS_RE.search(acct_name):
+                if acct_role == "retained_earnings" or (acct_role == "" and _RETAINED_EARNINGS_RE.search(acct_name)):
                     retained_earnings_current = (retained_earnings_current or Decimal("0")) + (-net_dr)
         elif acct_type == "revenue":
             has_pnl_types = True
@@ -296,17 +316,18 @@ def check_controller_audit(
             has_pnl_types = True
             pnl_from_tb = True
             expense_total += net_dr
-            if _COGS_RE.search(acct_name):
+            if acct_role == "cogs" or (acct_role == "" and _COGS_RE.search(acct_name)):
                 cogs_total += net_dr
 
     for (entity, book, _), account in current_by_key.items():
         acct_name, cur, net_dr = account["name"], currency, account["net_dr"]
+        acct_role = _resolve_account_role(account["rows"][0], acct_name, coa_roles)
         scope = _scope_label(entity, book)
         account_label = f"'{acct_name}' ({scope})" if scope else f"'{acct_name}'"
         citations = [make_citation(row) for row in account["rows"]]
 
         # 1. Persistent suspense, clearing & round-off accounts
-        if _SUSPENSE_RE.search(acct_name) and abs(net_dr) >= suspense_min_amount:
+        if (acct_role == "suspense" or (acct_role == "" and _SUSPENSE_RE.search(acct_name))) and abs(net_dr) >= suspense_min_amount:
             findings.append({
                 "kind": "persistent_suspense_or_clearing_balance",
                 "status": "corroborated_suspicion",
@@ -322,7 +343,7 @@ def check_controller_audit(
             })
 
         # 2. Uncleared intercompany balances
-        if _INTERCOMPANY_RE.search(acct_name) and abs(net_dr) > tolerance:
+        if (acct_role == "intercompany" or (acct_role == "" and _INTERCOMPANY_RE.search(acct_name))) and abs(net_dr) > tolerance:
             findings.append({
                 "kind": "uncleared_intercompany_balance",
                 "status": "unexplained_anomaly",
@@ -338,7 +359,7 @@ def check_controller_audit(
             })
 
         # 3. Negative inventory
-        if _INVENTORY_RE.search(acct_name) and net_dr < -tolerance:
+        if (acct_role == "inventory" or (acct_role == "" and _INVENTORY_RE.search(acct_name))) and net_dr < -tolerance:
             findings.append({
                 "kind": "negative_inventory_balance",
                 "status": "verified_discrepancy",
@@ -362,8 +383,9 @@ def check_controller_audit(
             })
             continue
         acct_type = next(iter(account["types"]), "")
-        if acct_type == "asset" and net_dr < -tolerance and not _INVENTORY_RE.search(acct_name):
-            if _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
+        is_inventory = acct_role == "inventory" or (acct_role == "" and _INVENTORY_RE.search(acct_name))
+        if acct_type == "asset" and net_dr < -tolerance and not is_inventory:
+            if acct_role == "contra_asset" or (acct_role == "" and _CONTRA_ASSET_EXCLUSION_RE.search(acct_name)):
                 lookalikes.append({
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
@@ -387,7 +409,7 @@ def check_controller_audit(
                     "citations": citations,
                 })
         elif acct_type == "liability" and net_dr > tolerance:
-            if _CONTRA_LIABILITY_EXCLUSION_RE.search(acct_name):
+            if acct_role == "contra_liability" or (acct_role == "" and _CONTRA_LIABILITY_EXCLUSION_RE.search(acct_name)):
                 lookalikes.append({
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
@@ -411,7 +433,7 @@ def check_controller_audit(
                     "citations": citations,
                 })
         elif acct_type == "revenue" and net_dr > tolerance:
-            if _CONTRA_REVENUE_EXCLUSION_RE.search(acct_name):
+            if acct_role == "contra_revenue" or (acct_role == "" and _CONTRA_REVENUE_EXCLUSION_RE.search(acct_name)):
                 lookalikes.append({
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,
@@ -435,7 +457,7 @@ def check_controller_audit(
                     "citations": citations,
                 })
         elif acct_type == "expense" and net_dr < -tolerance:
-            if _CONTRA_EXPENSE_EXCLUSION_RE.search(acct_name):
+            if acct_role == "contra_expense" or (acct_role == "" and _CONTRA_EXPENSE_EXCLUSION_RE.search(acct_name)):
                 lookalikes.append({
                     "kind": "contra_natural_account_balance",
                     "account_name": acct_name,

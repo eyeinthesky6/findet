@@ -9,12 +9,14 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
 - Shifts in fixed-asset balances relative to operating expenses, and MoM/YoY account balance outliers
 
 ## Workflow
-1. **Map Trial Balance / Financial Statement exports.** Use `map_table.py inspect` and `map_table.py map`, or pass an already mapped file. Supply closing debits and credits or signed closing balances for one period. Keep account codes and entity and book identifiers consistent across the current and prior exports.
-2. **Run deterministic controller checks:**
+1. **Classify messy Chart of Accounts / narrations & calibrate materiality first (Agent -> `profile_manager.py`):** Inspect the company's Trial Balance or Journal account names and classify custom/abbreviated ledgers (`"Diff in Op Bal"` -> `suspense`, `"Kotak OD 4412"` -> `contra_asset`, `"Prov for Exp"` -> `accrual`, `"Rev Entry"` -> `reversal`) via `profile_manager.py save-coa-map --profile-dir "<dir>" --coa-map-json ...` (or pass `--coa-map` / `account_role` / `journal_role` columns). Calibrate materiality (`flux_min_amount`, `mom_min_amount`, `min_variance_amount`) to company revenue scale and bank/RBI terms (`dp_margin_pct`, `rbi_bank_rate_pct`) via `profile_manager.py set-thresholds` instead of relying on generic defaults.
+2. **Map Trial Balance / Financial Statement exports.** Use `map_table.py inspect` and `map_table.py map`, or pass an already mapped file. Supply closing debits and credits or signed closing balances for one period. Keep account codes and entity and book identifiers consistent across the current and prior exports.
+3. **Run deterministic controller checks:**
    ```powershell
    python "<SKILL_DIR>/scripts/verify_checks.py" controller `
      --trial-balance "<working/trial_balance.csv>" `
      [--prior-trial-balance "<working/prior_tb.csv>"] `
+     [--profile-dir "<dir>"] [--coa-map "<coa_map.json>"] `
      [--bank-closing-cash "1250000"] `
      --flux-pct 25 --flux-min-amount 50000 --capex-jump-pct 30 `
      --default-currency INR `
@@ -26,7 +28,7 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
    - Confirm whether flux outliers reflect seasonal volume, annual renewals, or unclosed current-year profit.
    - Use the closing trial balance to verify any account movement flagged by `forensics --journals`. The journal figure measures the movement in the supplied rows. It carries no confirmed financial impact in the case report.
    - Trace a rise in the fixed-asset balance to additions, disposals, or transfers before treating it as spending. The cost mix screen compares account balances with operating expenses for the supplied periods.
-4. **Consolidate & validate:** Pass `--input "<working/controller.json>"` into `triage.py`, generate deliverables (`case_manager.py report --xlsx`), and run `review_report.py` before presenting numbers.
+4. **Consolidate, correlate & validate:** Pass `--input "<working/controller.json>"` (and any `check-delta`, `ar-close`, `treasury-audit`, `invoice-forensics` outputs) into `triage.py`, manually correlate **ID-less temporal events** across outputs (e.g., a `check-delta` bank-account change on Day $T$ with an ID-less `controller` suspense entry or `ar-close` unreversed accrual on Day $T+2$), generate deliverables (`case_manager.py report --xlsx`), and run `review_report.py` before presenting numbers.
 
 ## Review published statements before testing the close
 

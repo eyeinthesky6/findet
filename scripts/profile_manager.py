@@ -32,6 +32,7 @@ from case_manager import (
     read_json,
     utc_now,
 )
+from jurisdictions import normalize_jurisdiction, normalize_jurisdiction_list
 from checks.asset_continuity import CONTINUITY_WINDOWS, parse_continuity_window
 from finmath import FinDataError, load_json_object, parse_decimal, workspace_write_path
 
@@ -158,6 +159,8 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             "schema_version": SCHEMA_VERSION,
             "company": company,
             "currency": currency,
+            "jurisdictions": normalize_jurisdiction_list(getattr(args, "jurisdictions", "")),
+            "entities": [],
             "fy_start_month": int(args.fy_start_month),
             "accounting_system": str(args.accounting_system or "").strip() or "Unknown",
             "approval_threshold": format(thresh, "f") if thresh is not None else None,
@@ -175,6 +178,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "profile_dir": str(profile_dir.resolve()),
         "company": payload["company"],
         "currency": payload["currency"],
+        "jurisdictions": payload["jurisdictions"],
         "warnings": warnings,
     }
 
@@ -305,6 +309,8 @@ def cmd_show(args: argparse.Namespace) -> dict[str, Any]:
         "profile_dir": str(profile_dir.resolve()),
         "company": profile.get("company"),
         "currency": profile.get("currency"),
+        "jurisdictions": profile.get("jurisdictions") or [],
+        "entities": profile.get("entities") or [],
         "fy_start_month": profile.get("fy_start_month"),
         "accounting_system": profile.get("accounting_system"),
         "approval_threshold": profile.get("approval_threshold"),
@@ -313,6 +319,46 @@ def cmd_show(args: argparse.Namespace) -> dict[str, Any]:
         "benign_exceptions": profile.get("benign_exceptions") or [],
         "recipes": profile.get("recipes") or [],
         "investigation_thresholds": profile.get("investigation_thresholds") or {},
+    }
+
+
+def cmd_set_jurisdictions(args: argparse.Namespace) -> dict[str, Any]:
+    """Set active jurisdictions and optional multi-entity registry on a profile."""
+    profile_dir = Path(args.profile_dir).expanduser()
+    pfile = _ensure_profile(profile_dir)
+    jurisdictions = normalize_jurisdiction_list(args.jurisdictions)
+    entities: list[dict[str, Any]] | None = None
+    if getattr(args, "entities_json", ""):
+        raw = str(args.entities_json).strip()
+        parsed = json.loads(Path(raw).read_text(encoding="utf-8-sig")) if Path(raw).is_file() else json.loads(raw)
+        if not isinstance(parsed, list):
+            raise CaseError("--entities-json must be a JSON list of entity objects.")
+        entities = []
+        for idx, item in enumerate(parsed):
+            if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+                raise CaseError(f"entities[{idx}] must be an object with 'name'.")
+            jur = normalize_jurisdiction(str(item.get("jurisdiction") or ""))
+            if jur not in jurisdictions:
+                jurisdictions.append(jur)
+            entities.append({
+                "entity_id": str(item.get("entity_id") or f"E-{idx + 1}").strip(),
+                "name": str(item["name"]).strip(),
+                "jurisdiction": jur,
+                "currency": str(item.get("currency") or "").strip().upper(),
+                "tax_id": str(item.get("tax_id") or "").strip(),
+                "regime": str(item.get("regime") or "").strip(),
+            })
+    with dir_lock(profile_dir):
+        profile = read_json(pfile)
+        profile["jurisdictions"] = jurisdictions
+        if entities is not None:
+            profile["entities"] = entities
+        profile["updated_at"] = utc_now()
+        atomic_write_json(pfile, profile)
+    return {
+        "status": "saved_jurisdictions",
+        "jurisdictions": profile["jurisdictions"],
+        "entities": profile.get("entities") or [],
     }
 
 
@@ -426,6 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--fy-start-month", type=int, default=4)
     p_init.add_argument("--accounting-system", default="Tally Prime")
     p_init.add_argument("--approval-threshold", default="")
+    p_init.add_argument("--jurisdictions", default="", help="Optional comma-separated jurisdictions (IN, UK, AE, US).")
     p_init.add_argument("--allow-non-private-dir", action="store_true")
 
     p_map = sub.add_parser("save-mapping", help="Save a reusable map_table.py column/format preset.")
@@ -459,6 +506,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_coa.add_argument("--profile-dir", required=True)
     p_coa.add_argument("--coa-map-json", required=True, help="JSON string or file mapping account_name -> role.")
 
+    p_jur = sub.add_parser("set-jurisdictions", help="Set active jurisdictions and optional multi-entity registry.")
+    p_jur.add_argument("--profile-dir", required=True)
+    p_jur.add_argument("--jurisdictions", default="", help="Comma-separated jurisdictions (IN, UK, AE, US).")
+    p_jur.add_argument("--entities-json", default="", help="Optional JSON string or file listing legal entities.")
+
     return parser
 
 
@@ -473,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
         "show": cmd_show,
         "set-thresholds": cmd_set_thresholds,
         "save-coa-map": cmd_save_coa_map,
+        "set-jurisdictions": cmd_set_jurisdictions,
     }
     try:
         res = dispatch[args.command](args)

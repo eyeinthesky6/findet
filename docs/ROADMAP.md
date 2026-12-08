@@ -12,6 +12,12 @@ FinDet serves Indian small businesses and startups, including founders, small fi
 | Payroll and employee payouts | Company evidence reviewed. Individual bank settlement remains open. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#payroll-and-employee-payout-review). Trace two approved company pay runs to individual posted bank or processor payouts and reconcile each batch to company bank funding. Have the finance owner confirm returns, reissues, approved adjustments and unresolved destinations. |
 | Financial Controller checks | Tata Motors established the arithmetic baseline. Jalan Transolutions' FY25 and FY26 SME filings tested calculation exceptions and produced lender, collections and cash follow-ups. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#financial-controller-review). Trace two small-business or startup closes from the trial balance to journals, vouchers, subledgers and bank statements. Have the finance owner confirm the findings and which decisions changed. |
 
+## Evidence discovery and follow-up
+
+FinDet should follow each material question through the records it can already read. Use the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md), case taskboard and company profile. Record which folders, systems and periods were approved and searched, what was found, and what still needs access or an export. Save sourced facts about how the business earns, delivers, gets paid and spends. Ask about details such as staffing or outsourced work only when they change the checks.
+
+The first live workflow test should start with one bank or lender export and one approved Drive or mail source. The agent should discover and register evidence, link it to the right finding, and ask only for what still blocks a decision. For a locked PDF, use private local password entry or ask for an unlocked export. Prefer a user-downloaded bank or ERP export when a sensitive sign-in is needed. Then resume the same finding when the missing record arrives. Keep this product workflow under [#28](https://github.com/eyeinthesky6/findet/issues/28). [#29](https://github.com/eyeinthesky6/findet/issues/29) trials Paperclip for development coordination with synthetic inputs.
+
 ## Phase 0 — Foundation (complete)
 Create charter, architecture, ADRs, evaluation plan and repository hygiene. **Gate:** decisions and scope are documented.
 

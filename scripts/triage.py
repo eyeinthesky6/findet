@@ -474,6 +474,36 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Multi-signal convergence ({kinds_cnt} checks) on {raw.get('vendor_name') or raw.get('display_name') or raw.get('entity_key')}"
     if kind == "repeat_actor_control_bypass":
         return f"Repeated control-bypass pattern by actor '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
+    if kind == "uk_invalid_vat_number":
+        return f"Invalid UK VAT number '{raw.get('vat_number')}' on {raw.get('invoice_id', fid)}"
+    if kind == "uk_vat_rate_anomaly":
+        return f"UK VAT rate anomaly ({raw.get('rate_pct')}%) on {raw.get('invoice_id', fid)}"
+    if kind == "uk_vat_return_mismatch":
+        return f"UK VAT return mismatch ({raw.get('period')} {raw.get('box')})"
+    if kind == "uk_paye_rti_mismatch":
+        return f"UK PAYE/NIC RTI remittance mismatch ({raw.get('period')})"
+    if kind == "uk_dormant_account_activity":
+        return f"Non-exempt activity on dormant UK entity '{raw.get('entity')}'"
+    if kind == "uae_invalid_trn":
+        return f"Invalid UAE TRN '{raw.get('trn')}' on {raw.get('invoice_id', fid)}"
+    if kind == "uae_vat_rate_anomaly":
+        return f"UAE VAT rate anomaly ({raw.get('rate_pct')}%) on {raw.get('invoice_id', fid)}"
+    if kind == "uae_vat_return_mismatch":
+        return f"UAE VAT 201 return mismatch ({raw.get('period')})"
+    if kind == "uae_corporate_tax_scope_unknown":
+        return f"UAE Corporate Tax regime missing for '{raw.get('entity')}'"
+    if kind == "uae_corporate_tax_provision_gap":
+        return f"UAE Corporate Tax provision gap for '{raw.get('entity')}'"
+    if kind == "uae_wps_salary_mismatch":
+        return f"UAE WPS payroll transfer mismatch ({raw.get('period')})"
+    if kind == "us_invalid_ein":
+        return f"Invalid US EIN '{raw.get('ein')}' for {raw.get('vendor_name', fid)}"
+    if kind == "us_1099_threshold_exception":
+        return f"US 1099-NEC >= $600 missing W-9/TIN or filing for {raw.get('vendor_name', fid)}"
+    if kind == "us_sales_tax_mismatch":
+        return f"US state sales tax mismatch ({raw.get('state')})"
+    if kind == "us_payroll_941_mismatch":
+        return f"US Form 941 payroll deposit mismatch ({raw.get('period')})"
     return f"{kind} ({raw.get('id', fid)})"
 
 

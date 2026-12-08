@@ -121,3 +121,33 @@ On Windows, Codex 0.144.5 and Claude Code 2.1.332 both discovered FinDet after a
 At every step the installed Python scripts found one duplicate for INR 1,000, cited rows 2 and 3, and passed Markdown and Excel review. The original evidence hash and saved findings, evidence manifest, and company profile remained identical. Both archives passed checksum, skill format, and relative-link checks. This exercise used synthetic records, isolated project directories and local packages. [Install and switch versions](INSTALL-SKILL-PACKAGE.md)
 
 Codex's `$findet` invocation and Claude Code's `/findet` command each loaded the installed instructions into a request to a temporary loopback model stub. The stub returned a fixed response. This verifies host invocation locally. It does not measure live model investigation quality.
+
+---
+
+## 9. FinVerify-Style 5-Dimension Evidence-Check Spike (Issue #1 — 2026-12-08)
+
+**Decision:** **ADOPT** the 5-dimension deterministic claim rubric (`period`, `source`, `units`, `accounting`, `formula`) inside FinDet's existing `findings.json` / `scripts/review_report.py` boundary. **REJECT** Z3, external packages, or a separate verifier agent/orchestration layer.
+
+### Spike Setup (Isolated Scratch Fixture)
+- **Location:** `scratch/finverify_spike/` (`evidence/*.csv`, `claims_frozen.json`, `run_spike.py`) — pure Python 3.13 stdlib + `Decimal`, zero production code modified.
+- **Fixture:** 20 frozen synthetic finance claims (4 per dimension: `period`, `source`, `units`, `accounting`, `formula`), spanning **6 valid/lookalike claims** (`verified`, including TDS u/s 194J, multi-currency US/UK/UAE isolation, gross margin, and opex budget variance), **9 contradicted claims** (`contradicted`: wrong period/cutoff, row/ID/amount mismatch, currency/gross-vs-net mismatch, credit note signed as expense, Indian GST Rule 37 applied to a US entity, wrong variance denominator), and **5 abstention cases** (`insufficient_evidence`: missing source period, missing row, missing FX rate for group consolidation, unverified client policy, unverified adjusted-EBITDA definition).
+- **Baseline vs. Candidate:** Baseline models FinDet's existing citation-row + `record_id` + grounded-`Decimal` check (`scripts/review_report.py` scope). Candidate adds deterministic `Decimal` checks across all 5 FinVerify dimensions (`pass | fail | unknown | not_applicable`) with fail-closed verdicts (`verified | contradicted | insufficient_evidence`).
+
+### Measured Results
+
+| Metric | Baseline (Citation + Amount Grounding) | Candidate (5-Dimension FinVerify Rubric) |
+| --- | --- | --- |
+| **Exact Verdict Accuracy** | 9 / 20 (45.0%) | **20 / 20 (100.0%)** |
+| **Accepted-Claim Precision** | 6 / 16 (37.5%) | **6 / 6 (100.0%)** |
+| **Valid-Claim Coverage** | 6 / 6 (100.0%) | **6 / 6 (100.0%)** |
+| **Bad-Claim Misses (False Acceptances)** | 10 | **0** |
+| **False Rejections of Valid Claims** | 0 / 6 | **0 / 6** |
+| **Abstention Accuracy (`insufficient_evidence`)** | 1 / 5 | **5 / 5** |
+| **Citation Traceability** | 19 / 19 cited rows | **19 / 19 cited rows** |
+| **Deterministic Runtime** | 0.269 ms | **0.172 ms** |
+
+### Why Adopt & Next Bounded Step
+1. **Closed real blind spots:** Pure citation + amount grounding passed 10 flawed or ungrounded claims because the cited row and number existed even when the **period** (`CLM-02`, `CLM-04`), **currency/tax basis** (`CLM-10`, `CLM-11`), **accounting sign/jurisdiction rule** (`CLM-14`, `CLM-15`), **formula denominator** (`CLM-19`), or **missing metadata/definitions** (`CLM-03`, `CLM-16`, `CLM-20`) were wrong or unknown.
+2. **Zero added dependencies or Z3 needed:** Plain Python + `Decimal` handled all 20 cases deterministically in `< 0.2 ms` with `0/6` false rejections on valid lookalikes (`CLM-13` TDS u/s 194J, `CLM-18` opex variance).
+3. **Scope caveat:** The spike used pre-structured claim fields in `claims_frozen.json`; live free-text claims will additionally depend on structured extraction or explicit fields in `findings.json`. These numbers measure **claim-verification hygiene** on synthetic fixtures, not fraud-detection recall.
+4. **Implementation boundary:** Next PR should add optional 5-dimension evidence-check fields (`period`, `units`/`currency`/`tax_basis`/`entity`, `accounting_rule`, `formula`) to `findings.json` and validate them deterministically inside `scripts/review_report.py` without altering existing read-only, privacy, or case-file boundaries.

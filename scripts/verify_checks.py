@@ -75,10 +75,14 @@ from checks.register import check_register_reconciliation
 from checks.statutory_caro import check_statutory_caro_audit
 from checks.tax_crossfile import check_tax_crossfile_reconciliation
 from checks.treasury_inventory import check_treasury_and_inventory
+from checks.uae_statutory import check_uae_statutory_audit
+from checks.uk_statutory import check_uk_statutory_audit
+from checks.us_statutory import check_us_statutory_audit
 from checks.vendors import check_vendor_beneficiaries
 from finmath import FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
+from jurisdictions import resolve_active_jurisdictions
 from profile_manager import load_profile
 
 
@@ -426,6 +430,39 @@ def build_parser() -> argparse.ArgumentParser:
     p_dlt.add_argument("--key-col", default="")
     p_dlt.add_argument("--watch-cols", default="")
     _add_common_flags(p_dlt)
+
+    p_uk = sub.add_parser("uk-audit", help="Run UK VAT, PAYE/RTI, and dormant-entity screening (GBP).")
+    p_uk.add_argument("--vat-books", default="")
+    p_uk.add_argument("--vat-return", default="")
+    p_uk.add_argument("--payroll-register", default="")
+    p_uk.add_argument("--rti-remittances", default="")
+    p_uk.add_argument("--dormant-entities", default="")
+    p_uk.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_uk)
+
+    p_uae = sub.add_parser("uae-audit", help="Run UAE TRN, VAT 201, Corporate Tax scope, and WPS checks (AED).")
+    p_uae.add_argument("--vat-books", default="")
+    p_uae.add_argument("--vat-return", default="")
+    p_uae.add_argument("--tax-summary", default="")
+    p_uae.add_argument("--payroll-register", default="")
+    p_uae.add_argument("--wps-transfers", default="")
+    p_uae.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_uae)
+
+    p_us = sub.add_parser("us-audit", help="Run US EIN, 1099-NEC, state sales tax, and Form 941 checks (USD).")
+    p_us.add_argument("--vendors", default="")
+    p_us.add_argument("--vendor-payments", default="")
+    p_us.add_argument("--sales-tax-books", default="")
+    p_us.add_argument("--sales-tax-returns", default="")
+    p_us.add_argument("--payroll-register", default="")
+    p_us.add_argument("--form-941-payments", default="")
+    p_us.add_argument("--tolerance", default="1.00")
+    _add_common_flags(p_us)
+
+    p_jplan = sub.add_parser("jurisdiction-plan", help="Resolve active jurisdictions from profile or explicit record proofs.")
+    p_jplan.add_argument("--jurisdictions", default="", help="Comma-separated jurisdictions (IN, UK, AE, US).")
+    p_jplan.add_argument("--input", action="append", default=[], help="Optional mapped CSV/JSON records to inspect for jurisdiction proof.")
+    _add_common_flags(p_jplan)
 
     return parser
 
@@ -935,6 +972,46 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             load_records(args.prior),
             key_col=args.key_col,
             watch_cols=wcols,
+        )
+    if args.command == "uk-audit":
+        return check_uk_statutory_audit(
+            vat_books=load_records(args.vat_books) if args.vat_books else None,
+            vat_return=load_records(args.vat_return) if args.vat_return else None,
+            payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
+            rti_remittances=load_records(args.rti_remittances) if args.rti_remittances else None,
+            dormant_entities=load_records(args.dormant_entities) if args.dormant_entities else None,
+            default_currency=default_cur or "GBP",
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+        )
+    if args.command == "uae-audit":
+        return check_uae_statutory_audit(
+            vat_books=load_records(args.vat_books) if args.vat_books else None,
+            vat_return=load_records(args.vat_return) if args.vat_return else None,
+            tax_summary=load_records(args.tax_summary) if args.tax_summary else None,
+            payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
+            wps_transfers=load_records(args.wps_transfers) if args.wps_transfers else None,
+            default_currency=default_cur or "AED",
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+        )
+    if args.command == "us-audit":
+        return check_us_statutory_audit(
+            vendors=load_records(args.vendors) if args.vendors else None,
+            vendor_payments=load_records(args.vendor_payments) if args.vendor_payments else None,
+            sales_tax_books=load_records(args.sales_tax_books) if args.sales_tax_books else None,
+            sales_tax_returns=load_records(args.sales_tax_returns) if args.sales_tax_returns else None,
+            payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
+            form_941_payments=load_records(args.form_941_payments) if args.form_941_payments else None,
+            default_currency=default_cur or "USD",
+            tolerance=parse_decimal(args.tolerance, "tolerance"),
+        )
+    if args.command == "jurisdiction-plan":
+        sample_rows: list[dict[str, Any]] = []
+        for path in args.input or []:
+            sample_rows.extend(load_records(path))
+        return resolve_active_jurisdictions(
+            profile=profile,
+            explicit=args.jurisdictions,
+            records=sample_rows,
         )
     raise ValueError(f"Unsupported command: {args.command}")
 

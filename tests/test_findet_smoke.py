@@ -3470,15 +3470,16 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             r"\b(?:PCAOB|AS\s*2401|Sarbanes|SOX|IRS|1099|W-2|HMRC)\b",
             re.IGNORECASE,
         )
+        isolated_overseas = {"jurisdiction-packs.md", "uk_statutory.py", "uae_statutory.py", "us_statutory.py", "jurisdictions.py"}
         scan_files: list[Path] = [
             REPO_ROOT / "SKILL.md",
             REPO_ROOT / "README.md",
             REPO_ROOT / "docs" / "PRODUCT.md",
             REPO_ROOT / "docs" / "V1.6-OPTIONAL-MODULES-ROADMAP.md",
             *sorted((REPO_ROOT / "playbooks").glob("*.md")),
-            # references/jurisdiction-packs.md is the isolated IN/UK/UAE/US source index (Issue #28).
-            *[p for p in sorted((REPO_ROOT / "references").glob("*")) if p.name != "jurisdiction-packs.md"],
-            *sorted((REPO_ROOT / "scripts").rglob("*.py")),
+            # references/jurisdiction-packs.md and dedicated overseas modules are isolated (Issue #28).
+            *[p for p in sorted((REPO_ROOT / "references").glob("*")) if p.name not in isolated_overseas],
+            *[p for p in sorted((REPO_ROOT / "scripts").rglob("*.py")) if p.name not in isolated_overseas],
         ]
         violations: list[str] = []
         for path in scan_files:
@@ -3487,6 +3488,8 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 match = forbidden_re.search(line)
                 if match:
+                    if match.group(0) == "1099" and any(tag in line for tag in ("us-audit", "us_1099", "US 1099-NEC", "US EIN, 1099-NEC")):
+                        continue
                     violations.append(
                         f"{path.relative_to(REPO_ROOT)}:{lineno}: matched '{match.group(0)}' in {line.strip()[:90]}"
                     )

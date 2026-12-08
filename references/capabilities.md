@@ -49,5 +49,24 @@ When guiding a founder or finance owner, offer concrete scenarios like these:
 ## 3. What FinDet Always Accepts & Built-In Guardrails
 
 - **Accepted formats:** `.csv`, `.tsv`, `.xlsx`, `.xlsm`, `.xlsb` (with optional doc libs), `.ods`, legacy/HTML/XML `.xls`, official GSTR-2B `.json`/`.xlsx`, and digital or password-locked `.pdf` statements/invoices.
-- **Read-only & private:** Never modifies original files, never posts entries to Tally/Zoho, never auto-sends emails, and keeps case files in your private local workspace outside Git and cloud sync.
+- **Read-only & private:** Never modifies original files, never posts entries to Tally/Zoho/QuickBooks/Xero, never auto-sends emails, and keeps case files in your private local workspace outside Git and cloud sync.
 - **Honest boundaries:** Always cites exact `file:row` sources, separates confirmed contradictions from anomalies needing context, and tells you clearly if a scanned PDF needs opt-in OCR or a date format is ambiguous.
+
+---
+
+## 4. Universal Operating-Model Coverage & Multi-Business Adaptation
+
+FinDet adapts to whatever business lines a company actually runs (without a rigid industry classifier). On first context, infer legal entities, jurisdiction, business lines, revenue/fulfillment flows, cost drivers, and activity units; trace **commercial terms -> operational event -> invoice/settlement -> cash -> ledger**; isolate intercompany flows; and report `checked`, `not_applicable`, or `missing_evidence` (never double-counting shared costs).
+
+| Business Area | Native FinDet Checks Available Today | When Additional Operational Records Are Needed |
+| --- | --- | --- |
+| **Sales, pricing, marketing, acquisition** | `revenue` (price-list variance, unbilled dispatches), `spend-summary` (channel/vendor spikes), `custom-rules` | Ad-platform attribution or CRM/referral commission logs (`not_assessable` without source logs) |
+| **Revenue & collections** | `revenue`, `matching` (PG/MDR fee & TDS net-of-deduction), `ar-audit`, `bank-review`, `fpa-audit` | Customer contracts for SaaS deferred-revenue cutoffs or marketplace GMV vs. net commission |
+| **Procurement & vendor management** | `duplicates`, `matching`, `completeness`, `vendors`, `invoice-forensics`, `operational-review` | Signed rate cards, SLAs, or goods receipts (`GRN`) for 3-way quantity/rate proof |
+| **Operations, delivery & inventory** | `revenue` (dispatch vs. billed), `controller` (negative inventory), `operational-review` (`fuel_vehicle`, `charging_vehicle`, `repair_*`, `equipment_*`) | Telematics/trip/kWh/meter/worklog exports for unit economics (trips, km, kWh, vehicle-days) |
+| **Assets, capex & working capital** | `controller` (CapEx/OpEx shifts, depreciation), `cfo-cashflow`, `treasury-audit`, `operational-review` (`lease_*`, `equipment_*`) | Asset registers, fleet utilization logs, or facility lease schedules |
+| **People, HR & payroll** | `payroll` (bank vs. HR, post-exit pay, challans), `operational-review` (`payroll_eligibility`, `payroll_hours`) | Attendance, shift, or contractor worklog records |
+| **Customer service & retention** | `revenue` / `matching` (credit notes, refunds), `ar-audit` (write-off/lapping signals) | Support ticket, warranty, or chargeback logs |
+| **Corporate & financial controls** | `controller`, `forensics` (SA 240 JEs, SoD, Benford), `statutory` (IN), `gst-itc` (IN), `bank-close` | Statutory/tax packs outside India (`UK`, `UAE`, `US`) are universal-only until practitioner-validated ([jurisdiction-packs.md](jurisdiction-packs.md)) |
+
+**Composite EV & mobility operators** (e.g., running own/leased rentals, driver-operated logistics, marketplace aggregation, EV charging/swapping, and dealership/aftermarket together) compose the relevant checks per revenue stream while keeping shared fleet/energy pools and intercompany transfers isolated.

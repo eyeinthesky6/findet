@@ -18,6 +18,8 @@ FinDet should follow each material question through the records it can already r
 
 The first live workflow test should start with one bank or lender export and one approved Drive or mail source. The agent should discover and register evidence, link it to the right finding, and ask only for what still blocks a decision. For a locked PDF, use private local password entry or ask for an unlocked export. Prefer a user-downloaded bank or ERP export when a sensitive sign-in is needed. Then resume the same finding when the missing record arrives. Keep this product workflow under [#28](https://github.com/eyeinthesky6/findet/issues/28). [#29](https://github.com/eyeinthesky6/findet/issues/29) trials Paperclip for development coordination with synthetic inputs.
 
+The 8 December 2026 Paperclip smoke used version 2026.1207.0 on Ubuntu WSL2 with Node 24.22.3 and embedded PostgreSQL. Local task `FIN-1` survived a restart, ran one existing Controller test against FinDet revision `230bf1b`, and reached Done. The API and database were stopped afterward. A model-driven task, isolated workspace handoff and independent review remain open. [Paperclip release](https://github.com/paperclipai/paperclip/releases/tag/v2026.1207.0)
+
 ## Phase 0 — Foundation (complete)
 Create charter, architecture, ADRs, evaluation plan and repository hygiene. **Gate:** decisions and scope are documented.
 

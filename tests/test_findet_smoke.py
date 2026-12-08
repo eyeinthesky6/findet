@@ -2414,6 +2414,108 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         self.assertIn("enable_ocr_trial_command", readiness)
         self.assertTrue(readiness["ocr_trial_requirements_file"].endswith("requirements-ocr-trial.txt"))
 
+    def test_word_document_and_image_ocr_intake_wiring(self) -> None:
+        import zipfile
+        from document_evidence import read_document_lines
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            # 1. Table-dominant .docx intake via map_table.inspect_table
+            docx_tbl = tpath / "bills.docx"
+            doc_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body>"
+                "<w:tbl>"
+                "<w:tr><w:tc><w:p><w:r><w:t>Invoice No</w:t></w:r></w:p></w:tc>"
+                "<w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc>"
+                "<w:tc><w:p><w:r><w:t>Vendor</w:t></w:r></w:p></w:tc></w:tr>"
+                "<w:tr><w:tc><w:p><w:r><w:t>INV-101</w:t></w:r></w:p></w:tc>"
+                "<w:tc><w:p><w:r><w:t>5000.00</w:t></w:r></w:p></w:tc>"
+                "<w:tc><w:p><w:r><w:t>Acme Pvt Ltd</w:t></w:r></w:p></w:tc></w:tr>"
+                "</w:tbl>"
+                "</w:body></w:document>"
+            )
+            with zipfile.ZipFile(docx_tbl, "w") as zf:
+                zf.writestr("word/document.xml", doc_xml)
+
+            insp_tbl = map_table._read_raw_table(docx_tbl)
+            self.assertEqual(insp_tbl["detected_format"], "word_tables")
+            self.assertIn("Word document", insp_tbl["conversion_notice"])
+            self.assertEqual(insp_tbl["headers"], ["Invoice No", "Amount", "Vendor"])
+            self.assertEqual(len(insp_tbl["records"]), 1)
+
+            # 2. Paragraph .docx intake + document_evidence line locator parity
+            docx_lines = tpath / "memo.docx"
+            memo_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                "<w:body>"
+                "<w:p><w:r><w:t>Approval Note</w:t></w:r></w:p>"
+                "<w:p><w:r><w:t>Approved Rs 25000 for Travel</w:t></w:r></w:p>"
+                "</w:body></w:document>"
+            )
+            with zipfile.ZipFile(docx_lines, "w") as zf:
+                zf.writestr("word/document.xml", memo_xml)
+
+            insp_lines = map_table._read_raw_table(docx_lines)
+            self.assertEqual(insp_lines["detected_format"], "word_lines")
+            self.assertEqual(insp_lines["headers"], ["Line", "Text"])
+            cited = read_document_lines(docx_lines, "")
+            self.assertEqual(cited["2"], "Approved Rs 25000 for Travel")
+
+            # 3. Image intake: blocked without --ocr-trial, enabled via local_ocr with --ocr-trial
+            img_p = tpath / "receipt.png"
+            img_p.write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            with self.assertRaises(FinDataError) as ctx:
+                map_table._read_raw_table(img_p, ocr_trial=False)
+            self.assertIn("[IMAGE_OCR_UNSUPPORTED]", str(ctx.exception))
+
+            class _FakeImg:
+                n_frames = 1
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def seek(self, idx: int) -> None:
+                    pass
+
+                def convert(self, mode: str):
+                    return self
+
+            fake_pil_image = types.SimpleNamespace(
+                DecompressionBombWarning=Warning,
+                DecompressionBombError=ValueError,
+                MAX_IMAGE_PIXELS=1000000,
+                open=lambda p: _FakeImg(),
+            )
+            fake_pil_ops = types.SimpleNamespace(exif_transpose=lambda img: img)
+            fake_pil = types.SimpleNamespace(Image=fake_pil_image, ImageOps=fake_pil_ops)
+            fake_box = [[0, 10], [100, 10], [100, 25], [0, 25]]
+            fake_rapid = types.SimpleNamespace(
+                RapidOCR=lambda: (lambda arr: ([(fake_box, "2026-04-06 Taxi Receipt 1200.00", 0.94)], None))
+            )
+            fake_np = types.SimpleNamespace(array=lambda img: [[0]])
+
+            with patch.dict(
+                sys.modules,
+                {
+                    "PIL": fake_pil,
+                    "PIL.Image": fake_pil_image,
+                    "PIL.ImageOps": fake_pil_ops,
+                    "rapidocr_onnxruntime": fake_rapid,
+                    "numpy": fake_np,
+                },
+            ):
+                insp_img = map_table._read_raw_table(img_p, ocr_trial=True)
+                self.assertEqual(insp_img["detected_format"], "image_ocr_trial")
+                self.assertIn("[TRIAL_OCR]", insp_img["conversion_notice"])
+                self.assertEqual(insp_img["headers"], ["Page", "Line", "Text", "Confidence"])
+                self.assertIn("Taxi Receipt", insp_img["records"][0]["Text"])
+
     def test_optional_scale_duckdb_rapidfuzz_and_inspect_advisory(self) -> None:
         from finmath import _get_rapidfuzz_fuzz
 
@@ -3374,7 +3476,8 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             REPO_ROOT / "docs" / "PRODUCT.md",
             REPO_ROOT / "docs" / "V1.6-OPTIONAL-MODULES-ROADMAP.md",
             *sorted((REPO_ROOT / "playbooks").glob("*.md")),
-            *sorted((REPO_ROOT / "references").glob("*")),
+            # references/jurisdiction-packs.md is the isolated IN/UK/UAE/US source index (Issue #28).
+            *[p for p in sorted((REPO_ROOT / "references").glob("*")) if p.name != "jurisdiction-packs.md"],
             *sorted((REPO_ROOT / "scripts").rglob("*.py")),
         ]
         violations: list[str] = []

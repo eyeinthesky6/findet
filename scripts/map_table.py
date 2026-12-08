@@ -47,6 +47,7 @@ from finmath import (
     read_text_auto,
     sha256_file,
 )
+from local_ocr import group_ocr_lines, load_ocr_engine, ocr_notice, ocr_rows, read_image_ocr_trial
 from pdf_access import add_pdf_password_options, resolve_pdf_password
 from security_guard import (
     compile_safe_regex,
@@ -57,6 +58,15 @@ from security_guard import (
     scan_zip_archive_safety,
     validate_safe_input_file,
 )
+from word_documents import (
+    LEGACY_WORD_SUFFIX,
+    OLE_COMPOUND_MAGIC,
+    WORD_SUFFIXES,
+    read_word_blocks,
+    word_rows_for_intake,
+)
+
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif"})
 
 _CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _EMPTY_NUM_TOKENS = {"", "-", "--", "—", "nil", "n/a", "na"}
@@ -585,18 +595,9 @@ def _read_scanned_pdf_ocr_trial(
 ) -> tuple[str, list[tuple[Any, list[str]]], str]:
     """Run opt-in local offline CPU OCR (pypdfium2 + rapidocr-onnxruntime) on scanned PDFs."""
     scan_pdf_safety(path, error_cls=FinDataError)
-    try:
-        import numpy as np
-        import pypdfium2 as pdfium
-        from rapidocr_onnxruntime import RapidOCR  # pyright: ignore[reportMissingImports]
-    except ImportError as exc:
-        installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
-        req_ocr = (_SCRIPTS_DIR.parent / "requirements-ocr-trial.txt").resolve()
-        raise FinDataError(
-            f"[OCR_TRIAL_MISSING] Trial local OCR for scanned PDF '{path.name}' requires pypdfium2, "
-            f"rapidocr-onnxruntime, pillow, and numpy ({exc}). Ask the user for approval, then run: "
-            f'python "{installer}" --with-ocr-trial (or python -m pip install -r "{req_ocr}").'
-        ) from exc
+    ocr_engine = load_ocr_engine(f"scanned PDF '{path.name}'", needs_pdfium=True)
+    import numpy as np
+    import pypdfium2 as pdfium
 
     try:
         pdf_doc = pdfium.PdfDocument(str(path), password=pdf_password or None)
@@ -609,9 +610,7 @@ def _read_scanned_pdf_ocr_trial(
             ) from exc
         raise
 
-    ocr_engine = RapidOCR()
-    line_rows: list[tuple[Any, list[str]]] = []
-    confs: list[float] = []
+    pages: list[list[tuple[str, float]]] = []
     page_count = len(pdf_doc)
     try:
         for p_idx in range(page_count):
@@ -631,53 +630,17 @@ def _read_scanned_pdf_ocr_trial(
                 page.close()
 
             ocr_out, _ = ocr_engine(img_arr)
-            if not ocr_out:
-                continue
-
-            # Group OCR spans on the same horizontal visual baseline before emitting rows
-            boxes_sorted = sorted(
-                ocr_out,
-                key=lambda item: (
-                    round(min(pt[1] for pt in item[0]) / 14.0),
-                    min(pt[0] for pt in item[0]),
-                ),
-            )
-            grouped_lines: list[tuple[float, list[tuple[float, str, float]]]] = []
-            for box, text, conf in boxes_sorted:
-                clean = clean_text_cell(text)
-                if not clean:
-                    continue
-                y_top = float(min(pt[1] for pt in box))
-                x_left = float(min(pt[0] for pt in box))
-                c_val = float(conf)
-                if grouped_lines and abs(y_top - grouped_lines[-1][0]) <= 12.0:
-                    grouped_lines[-1][1].append((x_left, clean, c_val))
-                else:
-                    grouped_lines.append((y_top, [(x_left, clean, c_val)]))
-
-            for l_idx, (_, spans) in enumerate(grouped_lines, start=1):
-                spans.sort(key=lambda s: s[0])
-                joined_text = " | ".join(s[1] for s in spans)
-                min_conf = min(s[2] for s in spans)
-                confs.append(min_conf)
-                line_rows.append((f"p{p_idx + 1}-l{l_idx}", [str(p_idx + 1), str(l_idx), joined_text, f"{min_conf:.3f}"]))
+            pages.append(group_ocr_lines(ocr_out) if ocr_out else [])
     finally:
         pdf_doc.close()
 
-    if not line_rows:
+    if not any(pages):
         raise FinDataError(
             f"[SCANNED_PDF_UNSUPPORTED] Trial OCR extracted 0 readable lines from '{path.name}'. "
             "Check image clarity or use a Vision LLM / CSV / XLSX source."
         )
 
-    avg_conf = sum(confs) / len(confs)
-    low_conf = sum(1 for c in confs if c < 0.80)
-    notice = (
-        f"[TRIAL_OCR] Extracted {len(line_rows)} line(s) across {page_count} page(s) via experimental local CPU OCR "
-        f"(pypdfium2 + rapidocr-onnxruntime; avg_confidence={avg_conf:.3f}, low_conf_lines(<0.80)={low_conf}). "
-        "Review numeric OCR amounts carefully against the source scan before accounting sign-off."
-    )
-    return "pdf_ocr_trial", [(1, ["Page", "Line", "Text", "Confidence"])] + line_rows, notice
+    return "pdf_ocr_trial", ocr_rows(pages), ocr_notice(pages, "pypdfium2 + rapidocr-onnxruntime")
 
 
 def _read_xls_binary_rows(
@@ -803,14 +766,24 @@ def _detect_input_format(path: Path) -> str:
         head_bytes = handle.read(65536)
     if head_bytes.startswith(b"%PDF-"):
         return "pdf"
-    if head_bytes.startswith(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"):
-        return "xls_binary"
+    if (
+        head_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        or head_bytes.startswith(b"\xff\xd8\xff")
+        or (head_bytes.startswith(b"RIFF") and head_bytes[8:12] == b"WEBP")
+        or head_bytes.startswith((b"BM", b"II*\x00", b"MM\x00*"))
+        or suffix in _IMAGE_SUFFIXES
+    ):
+        return "image"
+    if head_bytes.startswith(OLE_COMPOUND_MAGIC):
+        return "word_doc" if suffix == LEGACY_WORD_SUFFIX else "xls_binary"
     if head_bytes.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(path, "r") as zf:
                 names = set(zf.namelist())
             if "content.xml" in names:
                 return "ods"
+            if "word/document.xml" in names or suffix in WORD_SUFFIXES:
+                return "word_docx"
             if "xl/workbook.bin" in names or suffix == ".xlsb":
                 return "xlsb"
             if "xl/workbook.xml" in names or any(n.startswith("xl/") for n in names):
@@ -911,7 +884,7 @@ def _read_raw_table(
             else (headers, records)
         )
 
-    elif detected_fmt in {"xlsx", "xlsm", "xlsb", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf"}:
+    elif detected_fmt in {"xlsx", "xlsm", "xlsb", "ods", "xls_binary", "xls_xml_2003", "xls_html", "pdf", "word_docx", "word_doc", "image"}:
         src_label = path.name
         raw_non_empty: list[tuple[Any, list[str]]] = []
         if detected_fmt in {"xlsx", "xlsm"}:
@@ -960,6 +933,26 @@ def _read_raw_table(
             text, encoding_detected = read_text_auto(path)
             raw_non_empty = _read_html_table_rows(text, path.name)
             conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
+        elif detected_fmt in {"word_docx", "word_doc"}:
+            blocks, word_warnings = read_word_blocks(path)
+            security_warnings.extend(word_warnings)
+            word_mode, raw_non_empty = word_rows_for_intake(blocks)
+            detected_fmt = word_mode
+            conversion_notice = (
+                "Extracted structured table(s) from Word document read-only in memory (original file untouched)."
+                if word_mode == "word_tables"
+                else "Extracted main-body text lines from Word document read-only in memory (original file untouched)."
+            )
+        elif detected_fmt == "image":
+            if ocr_trial:
+                img_mode, raw_non_empty, conversion_notice = read_image_ocr_trial(path)
+                detected_fmt = img_mode
+            else:
+                raise FinDataError(
+                    f"[IMAGE_OCR_UNSUPPORTED] Image file '{path.name}' requires opt-in OCR. "
+                    "Options: export CSV/XLSX, use host multimodal vision, or explicitly opt into "
+                    "`--ocr-trial` (see references/ocr-and-document-extraction.md)."
+                )
         elif detected_fmt == "pdf":
             security_warnings.extend(scan_pdf_safety(path, error_cls=FinDataError))
             try:

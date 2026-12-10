@@ -42,3 +42,13 @@
 ### 5. Synthetic CFO (`https://github.com/syntheticcfo/syntheticcfo`)
 - **Inspected artifacts:** `LICENSE`, `README.md`, PyPI `0.2.3`, and terms/sample pages at `https://app.syntheticcfo.com/terms` and `https://app.syntheticcfo.com/sample`. HuggingFace API (`syntheticcfo/synthetic-cfo-sample`) failed TLS connection reset (`WinError 10054`) from this test environment.
 - **Decision:** Keep completely optional and unbundled. Users who independently download the public sample (seed `20260801`, 12,028 rows, 38 fraud labels) under its non-commercial research terms can reference it locally, while FinDet ships its own MIT-licensed deterministic generator in `eval/generate_synthetic_cases.py`.
+
+---
+
+## 6. Issue #30 Reuse-First Spikes: Cardinal, PyOD & Splink (2026-12-10)
+
+| Candidate | Version / License | Observed Footprint & Deps (PyPI / Local Spike) | Verdict & Evidence |
+| --- | --- | --- | --- |
+| **Cardinal (`ocdscardinal`)** | `0.0.9` / MIT | Python `>=3.11`, prebuilt `win_amd64` wheel (`415,693 bytes` installed, 0 runtime deps). Installed & tested in isolated venv (`scratch/oss_spike/.venv`). | **DEFER from default / OPTIONAL OCDS coverage only.** Local Python test (`0.858 ms` on 2-line OCDS JSONL) confirmed `ocdscardinal` v0.0.9 Python bindings only expose `coverage(file)` (JSONL field counts), **not** the procurement red-flag indicators (which live in the separate Rust `cardinal-rs` CLI and require OCDS JSONL rather than SME CSV/XLSX files). FinDet's pure-stdlib `procurement.py` + `process_gaps.py` cover private-SME bid collusion, threshold splitting, and missing receipts with zero deps. |
+| **PyOD** | `3.6.9` / BSD-2-Clause | Pure-Python wheel (`421 KB`), but pulls heavy compiled stack (`numpy`, `scipy`, `scikit-learn`, `numba`, `joblib`, `matplotlib`). | **RETAIN DEFER / OPTIONAL ONLY.** Anomaly scores are prioritization leads only, not deterministic `Decimal` proof; revisit only if high-volume field pilots show unmet GL outlier recall. |
+| **Splink** | `5.0.0` / MIT | `2.19 MB` wheel requiring `duckdb>=0.9.2`, `pyarrow>=18.0.0`, `sqlglot>=17.6.0`. | **RETAIN DEFER / OPTIONAL ONLY.** FinDet's optional `requirements-scale.txt` (`duckdb` + `rapidfuzz`) already provides entity similarity and large-export querying without `pyarrow` + `sqlglot`. |

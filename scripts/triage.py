@@ -504,6 +504,14 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"US state sales tax mismatch ({raw.get('state')})"
     if kind == "us_payroll_941_mismatch":
         return f"US Form 941 payroll deposit mismatch ({raw.get('period')})"
+    if kind == "process_gap_missing_independent_receipt":
+        return f"Missing independent receipt/acceptance in process chain ({raw.get('id', fid)})"
+    if kind == "process_gap_unapproved_disbursement":
+        return f"Disbursement without recorded approval ({raw.get('id', fid)})"
+    if kind == "process_gap_same_actor_approval_release":
+        return f"Same actor approved and released payment ({raw.get('id', fid)})"
+    if kind == "process_gap_post_payment_approval":
+        return f"Approval recorded after payment date ({raw.get('id', fid)})"
     return f"{kind} ({raw.get('id', fid)})"
 
 

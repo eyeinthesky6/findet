@@ -68,6 +68,7 @@ from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_recor
 from checks.invoice_forensics import check_invoice_forensics
 from checks.matching import check_invoice_payment_matching
 from checks.payroll import check_payroll_reconciliation
+from checks.process_gaps import check_process_gaps
 from checks.operational_intake import load_operational_packet
 from checks.operational_review import check_operational_review
 from checks.procurement import check_procurement_bids
@@ -464,6 +465,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_jplan.add_argument("--input", action="append", default=[], help="Optional mapped CSV/JSON records to inspect for jurisdiction proof.")
     _add_common_flags(p_jplan)
 
+    p_pg = sub.add_parser("process-gaps", help="Reconstruct expenditure process chains and detect control/SOP gaps without double counting.")
+    p_pg.add_argument("--payments", default="")
+    p_pg.add_argument("--invoices", default="")
+    p_pg.add_argument("--purchase-orders", default="")
+    p_pg.add_argument("--receipts", default="")
+    p_pg.add_argument("--approvals", default="")
+    p_pg.add_argument("--compensating-controls", default="")
+    p_pg.add_argument("--approval-threshold", default="")
+    _add_common_flags(p_pg)
+
     return parser
 
 
@@ -500,7 +511,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "bank-activity":
         return check_bank_activity(
             load_records(args.input), positive_means=args.positive_means, movement_id_field=args.movement_id_field,
-            default_currency=default_cur, date_format=date_fmt,
+            default_currency=str(default_cur or ""), date_format=date_fmt,
             opening_balance=args.opening_balance, closing_balance=args.closing_balance,
             opening_row=args.opening_row, closing_row=args.closing_row,
             running_balance_field=args.running_balance_field, statement_order=args.statement_order,
@@ -514,7 +525,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             expectations=load_records(args.return_expectations) if args.return_expectations else None,
             coverage=load_records(args.bank_coverage) if args.bank_coverage else None,
             owners=load_records(args.owned_accounts) if args.owned_accounts else None,
-            default_currency=default_cur, date_format=date_fmt,
+            default_currency=str(default_cur or ""), date_format=date_fmt,
         )
     if args.command == "bank-close":
         _require_distinct_inputs(args.bank_statement, args.cash_book, args.close_balances, args.timing_items, args.previous_close, args.vouchers)
@@ -600,7 +611,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             scope_start=parse_date(args.scope_start, "scope_start", fmt=date_fmt),
             as_of=parse_date(args.as_of_date, "as_of_date", fmt=date_fmt),
             lag_days=args.lag_days, tolerance=parse_decimal(args.tolerance, "tolerance"),
-            default_currency=default_cur, date_format=date_fmt,
+            default_currency=str(default_cur or ""), date_format=date_fmt,
         )
     if args.command == "duplicates":
         duplicate_input: dict[str, str] = {}
@@ -611,7 +622,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             id_similarity_threshold=args.id_similarity,
             exclude_cash=not args.include_cash,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
         result["comparison_source"] = duplicate_input
@@ -633,7 +644,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             max_days_after_invoice=args.max_days_after,
             max_subset_candidates=args.max_subset_candidates,
             max_subset_size=args.max_subset_size,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
             deduction_rates=rates,
             deduction_tolerance=parse_decimal(args.deduction_tolerance, "deduction_tolerance"),
@@ -647,7 +658,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             load_records(args.payments) if args.payments else [],
             vendor_changes=load_records(args.vendor_changes) if args.vendor_changes else None,
             employees=load_records(args.employees) if args.employees else None,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "completeness":
@@ -669,7 +680,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             split_lower_ratio=parse_decimal(args.split_lower_ratio, "split_lower_ratio"),
             expected_start=args.expected_start or None,
             expected_end=args.expected_end or None,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "discrepancies":
@@ -682,7 +693,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             amount_tolerance=parse_decimal(args.tolerance, "tolerance"),
             flag_underpricing=args.flag_underpricing,
             flag_underbilled_delivery=args.flag_underbilled_delivery,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "gst-itc":
@@ -744,7 +755,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             overdue_alert_days=overdue_days,
             ageing_basis=args.ageing_basis,
             concentration_alert_pct=conc_pct,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "cfo-cashflow":
@@ -792,7 +803,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             horizon_weeks=args.horizon_weeks,
             min_runway_weeks=parse_decimal(args.min_runway_weeks, "min_runway_weeks"),
             min_cash_buffer=raw_buf or "0",
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
         if register is not None:
@@ -809,7 +820,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         return check_declarative_rules(
             load_records(args.input),
             load_json_object(recipe_path),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "forensics":
@@ -836,7 +847,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             round_trip_window_days=rt_days,
             benford_min_sample_size=benford_n,
             rsf_threshold=rsf_th,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "controller":
@@ -862,7 +873,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             flux_min_amount=_resolve_threshold(args.flux_min_amount, profile, "flux_min_amount", "50000"),
             capex_jump_pct=_resolve_threshold(args.capex_jump_pct, profile, "capex_jump_pct", "30"),
             suspense_min_amount=parse_decimal(args.suspense_min_amount, "suspense_min_amount"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
         )
     if args.command == "invoice-forensics":
         return check_invoice_forensics(
@@ -870,7 +881,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             doc_paths=_invoice_doc_paths(args),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             mod_delay_days=args.mod_delay_days,
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "payroll":
@@ -883,7 +894,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             mom_spike_pct=_resolve_threshold(args.mom_spike_pct, profile, "mom_spike_pct", "25"),
             mom_min_amount=_resolve_threshold(args.mom_min_amount, profile, "mom_min_amount", "5000"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
         )
     if args.command == "tax-crossfile":
         return check_tax_crossfile_reconciliation(
@@ -895,7 +906,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             tds_challans=load_records(args.tds_challans) if args.tds_challans else None,
             einvoice_applicable=not args.no_einvoice,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "ar-close":
@@ -914,7 +925,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             coa_roles=coa_roles or None,
             approval_threshold=parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "fpa-audit":
@@ -928,7 +939,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             variance_pct=_resolve_threshold(args.variance_pct, profile, "variance_pct", "15"),
             min_variance_amount=_resolve_threshold(args.min_variance_amount, profile, "min_variance_amount", "25000"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "statutory-audit":
@@ -944,7 +955,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             rbi_bank_rate_pct=_resolve_threshold(args.rbi_bank_rate_pct, profile, "rbi_bank_rate_pct", "6.5"),
             dp_margin_pct=_resolve_threshold(args.dp_margin_pct, profile, "dp_margin_pct", "25"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
-            default_currency=default_cur,
+            default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
     if args.command == "treasury-audit":
@@ -1012,6 +1023,17 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             profile=profile,
             explicit=args.jurisdictions,
             records=sample_rows,
+        )
+    if args.command == "process-gaps":
+        return check_process_gaps(
+            payments=load_records(args.payments) if args.payments else None,
+            invoices=load_records(args.invoices) if args.invoices else None,
+            purchase_orders=load_records(args.purchase_orders) if args.purchase_orders else None,
+            receipts=load_records(args.receipts) if args.receipts else None,
+            approvals=load_records(args.approvals) if args.approvals else None,
+            compensating_controls=load_records(args.compensating_controls) if args.compensating_controls else None,
+            approval_threshold=args.approval_threshold or None,
+            default_currency=str(default_cur or ""),
         )
     raise ValueError(f"Unsupported command: {args.command}")
 

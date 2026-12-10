@@ -1,0 +1,300 @@
+"""Evidence-linked process-gap discovery & conformance checks (Issue #30).
+
+Works from 1 file upward (no formal ERP event log required). Reconstructs
+observed procurement/payment chains (PO -> Receipt/Acceptance -> Invoice -> Approval -> Payment),
+distinguishes missing controls vs. policy breaches vs. missing evidence vs. financial
+contradictions, respects small-team compensating controls, and avoids double-counting
+financial exposure across multiple control gaps on the same transaction.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from decimal import Decimal
+from typing import Any
+
+from finmath import (
+    first_supplied,
+    fmt_report_amount,
+    make_check_result,
+    make_citation,
+    normalize_actor,
+    parse_optional_date,
+    parse_optional_decimal,
+    require_single_currency,
+)
+
+
+def _index_by_key(rows: list[dict[str, Any]] | None, *keys: str) -> dict[str, list[dict[str, Any]]]:
+    idx: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for row in rows or []:
+        for k in keys:
+            val = str(row.get(k) or "").strip()
+            if val:
+                idx[val].append(row)
+                break
+    return idx
+
+
+def check_process_gaps(
+    *,
+    payments: list[dict[str, Any]] | None = None,
+    invoices: list[dict[str, Any]] | None = None,
+    purchase_orders: list[dict[str, Any]] | None = None,
+    receipts: list[dict[str, Any]] | None = None,
+    approvals: list[dict[str, Any]] | None = None,
+    compensating_controls: list[dict[str, Any]] | None = None,
+    approval_threshold: Decimal | str | None = None,
+    default_currency: str = "",
+) -> dict[str, Any]:
+    """Reconstruct transaction chains and classify process/control gaps without double counting."""
+    thresh = parse_optional_decimal(approval_threshold, "approval_threshold")
+    all_rows = [
+        *(payments or []),
+        *(invoices or []),
+        *(purchase_orders or []),
+        *(receipts or []),
+        *(approvals or []),
+    ]
+    cur = require_single_currency(all_rows, default_currency=default_currency) if all_rows else (default_currency or "UNKNOWN")
+
+    findings: list[dict[str, Any]] = []
+    lookalikes_filtered: list[dict[str, Any]] = []
+    coverage_limitations: list[dict[str, Any]] = []
+    seq = 0
+
+    if not payments and not invoices:
+        coverage_limitations.append({
+            "kind": "evidence_incomplete",
+            "detail": "Provide at least --payments or --invoices to reconstruct expenditure process chains.",
+        })
+        return make_check_result(
+            check_name="process_gaps",
+            parameters={"approval_threshold": str(thresh) if thresh is not None else None, "currency": cur},
+            input_summary={"payments": 0, "invoices": 0},
+            findings=[],
+            lookalikes_filtered=[],
+            coverage_limitations=coverage_limitations,
+            untrusted_text_warnings=[],
+            extra={"process_variants": {}, "control_coverage": {}},
+        )
+
+    inv_by_id = _index_by_key(invoices, "invoice_id", "invoice_no")
+    po_by_id = _index_by_key(purchase_orders, "po_id", "po_number")
+    rcpt_by_po = _index_by_key(receipts, "po_id", "invoice_id", "grn_id")
+    appr_by_ref = _index_by_key(approvals, "invoice_id", "payment_id", "po_id")
+
+    comp_map: dict[str, dict[str, Any]] = {}
+    for cc in compensating_controls or []:
+        proc = str(first_supplied(cc, "process_name", "control_name") or "").strip().lower()
+        if proc:
+            comp_map[proc] = cc
+
+    has_po_table = purchase_orders is not None
+    has_rcpt_table = receipts is not None
+    has_appr_table = approvals is not None
+
+    if not has_po_table:
+        coverage_limitations.append({
+            "kind": "evidence_incomplete",
+            "detail": "Purchase orders file not provided; PO authorization control is not_assessable.",
+        })
+    if not has_rcpt_table:
+        coverage_limitations.append({
+            "kind": "evidence_incomplete",
+            "detail": "Goods/service receipts file not provided; independent delivery acceptance is not_assessable.",
+        })
+    if not has_appr_table:
+        coverage_limitations.append({
+            "kind": "evidence_incomplete",
+            "detail": "Approvals log not provided; formal maker-checker approval trail is not_assessable.",
+        })
+
+    variant_counts: dict[str, int] = defaultdict(int)
+    assessed_chains = 0
+    chains_with_independent_receipt = 0
+    chains_with_valid_approval = 0
+    counted_exposure_keys: set[str] = set()
+
+    source_rows = payments if payments else (invoices or [])
+    for row in source_rows:
+        assessed_chains += 1
+        pay_id = str(first_supplied(row, "payment_id", "record_id") or "")
+        inv_ref = str(first_supplied(row, "invoice_ref", "invoice_id", "invoice_no") or "")
+        po_ref = str(first_supplied(row, "po_id", "po_number") or "")
+        amt = parse_optional_decimal(first_supplied(row, "paid_amount", "amount"), "amount", default=Decimal("0")) or Decimal("0")
+        pay_date = parse_optional_date(first_supplied(row, "payment_date", "date"), field_name="payment_date")
+        pay_actor = normalize_actor(str(first_supplied(row, "released_by", "initiated_by", "actor") or ""))
+        exposure_key = inv_ref or pay_id or f"row:{row.get('row', assessed_chains)}"
+
+        linked_invs = inv_by_id.get(inv_ref, []) if inv_ref else []
+        if not po_ref and linked_invs:
+            po_ref = str(first_supplied(linked_invs[0], "po_id", "po_number") or "")
+        linked_pos = po_by_id.get(po_ref, []) if po_ref else []
+        linked_rcpts = (rcpt_by_po.get(po_ref, []) if po_ref else []) or (rcpt_by_po.get(inv_ref, []) if inv_ref else [])
+        linked_apprs = (
+            (appr_by_ref.get(inv_ref, []) if inv_ref else [])
+            or (appr_by_ref.get(pay_id, []) if pay_id else [])
+            or (appr_by_ref.get(po_ref, []) if po_ref else [])
+        )
+
+        # Record observed process variant string
+        steps_present = [
+            "PO" if linked_pos else "NO_PO",
+            "RECEIPT" if linked_rcpts else "NO_RECEIPT",
+            "INVOICE" if (linked_invs or not payments) else "NO_INVOICE",
+            "APPROVAL" if linked_apprs else "NO_APPROVAL",
+            "PAYMENT" if payments else "NO_PAYMENT",
+        ]
+        variant = " -> ".join(steps_present)
+        variant_counts[variant] += 1
+
+        # 1. Missing independent delivery / service acceptance when receipts file was provided
+        item_type = str(first_supplied(linked_invs[0] if linked_invs else row, "item_type", "category") or "").strip().lower()
+        is_service = item_type in {"service", "saas", "retainer", "advisory", "utility"}
+        if has_rcpt_table and not linked_rcpts:
+            if is_service and str(first_supplied(row, "service_accepted_by") or "").strip():
+                chains_with_independent_receipt += 1
+            else:
+                seq += 1
+                include_exposure = exposure_key not in counted_exposure_keys
+                counted_exposure_keys.add(exposure_key)
+                findings.append({
+                    "id": f"PG-{seq:03d}",
+                    "kind": "process_gap_missing_independent_receipt",
+                    "gap_type": "no_independent_evidence_of_operation",
+                    "process_name": "purchase_to_pay",
+                    "severity": "medium",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
+                    "currency": cur if include_exposure else None,
+                    "exposure_deduplicated": not include_exposure,
+                    "calculation": (
+                        f"Transaction '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}) has no matching "
+                        f"{'service acceptance' if is_service else 'goods receipt (GRN)'} in supplied receipts."
+                    ),
+                    "citations": [make_citation(row, f"amount={amt}, po={po_ref or 'none'}")],
+                    "alternative_explanations": [
+                        "Service/SaaS delivery confirmed via email/ticket outside the GRN table, or goods in transit."
+                    ],
+                    "recommended_control": "Require dated independent service/delivery sign-off before releasing payment.",
+                })
+        elif linked_rcpts:
+            chains_with_independent_receipt += 1
+
+        # 2. Approval / SoD / compensating control conformance when approvals table was provided
+        if has_appr_table:
+            if not linked_apprs:
+                # Check if a documented small-team compensating control covers this process
+                comp = comp_map.get("purchase_to_pay") or comp_map.get("vendor_payments")
+                if comp and str(comp.get("verified") or "").lower() in {"true", "1", "yes", "y"}:
+                    lookalikes_filtered.append({
+                        "kind": "compensating_control_recorded",
+                        "record_id": pay_id or inv_ref,
+                        "control": comp.get("control_description") or comp.get("compensating_control"),
+                        "reason": "Formal per-transaction approval absent, but verified small-team compensating control is documented.",
+                    })
+                elif thresh is None or abs(amt) >= thresh:
+                    seq += 1
+                    include_exposure = exposure_key not in counted_exposure_keys
+                    counted_exposure_keys.add(exposure_key)
+                    gap_kind = "control_never_existed" if not approvals else "policy_not_followed"
+                    findings.append({
+                        "id": f"PG-{seq:03d}",
+                        "kind": "process_gap_unapproved_disbursement",
+                        "gap_type": gap_kind,
+                        "process_name": "purchase_to_pay",
+                        "severity": "high" if gap_kind == "policy_not_followed" else "medium",
+                        "status": "verified_discrepancy" if gap_kind == "policy_not_followed" else "unexplained_anomaly",
+                        "evidence_confidence": "high" if gap_kind == "policy_not_followed" else "medium",
+                        "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
+                        "currency": cur if include_exposure else None,
+                        "exposure_deduplicated": not include_exposure,
+                        "calculation": (
+                            f"Disbursement '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}) lacks a recorded approval"
+                            + (f" above threshold {fmt_report_amount(thresh, cur)}." if thresh is not None else ".")
+                        ),
+                        "citations": [make_citation(row, f"payment={pay_id}, amount={amt}")],
+                        "alternative_explanations": ["Founder verbal/email approval or pre-approved standing contract."],
+                        "recommended_control": "Record owner/approver sign-off or periodic independent bank review.",
+                    })
+            else:
+                appr = linked_apprs[0]
+                approver = normalize_actor(str(first_supplied(appr, "approved_by", "approver", "actor") or ""))
+                appr_date = parse_optional_date(first_supplied(appr, "approved_date", "date"), field_name="approved_date")
+                if pay_actor and approver and pay_actor == approver:
+                    comp = comp_map.get("purchase_to_pay") or comp_map.get("sod_override")
+                    if comp and str(comp.get("verified") or "").lower() in {"true", "1", "yes", "y"}:
+                        lookalikes_filtered.append({
+                            "kind": "compensating_control_recorded",
+                            "record_id": pay_id or inv_ref,
+                            "actor": approver,
+                            "reason": "Single-actor approval/release covered by documented founder compensating control.",
+                        })
+                    else:
+                        seq += 1
+                        include_exposure = exposure_key not in counted_exposure_keys
+                        counted_exposure_keys.add(exposure_key)
+                        findings.append({
+                            "id": f"PG-{seq:03d}",
+                            "kind": "process_gap_same_actor_approval_release",
+                            "gap_type": "no_independent_evidence_of_operation",
+                            "process_name": "purchase_to_pay",
+                            "severity": "high",
+                            "status": "corroborated_suspicion",
+                            "evidence_confidence": "high",
+                            "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
+                            "currency": cur if include_exposure else None,
+                            "exposure_deduplicated": not include_exposure,
+                            "calculation": f"Actor '{approver}' both approved and released payment '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}).",
+                            "citations": [make_citation(row, f"released_by={pay_actor}"), make_citation(appr, f"approved_by={approver}")],
+                            "alternative_explanations": ["Small-team dual role with independent founder bank-statement review."],
+                            "recommended_control": "Separate payment release from invoice approval or add weekly founder bank sign-off.",
+                        })
+                elif pay_date and appr_date and appr_date > pay_date:
+                    seq += 1
+                    include_exposure = exposure_key not in counted_exposure_keys
+                    counted_exposure_keys.add(exposure_key)
+                    findings.append({
+                        "id": f"PG-{seq:03d}",
+                        "kind": "process_gap_post_payment_approval",
+                        "gap_type": "policy_not_followed",
+                        "process_name": "purchase_to_pay",
+                        "severity": "medium",
+                        "status": "verified_discrepancy",
+                        "evidence_confidence": "high",
+                        "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
+                        "currency": cur if include_exposure else None,
+                        "exposure_deduplicated": not include_exposure,
+                        "calculation": f"Approval date {appr_date.isoformat()} occurred after payment date {pay_date.isoformat()} for '{pay_id or inv_ref}'.",
+                        "citations": [make_citation(row, f"pay_date={pay_date}"), make_citation(appr, f"approved_date={appr_date}")],
+                        "alternative_explanations": ["Emergency payment ratified after release or delayed log timestamp."],
+                        "recommended_control": "Require pre-payment approval capture in accounting/bank workflow.",
+                    })
+                else:
+                    chains_with_valid_approval += 1
+
+    return make_check_result(
+        check_name="process_gaps",
+        parameters={"approval_threshold": str(thresh) if thresh is not None else None, "currency": cur},
+        input_summary={
+            "payments": len(payments or []),
+            "invoices": len(invoices or []),
+            "purchase_orders": len(purchase_orders or []),
+            "receipts": len(receipts or []),
+            "approvals": len(approvals or []),
+        },
+        findings=findings,
+        lookalikes_filtered=lookalikes_filtered,
+        coverage_limitations=coverage_limitations,
+        untrusted_text_warnings=[],
+        extra={
+            "process_variants": dict(sorted(variant_counts.items())),
+            "control_coverage": {
+                "assessed_chains": assessed_chains,
+                "receipt_verified": chains_with_independent_receipt if has_rcpt_table else "not_assessable",
+                "approval_verified": chains_with_valid_approval if has_appr_table else "not_assessable",
+            },
+        },
+    )

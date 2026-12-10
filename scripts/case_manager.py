@@ -2921,7 +2921,147 @@ def build_parser() -> argparse.ArgumentParser:
     p_rfix.add_argument("--patch-file", default="", help="Path to patch file containing git diff.")
     p_rfix.add_argument("--verified-by", default="", help="Command or test run to verify the fix.")
 
+    p_sync = sub.add_parser("state-sync", help="Sync a case directory into the local SQLite cross-case & CFO state store.")
+    p_sync.add_argument("--case-dir", required=True)
+    p_sync.add_argument("--store-dir", required=True, help="Workspace directory holding findet_state.sqlite3.")
+    p_sync.add_argument("--company-id", required=True)
+    p_sync.add_argument("--company-name", default="")
+    p_sync.add_argument("--currency", default="INR")
+    p_sync.add_argument("--interaction-mode", default="simple", choices=("simple", "guided", "advanced"))
+    p_sync.add_argument("--reopen-rationale", default="")
+
+    p_ctx = sub.add_parser("control-context", help="Load minimum progressive control context from SQLite state store.")
+    p_ctx.add_argument("--store-dir", required=True)
+    p_ctx.add_argument("--company-id", required=True)
+
     return parser
+
+
+def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
+    """Sync case state, source freshness, issues continuity, control gaps, and decisions into SQLite."""
+    from state_store import FinDetStateStore  # noqa: E402
+
+    case_dir = Path(args.case_dir).expanduser().resolve()
+    _ensure_case_exists(case_dir)
+    manifest = _read_json(case_dir / "evidence-manifest.json")
+    find_doc = _read_json(case_dir / "findings.json")
+    tasks_doc = _load_tasks_doc(case_dir, str(manifest["case_id"]))
+    integrity_rows = _verify_evidence_integrity(manifest)
+
+    store = FinDetStateStore(args.store_dir)
+    company_name = str(args.company_name or manifest.get("title") or args.company_id).strip()
+    store.upsert_company(
+        company_id=args.company_id,
+        name=company_name,
+        default_currency=args.currency,
+        interaction_mode=args.interaction_mode,
+    )
+    case_id = str(manifest["case_id"])
+    store.register_case(
+        company_id=args.company_id,
+        case_id=case_id,
+        case_dir=case_dir,
+        period=str(manifest.get("period") or ""),
+        objective=str(manifest.get("objective") or ""),
+    )
+
+    integrity_map = {r["evidence_id"]: r["integrity"] for r in integrity_rows}
+    for ev in manifest.get("evidence", []):
+        eid = str(ev.get("evidence_id") or "")
+        fresh = "fresh" if integrity_map.get(eid) == "ok" else f"stale_{integrity_map.get(eid, 'unknown')}"
+        store.register_source(
+            company_id=args.company_id,
+            case_id=case_id,
+            source_id=eid,
+            file_path=str(ev.get("resolved_path") or ev.get("filename") or ""),
+            sha256=str(ev.get("sha256") or ""),
+            source_owner=str(ev.get("source_owner") or ""),
+            independence=str(ev.get("independence") or ""),
+            period=str(ev.get("period") or ""),
+            freshness_status=fresh,
+        )
+
+    synced_findings = 0
+    for f in find_doc.get("findings", []):
+        fid = str(f.get("id") or "")
+        if not fid:
+            continue
+        synced_findings += 1
+        st_raw = str(f.get("status") or "unexplained_anomaly")
+        cont_status = {
+            "verified_discrepancy": "confirmed",
+            "corroborated_suspicion": "inferred",
+            "unexplained_anomaly": "observed",
+            "insufficient_evidence": "not_assessable",
+        }.get(st_raw, "observed")
+        rev = f.get("management_review") or {}
+        if rev.get("outcome") == "dismissed":
+            cont_status = "dismissed"
+        elif rev.get("outcome") == "confirmed":
+            cont_status = "confirmed"
+
+        store.upsert_issue_continuity(
+            company_id=args.company_id,
+            issue_key=f"{f.get('check_kind') or 'finding'}:{fid}",
+            case_id=case_id,
+            status=cont_status,
+            summary=str(f.get("summary") or f.get("title") or fid),
+            financial_impact=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,
+            currency=str(f.get("currency") or ""),
+            control_gap_type=str(f.get("gap_type") or ""),
+            citations=list(f.get("citations") or []),
+            reopen_rationale=str(args.reopen_rationale or ""),
+        )
+        if f.get("gap_type"):
+            store.upsert_control_gap(
+                company_id=args.company_id,
+                gap_id=fid,
+                case_id=case_id,
+                process_name=str(f.get("process_name") or "finance_ops"),
+                gap_type=str(f["gap_type"]),
+                applicable_control=str(f.get("recommended_control") or f.get("title") or fid),
+            )
+        if cont_status in {"confirmed", "inferred", "observed"}:
+            conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
+            store.upsert_decision(
+                company_id=args.company_id,
+                decision_id=f"DEC-{fid}",
+                case_id=case_id,
+                title=str(f.get("title") or fid),
+                impact_amount=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,
+                currency=str(f.get("currency") or args.currency),
+                confidence_tier=conf_tier,
+                recommended_action=str(f.get("recommended_control") or "Review evidence and confirm disposition."),
+                citations=list(f.get("citations") or []),
+            )
+
+    for task in tasks_doc.get("tasks", []):
+        if task.get("status") in {"pending", "in_progress", "insufficient_evidence"}:
+            store.upsert_information_need(
+                company_id=args.company_id,
+                need_id=str(task["id"]),
+                case_id=case_id,
+                question=str(task.get("title") or task["id"]),
+                why_it_matters=str(task.get("detail") or "Needed to complete open investigation task."),
+                smallest_input=str(task.get("missing_evidence") or task.get("title") or "Supporting export"),
+            )
+
+    return {
+        "status": "synced",
+        "db_path": str(store.db_path),
+        "company_id": args.company_id,
+        "case_id": case_id,
+        "sources_synced": len(manifest.get("evidence", [])),
+        "findings_synced": synced_findings,
+    }
+
+
+def cmd_control_context(args: argparse.Namespace) -> dict[str, Any]:
+    """Return minimal progressive control context from SQLite state store."""
+    from state_store import FinDetStateStore  # noqa: E402
+
+    store = FinDetStateStore(args.store_dir)
+    return store.load_control_context(args.company_id)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -2943,6 +3083,8 @@ def main(argv: list[str] | None = None) -> int:
         "check-gaps": cmd_check_gaps,
         "export-maker-telemetry": cmd_export_maker_telemetry,
         "record-fix": cmd_record_fix,
+        "state-sync": cmd_state_sync,
+        "control-context": cmd_control_context,
     }
     try:
         result = dispatch[args.command](args)

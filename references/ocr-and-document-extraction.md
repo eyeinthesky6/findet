@@ -39,6 +39,8 @@ FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-te
   ```
 - **Mandatory OCR safety tag:** Every OCR extraction surfaces `[TRIAL_OCR]` in `conversion_notice` (`map_table.py`) and sets `"experimental_trial_ocr": true` (`extract_optional.py ocr-pdf`). Always inform the user that OCR text—especially digits `0/O`, `1/7`, `3/8`, decimal dots, and merged table columns—must be verified against original invoices or bank CSV/JSON exports before treating discrepancies as finalized facts.
 
+**Legacy Word evidence.** Use `map_table.py inspect --input "<document.doc>"` on the original Word 97–2003 file. FinDet reads the main body locally and gives paragraphs and recovered table rows line numbers that report review can resolve. Where FinDet cannot verify the row boundaries, use the readable text and check the original layout before mapping columns or relying on numeric joins. For a Word 95 or earlier file, ask for a `.docx` or PDF export. For an encrypted Word file, ask for an unlocked copy.
+
 ---
 
 ## 3. External OCR & OCR-VLM Landscape (Agent Reference for Evaluation)

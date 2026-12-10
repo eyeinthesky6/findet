@@ -2536,6 +2536,155 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 ])
                 self.assertEqual([row["confidence"] for row in mapped], ["0.940", "0.940"])
 
+    def test_word_routing_legacy_tables_and_textless_documents(self) -> None:
+        import word_documents
+
+        with tempfile.TemporaryDirectory() as td:
+            tpath = Path(td)
+            # 2. A password-protected .docx is an OLE compound file: detect it as Word, not as Excel.
+            locked = tpath / "locked.docx"
+            locked.write_bytes(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\x00" * 512)
+            self.assertEqual(map_table._detect_input_format(locked), "word_docx")
+            with (
+                patch.object(word_documents, "read_ole_streams", return_value={"encryptioninfo": b"\x00"}),
+                self.assertRaises(FinDataError) as ctx,
+            ):
+                map_table._read_raw_table(locked)
+            self.assertIn("[PASSWORD_PROTECTED_WORD]", str(ctx.exception))
+
+            # 3. An RTF file named .docx is routed to Word and refused with a clear message.
+            rtf = tpath / "really-rtf.docx"
+            rtf.write_text(r"{\rtf1\ansi Hello World \par}" + "\n", encoding="utf-8")
+            self.assertEqual(map_table._detect_input_format(rtf), "word_docx")
+            with self.assertRaises(FinDataError) as ctx:
+                map_table._read_raw_table(rtf)
+            self.assertIn("[WORD_UNRECOGNIZED]", str(ctx.exception))
+
+            # 4. A Word file holding only pictures cannot be read or cited: say so instead of returning nothing.
+            picture_only = tpath / "deck.docx"
+            with zipfile.ZipFile(picture_only, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    "<w:body><w:p/></w:body></w:document>",
+                )
+                zf.writestr("word/media/image1.png", b"\x89PNG\r\n\x1a\n")
+            with self.assertRaises(FinDataError) as ctx:
+                map_table._read_raw_table(picture_only)
+            self.assertIn("[WORD_IMAGES_ONLY]", str(ctx.exception))
+            self.assertIn("1 embedded image(s)", str(ctx.exception))
+
+            # 5. A normal document that also carries an image still reads its text.
+            with_image = tpath / "letter.docx"
+            with zipfile.ZipFile(with_image, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    "<w:body><w:p><w:r><w:t>Approved Rs 25000</w:t></w:r></w:p></w:body></w:document>",
+                )
+                zf.writestr("word/media/image1.png", b"\x89PNG\r\n\x1a\n")
+            letter = map_table._read_raw_table(with_image)
+            self.assertEqual(letter["detected_format"], "word_lines")
+            self.assertEqual(letter["records"][0]["Text"], "Approved Rs 25000")
+
+            # 6. A blank Word document stays a blank document, not an error.
+            blank = tpath / "blank.docx"
+            with zipfile.ZipFile(blank, "w") as zf:
+                zf.writestr(
+                    "word/document.xml",
+                    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                    "<w:body><w:p/></w:body></w:document>",
+                )
+            self.assertEqual(map_table._read_raw_table(blank)["records"], [])
+
+    def test_legacy_word_uses_stored_row_marks_and_preserves_evidence_lines(self) -> None:
+        import struct
+
+        import word_documents
+        from document_evidence import read_document_lines
+
+        segments = [
+            ("Approval 😀\r", 0), ("\x07", 450), ("B\x07", 450), ("\x07", 470),
+            ("C\x07", 450), ("D\x07", 450), ("E\x07", 450), ("\x07", 470),
+            ("\x07", 450), ("G\x07", 450), ("I\r", 450), ("J\x07", 450), ("\x07", 470),
+            ("K\x07", 450), ("\x07", 470), ("\r", 0),
+        ]
+        word = bytearray(1536)
+        text = "".join(segment for segment, _ in segments).encode("utf-16-le")
+        text_end = 512 + len(text)
+        word[512:text_end] = text
+        struct.pack_into("<HH", word, 0, 0xA5EC, 0x00C1)
+        struct.pack_into("<I", word, 0x4C, len(text) // 2)
+        struct.pack_into("<H", word, 152, 34)
+        struct.pack_into("<II", word, 0x102, 0, 12)
+        piece_table = struct.pack("<IIHIH", 0, len(text) // 2, 0, 512, 0)
+        clx = b"\x02" + struct.pack("<I", len(piece_table)) + piece_table
+        struct.pack_into("<II", word, 0x1A2, 12, len(clx))
+        table = struct.pack("<III", 512, text_end, 2) + clx
+
+        page = bytearray(512)
+        page[-1] = len(segments)
+        position = 512
+        for index, (segment, properties) in enumerate(segments):
+            struct.pack_into("<I", page, 4 * index, position)
+            page[4 * (len(segments) + 1) + 13 * index] = properties // 2
+            position += len(segment.encode("utf-16-le"))
+        struct.pack_into("<I", page, 4 * len(segments), position)
+        page[450:456] = bytes.fromhex("030000162401")
+        page[470:480] = bytes.fromhex("00040000162401172401")
+        word[1024:1536] = page
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "supplier.doc"
+            path.write_bytes(word_documents.OLE_COMPOUND_MAGIC)
+            with patch.object(word_documents, "read_ole_streams", return_value={"worddocument": bytes(word), "0table": table}):
+                mapped = map_table._read_raw_table(path)
+                cited = read_document_lines(path, "")
+                self.assertEqual(mapped["detected_format"], "word_lines")
+                self.assertEqual(cited, {"1": "Approval 😀", "2": "| B", "3": "C | D | E", "4": "| G | I J", "5": "K"})
+                self.assertEqual({str(row["_source_row"]): row["Text"] for row in mapped["records"]}, cited)
+
+            # Missing paragraph metadata preserves readable text and warns before any column mapping.
+            with patch.object(word_documents, "read_ole_streams", return_value={"worddocument": bytes(word), "0table": bytes(12) + clx}):
+                mapped = map_table._read_raw_table(path)
+                self.assertIn("could not match to stored rows", " ".join(mapped["security_warnings"]))
+                self.assertIn("K", [row["Text"] for row in mapped["records"]])
+
+    def test_legacy_word_ole_reads_only_top_level_word_streams_with_large_sectors(self) -> None:
+        import struct
+
+        import word_documents
+
+        sector_size = 4096
+        end_chain, unused, fat_sector = 0xFFFFFFFE, 0xFFFFFFFF, 0xFFFFFFFD
+        header = bytearray(sector_size)
+        header[:8] = word_documents.OLE_COMPOUND_MAGIC
+        struct.pack_into("<HHHH", header, 26, 4, 0xFFFE, 12, 6)
+        struct.pack_into("<IIIIIIIII", header, 40, 1, 1, 0, 0, 4096, end_chain, 0, end_chain, 0)
+        struct.pack_into("<109I", header, 76, 1, *([unused] * 108))
+
+        def directory_entry(name: str, kind: int, *, child=unused, right=unused, start=end_chain, size=0) -> bytes:
+            entry = bytearray(128)
+            name_bytes = (name + "\0").encode("utf-16-le")
+            entry[:len(name_bytes)] = name_bytes
+            struct.pack_into("<HBBIII", entry, 64, len(name_bytes), kind, 1, unused, right, child)
+            struct.pack_into("<IQ", entry, 116, start, size)
+            return bytes(entry)
+
+        directory = b"".join([
+            directory_entry("Root Entry", 5, child=1),
+            directory_entry("ObjectPool", 1, right=2, child=3),
+            directory_entry("WordDocument", 2, start=2, size=sector_size),
+            directory_entry("WordDocument", 2, start=99, size=sector_size),
+        ]).ljust(sector_size, b"\0")
+        fat = struct.pack("<III", end_chain, fat_sector, end_chain).ljust(sector_size, b"\xff")
+        main_stream = b"main document bytes".ljust(sector_size, b"\0")
+        raw = bytes(header) + directory + fat + main_stream
+        self.assertEqual(word_documents.read_ole_streams(raw, "v4.doc"), {"worddocument": main_stream, "objectpool": b""})
+
     def test_optional_scale_duckdb_rapidfuzz_and_inspect_advisory(self) -> None:
         from finmath import _get_rapidfuzz_fuzz
 

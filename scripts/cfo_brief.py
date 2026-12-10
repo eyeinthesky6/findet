@@ -355,6 +355,69 @@ def _render_brief(
     return "\n".join(lines) + "\n"
 
 
+def simulate_scenario(
+    *,
+    baseline: dict[str, Any],
+    scenario_name: str,
+    collect_ar_amount: Decimal | str = Decimal("0"),
+    cut_opex_pct: Decimal | str = Decimal("0"),
+    revenue_delta_pct: Decimal | str = Decimal("0"),
+    new_hire_monthly_cost: Decimal | str = Decimal("0"),
+    defer_ap_amount: Decimal | str = Decimal("0"),
+) -> dict[str, Any]:
+    """Deterministic counterfactual simulator (#32 §55); never modifies baseline snapshot."""
+    kpis = baseline["kpis"]
+    cur = str(kpis["currency"])
+    rev = parse_optional_decimal(kpis.get("revenue"), "revenue", default=Decimal("0")) or Decimal("0")
+    gp = parse_optional_decimal(kpis.get("gross_profit"), "gross_profit", default=Decimal("0")) or Decimal("0")
+    op_prof = parse_optional_decimal(kpis.get("operating_profit"), "operating_profit", default=Decimal("0")) or Decimal("0")
+    cash = parse_optional_decimal(kpis.get("cash_balance"), "cash_balance", default=Decimal("0")) or Decimal("0")
+    opex = gp - op_prof
+
+    ar_in = parse_optional_decimal(collect_ar_amount, "collect_ar_amount", default=Decimal("0")) or Decimal("0")
+    opex_cut_p = parse_optional_decimal(cut_opex_pct, "cut_opex_pct", default=Decimal("0")) or Decimal("0")
+    rev_delta_p = parse_optional_decimal(revenue_delta_pct, "revenue_delta_pct", default=Decimal("0")) or Decimal("0")
+    hire_cost = parse_optional_decimal(new_hire_monthly_cost, "new_hire_monthly_cost", default=Decimal("0")) or Decimal("0")
+    ap_defer = parse_optional_decimal(defer_ap_amount, "defer_ap_amount", default=Decimal("0")) or Decimal("0")
+
+    rev_factor = Decimal("1") + (rev_delta_p / Decimal("100"))
+    scen_rev = _q2(rev * rev_factor)
+    # Assume proportional variable COGS when revenue moves
+    scen_gp = _q2(gp * rev_factor)
+    scen_opex = _q2((opex * (Decimal("1") - (opex_cut_p / Decimal("100")))) + hire_cost)
+    scen_op_profit = _q2(scen_gp - scen_opex)
+    profit_delta = _q2(scen_op_profit - op_prof)
+    scen_cash = _q2(cash + ar_in + ap_defer + profit_delta)
+    cash_delta = _q2(scen_cash - cash)
+
+    return {
+        "scenario_name": scenario_name,
+        "currency": cur,
+        "assumptions": {
+            "collect_ar_amount": str(ar_in),
+            "cut_opex_pct": str(opex_cut_p),
+            "revenue_delta_pct": str(rev_delta_p),
+            "new_hire_monthly_cost": str(hire_cost),
+            "defer_ap_amount": str(ap_defer),
+        },
+        "baseline": {
+            "revenue": str(_q2(rev)),
+            "operating_profit": str(_q2(op_prof)),
+            "cash_balance": str(_q2(cash)),
+        },
+        "projected": {
+            "revenue": str(scen_rev),
+            "gross_profit": str(scen_gp),
+            "operating_profit": str(scen_op_profit),
+            "cash_balance": str(scen_cash),
+        },
+        "deltas": {
+            "operating_profit_delta": str(profit_delta),
+            "cash_balance_delta": str(cash_delta),
+        },
+    }
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Generate a progressive Virtual CFO brief with SQLite fact lineage.")
     p.add_argument("--company-id", required=True)
@@ -369,6 +432,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--store-dir", default="")
     p.add_argument("--period-days", type=int, default=30)
     p.add_argument("--mode", default="simple", choices=_MODES)
+    p.add_argument("--simulate", default="", help="Optional counterfactual scenario name.")
+    p.add_argument("--collect-ar", default="0")
+    p.add_argument("--cut-opex-pct", default="0")
+    p.add_argument("--revenue-delta-pct", default="0")
+    p.add_argument("--new-hire-monthly", default="0")
+    p.add_argument("--defer-ap", default="0")
     p.add_argument("--out", default="")
     return p
 
@@ -391,6 +460,16 @@ def main(argv: list[str] | None = None) -> int:
             period_days=args.period_days,
             mode=args.mode,
         )
+        if args.simulate:
+            res["simulation"] = simulate_scenario(
+                baseline=res,
+                scenario_name=args.simulate,
+                collect_ar_amount=args.collect_ar,
+                cut_opex_pct=args.cut_opex_pct,
+                revenue_delta_pct=args.revenue_delta_pct,
+                new_hire_monthly_cost=args.new_hire_monthly,
+                defer_ap_amount=args.defer_ap,
+            )
         if args.out:
             out_path = workspace_output_path(args.out)
             atomic_write_text(out_path, json.dumps(res, indent=2, ensure_ascii=False))

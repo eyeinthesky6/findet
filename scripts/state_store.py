@@ -13,19 +13,22 @@ schema migrations, workspace-bounded paths).
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import sqlite3
+import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from finmath import FinDataError, workspace_write_path
+from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 1
+CURRENT_SCHEMA_VERSION = 2
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
@@ -40,6 +43,9 @@ _VALID_GAP_TYPES = frozenset({
 })
 _VALID_AUTHORITY = frozenset({"observe", "recommend", "prepare", "execute_with_approval", "auto_policy"})
 _VALID_INTERACTION_MODES = frozenset({"simple", "guided", "advanced"})
+_VALID_GOAL_CATEGORIES = frozenset({"runway", "profitability", "growth", "working_capital", "compliance", "controls"})
+_VALID_REPAIR_TIERS = frozenset({"safe_normalization", "proposed_mapping", "ambiguity_ask", "source_correction"})
+_VALID_VALUE_CATEGORIES = frozenset({"actual_realized", "verified_prevented", "potential_opportunity", "unverified_estimate"})
 
 
 def _utc_now() -> str:
@@ -99,6 +105,77 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (1, _utc_now()),
                 )
+            if current < 2:
+                self._apply_v2(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    (2, _utc_now()),
+                )
+
+    def _apply_v2(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS goals (
+                goal_id TEXT NOT NULL,
+                company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                title TEXT NOT NULL,
+                category TEXT NOT NULL,
+                target_value TEXT NOT NULL DEFAULT '',
+                target_date TEXT NOT NULL DEFAULT '',
+                priority INTEGER NOT NULL DEFAULT 1,
+                source_type TEXT NOT NULL DEFAULT 'inferred_hypothesis',
+                status TEXT NOT NULL DEFAULT 'active',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, goal_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS data_health_repairs (
+                repair_id TEXT NOT NULL,
+                company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                source_path TEXT NOT NULL,
+                working_path TEXT NOT NULL DEFAULT '',
+                issue_kind TEXT NOT NULL,
+                repair_tier TEXT NOT NULL,
+                original_sample TEXT NOT NULL DEFAULT '',
+                repaired_sample TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                reversible INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'applied',
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, repair_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS decision_outcomes (
+                outcome_id TEXT NOT NULL,
+                company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                decision_id TEXT NOT NULL DEFAULT '',
+                user_decision TEXT NOT NULL,
+                action_taken TEXT NOT NULL DEFAULT '',
+                observed_outcome TEXT NOT NULL DEFAULT '',
+                lesson TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, outcome_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS value_ledger (
+                entry_id TEXT NOT NULL,
+                company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                case_id TEXT NOT NULL DEFAULT '',
+                decision_id TEXT NOT NULL DEFAULT '',
+                value_category TEXT NOT NULL,
+                amount TEXT NOT NULL,
+                currency TEXT NOT NULL,
+                description TEXT NOT NULL,
+                evidence_locator TEXT NOT NULL DEFAULT '',
+                recorded_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, entry_id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_goals_company ON goals(company_id, priority ASC);
+            CREATE INDEX IF NOT EXISTS idx_repairs_company ON data_health_repairs(company_id, created_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_value_ledger ON value_ledger(company_id, currency, value_category);
+            """
+        )
 
     def _apply_v1(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -722,6 +799,14 @@ class FinDetStateStore:
                 "SELECT gap_id, process_name, gap_type, applicable_control, compensating_control, remediation_status FROM control_gaps WHERE company_id = ? AND remediation_status = 'open' ORDER BY updated_at DESC LIMIT 10;",
                 (company_id,),
             ).fetchall()]
+            active_goals = [dict(r) for r in conn.execute(
+                "SELECT goal_id, title, category, target_value, target_date, priority, source_type FROM goals WHERE company_id = ? AND status = 'active' ORDER BY priority ASC LIMIT 5;",
+                (company_id,),
+            ).fetchall()]
+            repairs_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM data_health_repairs WHERE company_id = ?;",
+                (company_id,),
+            ).fetchone()
             return {
                 "schema_version": self.schema_version(),
                 "company": {
@@ -733,10 +818,303 @@ class FinDetStateStore:
                     "business_lines": json.loads(comp["business_lines_json"]),
                     "interaction_mode": comp["interaction_mode"],
                 },
+                "active_goals": active_goals,
                 "recent_cases": cases,
                 "stale_sources": stale_sources,
                 "open_decisions": open_decisions,
                 "open_information_needs": open_needs,
                 "open_issues_continuity": open_issues,
                 "open_control_gaps": open_gaps,
+                "data_repairs_recorded": int(repairs_row["c"]) if repairs_row else 0,
             }
+
+    def upsert_goal(
+        self,
+        *,
+        company_id: str,
+        goal_id: str,
+        title: str,
+        category: str,
+        target_value: str = "",
+        target_date: str = "",
+        priority: int = 1,
+        source_type: str = "inferred_hypothesis",
+        status: str = "active",
+    ) -> dict[str, Any]:
+        cat = str(category or "").strip().lower()
+        if cat not in _VALID_GOAL_CATEGORIES:
+            raise FinDataError(f"Invalid goal category '{category}'.")
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO goals (goal_id, company_id, title, category, target_value, target_date, priority, source_type, status, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, goal_id) DO UPDATE SET
+                    title = excluded.title,
+                    category = excluded.category,
+                    target_value = excluded.target_value,
+                    target_date = excluded.target_date,
+                    priority = excluded.priority,
+                    source_type = excluded.source_type,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at;
+                """,
+                (goal_id, company_id, title, cat, target_value, target_date, int(priority), source_type, status, now),
+            )
+        return {"goal_id": goal_id, "category": cat, "source_type": source_type, "status": status}
+
+    def record_data_repair(
+        self,
+        *,
+        company_id: str,
+        repair_id: str,
+        source_path: str,
+        working_path: str,
+        issue_kind: str,
+        repair_tier: str,
+        original_sample: str = "",
+        repaired_sample: str = "",
+        detail: str = "",
+        status: str = "applied",
+    ) -> dict[str, Any]:
+        tier = str(repair_tier or "").strip().lower()
+        if tier not in _VALID_REPAIR_TIERS:
+            raise FinDataError(f"Invalid repair_tier '{repair_tier}'.")
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO data_health_repairs (
+                    repair_id, company_id, source_path, working_path, issue_kind,
+                    repair_tier, original_sample, repaired_sample, detail, reversible, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ON CONFLICT(company_id, repair_id) DO UPDATE SET
+                    working_path = excluded.working_path,
+                    repaired_sample = excluded.repaired_sample,
+                    detail = excluded.detail,
+                    status = excluded.status;
+                """,
+                (repair_id, company_id, source_path, working_path, issue_kind, tier, original_sample, repaired_sample, detail, status, now),
+            )
+        return {"repair_id": repair_id, "issue_kind": issue_kind, "repair_tier": tier, "status": status}
+
+    def record_decision_outcome(
+        self,
+        *,
+        company_id: str,
+        outcome_id: str,
+        decision_id: str,
+        user_decision: str,
+        action_taken: str = "",
+        observed_outcome: str = "",
+        lesson: str = "",
+        value_category: str = "",
+        value_amount: str | None = None,
+        currency: str = "",
+        evidence_locator: str = "",
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO decision_outcomes (
+                    outcome_id, company_id, decision_id, user_decision, action_taken, observed_outcome, lesson, recorded_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, outcome_id) DO UPDATE SET
+                    user_decision = excluded.user_decision,
+                    action_taken = excluded.action_taken,
+                    observed_outcome = excluded.observed_outcome,
+                    lesson = excluded.lesson,
+                    recorded_at = excluded.recorded_at;
+                """,
+                (outcome_id, company_id, decision_id, user_decision, action_taken, observed_outcome, lesson, now),
+            )
+            if decision_id:
+                new_status = "closed" if user_decision in {"accepted", "rejected", "completed"} else "open"
+                conn.execute(
+                    "UPDATE decisions SET status = ?, updated_at = ? WHERE company_id = ? AND decision_id = ?;",
+                    (new_status, now, company_id, decision_id),
+                )
+            if value_category and value_amount is not None:
+                vcat = str(value_category).strip().lower()
+                if vcat not in _VALID_VALUE_CATEGORIES:
+                    raise FinDataError(f"Invalid value_category '{value_category}'.")
+                amt_dec = parse_optional_decimal(value_amount, "value_amount")
+                if amt_dec is None or amt_dec < 0:
+                    raise FinDataError("value_amount must be a non-negative Decimal.")
+                cur = str(currency or "INR").strip().upper()
+                conn.execute(
+                    """
+                    INSERT INTO value_ledger (
+                        entry_id, company_id, case_id, decision_id, value_category,
+                        amount, currency, description, evidence_locator, recorded_at
+                    ) VALUES (?, ?, '', ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(company_id, entry_id) DO UPDATE SET
+                        value_category = excluded.value_category,
+                        amount = excluded.amount,
+                        currency = excluded.currency,
+                        description = excluded.description,
+                        evidence_locator = excluded.evidence_locator,
+                        recorded_at = excluded.recorded_at;
+                    """,
+                    (f"VL-{outcome_id}", company_id, decision_id, vcat, str(amt_dec), cur, observed_outcome or action_taken, evidence_locator, now),
+                )
+        return {"outcome_id": outcome_id, "decision_id": decision_id, "user_decision": user_decision}
+
+    def value_ledger_summary(self, company_id: str) -> dict[str, Any]:
+        """Aggregate verified & potential FinDet impact by currency and category."""
+        totals: dict[str, dict[str, Decimal]] = {}
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT value_category, amount, currency, description, evidence_locator, recorded_at FROM value_ledger WHERE company_id = ? ORDER BY recorded_at DESC;",
+                (company_id,),
+            ).fetchall()
+        for r in rows:
+            cur = str(r["currency"])
+            cat = str(r["value_category"])
+            totals.setdefault(cur, {})
+            totals[cur][cat] = totals[cur].get(cat, Decimal("0")) + Decimal(str(r["amount"]))
+        formatted = {cur: {cat: str(val) for cat, val in cats.items()} for cur, cats in sorted(totals.items())}
+        return {"company_id": company_id, "totals_by_currency": formatted, "entry_count": len(rows)}
+
+    def backup_state(self, backup_dir: Path | str) -> dict[str, Any]:
+        """Create an atomic online SQLite backup and checksum manifest inside workspace."""
+        dest_dir = workspace_write_path(Path(backup_dir).expanduser())
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        backup_db = workspace_write_path(dest_dir / DB_FILENAME)
+        with (
+            closing(sqlite3.connect(str(self.db_path), timeout=10.0)) as src,
+            closing(sqlite3.connect(str(backup_db), timeout=10.0)) as dst,
+        ):
+            src.backup(dst)
+        digest = sha256_file(backup_db)
+        manifest = {
+            "schema_version": self.schema_version(),
+            "backup_db": str(backup_db),
+            "sha256": digest,
+            "created_at": _utc_now(),
+            "note": "Raw source documents stay in their original authorized folders and are not duplicated in this state backup.",
+        }
+        manifest_path = workspace_write_path(dest_dir / "backup-manifest.json")
+        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        return manifest
+
+    @classmethod
+    def restore_state(cls, backup_dir: Path | str, target_store_dir: Path | str) -> dict[str, Any]:
+        """Verify backup manifest checksum and restore into target workspace directory."""
+        bdir = Path(backup_dir).expanduser().resolve()
+        backup_db = bdir / DB_FILENAME
+        manifest_path = bdir / "backup-manifest.json"
+        if not backup_db.is_file():
+            raise FinDataError(f"Backup database not found at '{backup_db}'.")
+        if manifest_path.is_file():
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            expected = str(manifest.get("sha256") or "")
+            if expected and sha256_file(backup_db) != expected:
+                raise FinDataError("Backup SHA-256 checksum mismatch; aborting restore.")
+        dest_dir = workspace_write_path(Path(target_store_dir).expanduser())
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        target_db = workspace_write_path(dest_dir / DB_FILENAME)
+        with (
+            closing(sqlite3.connect(str(backup_db), timeout=10.0)) as src,
+            closing(sqlite3.connect(str(target_db), timeout=10.0)) as dst,
+        ):
+            src.backup(dst)
+        restored = cls(dest_dir)
+        health = restored.check_state_health()
+        if not health["passed"]:
+            raise FinDataError(f"Restored database failed integrity check: {health}")
+        return {"status": "restored", "target_db": str(restored.db_path), "schema_version": restored.schema_version()}
+
+    def check_state_health(self) -> dict[str, Any]:
+        """Verify SQLite integrity and inspect registered sources for moved/missing files."""
+        with self._connect() as conn:
+            integ = conn.execute("PRAGMA integrity_check;").fetchone()
+            integ_ok = bool(integ and str(integ[0]).lower() == "ok")
+            sources = conn.execute("SELECT company_id, case_id, source_id, file_path, sha256 FROM sources;").fetchall()
+        missing_files: list[dict[str, str]] = []
+        changed_files: list[dict[str, str]] = []
+        for s in sources:
+            p = Path(str(s["file_path"]))
+            if not p.is_file():
+                missing_files.append({"company_id": s["company_id"], "source_id": s["source_id"], "file_path": str(p)})
+            elif s["sha256"] and sha256_file(p) != s["sha256"]:
+                changed_files.append({"company_id": s["company_id"], "source_id": s["source_id"], "file_path": str(p)})
+        return {
+            "passed": integ_ok,
+            "integrity_check": str(integ[0]) if integ else "unknown",
+            "schema_version": self.schema_version(),
+            "missing_source_files": missing_files,
+            "changed_source_files": changed_files,
+        }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Manage FinDet SQLite state backup, restore, health, and value ledger.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_bk = sub.add_parser("backup", help="Create an online SQLite backup with SHA-256 manifest.")
+    p_bk.add_argument("--store-dir", required=True)
+    p_bk.add_argument("--backup-dir", required=True)
+
+    p_rs = sub.add_parser("restore", help="Verify checksum and restore SQLite backup into target directory.")
+    p_rs.add_argument("--backup-dir", required=True)
+    p_rs.add_argument("--target-store-dir", required=True)
+
+    p_hl = sub.add_parser("health", help="Check SQLite integrity and registered source file availability.")
+    p_hl.add_argument("--store-dir", required=True)
+
+    p_vl = sub.add_parser("value-summary", help="Summarize recorded value ledger outcomes by currency.")
+    p_vl.add_argument("--store-dir", required=True)
+    p_vl.add_argument("--company-id", required=True)
+
+    p_out = sub.add_parser("record-outcome", help="Record user decision outcome and optional value ledger entry.")
+    p_out.add_argument("--store-dir", required=True)
+    p_out.add_argument("--company-id", required=True)
+    p_out.add_argument("--outcome-id", required=True)
+    p_out.add_argument("--decision-id", default="")
+    p_out.add_argument("--user-decision", required=True, choices=("accepted", "rejected", "modified", "completed"))
+    p_out.add_argument("--action-taken", default="")
+    p_out.add_argument("--observed-outcome", default="")
+    p_out.add_argument("--lesson", default="")
+    p_out.add_argument("--value-category", default="")
+    p_out.add_argument("--value-amount", default="")
+    p_out.add_argument("--currency", default="INR")
+    p_out.add_argument("--evidence-locator", default="")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "backup":
+            res: dict[str, Any] = FinDetStateStore(args.store_dir).backup_state(args.backup_dir)
+        elif args.command == "restore":
+            res = FinDetStateStore.restore_state(args.backup_dir, args.target_store_dir)
+        elif args.command == "health":
+            res = FinDetStateStore(args.store_dir).check_state_health()
+        elif args.command == "value-summary":
+            res = FinDetStateStore(args.store_dir).value_ledger_summary(args.company_id)
+        elif args.command == "record-outcome":
+            res = FinDetStateStore(args.store_dir).record_decision_outcome(
+                company_id=args.company_id,
+                outcome_id=args.outcome_id,
+                decision_id=args.decision_id,
+                user_decision=args.user_decision,
+                action_taken=args.action_taken,
+                observed_outcome=args.observed_outcome,
+                lesson=args.lesson,
+                value_category=args.value_category,
+                value_amount=args.value_amount or None,
+                currency=args.currency,
+                evidence_locator=args.evidence_locator,
+            )
+        else:
+            raise FinDataError(f"Unsupported command: {args.command}")
+    except (FinDataError, FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 2
+    print(json.dumps(res, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

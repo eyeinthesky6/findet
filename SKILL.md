@@ -4,7 +4,7 @@ description: Investigate financial and operational discrepancies using authorize
 ---
 # FinDet — Autonomous Financial Investigator
 
-Let founders and small teams work in plain English—handle mapping, scripts, and state persistence behind the scenes. Resolve `<SKILL_DIR>` as the directory containing this `SKILL.md` and run every script via `python "<SKILL_DIR>/scripts/..."` (never assume `cwd` is the FinDet repository).
+Let founders and finance teams work in plain English. The US workflow supports solo operators, growing teams, and larger finance functions with multiple entities. Handle mapping, scripts, and state persistence behind the scenes. Resolve `<SKILL_DIR>` as the directory containing this `SKILL.md` and run every script via `python "<SKILL_DIR>/scripts/..."` (never assume `cwd` is the FinDet repository).
 
 A balanced ledger or matching payment does not prove legitimacy; an anomaly does not establish fraud.
 
@@ -19,6 +19,10 @@ Use one private local workspace where the host grants write access. Use the user
 
 ## 1. Adaptive Depth (Select from User Request)
 If the user greets you, asks what FinDet can do, gives a broad request (*"check my finances"*), or shares a single file without a specific question, load `<SKILL_DIR>/references/capabilities.md` and start with a warm, plain-English welcome (e.g., *"Hi! How can I help with your financial review today?"*) followed by a short, jargon-free menu of what you can check from whatever files they already have—then run the first check on one file right away and ask for only one next file at a time.
+
+For a US business, start with the supplied objective and evidence. Reuse the case, profile, source metadata and approvals to establish only the facts the next check needs. Use [US evidence discovery](references/jurisdiction-packs.md#us-evidence-first-intake) for an unfamiliar export or a broad question. Map the indicated fields and run the appropriate check. A single bank or card export, invoice or bill register, or ledger can be enough to start. Let documented activity, entity scope and transaction volume guide the review depth.
+
+Use the [connected evidence workflow](playbooks/connected-evidence-and-public-research.md#find-the-next-source) before relaying a discovery request. Look in already authorized sources for the exact missing record and continue the checks you can run. Ask one focused question when a remaining gap changes the user's decision or blocks the requested result, such as the entity that owns a bank account or the liability period a tax deposit covers. A suggested or optional follow-up belongs in the case unless it meets that test.
 
 For a broad review, start with the decision the user can make now. Look for money to collect or recover, a payment worth stopping before release, or a control that needs repair. Choose from the available evidence when the priority is clear. Lead with the outcome and one next action in ordinary language. State the amount confirmed, the amount still under review, or the exact step that failed. Let the user open the calculations and source rows when they need them.
 

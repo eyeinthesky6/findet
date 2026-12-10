@@ -2,6 +2,8 @@
 
 Use this guide whenever a user asks *"What can you do?"*, *"Check my finances"*, or shares one file without knowing where to start. Keep jargon out of the conversation—start from **whatever file they already have**, deliver one clear answer first, and ask for only one next file at a time.
 
+For a US business, start with the authorized records already available. One bank or card export can show posted cash activity. One bill register can surface repeated invoices. One trial balance can show whether the books balance for that scope. For larger groups, use entity, account, currency and period from the records to scope the same checks. [US evidence-first intake](jurisdiction-packs.md#us-evidence-first-intake)
+
 ---
 
 ## 1. Start With Whatever You Have Right Now
@@ -68,5 +70,7 @@ FinDet adapts to whatever business lines a company actually runs (without a rigi
 | **People, HR & payroll** | `payroll` (bank vs. HR, post-exit pay, challans), `operational-review` (`payroll_eligibility`, `payroll_hours`) | Attendance, shift, or contractor worklog records |
 | **Customer service & retention** | `revenue` / `matching` (credit notes, refunds), `ar-audit` (write-off/lapping signals) | Support ticket, warranty, or chargeback logs |
 | **Corporate & financial controls** | `controller`, `forensics` (SA 240 JEs, SoD, Benford), `statutory` (IN), `gst-itc` (IN), `bank-close` | Statutory/tax packs outside India (`UK`, `UAE`, `US`) are universal-only until practitioner-validated ([jurisdiction-packs.md](jurisdiction-packs.md)) |
+
+**US evidence discovery** uses `verify_checks.py us-discover` to route common bank and card, invoice and bill, ledger, contractor and W-9, state sales-tax, and payroll tax deposit exports. Use the suggested check after confirming what the source covers. Use authorized sources to resolve the suggested follow-up before asking the user.
 
 **Composite EV & mobility operators** (e.g., running own/leased rentals, driver-operated logistics, marketplace aggregation, EV charging/swapping, and dealership/aftermarket together) compose the relevant checks per revenue stream while keeping shared fleet/energy pools and intercompany transfers isolated.

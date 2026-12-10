@@ -1054,7 +1054,7 @@ _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
     ("payment_id", {"payment id", "chq ref no", "cheque ref no", "ref no cheque no", "ref no chq no", "chq no", "ch no", "utr", "utr no", "utr number", "instrument no", "transaction id", "transaction number", "txn id", "ref no", "reference no", "bacs ref", "faster payments ref", "ach trace", "wire ref", "check no"}),
     ("po_id", {"po id", "po no", "po number", "purchase order"}),
     ("grn_id", {"grn id", "grn no", "gr number", "goods receipt"}),
-    ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "value dt", "value date", "txn dt", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
+    ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "value dt", "value date", "txn dt", "vch date", "voucher date", "txn date", "transaction date", "bill date", "post date", "postdate", "posted date", "posting date", "dt", "idt"}),
     ("due_date", {"due date", "payment due date"}),
     ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee", "payee name", "merchant", "contact", "contact name"}),
     ("vendor_id", {"vendor id", "supplier id", "party id", "account code"}),
@@ -1071,10 +1071,10 @@ _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
     ("currency", {"currency", "curr", "ccy"}),
 )
 
-_DEBIT_SYNONYMS = {"withdrawal amt", "withdrawal", "debit", "debit amt", "debit amount", "dr amt"}
-_CREDIT_SYNONYMS = {"deposit amt", "deposit", "credit", "credit amt", "credit amount", "cr amt"}
+_DEBIT_SYNONYMS = {"withdrawal amt", "withdrawal", "withdrawals", "withdrawal amount", "debit", "debits", "debit amt", "debit amount", "dr amt", "money out"}
+_CREDIT_SYNONYMS = {"deposit amt", "deposit", "deposits", "deposit amount", "credit", "credits", "credit amt", "credit amount", "cr amt", "money in"}
 _DR_CR_SYNONYMS = {"dr cr", "dr or cr", "drcr", "cr dr", "polarity"}
-_AMOUNT_SYNONYMS = {"amount", "gross amt", "gross amount", "net amount", "invoice value", "po value", "receipt value", "total amount", "value"}
+_AMOUNT_SYNONYMS = {"amount", "transaction amount", "gross amt", "gross amount", "net amount", "invoice value", "po value", "receipt value", "total amount", "value"}
 
 
 def _suggest_column_mapping(

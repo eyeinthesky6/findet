@@ -12,8 +12,10 @@ A guided but largely autonomous **investigative screening assistant**, not a cer
 
 FinDet is **India-first and validated for India**—built for Indian SMB founders, startups, and Chartered Accountants (`INR`, lakh grouping, `/-` notation, ICAI FAIS / SA 240, Companies Act 2013 / Schedule III / CARO 2020, CGST / GSTR-2B `.json`/`.xlsx`, Income-tax Act TDS `194C`/`194J`/`194I`/`194H`/`194Q` & Sec `40A(3)`, MSMED Sec `43B(h)`, RBI NEFT/RTGS/IMPS/UPI/IFSC, Razorpay/Cashfree/PayU PG fees, TallyPrime/Zoho Books/Indian bank exports, and PAN-inside-GSTIN forensics). For CAs, CPAs, controllers, and outsourced finance teams serving **UK, UAE, US**, or multi-entity businesses across diverse operating models, core currency-agnostic verification preserves strict `(entity, currency, period)` isolation without blocking cross-border operations—while keeping foreign tax/statutory regimes strictly separate and marked `unvalidated_pending_practitioner_review` outside India (see [jurisdiction packs](../references/jurisdiction-packs.md)).
 
+US businesses can start a review with a single authorized bank or card export, invoice or bill register, or general ledger. For groups, scope evidence by legal entity, account, currency and period. US statutory screens remain pending practitioner review.
+
 ## User journey
-1. **Intent:** Ask what the user wants investigated; capture their observations, objectives, business model, period and authorized scope.
+1. **Intent:** Ask what the user wants investigated; capture their observations, objectives, business model, period and authorized scope. Do not ask for company size unless it changes the check.
 2. **Plan:** Save a Case Brief and hypotheses, including legitimate alternative explanations and the minimum independent evidence required.
 3. **Acquire:** Inventory only approved folders/files, record source provenance, coverage and missing data. Never assume an inaccessible record exists.
 4. **Investigate:** Select targeted playbooks and tools; calculate and cross-check; challenge initial hypotheses.

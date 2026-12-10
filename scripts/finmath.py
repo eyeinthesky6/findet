@@ -666,10 +666,12 @@ def protect_inputs(output: Path, inputs: Iterable[str | Path]) -> None:
 
 def load_records(
     path: str | Path, *, use_mapped_provenance: bool = True, input_snapshot: dict[str, str] | None = None,
+    include_input_identity: bool = False,
 ) -> list[dict[str, Any]]:
     """Load records with their original source provenance.
 
     An optional snapshot identifies the input path and the exact decoded text read for this run.
+    Opt in to the loader-assigned input identity when comparing independent sources.
     """
     src_path = Path(path)
     if not src_path.exists():
@@ -700,12 +702,14 @@ def load_records(
         parsed = json.loads(text, parse_float=Decimal)
         if not isinstance(parsed, list):
             raise FinDataError(f"JSON input '{src_path}' must be an array of objects.")
-        for idx, row in enumerate(parsed, start=1):
-            raw_rows.append((idx, dict(row)))
+        raw_rows.extend(enumerate(parsed, start=1))
 
-    source_default = src_path.name if use_mapped_provenance else str(src_path.resolve())
+    trusted_input_identity = str(src_path.resolve())
+    source_default = src_path.name if use_mapped_provenance else trusted_input_identity
     enriched: list[dict[str, Any]] = []
     for default_row_num, row in raw_rows:
+        if not isinstance(row, dict):
+            raise FinDataError(f"Expected an object in '{src_path.name}' at row {default_row_num}.")
         cleaned: dict[str, Any] = {}
         for k, v in row.items():
             if k is None:
@@ -717,8 +721,23 @@ def load_records(
             ck = k.replace("\xa0", " ").strip() if isinstance(k, str) else str(k)
             cv = v.replace("\xa0", " ") if isinstance(v, str) else v
             cleaned[ck] = cv
-        sf = (str(cleaned.get("source_file") or "").strip() or source_default) if use_mapped_provenance else source_default
-        sr_raw = cleaned.get("source_row") if use_mapped_provenance else None
+        if use_mapped_provenance:
+            # Mapped exports use the unprefixed fields, while records passed
+            # between checks already carry the canonical underscored fields.
+            # Preserve the latter when present so loading a JSON hand-off does
+            # not replace its citations with the container input location.
+            normalized_sources = (
+                str(cleaned.get("_source_file") or "").replace("\xa0", " ").strip(),
+                str(cleaned.get("source_file") or "").replace("\xa0", " ").strip(),
+                str(source_default).replace("\xa0", " ").strip(),
+            )
+            sf = next((source for source in normalized_sources if source), source_default)
+            sr_raw = cleaned.get("_source_row")
+            if sr_raw is None or str(sr_raw).strip() == "":
+                sr_raw = cleaned.get("source_row")
+        else:
+            sf = source_default
+            sr_raw = None
         if sr_raw is not None and str(sr_raw).strip() != "":
             try:
                 sr: int | str = int(str(sr_raw).strip())
@@ -728,6 +747,8 @@ def load_records(
             sr = default_row_num
         cleaned["_source_file"] = sf
         cleaned["_source_row"] = sr
+        if include_input_identity:
+            cleaned["_input_identity"] = trusted_input_identity
         enriched.append(cleaned)
     return enriched
 

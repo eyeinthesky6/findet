@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -30,6 +31,135 @@ def test_zero_nrv_is_a_value_but_missing_nrv_is_a_coverage_gap(tmp_path: Path) -
     ])
     assert {(finding["sku"], finding["excess_amount"]) for finding in result["findings"]} == {("worthless", "8000.00")}
     assert any(gap["kind"] == "inventory_nrv_missing" for gap in result["coverage_limitations"])
+
+
+def test_us_discovery_connects_sparse_contractor_export_to_w9(tmp_path: Path) -> None:
+    payments = tmp_path / "contractors.csv"
+    payments.write_text("Contractor,Amount\nExample Services,1250.00\n", encoding="utf-8")
+    args = ("--input", str(payments), "--focus", "contractors")
+    waiting = _check(tmp_path, "us-discover", extra=args)
+    evidence = waiting["evidence_inventory"]["contractor_payments"]
+    assert evidence["row_count"] == 1
+    assert evidence["sources"] == [{"file": "contractors.csv", "row": "2"}]
+    assert waiting["next_check"] is None
+    assert "vendor master or W-9" in waiting["critical_question"]
+
+    vendors = tmp_path / "vendors.csv"
+    vendors.write_text("Vendor Name,W9 On File\nExample Services,Y\n", encoding="utf-8")
+    ready = _check(tmp_path, "us-discover", extra=(*args, "--input", str(vendors)))
+    assert ready["next_check"]["check"] == "us-audit contractor payment screen"
+    assert ready["critical_question"] is None
+
+
+def test_us_discovery_keeps_source_provenance_but_rejects_same_input_labels(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path,
+        "us-discover",
+        extra=("--default-currency", "USD"),
+        input=[
+            {"vendor_id": "V-1", "vendor_name": "Synthetic Services", "w9_on_file": "N", "_source_file": "vendors.csv", "_source_row": 2},
+            {"vendor_id": "V-1", "vendor_name": "Synthetic Services", "paid_amount": "1250.00", "_source_file": "payments.csv", "_source_row": 7},
+        ],
+    )
+    assert result["mode"] == "discovery_only"
+    assert result["evidence_inventory"]["vendor_master_or_w9"]["sources"] == [{"file": "vendors.csv", "row": "2"}]
+    contractor = result["recommended_next_checks"][0]
+    assert contractor["status"] == "needs_evidence"
+    assert contractor["check"] == "us-audit contractor payment screen"
+    assert all("verdict" not in item for item in result["recommended_next_checks"])
+    assert any("state sales-tax" in limitation for limitation in result["coverage_limitations"])
+
+
+def test_us_discovery_accepts_one_size_independent_bank_export(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path,
+        "us-discover",
+        extra=("--default-currency", "USD"),
+        input=[
+            {"Date": "2026-01-03", "Amount": "42.00", "Merchant": "Cloud Tools", "Memo": "monthly plan", "_source_file": "checking.csv", "_source_row": 2},
+        ],
+    )
+    assert result["size_independent"] is True
+    assert result["critical_question"] is None
+    bank = next(item for item in result["recommended_next_checks"] if item["check"] == "universal bank activity screen")
+    assert bank["status"] == "ready"
+    assert bank["evidence_needed"] == ["bank_activity"]
+    assert bank["why"].find("minimum company size") >= 0
+
+
+def test_us_discovery_accepts_debit_credit_bank_export(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path,
+        "us-discover",
+        extra=("--default-currency", "USD"),
+        input=[
+            {"Date": "2026-01-03", "Description": "Cloud Tools", "Debit": "42.00", "Credit": "", "_source_file": "checking.csv", "_source_row": 2},
+        ],
+    )
+    bank = next(item for item in result["recommended_next_checks"] if item["check"] == "universal bank activity screen")
+    assert bank["status"] == "ready"
+
+
+def test_us_discovery_does_not_treat_payroll_payment_as_form_941(tmp_path: Path) -> None:
+    result = _check(
+        tmp_path,
+        "us-discover",
+        extra=("--default-currency", "USD"),
+        input=[
+            {"Pay Date": "2026-01-31", "Federal Income Tax": "400.00", "_source_file": "payroll.csv", "_source_row": 2},
+            {"Period": "2026-01", "Paid Amount": "400.00", "_source_file": "payroll-payments.csv", "_source_row": 2},
+        ],
+    )
+    assert result["evidence_inventory"]["form_941_deposits"]["row_count"] == 0
+    assert result["critical_question"] == "Please provide the missing payroll-tax deposit record (clearly identified Form 941 or EFTPS, including deposit dates) to tie out the payroll register."
+    assert next(item for item in result["recommended_next_checks"] if item["check"] == "us-audit payroll deposit tie-out")["status"] == "needs_evidence"
+
+
+def test_us_discovery_requests_one_critical_file_when_no_shape_is_available(tmp_path: Path) -> None:
+    result = _check(tmp_path, "us-discover", input=[{"note": "authorized folder reviewed"}])
+    assert result["critical_question"] == "Please provide one authorized US business export (bank/card activity, invoices/bills, or general ledger)."
+
+
+def test_us_first_pass_routes_and_checks_one_bank_export(tmp_path: Path) -> None:
+    export = tmp_path / "bank.csv"
+    export.write_text("Post Date,Description,Money Out,Money In\n01/03/2026,Tools,42.00,\n01/04/2026,Customer,,100.00\n", encoding="utf-8")
+    unreadable = tmp_path / "other.jsonl"
+    unreadable.write_text("[]\n", encoding="utf-8")
+    env = {**os.environ, "FINDET_WORKSPACE": str(tmp_path)}
+
+    def run(script: str, *args: str) -> dict:
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / script), *args], capture_output=True, text=True, env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    plan = run("verify_checks.py", "us-discover", "--input", str(unreadable), "--input", str(export), "--input", str(export))
+    assert plan["critical_question"] is None
+    assert plan["next_check"]["routes"] == [{"command": "bank-activity", "input_flags": ["--input"]}]
+    assert [source["status"] for source in plan["inputs"]] == ["could_not_read", "inventoried"]
+    assert plan["evidence_inventory"]["bank_activity"]["row_count"] == 2
+
+    hints = run("map_table.py", "inspect", "--input", str(export))
+    assert hints["suggested_column_map"]["date"] == "Post Date"
+    assert hints["suggested_amount_options"] == {"debit_col": "Money Out", "credit_col": "Money In"}
+    mapped = tmp_path / "working.csv"
+    run("map_table.py", "map", "--input", str(export), "--out", str(mapped),
+        "--columns-json", json.dumps(hints["suggested_column_map"]),
+        "--date-col", "date", "--date-format", "%m/%d/%Y", "--debit-col", "Money Out",
+        "--credit-col", "Money In", "--debit-credit-sign", "credit_positive", "--default-currency", "USD",
+        "--allow-non-private-dir")
+    report = run("verify_checks.py", "bank-activity", "--input", str(mapped), "--positive-means", "inflow")
+    activity = report["statement_activity"][0]
+    assert (activity["first_posting"], activity["currency"]) == ("2026-01-03", "USD")
+    assert (activity["inflow"], activity["outflow"], activity["net_cash_movement"]) == ("100.00", "42.00", "58.00")
+    assert (activity["first_source"]["file"], activity["first_source"]["row"]) == ("bank.csv", 2)
+
+
+def test_us_discovery_can_start_without_exports(tmp_path: Path) -> None:
+    plan = _check(tmp_path, "us-discover", extra=("--focus", "ledger"))
+    assert plan["next_check"] is None
+    assert plan["critical_question"].startswith("Please provide a general ledger or trial balance")
 
 
 def test_duplicate_payroll_vendor_and_trial_balance_impacts_keep_minor_units(tmp_path: Path) -> None:

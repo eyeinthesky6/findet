@@ -19,7 +19,8 @@ if str(SCRIPTS_DIR) not in sys.path:
 from checks.uae_statutory import check_uae_statutory_audit, is_valid_uae_trn  # noqa: E402
 from checks.uk_statutory import check_uk_statutory_audit, is_valid_uk_vat  # noqa: E402
 from checks.us_statutory import check_us_statutory_audit, is_valid_us_ein  # noqa: E402
-from jurisdictions import resolve_active_jurisdictions  # noqa: E402
+from finmath import load_records  # noqa: E402
+from jurisdictions import build_us_discovery_plan, resolve_active_jurisdictions  # noqa: E402
 from map_table import _suggest_column_mapping, _suggest_currency_hint  # noqa: E402
 from triage import _build_title, _compute_detective_correlations, _infer_check_family  # noqa: E402
 
@@ -33,6 +34,170 @@ def _write_csv(path: Path, headers: list[str], rows: list[list[str]]) -> Path:
 
 
 class TestJurisdictionIsolationAndPacks(unittest.TestCase):
+    def test_us_discovery_keeps_working_when_requested_payroll_scope_is_unresolved(self) -> None:
+        rows = [
+            {"entity_id": "ACME", "period": "2026-Q1", "currency": "USD", "fit_withheld": 100, "file": "payroll.csv"},
+            {"entity_id": "OTHER", "period": "2026-Q1", "currency": "USD", "eftps_amount": 100, "file": "subsidiary.csv"},
+            {"entity_id": "ACME", "period": "2026-Q2", "currency": "USD", "eftps_amount": 100, "file": "later.csv"},
+            {"entity_id": "ACME", "period": "2026-Q1", "currency": "CAD", "eftps_amount": 100, "file": "foreign.csv"},
+            {"entity_id": "ACME", "period": "2026-Q1", "entity_country": "Canada", "eftps_amount": 100, "file": "canada.csv"},
+            {"date": "2026-03-03", "amount": 10, "description": "Bank activity", "file": "bank.csv"},
+        ]
+        general = build_us_discovery_plan(rows)
+        self.assertIsNone(general["critical_question"])
+        self.assertEqual(general["next_check"]["focus"], "bank")
+
+        payroll = build_us_discovery_plan(rows, focus="payroll")
+        self.assertIsNone(payroll["next_check"])
+        self.assertIn("employer and liability period", payroll["critical_question"])
+        self.assertEqual(payroll["evidence_inventory"]["form_941_deposits"]["row_count"], 3)
+
+        rows.append({"entity_id": "ACME", "period": "2026-Q1", "currency": "USD", "eftps_amount": 100, "file": "deposits.csv"})
+        payroll = build_us_discovery_plan(rows, focus="payroll")
+        self.assertEqual(payroll["next_check"]["routes"], [
+            {"command": "us-audit", "input_flags": ["--payroll-register", "--form-941-payments"]},
+        ])
+        self.assertIsNone(payroll["critical_question"])
+
+    def test_us_discovery_requires_populated_fields_and_distinguishes_tax_reports(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Date": "2026-01-03", "Amount": "", "Description": "Unused row"},
+            {"Date": "2026-01-04", "Amount": 0, "Description": "No charge", "file": "bank.csv"},
+            {"State": "CA", "Tax Amount": "100.00", "file": "unidentified-tax.csv"},
+            {"State": "CA", "Tax Collected": "100.00", "file": "sales.csv"},
+            {"State": "NY", "Tax Reported": "100.00", "file": "return.csv"},
+            {"Payment Date": "2026-01-15", "Tax Type": "Form 940", "EFTPS Amount": "100.00", "file": "futa.csv"},
+        ])
+        inventory = plan["evidence_inventory"]
+        self.assertEqual(inventory["bank_activity"]["row_count"], 1)
+        self.assertEqual(inventory["form_941_deposits"]["row_count"], 0)
+        self.assertEqual(inventory["sales_tax_books"]["row_count"], 1)
+        self.assertEqual(inventory["sales_tax_returns"]["row_count"], 1)
+        sales_tax = next(item for item in plan["recommended_next_checks"] if item["focus"] == "sales-tax")
+        self.assertEqual(sales_tax["blocker"], "scope_needed")
+
+    def test_us_discovery_normalizes_common_csv_headers(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Transaction Date": "2026-01-03", "Transaction Amount": "42.00", "Account Name": "Checking", "Memo": "Cloud Tools", "file": "bank.csv"},
+            {"Invoice #": "INV-1", "Transaction Amount": "100.00", "file": "invoices.csv"},
+            {"Account Name": "Checking", "Debit": "42.00", "Credit": "0.00", "file": "ledger.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["bank_activity"]["row_count"], 1)
+        self.assertEqual(plan["evidence_inventory"]["general_ledger"]["row_count"], 1)
+        self.assertEqual(plan["evidence_inventory"]["invoices_or_bills"]["row_count"], 1)
+
+    def test_us_discovery_recognizes_post_date_and_postdate_bank_exports(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Post Date": "2026-01-03", "Amount": "42.00", "Merchant": "Cloud Tools", "file": "bank.csv"},
+            {"PostDate": "2026-01-04", "Amount": "18.00", "Merchant": "Card Tools", "file": "card.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["bank_activity"]["row_count"], 2)
+
+    def test_us_discovery_recognizes_bill_number_and_bill_date_export(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Bill Number": "BILL-1001", "Bill Date": "2026-01-10", "Amount": "250.00", "file": "bills.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["invoices_or_bills"]["row_count"], 1)
+        invoice_screen = next(
+            item for item in plan["recommended_next_checks"]
+            if item["check"] == "universal invoice and bill screen"
+        )
+        self.assertEqual(invoice_screen["status"], "ready")
+        self.assertIsNone(plan["critical_question"])
+
+    def test_us_discovery_recognizes_debit_amount_credit_amount_ledger_export(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Account Name": "Checking", "Debit Amount": "42.00", "Credit Amount": "0.00", "file": "ledger.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["general_ledger"]["row_count"], 1)
+
+    def test_us_discovery_recognizes_form_941_tax_type_with_deposit_date(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Deposit Date": "2026-01-15", "Tax Type": "Form 941", "Amount": "400.00", "file": "eftps.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["form_941_deposits"]["row_count"], 1)
+
+    def test_us_discovery_recognizes_identified_form_941_payment_date(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Payment Date": "2026-01-15", "Tax Type": "Form 941", "Amount": "400.00", "file": "eftps.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["form_941_deposits"]["row_count"], 1)
+
+    def test_us_discovery_accepts_debit_amount_credit_amount_ledger_screen(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Account Name": "Checking", "Debit Amount": "42.00", "Credit Amount": "0.00", "file": "combined.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["general_ledger"]["row_count"], 1)
+        ledger = next(item for item in plan["recommended_next_checks"] if item["check"] == "universal ledger screen")
+        self.assertEqual(ledger["status"], "ready")
+
+    def test_us_discovery_requests_independent_source_for_same_input_form_941(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Pay Date": "2026-01-31", "Federal Income Tax": "400.00", "file": "combined.csv"},
+            {"Deposit Date": "2026-02-15", "Tax Type": "Form 941", "Amount": "400.00", "file": "combined.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["form_941_deposits"]["row_count"], 1)
+        self.assertIn("independent payroll-tax deposit export/source", plan["critical_question"])
+
+    def test_us_discovery_does_not_reconcile_one_row_as_two_sources(self) -> None:
+        plan = build_us_discovery_plan([
+            {
+                "vendor_id": "V-1", "paid_amount": "1250.00", "ein": "12-3456789",
+                "w9_on_file": "Y", "file": "combined.csv",
+            },
+        ])
+        contractor = plan["recommended_next_checks"][0]
+        self.assertEqual(contractor["status"], "needs_evidence")
+        self.assertEqual(plan["evidence_inventory"]["vendor_master_or_w9"]["sources"], [{"file": "combined.csv", "row": "?"}])
+        self.assertEqual(plan["evidence_inventory"]["contractor_payments"]["sources"], [{"file": "combined.csv", "row": "?"}])
+
+    def test_us_discovery_blank_source_uses_input_file_fallback(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Date": "2026-01-03", "Amount": "42.00", "Merchant": "Cloud Tools", "_source_file": "", "source_file": "mapped-bank.csv"},
+        ])
+        self.assertEqual(plan["evidence_inventory"]["bank_activity"]["sources"], [{"file": "mapped-bank.csv", "row": "?"}])
+
+    def test_us_discovery_trusts_identity_for_canonical_and_blank_provenance(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "combined.json"
+            source.write_text(json.dumps([
+                {"vendor_id": "V-1", "vendor_name": "Example Vendor", "w9_on_file": "N",
+                 "_source_file": "vendors.csv", "_source_row": 1},
+                {"vendor_id": "V-1", "paid_amount": "1250.00"},
+            ]), encoding="utf-8")
+            self.assertTrue(all("_input_identity" not in row for row in load_records(source)))
+            rows = load_records(source, include_input_identity=True)
+
+        self.assertEqual({row["_input_identity"] for row in rows}, {str(source.resolve())})
+        contractor = build_us_discovery_plan(rows)["recommended_next_checks"][0]
+        self.assertEqual(contractor["status"], "needs_evidence")
+
+    def test_us_discovery_requires_payment_context_and_a_real_amount(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Date": "2026-01-03", "Amount": "42.00", "Merchant": "Cloud Tools"},
+            {"Name": "Example Services", "Amount": "1250.00"},
+            {"Contractor": "Example Services", "Amount": "not supplied"},
+            {"Date": "2026-01-03", "Amount": "not supplied", "Merchant": "Bad amount"},
+        ])
+        evidence = plan["evidence_inventory"]
+        self.assertEqual(evidence["bank_activity"]["row_count"], 1)
+        self.assertEqual(evidence["contractor_payments"]["row_count"], 0)
+        self.assertIsNone(plan["critical_question"])
+
+    def test_us_discovery_recognizes_w9_contractor_and_payroll_exports(self) -> None:
+        plan = build_us_discovery_plan([
+            {"Name": "Acme Services", "Business Name": "Acme Services LLC", "TIN": "12-3456789", "mapped_file": "w9.csv"},
+            {"Contractor Name": "Acme Services", "Gross Amount": "1250.00", "Payment Date": "2026-01-15", "input_file": "contractors.csv"},
+            {"Pay Date": "2026-01-31", "Federal Income Tax": "400.00", "input_file": "payroll.csv"},
+        ])
+        inventory = plan["evidence_inventory"]
+        self.assertEqual(inventory["vendor_master_or_w9"]["row_count"], 1)
+        self.assertEqual(inventory["contractor_payments"]["row_count"], 1)
+        self.assertEqual(inventory["payroll_register"]["row_count"], 1)
+        self.assertEqual(inventory["vendor_master_or_w9"]["sources"], [{"file": "w9.csv", "row": "?"}])
+        self.assertEqual(inventory["contractor_payments"]["sources"], [{"file": "contractors.csv", "row": "?"}])
+        self.assertEqual(inventory["payroll_register"]["sources"], [{"file": "payroll.csv", "row": "?"}])
+
     def test_currency_alone_never_activates_foreign_jurisdiction(self) -> None:
         # A USD invoice for an Indian entity must NOT activate US statutory checks.
         res = resolve_active_jurisdictions(

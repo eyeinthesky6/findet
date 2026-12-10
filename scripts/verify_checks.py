@@ -28,6 +28,7 @@ Subcommands:
   statutory-audit - RPT arm's-length, Sec 269SS/269T, MSMED Sec 16 interest & Drawing Power
   treasury-audit - BRS stale items, FX revaluation, slow/NRV inventory & T&E double-dip
   check-delta    - month-over-month master & sensitive field change watchlist
+  us-discover    - inventory US evidence and route the next bounded check
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
 structured run entry to <case-dir>/investigation-log.jsonl.
@@ -36,9 +37,11 @@ structured run entry to <case-dir>/investigation-log.jsonl.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import sys
+from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -83,7 +86,7 @@ from checks.vendors import check_vendor_beneficiaries
 from finmath import FINDET_VERSION, FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
-from jurisdictions import resolve_active_jurisdictions
+from jurisdictions import US_DISCOVERY_FOCUSES, build_us_discovery_plan, resolve_active_jurisdictions
 from profile_manager import load_profile
 
 
@@ -464,6 +467,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_us.add_argument("--form-941-payments", default="")
     p_us.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_us)
+
+    p_usd = sub.add_parser("us-discover", help="Inventory supplied US evidence and select the next bounded screening check.")
+    p_usd.add_argument("--input", action="append", default=[], help="Authorized CSV/JSON/JSONL records to inventory. Repeat per export.")
+    p_usd.add_argument("--focus", choices=US_DISCOVERY_FOCUSES, default="general", help="Use the specific review requested when known.")
+    _add_common_flags(p_usd)
 
     p_jplan = sub.add_parser("jurisdiction-plan", help="Resolve active jurisdictions from profile or explicit record proofs.")
     p_jplan.add_argument("--jurisdictions", default="", help="Comma-separated jurisdictions (IN, UK, AE, US).")
@@ -1033,6 +1041,9 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             tolerance=parse_decimal(args.tolerance, "tolerance"),
         )
     if args.command == "us-audit":
+        _require_distinct_inputs(args.vendors, args.vendor_payments)
+        _require_distinct_inputs(args.sales_tax_books, args.sales_tax_returns)
+        _require_distinct_inputs(args.payroll_register, args.form_941_payments)
         return check_us_statutory_audit(
             vendors=load_records(args.vendors) if args.vendors else None,
             vendor_payments=load_records(args.vendor_payments) if args.vendor_payments else None,
@@ -1043,6 +1054,8 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=default_cur or "USD",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
         )
+    if args.command == "us-discover":
+        return _discover_us_inputs(args.input, focus=args.focus)
     if args.command == "jurisdiction-plan":
         sample_rows: list[dict[str, Any]] = []
         for path in args.input or []:
@@ -1064,6 +1077,36 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=str(default_cur or ""),
         )
     raise ValueError(f"Unsupported command: {args.command}")
+
+
+def _discover_us_inputs(paths: list[str], *, focus: str) -> dict[str, Any]:
+    sources: list[dict[str, Any]] = []
+
+    def read_inputs() -> Iterator[dict[str, Any]]:
+        loaded: set[tuple[int, int]] = set()
+        for value in paths:
+            path = Path(value).expanduser()
+            try:
+                stat = path.stat()
+                identity = (stat.st_dev, stat.st_ino)
+                if identity in loaded:
+                    continue
+                records = load_records(path, include_input_identity=True)
+            except (OSError, ValueError, csv.Error):
+                sources.append({"file": str(path), "status": "could_not_read"})
+                continue
+            loaded.add(identity)
+            sources.append({"file": str(path), "status": "inventoried", "row_count": len(records)})
+            yield from records
+            del records
+
+    plan = build_us_discovery_plan(read_inputs(), focus=focus)
+    plan["inputs"] = sources
+    if any(source["status"] == "could_not_read" for source in sources):
+        plan["coverage_limitations"].append(
+            "Some exports could not be read. Check their format or map the originals before relying on coverage."
+        )
+    return plan
 
 
 def _invoice_doc_paths(args: argparse.Namespace) -> list[str | Path]:
@@ -1183,6 +1226,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "trial_balance", "prior_trial_balance", "pnl", "balance_sheet",
         "payroll_register", "bank_payments", "prior_payroll", "challans", "fnf",
         "sales_register", "gstr1", "gstr3b", "books_tds", "portal_26as", "tds_challans",
+        "vendor_payments", "sales_tax_books", "sales_tax_returns", "form_941_payments",
         "ar_receipts", "ar_credit_notes", "ar_invoices", "fixed_assets",
         "budget", "actual", "contracts", "orders", "settlements",
         "transactions", "relationship_register", "rpt_approvals", "msme_payables", "dp_inputs",
@@ -1198,7 +1242,8 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     for attr in path_attrs:
         val = getattr(args, attr, "")
         if val:
-            resolved.append(str(Path(val).expanduser().resolve()))
+            values = val if isinstance(val, (list, tuple)) else [val]
+            resolved.extend(str(Path(path).expanduser().resolve()) for path in values)
     recipe_val = getattr(args, "recipe", "")
     if recipe_val:
         resolved_recipe = _resolve_recipe_path(recipe_val, getattr(args, "profile_dir", ""))

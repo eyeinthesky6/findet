@@ -6,7 +6,7 @@ FinDet keeps universal financial and operational checks (`duplicates`, `matching
 
 ## 1. Entity & Jurisdiction Resolution Rules
 
-1. **Resolve before applying any statutory rule:** Confirm the legal entity, jurisdiction, legal form, tax registrations, applicable reporting framework, period, currency, local tax/payroll identifiers, and accounting software.
+1. **Resolve the scope before applying a statutory rule.** Confirm the legal entity, jurisdiction, period and currency. Verify the legal form, tax registration, reporting basis or identifiers when the selected rule depends on them. Use the accounting platform as a source clue when it helps find or interpret a report.
 2. **Never infer tax jurisdiction from currency or practitioner location:** A USD invoice for an Indian entity, or an Indian CA reviewing a UK/UAE/US client, does **not** change the entity's statutory jurisdiction.
 3. **No Indian defaults on overseas records:** Never apply GSTIN/PAN/TDS/MSME Sec 43B(h)/Sec 40A(3)/Rule 37 checks to UK, UAE, or US entities.
 4. **Multi-entity & group isolation:** Isolate ledgers and checks by `(legal_entity, currency, period)`. Reconcile intercompany flows and shared-cost allocations only on documented terms; never double-count group transfers as duplicate expenses.
@@ -24,6 +24,27 @@ FinDet keeps universal financial and operational checks (`duplicates`, `matching
 | **United States (US)** | **Universal checks supported; statutory pack `unvalidated_pending_practitioner_review`** | State-licensed CPAs, Enrolled Agents (EAs), bookkeepers / controllers; US GAAP (FASB) or cash/tax basis; IRS federal tax & payroll (1099 / W-2); state/local sales tax & entity-specific regimes | - [FASB Authoritative Standards](https://fasb.org/standards)<br>- [IRS Preparer Directory Scope](https://www.irs.gov/tax-professionals/faqs-directory-of-federal-tax-return-preparers-with-credentials-and-select-qualifications)<br>- [NASBA CPAverify](https://cpaverify.org/) (verify state CPA license separately) | QuickBooks Online/Desktop, Xero US, ACH/wire/card statements, Stripe/merchant settlements, 1099/W-2/payroll |
 
 *Note on cross-border practice:* A practitioner's home credential (e.g., Indian CA, UK ICAEW, US CPA) does **not** automatically confer statutory audit or tax-agent signing rights in another jurisdiction. Always distinguish advisory/investigative screening from licensed statutory audit or tax representation.
+
+### US evidence-first intake
+
+Start from the files, registered evidence and already authorized sources associated with the user's question. Use known account names, entity IDs, filing periods and transaction IDs to find supporting records. A sole proprietor can begin with a single export. For a group, map stable legal entity, account or book, currency and period fields before checking balances or matching transactions. Slice large exports by the scope of the check while preserving original row references and complete comparison periods. See the [large-export guide](scale-and-optional-tools.md) and the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md#find-the-next-source).
+
+```text
+python "<SKILL_DIR>/scripts/verify_checks.py" us-discover --input "<bank-export.csv>" --input "<ledger.jsonl>"
+```
+
+Repeat `--input` for authorized CSV, JSON arrays or JSONL exports. For spreadsheets and supported documents, use `map_table.py inspect` and map the relevant columns first. When the user requests a particular review, set `--focus` to `bank`, `invoices`, `ledger`, `contractors`, `sales-tax` or `payroll`. Discovery lists recognized evidence with sample source rows, indicates unreadable inputs, and proposes the next check or one blocking evidence request. With no inputs it proposes the smallest useful export.
+
+| Evidence on hand | First check |
+| --- | --- |
+| One bank or card activity export | Confirm the account, dates, currency and amount direction from the statement, then use `bank-activity`. Keep accounts separate until their ownership and transfers can be established. |
+| Invoice or bill register | Map the reference, date, currency, amount and counterparty, then run `duplicates`. Follow a specific flagged item to the original invoice or posted payment when that evidence can resolve it. |
+| Trial balance or detailed general ledger | Run `controller --trial-balance` for trial balances or `forensics --journals` for posted journal lines with entry IDs. Check completeness against the source report before relying on balance totals. |
+| Contractor records, sales-tax records or payroll tax records | Verify the underlying sources and match the filing entity and period before running the relevant `us-audit` screen. For sales tax, also match the state and registration. Confirm federal payroll deposit liability periods from the source. |
+
+Map US dates with `--date-format %m/%d/%Y` when the source uses that layout. Use USD as the fallback when the scoped source is confirmed to be in US dollars. Confirm whether separate files come from independent underlying records, especially for copies and component reports. A ready route indicates recognized data and a candidate check. The US statutory pack is still pending practitioner validation. Confirm period-specific rules, including the applicable 1099 reporting threshold and exceptions, before interpreting a screen.
+
+Resolve proposed evidence requests through authorized sources first. If the requested result still depends on a missing record or an unresolved scope, ask for the single export or clarification that unlocks that result. Continue useful checks supported by the evidence already in the case.
 
 ---
 

@@ -4,14 +4,27 @@ Load this playbook on broad reviews (*"Tell me how my business is doing and what
 
 ---
 
-## 1. Progressive Startup (Minimum Control Context First)
+## 1. Progressive Startup & Agent-Led Discovery (Minimum Control Context First)
 
-1. **Recall company continuity first:** If a workspace SQLite store (`findet_state.sqlite3`) exists, run:
+1. **Recall company continuity first:** If a workspace SQLite store (`findet_state.sqlite3`) exists, inspect `control-context`:
    ```powershell
    python -B "<SKILL_DIR>/scripts/case_manager.py" control-context --store-dir "<workspace>" --company-id "<company_id>"
    ```
-   Review active company profile, stale sources, open decisions, open Information Needs, and unresolved issues/control gaps before repeating work or asking the founder for a case ID.
-2. **Start with whatever files exist:** Never demand a formal ERP event log or complete 100-question onboarding checklist. Infer legal entities, jurisdiction (`references/jurisdiction-packs.md`), business lines, revenue/cost drivers, and money flows from the first bank/ledger/invoice export.
+   Review active company profile, goals, stale sources, open decisions, open Information Needs, and unresolved issues/control gaps before repeating work or asking the founder for a case ID.
+2. **Inspect whatever files exist without guessing schemas via regexes:** Run `discover.py inspect`:
+   ```powershell
+   python -B "<SKILL_DIR>/scripts/discover.py" inspect --input "<folder_or_file>" --workspace-dir "<workspace>" --company-id "<company_id>"
+   ```
+   Read the returned headers and sample rows directly. **You (the agent)** determine:
+   - legal entity, jurisdiction (`references/jurisdiction-packs.md`), business lines, and currency;
+   - what economic role each file plays (bank statement, P&L/TB, AR/AP ageing, vendor bills, payroll, operational log);
+   - which columns hold money amounts, dates, or summary footers, and whether `map_table.py map` (with a saved `profile_manager.py` preset) or `discover.py normalize` should clean a working copy in `working/`:
+   ```powershell
+   python -B "<SKILL_DIR>/scripts/discover.py" normalize --input "<src>" --workspace-dir "<workspace>" --company-id "<company_id>" --money-cols "<c1,c2>" --date-cols "<c3>" --drop-footer-labels "Grand Total,Total"
+   ```
+3. **Select and compose checks dynamically (or write a bounded read-only Python `Decimal` scan in `working/`):**
+   - Route to whichever existing `verify_checks.py` commands (`bank-activity`, `duplicates`, `match`, `vendors`, `controller`, `cfo-cashflow`, `process-gaps`, `uk-audit`/`uae-audit`/`us-audit`) and `cfo_brief.py` fit the discovered files.
+   - If a routine inspection or cross-file join isn't covered by an existing CLI command, write a small, disposable read-only Python script using `Decimal` inside `<workspace>/working/` (keeping originals read-only and citing exact `file:row` outputs).
 
 ---
 

@@ -1,0 +1,65 @@
+{
+  "schema_version": 2,
+  "approval_id": "FD-CAP-20261210-agent-led-discovery",
+  "decision": "approved",
+  "approved_by": "Jai",
+  "approval_source": "direct_user_instruction",
+  "user_approval_quote": "yes pls and anything else which needs to intelligently run by agent needs to be guidance and not hardcoded. scripts etc for routine scan agents can create on the fly -> proceed",
+  "approved_on": "2026-12-10",
+  "base_commit": "322bc835bc2b8be2696c5c199520c07bcea63046",
+  "change_fingerprint": "aa5ffca4beb1a12e550d87dfaaee39cc5848cf3ef56cc1b876b16a3b3e98b7b3",
+  "capability_audit": [
+    {
+      "action": "function_deletion",
+      "path": "scripts/discover.py",
+      "current_relevance": "Removed brittle filename and column-name regex heuristics (_classify_role) per #28/#30/#32 agent-led discovery architecture.",
+      "current_callers_reviewed": [
+        "tests/test_dumb_user_e2e.py updated to call inspect_sources and normalize_working_copy.",
+        "playbooks/process-discovery.md and references/cli-routing.md updated to route agent inspection and normalization."
+      ],
+      "nested_behaviors_reviewed": [
+        "Currency/date normalization and safe working-copy repair preserved in normalize_working_copy with explicit agent-specified columns."
+      ],
+      "replacement_owner": "scripts/discover.py:inspect_sources & normalize_working_copy + agent reasoning in playbooks/process-discovery.md",
+      "verification": [
+        "python -m unittest discover -s tests -p test_dumb_user_e2e.py -q (1/1 passed)",
+        "ruff check scripts/discover.py tests/test_dumb_user_e2e.py (passed)"
+      ],
+      "rollback": "git revert commit to restore _classify_role from 322bc835bc2b8be2696c5c199520c07bcea63046."
+    },
+    {
+      "action": "function_deletion",
+      "path": "scripts/discover.py",
+      "current_relevance": "Removed hardcoded auto-orchestration (discover_and_help) so the executing agent selects checks from inspect_sources packets instead of hardcoding duplicates+cfo_brief.",
+      "current_callers_reviewed": [
+        "tests/test_dumb_user_e2e.py exercises the full agent-led inspect -> normalize -> duplicates -> cfo_brief -> simulate -> backup/restore loop."
+      ],
+      "nested_behaviors_reviewed": [
+        "All deterministic checks (duplicates, cfo_brief, simulate_scenario, state_store) remain intact and directly callable."
+      ],
+      "replacement_owner": "playbooks/process-discovery.md + scripts/discover.py:inspect_sources",
+      "verification": [
+        "python -m unittest discover -s tests -p test_dumb_user_e2e.py -q (1/1 passed)",
+        "mypy scripts/discover.py tests/test_dumb_user_e2e.py (passed)"
+      ],
+      "rollback": "git revert commit to restore discover_and_help from 322bc835bc2b8be2696c5c199520c07bcea63046."
+    },
+    {
+      "action": "large_removal",
+      "path": "scripts/discover.py",
+      "current_relevance": "Simplified scripts/discover.py to schema-agnostic inspect_sources and explicit-spec normalize_working_copy without altering statutory or Decimal checks.",
+      "current_callers_reviewed": [
+        "references/cli-routing.md and playbooks/process-discovery.md updated for inspect/normalize subcommands."
+      ],
+      "nested_behaviors_reviewed": [
+        "Original files remain untouched and SQLite data_health_repairs provenance logging is preserved."
+      ],
+      "replacement_owner": "scripts/discover.py (inspect & normalize)",
+      "verification": [
+        "python tools/check_code_safety.py --all (0 findings)",
+        "python tools/check_circular_imports.py (0 cycles)"
+      ],
+      "rollback": "git revert commit to restore previous scripts/discover.py from 322bc835bc2b8be2696c5c199520c07bcea63046."
+    }
+  ]
+}

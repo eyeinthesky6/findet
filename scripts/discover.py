@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""'Just Help Me' Discovery Controller & Data-Health Repair pipeline (#32).
+"""Schema-agnostic folder inspection & explicit-spec safe normalization (#32).
 
-Given a directory or list of files (no FinDet jargon or onboarding form needed):
-  1. Discovers supported exports inside the authorized path without modifying originals.
-  2. Diagnoses & safely repairs working copies in <workspace>/working/ (strips total/footer
-     rows, normalizes currency/comma strings and mixed dates, logs every repair in SQLite).
-  3. Classifies each export's economic role (pnl, ar_ap, invoices, bank_statement, payroll).
-  4. Infers provisional management goals, runs the highest-value immediate checks
-     (duplicates, CFO brief), and returns one clear Simple-mode brief + next smallest input.
+Design boundary:
+  - Semantic understanding (what a file represents, which columns are money/dates,
+    which checks to run) is performed by the **agent**, not hardcoded Python regexes.
+  - This module provides two deterministic primitives for the agent:
+      1. `inspect`: safely reads authorized files via `map_table._read_raw_table`,
+         returning headers, sample rows, SHA-256 hashes, and existing SQLite
+         `control-context` so the agent can decide what the files mean.
+      2. `normalize`: applies reversible Tier-1 formatting normalization (currency
+         symbols/commas, mixed date formats, exact summary/footer rows) ONLY on
+         columns and rules explicitly specified by the agent, writing to
+         `<workspace>/working/` without modifying original files.
 """
 
 from __future__ import annotations
@@ -26,8 +30,6 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from cfo_brief import build_cfo_brief  # noqa: E402
-from checks.duplicates import check_duplicates  # noqa: E402
 from finmath import (  # noqa: E402
     FinDataError,
     atomic_write_text,
@@ -39,31 +41,14 @@ from map_table import _read_raw_table, _suggest_currency_hint  # noqa: E402
 from state_store import FinDetStateStore, stable_hash  # noqa: E402
 
 _SUPPORTED_SUFFIXES = frozenset({".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".ods", ".json", ".jsonl", ".pdf"})
-_FOOTER_RE = re.compile(r"^(?:grand\s+total|sub\s*-?total|total)\s*:?$", re.IGNORECASE)
 _MONEY_CLEAN_RE = re.compile(r"(?:₹|Rs\.?|INR|USD|GBP|AED|\$|£|€|/-\s*$|\s+)", re.IGNORECASE)
-
-
-def _classify_role(headers: list[str], filename: str) -> str:
-    hset = {h.strip().lower().replace(" ", "_") for h in headers if h}
-    fname = filename.lower()
-    if {"revenue", "cogs"} <= hset or {"revenue", "opex"} <= hset or "pnl" in fname:
-        return "pnl"
-    if "ledger_side" in hset or ("days_overdue" in hset) or "arap" in fname or "ageing" in fname:
-        return "ar_ap"
-    if "invoice_id" in hset or "invoice_no" in hset or "bill" in fname or "invoice" in fname:
-        return "invoices"
-    if "payment_id" in hset or "debit" in hset or "credit" in hset or "bank" in fname or "statement" in fname:
-        return "bank_statement"
-    if "employee_id" in hset or "net_pay" in hset or "payroll" in fname:
-        return "payroll"
-    return "unknown"
+_DEFAULT_DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%d %b %Y")
 
 
 def _normalize_money_cell(raw: str) -> tuple[str, bool]:
     txt = raw.strip()
     if not txt:
         return "", False
-    # Handle bracketed negatives e.g. "(1,200.00)"
     neg = txt.startswith("(") and txt.endswith(")")
     inner = txt[1:-1].strip() if neg else txt
     cleaned = _MONEY_CLEAN_RE.sub("", inner).replace(",", "")
@@ -79,11 +64,11 @@ def _normalize_money_cell(raw: str) -> tuple[str, bool]:
     return norm, (norm != raw.strip())
 
 
-def _normalize_date_cell(raw: str) -> tuple[str, bool]:
+def _normalize_date_cell(raw: str, date_formats: tuple[str, ...]) -> tuple[str, bool]:
     txt = raw.strip()
     if not txt or re.fullmatch(r"\d{4}-\d{2}-\d{2}", txt):
         return raw, False
-    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%d %b %Y"):
+    for fmt in date_formats:
         dt = parse_optional_date(txt, fmt=fmt, field_name="date")
         if dt is not None:
             iso = dt.isoformat()
@@ -91,22 +76,14 @@ def _normalize_date_cell(raw: str) -> tuple[str, bool]:
     return raw, False
 
 
-def discover_and_help(
+def inspect_sources(
     *,
     inputs: list[Path | str],
-    company_id: str,
-    entity: str,
-    period: str,
-    workspace_dir: Path | str,
-    currency: str = "",
-    mode: str = "simple",
+    workspace_dir: Path | str | None = None,
+    company_id: str = "",
+    sample_rows: int = 5,
 ) -> dict[str, Any]:
-    """Discover sources, safely repair working copies, run top checks, and emit a CFO brief."""
-    ws = workspace_write_path(Path(workspace_dir).expanduser())
-    working_dir = workspace_write_path(ws / "working")
-    working_dir.mkdir(parents=True, exist_ok=True)
-    store = FinDetStateStore(ws)
-
+    """Inspect authorized files/folders and return compact packets for agent reasoning."""
     files: list[Path] = []
     for item in inputs:
         p = Path(item).expanduser().resolve()
@@ -122,198 +99,190 @@ def discover_and_help(
     if not files:
         raise FinDataError("No supported financial files (.csv, .xlsx, .pdf, .json, etc.) found.")
 
-    discovered: list[dict[str, Any]] = []
-    repairs_applied: list[dict[str, Any]] = []
-    inferred_currency = currency.strip().upper()
-    store.upsert_company(company_id=company_id, name=entity, default_currency=inferred_currency or "INR", interaction_mode=mode)
-    role_rows: dict[str, list[dict[str, Any]]] = {}
-
+    packets: list[dict[str, Any]] = []
     for src in files:
         parsed = _read_raw_table(src, skip_rows=0)
-        headers: list[str] = list(parsed["headers"] or [])
-        raw_records: list[dict[str, Any]] = list(parsed["records"] or [])
-        if not inferred_currency:
-            hint = _suggest_currency_hint(headers, raw_records)
-            if hint:
-                inferred_currency = hint
-
-        role = _classify_role(headers, src.name)
-        cleaned_rows: list[dict[str, Any]] = []
-        footers_dropped = 0
-        money_cells_fixed = 0
-        dates_fixed = 0
-        sample_orig = ""
-        sample_fixed = ""
-
-        for idx, rec in enumerate(raw_records, start=2):
-            vals = [str(rec.get(h) or "").strip() for h in headers]
-            if not any(vals):
-                continue
-            if any(_FOOTER_RE.match(v) for v in vals if v):
-                footers_dropped += 1
-                continue
-            new_row: dict[str, Any] = {"file": src.name, "row": idx}
-            for h in headers:
-                v = str(rec.get(h) or "").strip()
-                h_low = h.lower()
-                if any(tok in h_low for tok in ("amount", "revenue", "cogs", "opex", "balance", "cash", "paid", "tax")):
-                    nv, changed = _normalize_money_cell(v)
-                    if changed:
-                        money_cells_fixed += 1
-                        if not sample_orig:
-                            sample_orig, sample_fixed = v, nv
-                    v = nv
-                elif "date" in h_low:
-                    nv, changed = _normalize_date_cell(v)
-                    if changed:
-                        dates_fixed += 1
-                        if not sample_orig:
-                            sample_orig, sample_fixed = v, nv
-                    v = nv
-                new_row[h] = v
-            cleaned_rows.append(new_row)
-
-        # Write safe normalized working CSV (never touching original file)
-        work_csv = workspace_write_path(working_dir / f"repaired_{src.stem}.csv")
-        buf = io.StringIO()
-        writer = csv.DictWriter(buf, fieldnames=headers, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(cleaned_rows)
-        atomic_write_text(work_csv, buf.getvalue())
-
-        src_sha = sha256_file(src)
-        discovered.append({
+        headers = list(parsed["headers"] or [])
+        records = list(parsed["records"] or [])
+        packets.append({
             "file": src.name,
-            "role": role,
-            "sha256": src_sha,
-            "source_path": str(src),
-            "rows_read": len(raw_records),
-            "rows_repaired": len(cleaned_rows),
-            "working_csv": str(work_csv),
+            "resolved_path": str(src),
+            "sha256": sha256_file(src),
+            "detected_format": parsed["detected_format"],
+            "total_rows": parsed["total_rows"],
+            "suggested_skip_rows": parsed["suggested_skip_rows"],
+            "suggested_currency_hint": _suggest_currency_hint(headers, records),
+            "conversion_notice": parsed.get("conversion_notice"),
+            "headers": headers,
+            "sample_rows": records[: max(1, int(sample_rows))],
         })
-        role_rows.setdefault(role, []).extend(cleaned_rows)
 
-        if footers_dropped or money_cells_fixed or dates_fixed:
-            repair_summary = (
-                f"Dropped {footers_dropped} total/footer row(s), normalized {money_cells_fixed} monetary cell(s) "
-                f"and {dates_fixed} date cell(s) into working copy."
-            )
-            rep_entry = store.record_data_repair(
-                company_id=company_id,
-                repair_id=stable_hash({"file": str(src), "sha": src_sha})[:16],
-                source_path=str(src),
-                working_path=str(work_csv),
-                issue_kind="mixed_formatting_and_footers",
-                repair_tier="safe_normalization",
-                original_sample=sample_orig,
-                repaired_sample=sample_fixed,
-                detail=repair_summary,
-            )
-            repairs_applied.append({**rep_entry, "file": src.name, "detail": repair_summary})
+    control_context: dict[str, Any] | None = None
+    if workspace_dir and company_id:
+        store = FinDetStateStore(workspace_dir)
+        try:
+            control_context = store.load_control_context(company_id)
+        except FinDataError:
+            control_context = None
 
-    cur = inferred_currency or "INR"
-    store.upsert_company(company_id=company_id, name=entity, default_currency=cur, interaction_mode=mode)
-    for disc_item in discovered:
-        store.register_source(
-            company_id=company_id,
-            case_id="discovery",
-            source_id=disc_item["file"],
-            file_path=disc_item["source_path"],
-            sha256=disc_item["sha256"],
-            period=period,
+    return {
+        "files_count": len(packets),
+        "files": packets,
+        "control_context": control_context,
+    }
+
+
+def normalize_working_copy(
+    *,
+    input_path: Path | str,
+    workspace_dir: Path | str,
+    company_id: str,
+    money_cols: list[str] | None = None,
+    date_cols: list[str] | None = None,
+    drop_footer_labels: list[str] | None = None,
+    skip_rows: int = 0,
+    date_formats: tuple[str, ...] = _DEFAULT_DATE_FORMATS,
+) -> dict[str, Any]:
+    """Safely normalize agent-specified columns into `<workspace>/working/` without altering originals."""
+    src = Path(input_path).expanduser().resolve()
+    if not src.is_file():
+        raise FinDataError(f"Source file not found: '{src}'.")
+
+    ws = workspace_write_path(Path(workspace_dir).expanduser())
+    working_dir = workspace_write_path(ws / "working")
+    working_dir.mkdir(parents=True, exist_ok=True)
+    store = FinDetStateStore(ws)
+
+    parsed = _read_raw_table(src, skip_rows=skip_rows)
+    headers = list(parsed["headers"] or [])
+    raw_records = list(parsed["records"] or [])
+
+    m_cols = {c.strip() for c in (money_cols or []) if c.strip()}
+    d_cols = {c.strip() for c in (date_cols or []) if c.strip()}
+    footer_tokens = {lbl.strip().casefold() for lbl in (drop_footer_labels or []) if lbl.strip()}
+
+    cleaned_rows: list[dict[str, Any]] = []
+    footers_dropped = 0
+    money_cells_fixed = 0
+    dates_fixed = 0
+    sample_orig = ""
+    sample_fixed = ""
+
+    for rec in raw_records:
+        vals = [str(rec.get(h) or "").strip() for h in headers]
+        if not any(vals):
+            continue
+        if footer_tokens and any(v.rstrip(":").strip().casefold() in footer_tokens for v in vals if v):
+            footers_dropped += 1
+            continue
+        new_row: dict[str, Any] = {}
+        for h in headers:
+            v = str(rec.get(h) or "").strip()
+            if h in m_cols:
+                nv, changed = _normalize_money_cell(v)
+                if changed:
+                    money_cells_fixed += 1
+                    if not sample_orig:
+                        sample_orig, sample_fixed = v, nv
+                v = nv
+            elif h in d_cols:
+                nv, changed = _normalize_date_cell(v, date_formats)
+                if changed:
+                    dates_fixed += 1
+                    if not sample_orig:
+                        sample_orig, sample_fixed = v, nv
+                v = nv
+            new_row[h] = v
+        cleaned_rows.append(new_row)
+
+    work_csv = workspace_write_path(working_dir / f"repaired_{src.stem}.csv")
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=headers, extrasaction="ignore")
+    writer.writeheader()
+    writer.writerows(cleaned_rows)
+    atomic_write_text(work_csv, buf.getvalue())
+
+    src_sha = sha256_file(src)
+    repair_record: dict[str, Any] | None = None
+    if footers_dropped or money_cells_fixed or dates_fixed:
+        # Ensure company row exists if caller hasn't initialized it yet
+        try:
+            store.load_control_context(company_id)
+        except FinDataError:
+            store.upsert_company(company_id=company_id, name=company_id, default_currency="INR")
+        detail = (
+            f"Dropped {footers_dropped} footer row(s), normalized {money_cells_fixed} monetary cell(s) "
+            f"and {dates_fixed} date cell(s) on agent-specified columns."
         )
-
-    # Ensure each row carries currency if omitted before running deterministic checks
-    for rows in role_rows.values():
-        for r in rows:
-            if not str(r.get("currency") or "").strip():
-                r["currency"] = cur
-
-    # Run immediate highest-value checks
-    duplicate_findings: list[dict[str, Any]] = []
-    if role_rows.get("invoices"):
-        dup_res = check_duplicates(role_rows["invoices"], default_currency=cur)
-        duplicate_findings = dup_res.get("findings", [])
-        for df in duplicate_findings:
-            store.upsert_decision(
-                company_id=company_id,
-                decision_id=f"DUP-{df['id']}",
-                case_id="discovery",
-                title=f"Verify potential duplicate invoice ({df.get('excess_amount', '')} {cur})",
-                impact_amount=str(df.get("excess_amount") or "0"),
-                currency=cur,
-                confidence_tier="verified",
-                recommended_action=str(df.get("calculation") or "Confirm whether both bills should be paid."),
-                citations=list(df.get("citations") or []),
-            )
-
-    cash_bal: str | None = None
-    if role_rows.get("bank_statement"):
-        # Derive net bank total or closing balance if provided
-        closing = next((r.get("closing_balance") for r in reversed(role_rows["bank_statement"]) if r.get("closing_balance")), None)
-        if closing:
-            cash_bal = str(closing)
-        else:
-            net = sum((Decimal(str(r.get("amount") or "0")) for r in role_rows["bank_statement"]), Decimal("0"))
-            cash_bal = str(net)
-
-    brief = build_cfo_brief(
-        company_id=company_id,
-        entity=entity,
-        period=period,
-        currency=cur,
-        pnl_rows=role_rows.get("pnl"),
-        ar_ap_rows=role_rows.get("ar_ap"),
-        cash_balance=cash_bal,
-        store_dir=ws,
-        mode=mode,
-    )
-
-    if brief["kpis"].get("ar_overdue") and Decimal(brief["kpis"]["ar_overdue"]) > 0:
-        store.upsert_goal(
+        repair_record = store.record_data_repair(
             company_id=company_id,
-            goal_id="GOAL-AR-RECOVERY",
-            title="Collect overdue customer receivables to protect liquidity",
-            category="working_capital",
-            target_value=brief["kpis"]["ar_overdue"],
-            priority=1,
-            source_type="inferred_hypothesis",
+            repair_id=stable_hash({"file": str(src), "sha": src_sha, "m": sorted(m_cols), "d": sorted(d_cols)})[:16],
+            source_path=str(src),
+            working_path=str(work_csv),
+            issue_kind="explicit_working_normalization",
+            repair_tier="safe_normalization",
+            original_sample=sample_orig,
+            repaired_sample=sample_fixed,
+            detail=detail,
         )
 
     return {
-        "company_id": company_id,
-        "currency": cur,
-        "discovered_files": discovered,
-        "repairs_applied": repairs_applied,
-        "duplicate_findings_count": len(duplicate_findings),
-        "brief": brief,
+        "source_file": src.name,
+        "source_sha256": src_sha,
+        "working_csv": str(work_csv),
+        "rows_in": len(raw_records),
+        "rows_out": len(cleaned_rows),
+        "footers_dropped": footers_dropped,
+        "money_cells_fixed": money_cells_fixed,
+        "dates_fixed": dates_fixed,
+        "repair_logged": repair_record,
     }
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="FinDet 'Just Help Me' discovery controller and safe data-repair runner.")
-    p.add_argument("--input", action="append", required=True, help="Authorized file or folder path (repeatable).")
-    p.add_argument("--workspace-dir", required=True, help="Private writable FinDet workspace.")
-    p.add_argument("--company-id", required=True)
-    p.add_argument("--entity", required=True)
-    p.add_argument("--period", required=True)
-    p.add_argument("--currency", default="")
-    p.add_argument("--mode", default="simple", choices=("simple", "guided", "advanced"))
+    p = argparse.ArgumentParser(description="Schema-agnostic source inspection and explicit working-copy normalization.")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    p_ins = sub.add_parser("inspect", help="Inspect authorized files/folders and return compact packets for the agent.")
+    p_ins.add_argument("--input", action="append", required=True, help="Authorized file or folder path (repeatable).")
+    p_ins.add_argument("--workspace-dir", default="")
+    p_ins.add_argument("--company-id", default="")
+    p_ins.add_argument("--sample-rows", type=int, default=5)
+
+    p_norm = sub.add_parser("normalize", help="Normalize explicit agent-specified money/date columns into working/.")
+    p_norm.add_argument("--input", required=True)
+    p_norm.add_argument("--workspace-dir", required=True)
+    p_norm.add_argument("--company-id", required=True)
+    p_norm.add_argument("--money-cols", default="", help="Comma-separated column names to normalize as Decimal.")
+    p_norm.add_argument("--date-cols", default="", help="Comma-separated column names to normalize to ISO YYYY-MM-DD.")
+    p_norm.add_argument("--drop-footer-labels", default="", help="Comma-separated exact summary labels to drop (e.g. 'Grand Total,Total').")
+    p_norm.add_argument("--skip-rows", type=int, default=0)
+
     return p
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        res = discover_and_help(
-            inputs=args.input,
-            company_id=args.company_id,
-            entity=args.entity,
-            period=args.period,
-            workspace_dir=args.workspace_dir,
-            currency=args.currency,
-            mode=args.mode,
-        )
+        if args.command == "inspect":
+            res: dict[str, Any] = inspect_sources(
+                inputs=args.input,
+                workspace_dir=args.workspace_dir or None,
+                company_id=args.company_id,
+                sample_rows=args.sample_rows,
+            )
+        elif args.command == "normalize":
+            res = normalize_working_copy(
+                input_path=args.input,
+                workspace_dir=args.workspace_dir,
+                company_id=args.company_id,
+                money_cols=[c.strip() for c in args.money_cols.split(",") if c.strip()],
+                date_cols=[c.strip() for c in args.date_cols.split(",") if c.strip()],
+                drop_footer_labels=[c.strip() for c in args.drop_footer_labels.split(",") if c.strip()],
+                skip_rows=args.skip_rows,
+            )
+        else:
+            raise FinDataError(f"Unsupported command: {args.command}")
     except (FinDataError, FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

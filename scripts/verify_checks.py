@@ -324,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--round-trip-window-days", type=int, default=None, help="Window in days to match outbound and inbound round-trip flows (default 14).")
     p_frd.add_argument("--benford-min-sample-size", type=int, default=None, help="Minimum eligible payment count required to run Benford tests (default 50).")
     p_frd.add_argument("--rsf-threshold", default=None, help="Nigrini Relative Size Factor (RSF) threshold (default 10.0).")
+    p_frd.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account/category names to roles.")
     _add_common_flags(p_frd)
 
     p_ctl = sub.add_parser(
@@ -501,6 +502,39 @@ def _resolve_threshold(raw_val: str | None, profile: dict[str, Any] | None, key:
     if th.get(key) not in (None, ""):
         return parse_decimal(str(th[key]), key)
     return parse_decimal(fallback, key)
+
+
+def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None) -> dict[str, str] | None:
+    """Merge company COA/category roles from profile, SQLite semantic state, and explicit --coa-map."""
+    coa_roles: dict[str, str] = {}
+    if profile:
+        for k, v in (profile.get("coa_roles") or {}).items():
+            norm = " ".join(str(k).strip().lower().split())
+            if norm:
+                coa_roles[norm] = str(v).strip().lower()
+    manifest: dict[str, Any] = {}
+    if getattr(args, "case_dir", ""):
+        manifest_path = Path(args.case_dir).expanduser() / "evidence-manifest.json"
+        if manifest_path.is_file():
+            manifest = read_json(manifest_path)
+    resolved_store, resolved_company = resolve_case_store_settings(
+        manifest,
+        store_dir=getattr(args, "store_dir", ""),
+        company_id=getattr(args, "company_id", ""),
+    )
+    if resolved_store and resolved_company:
+        from state_store import FinDetStateStore  # noqa: E402
+
+        for k, v in FinDetStateStore(resolved_store).get_coa_roles(resolved_company).items():
+            coa_roles[k] = v
+    if getattr(args, "coa_map", ""):
+        raw_map = load_json_object(args.coa_map)
+        if isinstance(raw_map, dict):
+            for k, v in raw_map.items():
+                norm = " ".join(str(k).strip().lower().split())
+                if norm:
+                    coa_roles[norm] = str(v).strip().lower()
+    return coa_roles or None
 
 
 def _run_command(args: argparse.Namespace) -> dict[str, Any]:
@@ -844,6 +878,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             employees=load_records(args.employees) if args.employees else None,
             inflows=load_records(args.inflows) if args.inflows else None,
             journals=load_records(args.journals) if args.journals else None,
+            coa_roles=_resolve_coa_roles(args, profile),
             min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount"),
             large_amount=parse_decimal(args.large_amount, "large_amount"),
             weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
@@ -858,18 +893,12 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             raise FinDataError(
                 "Supply at least one input (--trial-balance, --pnl, or --balance-sheet) for controller check."
             )
-        coa_roles = dict(profile.get("coa_roles") or {}) if profile else {}
-        if getattr(args, "coa_map", ""):
-            raw_map = load_json_object(args.coa_map)
-            if isinstance(raw_map, dict):
-                for k, v in raw_map.items():
-                    coa_roles[" ".join(str(k).strip().lower().split())] = str(v).strip().lower()
         return check_controller_audit(
             load_records(args.trial_balance) if args.trial_balance else [],
             prior_trial_balance=load_records(args.prior_trial_balance) if args.prior_trial_balance else None,
             pnl_rows=load_records(args.pnl) if args.pnl else None,
             balance_sheet_rows=load_records(args.balance_sheet) if args.balance_sheet else None,
-            coa_roles=coa_roles or None,
+            coa_roles=_resolve_coa_roles(args, profile),
             bank_closing_cash=parse_decimal(args.bank_closing_cash, "bank_closing_cash") if args.bank_closing_cash else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             flux_pct=_resolve_threshold(args.flux_pct, profile, "flux_pct", "25"),
@@ -913,19 +942,13 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             date_format=date_fmt,
         )
     if args.command == "ar-close":
-        coa_roles = dict(profile.get("coa_roles") or {}) if profile else {}
-        if getattr(args, "coa_map", ""):
-            raw_map = load_json_object(args.coa_map)
-            if isinstance(raw_map, dict):
-                for k, v in raw_map.items():
-                    coa_roles[" ".join(str(k).strip().lower().split())] = str(v).strip().lower()
         return check_ar_close_controls(
             ar_receipts=load_records(args.ar_receipts) if args.ar_receipts else None,
             ar_credit_notes=load_records(args.ar_credit_notes) if args.ar_credit_notes else None,
             ar_invoices=load_records(args.ar_invoices) if args.ar_invoices else None,
             journals=load_records(args.journals) if args.journals else None,
             fixed_assets=load_records(args.fixed_assets) if args.fixed_assets else None,
-            coa_roles=coa_roles or None,
+            coa_roles=_resolve_coa_roles(args, profile),
             approval_threshold=parse_decimal(args.approval_threshold, "approval_threshold") if args.approval_threshold else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),
@@ -1251,9 +1274,11 @@ def _resolve_check_cache_context(
     profile_rules: dict[str, Any] = {}
     if getattr(args, "profile_dir", ""):
         profile_rules = load_profile(args.profile_dir) or {}
+    coa_roles_policy = _resolve_coa_roles(args, profile_rules) if args.command in {"controller", "ar-close", "forensics"} else None
     policy_rules = {
         "findet_version": FINDET_VERSION,
         "profile": _json_safe_param(profile_rules),
+        **({"coa_roles": coa_roles_policy} if coa_roles_policy else {}),
     }
     return store, company_id, case_id, input_hashes, params, policy_rules
 

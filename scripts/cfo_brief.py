@@ -55,6 +55,9 @@ def build_cfo_brief(
     store_dir: Path | str | None = None,
     period_days: int = 30,
     mode: str = "simple",
+    column_map: dict[str, str] | None = None,
+    coa_roles: dict[str, str] | None = None,
+    side_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic, lineage-tracked CFO snapshot and progressive brief."""
     m = str(mode or "simple").strip().lower()
@@ -70,6 +73,9 @@ def build_cfo_brief(
     open_needs: list[dict[str, Any]] = []
     open_gaps: list[dict[str, Any]] = []
 
+    learned_coa: dict[str, str] = {}
+    learned_cols: dict[str, str] = {}
+    learned_sides: dict[str, str] = {}
     if store is not None:
         try:
             ctx = store.load_control_context(company_id)
@@ -77,8 +83,24 @@ def build_cfo_brief(
             open_decisions = ctx.get("open_decisions", [])
             open_needs = ctx.get("open_information_needs", [])
             open_gaps = ctx.get("open_control_gaps", [])
+            learned_coa = store.get_coa_roles(company_id)
+            for row_m in store.get_semantic_mappings(company_id, mapping_kind="side_label"):
+                if isinstance(row_m.get("mapping"), dict):
+                    for k, v in row_m["mapping"].items():
+                        learned_sides[" ".join(str(k).strip().lower().split())] = str(v).strip().upper()
+            for row_m in store.get_semantic_mappings(company_id, mapping_kind="column_map"):
+                cfg = row_m.get("mapping")
+                if row_m["scope_key"] in {"cfo_pnl", "cfo_ar_ap"} and isinstance(cfg, dict):
+                    raw_cols = cfg.get("columns")
+                    cols_cfg: dict[str, Any] = raw_cols if isinstance(raw_cols, dict) else cfg
+                    for k, v in cols_cfg.items():
+                        learned_cols[str(k)] = str(v)
         except FinDataError:
             store.upsert_company(company_id=company_id, name=entity or company_id, default_currency=cur, interaction_mode=m)
+
+    eff_col_map = {**learned_cols, **{str(k): str(v) for k, v in (column_map or {}).items()}}
+    eff_coa = {**learned_coa, **{" ".join(str(k).strip().lower().split()): str(v).strip().lower() for k, v in (coa_roles or {}).items()}}
+    eff_sides = {**learned_sides, **{" ".join(str(k).strip().lower().split()): str(v).strip().upper() for k, v in (side_map or {}).items()}}
 
     has_stale = len(stale_sources) > 0
     limitations: list[str] = []
@@ -93,7 +115,37 @@ def build_cfo_brief(
     pnl_loc = ""
     if pnl_rows:
         pnl_loc = f"{pnl_rows[0].get('file', 'pnl')}:row {pnl_rows[0].get('row', '?')}"
+        rev_col = eff_col_map.get("revenue", "")
+        cogs_col = eff_col_map.get("cogs", "")
+        opex_col = eff_col_map.get("opex", "")
+        acct_col = eff_col_map.get("account", "")
+        amt_col = eff_col_map.get("amount", "")
         for row in pnl_rows:
+            if rev_col or cogs_col or opex_col:
+                if rev_col and rev_col in row:
+                    rev += parse_optional_decimal(row.get(rev_col), "revenue", default=Decimal("0")) or Decimal("0")
+                if cogs_col and cogs_col in row:
+                    cogs += parse_optional_decimal(row.get(cogs_col), "cogs", default=Decimal("0")) or Decimal("0")
+                if opex_col and opex_col in row:
+                    opex += parse_optional_decimal(row.get(opex_col), "opex", default=Decimal("0")) or Decimal("0")
+                continue
+            acct_label = str(
+                (row.get(acct_col) if acct_col else None)
+                or first_supplied(row, "account_name", "account", "ledger_name", "ledger", "head", "category")
+                or ""
+            )
+            norm_acct = " ".join(acct_label.strip().lower().split())
+            row_role = str(row.get("account_role") or eff_coa.get(norm_acct) or "").strip().lower()
+            if row_role in {"revenue", "cogs", "opex"}:
+                raw_amt = row.get(amt_col) if amt_col else first_supplied(row, "amount", "net_amount", "value", "balance")
+                amt_val = parse_optional_decimal(raw_amt, row_role, default=Decimal("0")) or Decimal("0")
+                if row_role == "revenue":
+                    rev += amt_val
+                elif row_role == "cogs":
+                    cogs += amt_val
+                else:
+                    opex += amt_val
+                continue
             rev += parse_optional_decimal(first_supplied(row, "revenue", "sales", "income"), "revenue", default=Decimal("0")) or Decimal("0")
             cogs += parse_optional_decimal(first_supplied(row, "cogs", "direct_cost", "cost_of_goods"), "cogs", default=Decimal("0")) or Decimal("0")
             opex += parse_optional_decimal(first_supplied(row, "opex", "operating_expenses", "indirect_cost"), "opex", default=Decimal("0")) or Decimal("0")
@@ -135,10 +187,21 @@ def build_cfo_brief(
     ar_ap_loc = ""
     if ar_ap_rows:
         ar_ap_loc = f"{ar_ap_rows[0].get('file', 'ar_ap')}:row {ar_ap_rows[0].get('row', '?')}"
+        side_col = eff_col_map.get("ledger_side", "")
+        open_amt_col = eff_col_map.get("open_amount", "")
+        overdue_col = eff_col_map.get("days_overdue", "")
         for row in ar_ap_rows:
-            side = str(first_supplied(row, "ledger_side", "side", "type") or "").strip().upper()
-            amt = parse_optional_decimal(first_supplied(row, "open_amount", "amount", "balance"), "amount", default=Decimal("0")) or Decimal("0")
-            days_past = parse_optional_decimal(first_supplied(row, "days_overdue", "past_due_days"), "days_overdue", default=Decimal("0")) or Decimal("0")
+            raw_side = str(
+                (row.get(side_col) if side_col else None)
+                or first_supplied(row, "ledger_side", "side", "type")
+                or ""
+            ).strip()
+            norm_side = " ".join(raw_side.lower().split())
+            side = eff_sides.get(norm_side, raw_side.upper())
+            raw_amt = row.get(open_amt_col) if open_amt_col else first_supplied(row, "open_amount", "amount", "balance")
+            amt = parse_optional_decimal(raw_amt, "amount", default=Decimal("0")) or Decimal("0")
+            raw_days = row.get(overdue_col) if overdue_col else first_supplied(row, "days_overdue", "past_due_days")
+            days_past = parse_optional_decimal(raw_days, "days_overdue", default=Decimal("0")) or Decimal("0")
             if side in {"AR", "RECEIVABLE", "CUSTOMER"}:
                 ar_total += amt
                 if days_past > 0:
@@ -438,6 +501,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--revenue-delta-pct", default="0")
     p.add_argument("--new-hire-monthly", default="0")
     p.add_argument("--defer-ap", default="0")
+    p.add_argument("--columns-json", default="", help="Optional JSON string/file mapping P&L/AR-AP columns.")
+    p.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account labels to revenue/cogs/opex roles.")
+    p.add_argument("--side-map", default="", help="Optional JSON string/file mapping custom AR/AP side labels to AR/AP.")
     p.add_argument("--out", default="")
     return p
 
@@ -446,6 +512,9 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         cf_doc = load_json_object(args.cashflow_json) if args.cashflow_json else None
+        col_map = load_json_object(args.columns_json) if args.columns_json else None
+        coa_map = load_json_object(args.coa_map) if args.coa_map else None
+        side_map = load_json_object(args.side_map) if args.side_map else None
         res = build_cfo_brief(
             company_id=args.company_id,
             entity=args.entity,
@@ -459,6 +528,9 @@ def main(argv: list[str] | None = None) -> int:
             store_dir=args.store_dir or None,
             period_days=args.period_days,
             mode=args.mode,
+            column_map=col_map if isinstance(col_map, dict) else None,
+            coa_roles=coa_map if isinstance(coa_map, dict) else None,
+            side_map=side_map if isinstance(side_map, dict) else None,
         )
         if args.simulate:
             res["simulation"] = simulate_scenario(

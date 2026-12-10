@@ -60,3 +60,18 @@ For case-specific intake, the [connected evidence playbook](../playbooks/connect
 
 ## Future options (deferred)
 Local UI, browser demo, SaaS, OAuth gateway/accounting integrations, offline local-model inference, organization workflows. (High-volume SMB analytics above 25,000 rows are already supported via opt-in `requirements-scale.txt` `duckdb` + `rapidfuzz`.)
+
+## Agent-vs-deterministic boundary audit (#33)
+
+Every heuristic or classification rule across `scripts/` falls into one of five architectural buckets:
+
+| Module & pattern | Current behavior | Classification | Action |
+| --- | --- | --- | --- |
+| `scripts/jurisdictions.py` (`_IN_GSTIN_RE`, `_GB_VAT_RE`, `_AE_TRN_RE`, `_US_EIN_RE`) | Validates tax ID syntax & jurisdiction markers | **KEEP deterministic** | Defined statutory syntax invariants |
+| `scripts/finmath.py`, statutory checks (`gst_reconcile.py`, `tax_crossfile.py`, `uk_statutory.py`, `uae_statutory.py`, `us_statutory.py`) | Decimal arithmetic, Mod-36 checksums, statutory deadlines/thresholds | **KEEP deterministic / MAKE declarative** | Thresholds configurable via company `profile.json` |
+| `scripts/discover.py` (`inspect`, `normalize`) | Reads headers/samples without filename regex routing; normalizes only agent-specified columns | **MOVE to agent reasoning** | Already refactored (`6e5c2c8`); agent classifies tables |
+| `scripts/map_table.py` (`_COLUMN_SYNONYMS`, `_suggest_column_mapping`) | Suggests canonical mappings only during `inspect`; `map` requires explicit spec or preset | **KEEP as hint only + MOVE to learned company state** | Mark `inspect` suggestions explicitly as `unconfirmed_hint`; load/save confirmed `column_map` presets in SQLite `semantic_mappings` |
+| `scripts/checks/controller.py` & `scripts/checks/ar_close.py` (`coa_roles`, `_CASH_BANK_RE`, `_COGS_RE`, etc.) | Explicit `account_role` / `coa_roles` overrides regex fallback | **MOVE to learned company state + KEEP as hint only** | Reuse `profile["coa_roles"]` + SQLite `semantic_mappings` before regex fallback |
+| `scripts/checks/forensics.py` (`_CASH_BANK_RE`, `_FIXED_ASSET_RE`, `_REVENUE_RE`, `_INTANGIBLE_HIGH_RISK_CATEGORY_RE`, `_BRANCH_OR_REGION_TOKENS`) | Hardcodes bank/asset/revenue regexes (incl. Indian banks) in section 8e and intangible risk categories without `coa_roles` | **MOVE to learned company state + KEEP as hint only** | Accept `coa_roles` (row/profile/SQLite/`--coa-map`) ahead of fallback regexes |
+| `scripts/cfo_brief.py` (`first_supplied` P&L / AR-AP column keys) | Fixed tuple of English column aliases (`revenue`/`sales`/`income`, etc.) | **MOVE to learned company state** | Accept explicit `column_map` + SQLite `coa_roles` / `semantic_mappings` for custom & long-form ledgers |
+| `scripts/triage.py` (`_CONCEALMENT_OR_SIPHONING_KINDS`, `_GENERIC_ENTITY_NAMES`) | Groups FinDet's own emitted finding `kind`s and excludes literal `"cash"`/`"unknown"` placeholders | **KEEP deterministic / safety guard** | Operates on internal finding taxonomy, not company export labels |

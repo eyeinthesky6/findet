@@ -411,6 +411,24 @@ def _employee_pay_amount(row: dict[str, Any]) -> Decimal:
     return Decimal("0")
 
 
+def _resolve_forensic_account_role(
+    row: dict[str, Any] | None,
+    label: str,
+    coa_roles: dict[str, str] | None,
+) -> str:
+    """Resolve explicit row/company semantic role first; fall back to hint regexes only when unmapped."""
+    if row:
+        for rfld in ("account_role", "role", "ledger_role", "category_role"):
+            val = str(row.get(rfld) or "").strip().lower().replace(" ", "_").replace("-", "_")
+            if val:
+                return val
+    if coa_roles and label:
+        norm = normalize_name(label)
+        if norm in coa_roles:
+            return str(coa_roles[norm]).strip().lower().replace(" ", "_").replace("-", "_")
+    return ""
+
+
 def check_forensic_red_flags(
     *,
     payments: list[dict[str, Any]] | None = None,
@@ -418,6 +436,7 @@ def check_forensic_red_flags(
     employees: list[dict[str, Any]] | None = None,
     inflows: list[dict[str, Any]] | None = None,
     journals: list[dict[str, Any]] | None = None,
+    coa_roles: dict[str, str] | None = None,
     min_round_amount: Decimal = Decimal("50000"),
     large_amount: Decimal = Decimal("100000"),
     weekend_min_total: Decimal = Decimal("25000"),
@@ -428,6 +447,11 @@ def check_forensic_red_flags(
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Run 2024-2026 ACFE/SMB forensic fraud indicators with false-positive guardrails."""
+    norm_coa_roles = (
+        {normalize_name(k): str(v).strip().lower().replace(" ", "_").replace("-", "_") for k, v in coa_roles.items()}
+        if coa_roles
+        else None
+    )
     pay_rows = payments or []
     vendor_rows = vendors or []
     emp_rows = employees or []
@@ -1049,8 +1073,16 @@ def check_forensic_red_flags(
         ]
         if len(categorized) < 4:
             continue
-        routine_rows = [t for t in categorized if not _INTANGIBLE_HIGH_RISK_CATEGORY_RE.search(t["category"])]
-        intangible_rows = [t for t in categorized if _INTANGIBLE_HIGH_RISK_CATEGORY_RE.search(t["category"])]
+        def _is_intangible_risk(t: dict[str, Any]) -> bool:
+            role = _resolve_forensic_account_role(t, str(t.get("category") or ""), norm_coa_roles)
+            if role == "routine":
+                return False
+            if role == "high_risk_intangible":
+                return True
+            return bool(_INTANGIBLE_HIGH_RISK_CATEGORY_RE.search(t["category"]))
+
+        routine_rows = [t for t in categorized if not _is_intangible_risk(t)]
+        intangible_rows = [t for t in categorized if _is_intangible_risk(t)]
         if len(routine_rows) < 3 or not (1 <= len(intangible_rows) <= 2):
             continue
         intangible_total = sum((t["amount"] for t in intangible_rows), Decimal("0"))
@@ -2100,7 +2132,27 @@ def check_forensic_red_flags(
             net = dr_total - cr_total
             if abs(net) < Decimal("1000"):
                 continue
-            if net < 0 and _CASH_BANK_RE.search(acct_name) and not _CASH_BANK_EXCLUDE_RE.search(acct_name):
+            acct_role = _resolve_forensic_account_role(
+                movement["rows"][0] if movement.get("rows") else None, acct_name, norm_coa_roles,
+            )
+            if acct_role in {"cash_bank", "cash"}:
+                if net >= 0:
+                    continue
+                subtype = "negative_cash_or_bank_balance"
+                alternative = "Routine payouts or cheque clearing drew down an opening cash balance."
+            elif acct_role in {"fixed_asset", "fixed_assets", "capex", "ppe"}:
+                if net >= 0:
+                    continue
+                subtype = "credit_fixed_asset_balance"
+                alternative = "A legitimate disposal or depreciation entry reduced an existing asset balance."
+            elif acct_role in {"revenue", "sales", "income"}:
+                if not (net > 0 and cr_total > 0):
+                    continue
+                subtype = "debit_revenue_balance"
+                alternative = "Sales returns or reversals exceeded billing within this journal export."
+            elif acct_role:
+                continue
+            elif net < 0 and _CASH_BANK_RE.search(acct_name) and not _CASH_BANK_EXCLUDE_RE.search(acct_name):
                 subtype = "negative_cash_or_bank_balance"
                 alternative = "Routine payouts or cheque clearing drew down an opening cash balance."
             elif net < 0 and _FIXED_ASSET_RE.search(acct_name) and not _FIXED_ASSET_EXCLUDE_RE.search(acct_name):

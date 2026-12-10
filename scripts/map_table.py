@@ -1299,6 +1299,13 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         "suggested_amount_options": sugg_amt_opts,
         "suggested_date_format": sugg_date_fmt,
         "suggested_currency_hint": sugg_cur,
+        "mapping_confidence": "unconfirmed_hint",
+        "requires_confirmation": True,
+        "saved_company_mappings": _matching_saved_mappings(
+            headers=parsed["headers"],
+            store_dir=getattr(args, "store_dir", ""),
+            company_id=getattr(args, "company_id", ""),
+        ),
         "scale_advisory": scale_advisory,
         "headers": parsed["headers"],
         "total_rows": parsed["total_rows"],
@@ -1307,24 +1314,64 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _matching_saved_mappings(
+    *, headers: list[str], store_dir: str, company_id: str,
+) -> list[dict[str, Any]]:
+    if not store_dir or not company_id:
+        return []
+    from state_store import FinDetStateStore  # noqa: E402
+
+    header_set = {str(h) for h in headers if str(h)}
+    try:
+        rows = FinDetStateStore(store_dir).get_semantic_mappings(company_id, mapping_kind="column_map")
+    except FinDataError:
+        return []
+    matches: list[dict[str, Any]] = []
+    for row in rows:
+        cfg = row.get("mapping")
+        if not isinstance(cfg, dict):
+            continue
+        cols = cfg.get("columns") or {}
+        if not isinstance(cols, dict) or not cols:
+            continue
+        if all(str(src) in header_set for src in cols.values()):
+            matches.append({
+                "scope_key": row["scope_key"],
+                "source_status": row["source_status"],
+                "mapping": cfg,
+            })
+    return matches
+
+
 def _resolve_map_options(args: argparse.Namespace) -> dict[str, Any]:
-    """Merge optional profile mapping preset with explicit CLI overrides."""
+    """Merge optional profile/SQLite mapping preset with explicit CLI overrides."""
     preset_cfg: dict[str, Any] = {}
     if args.preset:
-        if not args.profile_dir:
-            raise FinDataError("--preset requires --profile-dir.")
-        pfile = Path(args.profile_dir).expanduser() / "profile.json"
-        profile = read_json(pfile)
-        mappings = profile.get("mappings") or {}
-        if args.preset not in mappings:
-            raise FinDataError(f"Preset '{args.preset}' not found in '{pfile}'. Available: {sorted(mappings.keys())}")
-        preset_cfg = dict(mappings[args.preset])
-        if not preset_cfg.get("default_currency") and profile.get("currency"):
-            preset_cfg["default_currency"] = profile["currency"]
+        if args.profile_dir:
+            pfile = Path(args.profile_dir).expanduser() / "profile.json"
+            profile = read_json(pfile)
+            mappings = profile.get("mappings") or {}
+            if args.preset not in mappings:
+                raise FinDataError(f"Preset '{args.preset}' not found in '{pfile}'. Available: {sorted(mappings.keys())}")
+            preset_cfg = dict(mappings[args.preset])
+            if not preset_cfg.get("default_currency") and profile.get("currency"):
+                preset_cfg["default_currency"] = profile["currency"]
+        elif getattr(args, "store_dir", "") and getattr(args, "company_id", ""):
+            from state_store import FinDetStateStore  # noqa: E402
+
+            rows = FinDetStateStore(args.store_dir).get_semantic_mappings(args.company_id, mapping_kind="column_map")
+            found = next((r for r in rows if r["scope_key"] == args.preset), None)
+            if found is None or not isinstance(found.get("mapping"), dict):
+                raise FinDataError(
+                    f"SQLite mapping preset '{args.preset}' not found for company '{args.company_id}'."
+                )
+            preset_cfg = dict(found["mapping"])
+        else:
+            raise FinDataError("--preset requires --profile-dir or both --store-dir and --company-id.")
 
     col_map = load_json_object(args.columns_json) if args.columns_json else dict(preset_cfg.get("columns") or {})
     if not col_map:
-        raise FinDataError("Provide --columns-json or --profile-dir + --preset with a saved column map.")
+        raise FinDataError("Provide --columns-json, --profile-dir + --preset, or --store-dir + --company-id + --preset.")
 
     static_vals = load_json_object(args.static_json) if args.static_json else dict(preset_cfg.get("static") or {})
     sheet = args.sheet if args.sheet else str(preset_cfg.get("sheet") or "")
@@ -1647,6 +1694,41 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "out_file": str(out_path),
         "columns": target_cols,
     }
+    if getattr(args, "store_dir", "") and getattr(args, "company_id", "") and getattr(args, "save_mapping_key", ""):
+        from state_store import FinDetStateStore  # noqa: E402
+
+        store = FinDetStateStore(args.store_dir)
+        try:
+            store.load_control_context(args.company_id)
+        except FinDataError:
+            store.upsert_company(
+                company_id=args.company_id,
+                name=args.company_id,
+                default_currency=default_cur or "INR",
+            )
+        saved_cfg: dict[str, Any] = {
+            "columns": col_map,
+            **({"static": opts["static_vals"]} if opts["static_vals"] else {}),
+            **({"sheet": summary["selected_sheet"]} if summary["selected_sheet"] else {}),
+            **({"skip_rows": opts["skip_rows"]} if opts["skip_rows"] else {}),
+            **({"date_col": sorted(date_cols)} if date_cols else {}),
+            **({"date_format": opts["date_format"]} if date_cols else {}),
+            **({"default_currency": default_cur} if default_cur else {}),
+            **({"debit_col": opts["debit_col"]} if opts["debit_col"] else {}),
+            **({"credit_col": opts["credit_col"]} if opts["credit_col"] else {}),
+            **({"amount_col": opts["amount_col"]} if opts["amount_col"] else {}),
+            **({"dr_cr_col": opts["dr_cr_col"]} if opts["dr_cr_col"] else {}),
+            **({"require_cols": opts["require_cols"]} if opts["require_cols"] else {}),
+        }
+        store.upsert_semantic_mapping(
+            company_id=args.company_id,
+            mapping_kind="column_map",
+            scope_key=args.save_mapping_key,
+            mapping=saved_cfg,
+            source_status="user_confirmed",
+            provenance=str(paths[0]),
+        )
+        summary["saved_mapping_key"] = args.save_mapping_key
     if args.case_dir:
         src_desc = ", ".join(p.name for p in paths)
         append_journal_entry(
@@ -1688,6 +1770,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--rows", type=int, default=5)
     p_insp.add_argument("--preview-rows", type=int, default=15)
     add_pdf_password_options(p_insp)
+    p_insp.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory to look up saved company mappings.")
+    p_insp.add_argument("--company-id", default="", help="Optional company identifier in SQLite state.")
     p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
     p_insp.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell inspection via xlrd when an OLE2 .xls contains VBA macro streams.")
 
@@ -1696,7 +1780,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--out", required=True)
     p_map.add_argument("--columns-json", default="", help="JSON object or @path/to/map.json mapping canonical->source.")
     p_map.add_argument("--profile-dir", default="", help="Optional company profile dir containing saved mapping presets.")
-    p_map.add_argument("--preset", default="", help="Saved mapping preset name in profile.json.")
+    p_map.add_argument("--preset", default="", help="Saved mapping preset name in profile.json or SQLite state.")
+    p_map.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory for saved company mappings.")
+    p_map.add_argument("--company-id", default="", help="Optional company identifier in SQLite state.")
+    p_map.add_argument("--save-mapping-key", default="", help="Optional key to persist this confirmed column mapping into SQLite.")
     p_map.add_argument("--sheet", default="")
     p_map.add_argument("--skip-rows", type=int, default=None)
     p_map.add_argument("--date-col", action="append", default=[], help="Canonical date column(s) to parse to YYYY-MM-DD.")

@@ -28,7 +28,7 @@ from typing import Any
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 2
+CURRENT_SCHEMA_VERSION = 3
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
@@ -46,6 +46,8 @@ _VALID_INTERACTION_MODES = frozenset({"simple", "guided", "advanced"})
 _VALID_GOAL_CATEGORIES = frozenset({"runway", "profitability", "growth", "working_capital", "compliance", "controls"})
 _VALID_REPAIR_TIERS = frozenset({"safe_normalization", "proposed_mapping", "ambiguity_ask", "source_correction"})
 _VALID_VALUE_CATEGORIES = frozenset({"actual_realized", "verified_prevented", "potential_opportunity", "unverified_estimate"})
+_VALID_MAPPING_KINDS = frozenset({"column_map", "coa_role", "side_label", "driver_rule", "kpi_definition"})
+_VALID_MAPPING_STATUS = frozenset({"agent_inferred", "user_confirmed"})
 
 
 def _utc_now() -> str:
@@ -111,6 +113,29 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (2, _utc_now()),
                 )
+            if current < 3:
+                self._apply_v3(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    (3, _utc_now()),
+                )
+
+    def _apply_v3(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS semantic_mappings (
+                company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                mapping_kind TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                mapping_json TEXT NOT NULL,
+                source_status TEXT NOT NULL DEFAULT 'agent_inferred',
+                provenance TEXT NOT NULL DEFAULT '',
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (company_id, mapping_kind, scope_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_semantic_mappings_kind ON semantic_mappings(company_id, mapping_kind);
+            """
+        )
 
     def _apply_v2(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -807,6 +832,10 @@ class FinDetStateStore:
                 "SELECT COUNT(*) AS c FROM data_health_repairs WHERE company_id = ?;",
                 (company_id,),
             ).fetchone()
+            mappings_row = conn.execute(
+                "SELECT COUNT(*) AS c FROM semantic_mappings WHERE company_id = ?;",
+                (company_id,),
+            ).fetchone()
             return {
                 "schema_version": self.schema_version(),
                 "company": {
@@ -826,7 +855,89 @@ class FinDetStateStore:
                 "open_issues_continuity": open_issues,
                 "open_control_gaps": open_gaps,
                 "data_repairs_recorded": int(repairs_row["c"]) if repairs_row else 0,
+                "semantic_mappings_count": int(mappings_row["c"]) if mappings_row else 0,
             }
+
+    def upsert_semantic_mapping(
+        self,
+        *,
+        company_id: str,
+        mapping_kind: str,
+        scope_key: str,
+        mapping: Any,
+        source_status: str = "agent_inferred",
+        provenance: str = "",
+    ) -> dict[str, Any]:
+        """Persist a learned company semantic mapping (column preset, COA role, driver rule) in SQLite."""
+        kind = str(mapping_kind or "").strip().lower()
+        key = str(scope_key or "").strip()
+        status = str(source_status or "agent_inferred").strip().lower()
+        if kind not in _VALID_MAPPING_KINDS:
+            raise FinDataError(f"Invalid mapping_kind '{mapping_kind}'.")
+        if not key:
+            raise FinDataError("scope_key cannot be empty.")
+        if status not in _VALID_MAPPING_STATUS:
+            raise FinDataError(f"Invalid source_status '{source_status}'.")
+        now = _utc_now()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO semantic_mappings (
+                    company_id, mapping_kind, scope_key, mapping_json, source_status, provenance, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, mapping_kind, scope_key) DO UPDATE SET
+                    mapping_json = excluded.mapping_json,
+                    source_status = excluded.source_status,
+                    provenance = excluded.provenance,
+                    updated_at = excluded.updated_at;
+                """,
+                (company_id, kind, key, json.dumps(mapping, sort_keys=True), status, str(provenance or ""), now),
+            )
+        return {"company_id": company_id, "mapping_kind": kind, "scope_key": key, "source_status": status, "updated_at": now}
+
+    def get_semantic_mappings(self, company_id: str, *, mapping_kind: str = "") -> list[dict[str, Any]]:
+        """Retrieve learned company semantic mappings, optionally filtered by mapping_kind."""
+        kind = str(mapping_kind or "").strip().lower()
+        with self._connect() as conn:
+            if kind:
+                rows = conn.execute(
+                    "SELECT company_id, mapping_kind, scope_key, mapping_json, source_status, provenance, updated_at "
+                    "FROM semantic_mappings WHERE company_id = ? AND mapping_kind = ? ORDER BY scope_key ASC;",
+                    (company_id, kind),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT company_id, mapping_kind, scope_key, mapping_json, source_status, provenance, updated_at "
+                    "FROM semantic_mappings WHERE company_id = ? ORDER BY mapping_kind ASC, scope_key ASC;",
+                    (company_id,),
+                ).fetchall()
+        return [
+            {
+                "company_id": str(r["company_id"]),
+                "mapping_kind": str(r["mapping_kind"]),
+                "scope_key": str(r["scope_key"]),
+                "mapping": json.loads(str(r["mapping_json"])),
+                "source_status": str(r["source_status"]),
+                "provenance": str(r["provenance"]),
+                "updated_at": str(r["updated_at"]),
+            }
+            for r in rows
+        ]
+
+    def get_coa_roles(self, company_id: str) -> dict[str, str]:
+        """Return normalized COA/category role map from company SQLite semantic_mappings."""
+        roles: dict[str, str] = {}
+        for row in self.get_semantic_mappings(company_id, mapping_kind="coa_role"):
+            val = row["mapping"]
+            if isinstance(val, dict):
+                for acct, role in val.items():
+                    norm = " ".join(str(acct or "").strip().lower().split())
+                    if norm and str(role or "").strip():
+                        roles[norm] = str(role).strip().lower().replace(" ", "_").replace("-", "_")
+            elif isinstance(val, str) and val.strip():
+                norm = " ".join(row["scope_key"].strip().lower().split())
+                roles[norm] = val.strip().lower().replace(" ", "_").replace("-", "_")
+        return roles
 
     def upsert_goal(
         self,
@@ -1083,6 +1194,21 @@ def main(argv: list[str] | None = None) -> int:
     p_out.add_argument("--currency", default="INR")
     p_out.add_argument("--evidence-locator", default="")
 
+    p_sm = sub.add_parser("save-mapping", help="Persist a company semantic mapping (column preset, COA role, etc.) in SQLite.")
+    p_sm.add_argument("--store-dir", required=True)
+    p_sm.add_argument("--company-id", required=True)
+    p_sm.add_argument("--kind", required=True, choices=sorted(_VALID_MAPPING_KINDS))
+    p_sm.add_argument("--scope-key", required=True)
+    p_sm.add_argument("--mapping-json", required=True)
+    p_sm.add_argument("--source-status", default="user_confirmed", choices=sorted(_VALID_MAPPING_STATUS))
+    p_sm.add_argument("--provenance", default="")
+    p_sm.add_argument("--currency", default="INR")
+
+    p_lm = sub.add_parser("list-mappings", help="List learned company semantic mappings from SQLite.")
+    p_lm.add_argument("--store-dir", required=True)
+    p_lm.add_argument("--company-id", required=True)
+    p_lm.add_argument("--kind", default="")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "backup":
@@ -1107,6 +1233,27 @@ def main(argv: list[str] | None = None) -> int:
                 currency=args.currency,
                 evidence_locator=args.evidence_locator,
             )
+        elif args.command == "save-mapping":
+            store = FinDetStateStore(args.store_dir)
+            try:
+                store.load_control_context(args.company_id)
+            except FinDataError:
+                store.upsert_company(company_id=args.company_id, name=args.company_id, default_currency=args.currency)
+            res = store.upsert_semantic_mapping(
+                company_id=args.company_id,
+                mapping_kind=args.kind,
+                scope_key=args.scope_key,
+                mapping=json.loads(args.mapping_json),
+                source_status=args.source_status,
+                provenance=args.provenance,
+            )
+        elif args.command == "list-mappings":
+            res = {
+                "company_id": args.company_id,
+                "mappings": FinDetStateStore(args.store_dir).get_semantic_mappings(
+                    args.company_id, mapping_kind=args.kind,
+                ),
+            }
         else:
             raise FinDataError(f"Unsupported command: {args.command}")
     except (FinDataError, FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as exc:

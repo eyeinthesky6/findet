@@ -92,7 +92,7 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
                     FinDetStateStore(outside)
 
                 store = FinDetStateStore(root / "state")
-                self.assertEqual(store.schema_version(), 2)
+                self.assertEqual(store.schema_version(), 3)
                 store.upsert_company(company_id="CO-A", name="Alpha Pvt Ltd", default_currency="INR", jurisdictions=["IN"])
                 store.upsert_company(company_id="CO-B", name="Beta LLC", default_currency="USD", jurisdictions=["US"])
                 store.register_case(company_id="CO-A", case_id="CASE-A1", case_dir=root / "case_a1", period="2026-03")
@@ -410,6 +410,174 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
                 capture_output=True, text=True, env=env, check=True,
             )
             self.assertNotIn("cache_hit", json.loads(run_plain.stdout))
+
+    def test_portability_unfamiliar_filenames_and_sqlite_learned_mappings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store_dir = root / "store"
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            # Meaningless filename & non-standard column headers (plus misleading column name)
+            f1 = ev_dir / "export_231.csv"
+            f1.write_text(
+                "Journal_Slot,Settlement_Dt,Counterparty_Ref,Internal_Memo,Transacted_Val\n"
+                "JS-901,2026-05-01,Northstar Labs,Ref 123,12500.00\n"
+                "JS-902,2026-05-02,Northstar Labs,Ref 123,12500.00\n",
+                encoding="utf-8",
+            )
+            f2 = ev_dir / "export_232.csv"
+            f2.write_text(
+                "Journal_Slot,Settlement_Dt,Counterparty_Ref,Internal_Memo,Transacted_Val\n"
+                "JS-903,2026-06-01,Northstar Labs,Ref 999,8400.00\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            p_insp1 = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"), "inspect", "--input", str(f1)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            insp1 = json.loads(p_insp1.stdout)
+            self.assertEqual(insp1["mapping_confidence"], "unconfirmed_hint")
+            self.assertTrue(insp1["requires_confirmation"])
+            self.assertEqual(insp1["saved_company_mappings"], [])
+
+            mapped1 = root / "mapped1.csv"
+            cols = {
+                "payment_id": "Journal_Slot",
+                "date": "Settlement_Dt",
+                "vendor_name": "Counterparty_Ref",
+                "amount": "Transacted_Val",
+            }
+            p_map1 = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"),
+                    "map", "--input", str(f1), "--out", str(mapped1),
+                    "--columns-json", json.dumps(cols),
+                    "--date-col", "date", "--default-currency", "GBP",
+                    "--store-dir", str(store_dir), "--company-id", "acme-uk",
+                    "--save-mapping-key", "ap_custom_v1", "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertEqual(json.loads(p_map1.stdout)["saved_mapping_key"], "ap_custom_v1")
+
+            # Subsequent unfamiliar file matches company's SQLite semantic mapping automatically
+            p_insp2 = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"),
+                    "inspect", "--input", str(f2),
+                    "--store-dir", str(store_dir), "--company-id", "acme-uk",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            insp2 = json.loads(p_insp2.stdout)
+            self.assertEqual(len(insp2["saved_company_mappings"]), 1)
+            self.assertEqual(insp2["saved_company_mappings"][0]["scope_key"], "ap_custom_v1")
+
+            mapped2 = root / "mapped2.csv"
+            p_map2 = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"),
+                    "map", "--input", str(f2), "--out", str(mapped2),
+                    "--preset", "ap_custom_v1",
+                    "--store-dir", str(store_dir), "--company-id", "acme-uk",
+                    "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertEqual(json.loads(p_map2.stdout)["rows_written"], 1)
+
+    def test_portability_forensics_and_cfo_brief_with_custom_coa_and_labels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store_dir = root / "store"
+            journals = root / "dump_88.csv"
+            journals.write_text(
+                "journal_id,posting_date,account,debit,credit,currency,entered_by,approved_by\n"
+                "JE-1,2026-05-10,Barclays Treasury Operating,0,25000.00,GBP,u1,u2\n"
+                "JE-2,2026-05-10,Subcontractor Clearing,25000.00,0,GBP,u1,u2\n",
+                encoding="utf-8",
+            )
+            pnl_csv = root / "dump_89.csv"
+            pnl_csv.write_text(
+                "Ledger_Head,Net_Value,Currency\n"
+                "Retainer Billings,200000.00,GBP\n"
+                "Subcontractor Clearing,80000.00,GBP\n"
+                "Studio Rent,20000.00,GBP\n",
+                encoding="utf-8",
+            )
+            arap_csv = root / "dump_90.csv"
+            arap_csv.write_text(
+                "Bucket,Open_Val,Overdue_Days,Currency\n"
+                "Customer Balance,50000.00,15,GBP\n"
+                "Trade Creditors,30000.00,5,GBP\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            coa_map = {
+                "Barclays Treasury Operating": "cash_bank",
+                "Retainer Billings": "revenue",
+                "Subcontractor Clearing": "cogs",
+                "Studio Rent": "opex",
+            }
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "acme-uk", "--currency", "GBP",
+                    "--kind", "coa_role", "--scope-key", "default_coa",
+                    "--mapping-json", json.dumps(coa_map),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            # Without regex hacks for Barclays, SQLite learned COA role triggers negative cash lead
+            frd_out = root / "frd.json"
+            p_frd = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "verify_checks.py"),
+                    "forensics", "--journals", str(journals),
+                    "--store-dir", str(store_dir), "--company-id", "acme-uk",
+                    "--default-currency", "GBP", "--out", str(frd_out), "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            frd_res = json.loads(p_frd.stdout)
+            subtypes = [f.get("subtype") for f in frd_res.get("findings", [])]
+            self.assertIn("negative_cash_or_bank_balance", subtypes)
+
+            # Long-form P&L + custom AR/AP columns + custom side labels consume SQLite COA roles
+            p_cfo = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "cfo_brief.py"),
+                    "--company-id", "acme-uk", "--entity", "Acme UK Ltd",
+                    "--period", "2026-05", "--currency", "GBP",
+                    "--pnl", str(pnl_csv), "--ar-ap", str(arap_csv),
+                    "--store-dir", str(store_dir),
+                    "--columns-json", json.dumps({
+                        "account": "Ledger_Head",
+                        "amount": "Net_Value",
+                        "ledger_side": "Bucket",
+                        "open_amount": "Open_Val",
+                        "days_overdue": "Overdue_Days",
+                    }),
+                    "--side-map", json.dumps({"Customer Balance": "AR", "Trade Creditors": "AP"}),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            cfo_res = json.loads(p_cfo.stdout)
+            kpis = cfo_res["kpis"]
+            self.assertEqual(kpis["currency"], "GBP")
+            self.assertEqual(kpis["revenue"], "200000.00")
+            self.assertEqual(kpis["gross_profit"], "120000.00")
+            self.assertEqual(kpis["gross_margin_pct"], "60.00")
+            self.assertEqual(kpis["operating_profit"], "100000.00")
+            self.assertEqual(kpis["ar_total"], "50000.00")
+            self.assertEqual(kpis["ar_overdue"], "50000.00")
+            self.assertEqual(kpis["ap_total"], "30000.00")
+            self.assertEqual(kpis["ap_overdue"], "30000.00")
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_json, require_case_task
+from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_json, require_case_task, resolve_case_store_settings
 from checks.ar_close import check_ar_close_controls
 from checks.bank_activity import check_bank_activity
 from checks.bank_close import check_bank_close
@@ -80,7 +80,7 @@ from checks.uae_statutory import check_uae_statutory_audit
 from checks.uk_statutory import check_uk_statutory_audit
 from checks.us_statutory import check_us_statutory_audit
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
+from finmath import FINDET_VERSION, FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
 from jurisdictions import resolve_active_jurisdictions
@@ -105,6 +105,9 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
         default=0,
         help="Optional cap on findings printed to stdout while full JSON is still written to --out (0 = unlimited).",
     )
+    p.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory for check caching.")
+    p.add_argument("--company-id", default="", help="Optional company identifier in the SQLite state store.")
+    p.add_argument("--force-rerun", action="store_true", help="Bypass SQLite check cache and recompute deterministically.")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1184,6 +1187,97 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     return resolved
 
 
+def _json_safe_param(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, (list, tuple)):
+        return [_json_safe_param(item) for item in value]
+    if isinstance(value, dict):
+        return {str(k): _json_safe_param(v) for k, v in value.items()}
+    return str(value)
+
+
+def _resolve_check_cache_context(
+    args: argparse.Namespace, input_paths: list[str],
+) -> tuple[Any, str, str, dict[str, str], dict[str, Any], dict[str, Any]] | None:
+    """Resolve optional SQLite check-cache store and deterministic cache key components."""
+    manifest: dict[str, Any] = {}
+    case_dir_path: Path | None = None
+    if args.case_dir:
+        case_dir_path = Path(args.case_dir).expanduser()
+        manifest_path = case_dir_path / "evidence-manifest.json"
+        if manifest_path.is_file():
+            manifest = read_json(manifest_path)
+    resolved_store, resolved_company = resolve_case_store_settings(
+        manifest,
+        store_dir=getattr(args, "store_dir", ""),
+        company_id=getattr(args, "company_id", ""),
+    )
+    if not resolved_store:
+        return None
+    from state_store import FinDetStateStore  # noqa: E402
+
+    store = FinDetStateStore(resolved_store)
+    company_id = resolved_company or "default"
+    case_id = str(manifest.get("case_id") or f"standalone:{company_id}")
+
+    candidate_paths = list(input_paths)
+    if case_dir_path is not None and args.command in {"bank-close", "operational-review"}:
+        manifest_path = case_dir_path / "evidence-manifest.json"
+        if manifest_path.is_file():
+            candidate_paths.append(str(manifest_path.resolve()))
+        for ev in manifest.get("evidence", []):
+            ev_path = str(ev.get("resolved_path") or "").strip()
+            if ev_path:
+                candidate_paths.append(str(Path(ev_path).expanduser().resolve()))
+
+    input_hashes: dict[str, str] = {}
+    for raw_path in sorted(set(candidate_paths)):
+        p = Path(raw_path)
+        if p.is_file():
+            input_hashes[str(p.resolve())] = sha256_file(p)
+
+    ignored_flags = {
+        "out", "case_dir", "task_id", "store_dir", "company_id",
+        "force_rerun", "max_stdout_findings", "allow_non_private_dir",
+    }
+    params = {
+        str(k): _json_safe_param(v)
+        for k, v in vars(args).items()
+        if str(k) not in ignored_flags and not callable(v)
+    }
+    profile_rules: dict[str, Any] = {}
+    if getattr(args, "profile_dir", ""):
+        profile_rules = load_profile(args.profile_dir) or {}
+    policy_rules = {
+        "findet_version": FINDET_VERSION,
+        "profile": _json_safe_param(profile_rules),
+    }
+    return store, company_id, case_id, input_hashes, params, policy_rules
+
+
+def _emit_stdout_result(
+    result: dict[str, Any],
+    *,
+    serialized: str | None,
+    out_path: Path | None,
+    max_stdout_findings: int,
+) -> None:
+    if max_stdout_findings > 0 and len(result.get("findings", [])) > max_stdout_findings:
+        compact = dict(result)
+        compact["findings"] = result["findings"][:max_stdout_findings]
+        compact["stdout_truncated"] = True
+        compact["total_findings"] = len(result["findings"])
+        compact["full_output_file"] = str(out_path) if out_path is not None else None
+        print(json.dumps(compact, indent=2, sort_keys=True, ensure_ascii=False) + "\n", end="")
+    elif serialized is not None:
+        print(serialized, end="")
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n", end="")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1196,6 +1290,38 @@ def main(argv: list[str] | None = None) -> int:
         if out_path is not None:
             protect_inputs(out_path, input_paths)
             check_safe_private_dir(out_path.parent, allow_non_private=args.allow_non_private_dir)
+        cache_ctx = _resolve_check_cache_context(args, input_paths)
+        if cache_ctx is not None and out_path is not None and not args.force_rerun:
+            store, company_id, case_id, input_hashes, params, policy_rules = cache_ctx
+            cached = store.lookup_reusable_check(
+                company_id=company_id,
+                case_id=case_id,
+                check_name=args.command,
+                check_version=FINDET_VERSION,
+                input_hashes=input_hashes,
+                params=params,
+                policy_version_or_rules=policy_rules,
+            )
+            if cached and cached.get("output_path"):
+                cached_file = Path(str(cached["output_path"]))
+                if cached_file.is_file():
+                    try:
+                        cached_text = cached_file.read_text(encoding="utf-8")
+                        cached_obj = json.loads(cached_text)
+                    except (OSError, json.JSONDecodeError, ValueError):
+                        cached_obj = None
+                    if isinstance(cached_obj, dict):
+                        if out_path.resolve() != cached_file.resolve():
+                            atomic_write_text(out_path, cached_text)
+                        stdout_obj = dict(cached_obj)
+                        stdout_obj["cache_hit"] = True
+                        _emit_stdout_result(
+                            stdout_obj,
+                            serialized=None,
+                            out_path=out_path,
+                            max_stdout_findings=args.max_stdout_findings,
+                        )
+                        return 0
         result = _run_command(args)
         if args.command == "bank-close" or (args.command == "operational-review" and args.evidence_packet):
             original_inputs = result["original_evidence_files"]
@@ -1203,8 +1329,30 @@ def main(argv: list[str] | None = None) -> int:
                 protect_inputs(out_path, original_inputs)
             input_paths.extend(original_inputs)
         serialized = json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        out_sha256 = hashlib.sha256(serialized.encode("utf-8")).hexdigest() if out_path is not None else ""
         if out_path is not None:
             atomic_write_text(out_path, serialized)
+        if cache_ctx is not None and out_path is not None:
+            store, company_id, case_id, input_hashes, params, policy_rules = cache_ctx
+            try:
+                store.load_control_context(company_id)
+            except FinDataError:
+                store.upsert_company(
+                    company_id=company_id,
+                    name=company_id,
+                    default_currency=str(getattr(args, "default_currency", "") or "INR").upper(),
+                )
+            store.record_check_run(
+                company_id=company_id,
+                case_id=case_id,
+                check_name=args.command,
+                check_version=FINDET_VERSION,
+                input_hashes=input_hashes,
+                params=params,
+                policy_version_or_rules=policy_rules,
+                output_path=str(out_path.resolve()),
+                output_sha256=out_sha256,
+            )
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
             append_journal_entry(
@@ -1249,15 +1397,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
-    if args.max_stdout_findings > 0 and len(result.get("findings", [])) > args.max_stdout_findings:
-        compact = dict(result)
-        compact["findings"] = result["findings"][: args.max_stdout_findings]
-        compact["stdout_truncated"] = True
-        compact["total_findings"] = len(result["findings"])
-        compact["full_output_file"] = str(out_path) if out_path is not None else None
-        print(json.dumps(compact, indent=2, sort_keys=True, ensure_ascii=False) + "\n", end="")
-    else:
-        print(serialized, end="")
+    _emit_stdout_result(
+        result,
+        serialized=serialized,
+        out_path=out_path,
+        max_stdout_findings=args.max_stdout_findings,
+    )
     return 0
 
 

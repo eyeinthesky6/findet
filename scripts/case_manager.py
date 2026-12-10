@@ -497,6 +497,11 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "allow_non_private_dir": bool(args.allow_non_private_dir),
     }
     request_hash = hashlib.sha256(json.dumps(meta, sort_keys=True).encode("utf-8")).hexdigest()
+    store_dir_raw = str(getattr(args, "store_dir", "") or "").strip()
+    store_dir_resolved = str(Path(store_dir_raw).expanduser().resolve()) if store_dir_raw else ""
+    company_id_raw = str(getattr(args, "company_id", "") or "").strip()
+    if store_dir_resolved and not company_id_raw:
+        company_id_raw = re.sub(r"[^a-z0-9._-]+", "-", str(args.business or case_id).lower()).strip("-") or case_id
     with dir_lock(case_dir):
         manifest_path = case_dir / "evidence-manifest.json"
         journal_path = case_dir / "investigation-log.jsonl"
@@ -556,17 +561,21 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         )
 
         # The manifest makes the new case visible to commands that require initialized state.
-        _atomic_write_json(
-            manifest_path,
-            {
-                "schema_version": SCHEMA_VERSION,
-                "case_id": case_id,
-                "case_meta": {**meta, "created_at": now},
-                "authorized_roots": authorized_roots,
-                "evidence": [],
-            },
-        )
-    return {
+        manifest_payload: dict[str, Any] = {
+            "schema_version": SCHEMA_VERSION,
+            "case_id": case_id,
+            "case_meta": {**meta, "created_at": now},
+            "authorized_roots": authorized_roots,
+            "evidence": [],
+        }
+        if store_dir_resolved:
+            manifest_payload["store_dir"] = store_dir_resolved
+        if company_id_raw:
+            manifest_payload["company_id"] = company_id_raw
+        _atomic_write_json(manifest_path, manifest_payload)
+    if store_dir_resolved:
+        sync_case_to_state_store(case_dir, preserve_existing_company=True)
+    init_result: dict[str, Any] = {
         "status": "initialized",
         "case_dir": str(case_dir.resolve()),
         "case_id": case_id,
@@ -574,6 +583,10 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "locations": _locations_summary(case_dir, {"authorized_roots": authorized_roots}),
         "warnings": warnings,
     }
+    if store_dir_resolved:
+        init_result["store_dir"] = store_dir_resolved
+        init_result["company_id"] = company_id_raw
+    return init_result
 
 
 def _load_evidence_retrieval(path: Path, case_dir: Path) -> dict[str, str]:
@@ -765,7 +778,9 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
                 "summary": f"Registered read-only evidence {ev_id} ({resolved.name}, rows={row_count}).",
             },
         )
-        return entry
+    if manifest.get("store_dir"):
+        sync_case_to_state_store(case_dir, preserve_existing_company=True)
+    return entry
 
 
 def validate_common_cause_tests(tests: Any) -> list[dict[str, Any]]:
@@ -1041,7 +1056,10 @@ def upsert_finding_record(
                 "summary": f"Recorded finding {validated['id']} ({validated['status']}): {validated['title']}",
             },
         )
-        return validated
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+    if manifest.get("store_dir"):
+        sync_case_to_state_store(case_dir, preserve_existing_company=True)
+    return validated
 
 
 def _credit_scope(values: tuple[str, ...]) -> tuple[str, str, str, str]:
@@ -2135,6 +2153,16 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "feedback_dismissed_count": sum(1 for fb in feedback if fb.get("outcome") == "dismissed"),
         "feedback_confirmed_count": sum(1 for fb in feedback if fb.get("outcome") == "confirmed"),
     }
+    if manifest.get("store_dir"):
+        from state_store import FinDetStateStore  # noqa: E402
+
+        try:
+            sync_info = sync_case_to_state_store(case_dir, preserve_existing_company=True)
+            if sync_info:
+                store = FinDetStateStore(manifest["store_dir"])
+                payload["continuity_summary"] = store.load_control_context(sync_info["company_id"])
+        except (FinDataError, OSError, ValueError) as exc:
+            payload["continuity_warning"] = str(exc)
     return payload
 
 
@@ -2610,7 +2638,10 @@ def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
         finding.update(fields, feedback_updated_at=entry["timestamp"])
         find_doc.setdefault("feedback_history", []).append(entry)
         _atomic_write_json(findings_path, find_doc)
-        return entry
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+    if manifest.get("store_dir"):
+        sync_case_to_state_store(case_dir, preserve_existing_company=True)
+    return entry
 
 
 def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
@@ -2804,6 +2835,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--open-question", action="append", default=[])
     p_init.add_argument("--cloud-disclosure-acked", action="store_true")
     p_init.add_argument("--allow-non-private-dir", action="store_true")
+    p_init.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory for cross-case continuity.")
+    p_init.add_argument("--company-id", default="", help="Optional company identifier in the FinDet SQLite state store.")
 
     p_ev = sub.add_parser("add-evidence", help="Register an authorized read-only evidence file.")
     p_ev.add_argument("--case-dir", required=True)
@@ -2944,32 +2977,78 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
+def resolve_case_store_settings(
+    manifest: dict[str, Any], *, store_dir: str = "", company_id: str = "",
+) -> tuple[str, str]:
+    """Resolve SQLite state store directory and company_id from explicit flags or case manifest."""
+    resolved_store = str(store_dir or manifest.get("store_dir") or "").strip()
+    case_meta = manifest.get("case_meta") or {}
+    fallback_slug = re.sub(
+        r"[^a-z0-9._-]+",
+        "-",
+        str(case_meta.get("business") or manifest.get("business") or manifest.get("case_id") or "").lower(),
+    ).strip("-")
+    resolved_company = str(
+        company_id or manifest.get("company_id") or fallback_slug or manifest.get("case_id") or ""
+    ).strip()
+    return resolved_store, resolved_company
+
+
+def sync_case_to_state_store(
+    case_dir: Path,
+    *,
+    store_dir: str = "",
+    company_id: str = "",
+    company_name: str = "",
+    currency: str = "INR",
+    interaction_mode: str = "simple",
+    reopen_rationale: str = "",
+    preserve_existing_company: bool = False,
+) -> dict[str, Any] | None:
     """Sync case state, source freshness, issues continuity, control gaps, and decisions into SQLite."""
     from state_store import FinDetStateStore  # noqa: E402
 
-    case_dir = Path(args.case_dir).expanduser().resolve()
-    _ensure_case_exists(case_dir)
-    manifest = _read_json(case_dir / "evidence-manifest.json")
-    find_doc = _read_json(case_dir / "findings.json")
-    tasks_doc = _load_tasks_doc(case_dir, str(manifest["case_id"]))
-    integrity_rows = _verify_evidence_integrity(manifest)
-
-    store = FinDetStateStore(args.store_dir)
-    company_name = str(args.company_name or manifest.get("title") or args.company_id).strip()
-    store.upsert_company(
-        company_id=args.company_id,
-        name=company_name,
-        default_currency=args.currency,
-        interaction_mode=args.interaction_mode,
+    resolved_case_dir = case_dir.expanduser().resolve()
+    _ensure_case_exists(resolved_case_dir)
+    manifest = _read_json(resolved_case_dir / "evidence-manifest.json")
+    resolved_store, resolved_company = resolve_case_store_settings(
+        manifest, store_dir=store_dir, company_id=company_id,
     )
+    if not resolved_store:
+        return None
+
+    find_doc = _read_json(resolved_case_dir / "findings.json")
+    tasks_doc = _load_tasks_doc(resolved_case_dir, str(manifest["case_id"]))
+    integrity_rows = _verify_evidence_integrity(manifest)
+    case_meta = manifest.get("case_meta") or {}
+
+    store = FinDetStateStore(resolved_store)
+    company_exists = False
+    if preserve_existing_company:
+        try:
+            store.load_control_context(resolved_company)
+            company_exists = True
+        except FinDataError:
+            company_exists = False
+    resolved_currency = str(currency or manifest.get("default_currency") or case_meta.get("default_currency") or "INR").strip() or "INR"
+    if not company_exists:
+        resolved_name = str(
+            company_name or manifest.get("title") or case_meta.get("business") or case_meta.get("title") or resolved_company
+        ).strip()
+        store.upsert_company(
+            company_id=resolved_company,
+            name=resolved_name,
+            default_currency=resolved_currency,
+            interaction_mode=interaction_mode,
+        )
+
     case_id = str(manifest["case_id"])
     store.register_case(
-        company_id=args.company_id,
+        company_id=resolved_company,
         case_id=case_id,
-        case_dir=case_dir,
-        period=str(manifest.get("period") or ""),
-        objective=str(manifest.get("objective") or ""),
+        case_dir=resolved_case_dir,
+        period=str(manifest.get("period") or case_meta.get("period") or ""),
+        objective=str(manifest.get("objective") or case_meta.get("objective") or ""),
     )
 
     integrity_map = {r["evidence_id"]: r["integrity"] for r in integrity_rows}
@@ -2977,7 +3056,7 @@ def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
         eid = str(ev.get("evidence_id") or "")
         fresh = "fresh" if integrity_map.get(eid) == "ok" else f"stale_{integrity_map.get(eid, 'unknown')}"
         store.register_source(
-            company_id=args.company_id,
+            company_id=resolved_company,
             case_id=case_id,
             source_id=eid,
             file_path=str(ev.get("resolved_path") or ev.get("filename") or ""),
@@ -3002,13 +3081,14 @@ def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
             "insufficient_evidence": "not_assessable",
         }.get(st_raw, "observed")
         rev = f.get("management_review") or {}
-        if rev.get("outcome") == "dismissed":
+        fb_outcome = str(rev.get("outcome") or f.get("feedback_outcome") or "")
+        if fb_outcome == "dismissed":
             cont_status = "dismissed"
-        elif rev.get("outcome") == "confirmed":
+        elif fb_outcome == "confirmed":
             cont_status = "confirmed"
 
         store.upsert_issue_continuity(
-            company_id=args.company_id,
+            company_id=resolved_company,
             issue_key=f"{f.get('check_kind') or 'finding'}:{fid}",
             case_id=case_id,
             status=cont_status,
@@ -3017,11 +3097,11 @@ def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
             currency=str(f.get("currency") or ""),
             control_gap_type=str(f.get("gap_type") or ""),
             citations=list(f.get("citations") or []),
-            reopen_rationale=str(args.reopen_rationale or ""),
+            reopen_rationale=str(reopen_rationale or ""),
         )
         if f.get("gap_type"):
             store.upsert_control_gap(
-                company_id=args.company_id,
+                company_id=resolved_company,
                 gap_id=fid,
                 case_id=case_id,
                 process_name=str(f.get("process_name") or "finance_ops"),
@@ -3031,21 +3111,35 @@ def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
         if cont_status in {"confirmed", "inferred", "observed"}:
             conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
             store.upsert_decision(
-                company_id=args.company_id,
+                company_id=resolved_company,
                 decision_id=f"DEC-{fid}",
                 case_id=case_id,
                 title=str(f.get("title") or fid),
                 impact_amount=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,
-                currency=str(f.get("currency") or args.currency),
+                currency=str(f.get("currency") or resolved_currency),
                 confidence_tier=conf_tier,
                 recommended_action=str(f.get("recommended_control") or "Review evidence and confirm disposition."),
+                citations=list(f.get("citations") or []),
+            )
+        elif fb_outcome == "dismissed":
+            conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
+            store.upsert_decision(
+                company_id=resolved_company,
+                decision_id=f"DEC-{fid}",
+                case_id=case_id,
+                title=str(f.get("title") or fid),
+                impact_amount=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,
+                currency=str(f.get("currency") or resolved_currency),
+                confidence_tier=conf_tier,
+                recommended_action=str(f.get("recommended_control") or "Review evidence and confirm disposition."),
+                status="dismissed",
                 citations=list(f.get("citations") or []),
             )
 
     for task in tasks_doc.get("tasks", []):
         if task.get("status") in {"pending", "in_progress", "insufficient_evidence"}:
             store.upsert_information_need(
-                company_id=args.company_id,
+                company_id=resolved_company,
                 need_id=str(task["id"]),
                 case_id=case_id,
                 question=str(task.get("title") or task["id"]),
@@ -3056,11 +3150,28 @@ def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "status": "synced",
         "db_path": str(store.db_path),
-        "company_id": args.company_id,
+        "company_id": resolved_company,
         "case_id": case_id,
         "sources_synced": len(manifest.get("evidence", [])),
         "findings_synced": synced_findings,
     }
+
+
+def cmd_state_sync(args: argparse.Namespace) -> dict[str, Any]:
+    """Sync case state, source freshness, issues continuity, control gaps, and decisions into SQLite."""
+    result = sync_case_to_state_store(
+        Path(args.case_dir),
+        store_dir=args.store_dir,
+        company_id=args.company_id,
+        company_name=args.company_name,
+        currency=args.currency,
+        interaction_mode=args.interaction_mode,
+        reopen_rationale=args.reopen_rationale,
+        preserve_existing_company=False,
+    )
+    if result is None:
+        raise CaseError("Missing --store-dir for state-sync.")
+    return result
 
 
 def cmd_control_context(args: argparse.Namespace) -> dict[str, Any]:

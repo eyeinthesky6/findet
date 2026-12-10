@@ -210,6 +210,207 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
             self.assertEqual(ctx["company"]["company_id"], "ACME-IN")
             self.assertEqual(ctx["recent_cases"][0]["case_id"], "c-sync-1")
 
+    def test_auto_sqlite_continuity_across_case_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            case_dir = root / "case_auto"
+            store_dir = root / "store"
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            src = ev_dir / "payments.csv"
+            src.write_text(
+                "payment_id,vendor,amount,currency\nP1,V-1,1000.00,INR\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            p_init = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "init", "--case-dir", str(case_dir), "--case-id", "c-auto-1",
+                    "--title", "Auto Continuity", "--concern", "Duplicate check",
+                    "--period", "2026-04", "--business", "Acme Co",
+                    "--objective", "Verify cash outflows",
+                    "--authorized-root", str(ev_dir), "--allow-non-private-dir",
+                    "--store-dir", str(store_dir), "--company-id", "acme-auto",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            init_out = json.loads(p_init.stdout)
+            self.assertEqual(init_out["company_id"], "acme-auto")
+            self.assertEqual(Path(init_out["store_dir"]), store_dir)
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "add-evidence", "--case-dir", str(case_dir), "--file", str(src),
+                    "--source-owner", "ERP", "--period", "2026-04",
+                    "--independence", "internal_accounting",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            store = FinDetStateStore(store_dir)
+            ctx_after_ev = store.load_control_context("acme-auto")
+            self.assertEqual(ctx_after_ev["recent_cases"][0]["case_id"], "c-auto-1")
+            self.assertEqual(ctx_after_ev["stale_sources"], [])
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "upsert-finding", "--case-dir", str(case_dir),
+                    "--id", "FND-001", "--rank", "1", "--title", "Duplicate payout",
+                    "--status", "verified_discrepancy", "--confidence", "high",
+                    "--impact", "1000.00", "--currency", "INR",
+                    "--summary", "Confirmed duplicate vendor disbursement in April.",
+                    "--citations-json", json.dumps([{"file": str(src), "row": 2, "field": "payment_id", "value": "P1"}]),
+                    "--calculations-json", json.dumps(["1000.00 * 1 = 1000.00"]),
+                    "--alternatives-json", json.dumps(["Same-day bank reversal or duplicate ERP upload."]),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            ctx_after_fnd = store.load_control_context("acme-auto")
+            self.assertEqual(len(ctx_after_fnd["open_issues_continuity"]), 1)
+            self.assertEqual(len(ctx_after_fnd["open_decisions"]), 1)
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "feedback", "--case-dir", str(case_dir), "--finding-id", "FND-001",
+                    "--outcome", "dismissed",
+                    "--explanation", "Reversed on bank statement same value date.",
+                    "--verification-basis", "Bank statement credit reversal confirmed.",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            ctx_after_fb = store.load_control_context("acme-auto")
+            self.assertEqual(ctx_after_fb["open_issues_continuity"], [])
+            self.assertEqual(ctx_after_fb["open_decisions"], [])
+
+            src.write_text(
+                "payment_id,vendor,amount,currency\nP1,V-1,1000.00,INR\nP2,V-1,500.00,INR\n",
+                encoding="utf-8",
+            )
+            p_res = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "resume", "--case-dir", str(case_dir), "--json",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            res_out = json.loads(p_res.stdout)
+            self.assertIn("continuity_summary", res_out)
+            stale = res_out["continuity_summary"]["stale_sources"]
+            self.assertEqual(len(stale), 1)
+            self.assertEqual(stale[0]["freshness_status"], "stale_modified_since_intake")
+
+            # Cross-case continuity: a second case for the same company sees prior case history
+            case_dir_2 = root / "case_auto_2"
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "init", "--case-dir", str(case_dir_2), "--case-id", "c-auto-2",
+                    "--title", "May Follow-up", "--concern", "Follow-up",
+                    "--period", "2026-05", "--business", "Acme Co",
+                    "--objective", "Check May controls",
+                    "--authorized-root", str(ev_dir), "--allow-non-private-dir",
+                    "--store-dir", str(store_dir), "--company-id", "acme-auto",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            p_res_2 = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "resume", "--case-dir", str(case_dir_2), "--json",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            res_out_2 = json.loads(p_res_2.stdout)
+            case_ids = {c["case_id"] for c in res_out_2["continuity_summary"]["recent_cases"]}
+            self.assertEqual(case_ids, {"c-auto-1", "c-auto-2"})
+            self.assertEqual(len(res_out_2["continuity_summary"]["stale_sources"]), 1)
+
+    def test_verify_checks_sqlite_cache_hit_and_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            case_dir = root / "case_cache"
+            store_dir = root / "store"
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            txns = ev_dir / "txns.csv"
+            txns.write_text(
+                "payment_id,vendor,date,amount,currency\n"
+                "P1,Vendor A,2026-04-01,500.00,INR\n"
+                "P2,Vendor A,2026-04-01,500.00,INR\n",
+                encoding="utf-8",
+            )
+            out_file = case_dir / "working" / "dup.json"
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "init", "--case-dir", str(case_dir), "--case-id", "c-cache-1",
+                    "--title", "Cache Test", "--concern", "Duplicates",
+                    "--period", "2026-04", "--business", "Acme Co",
+                    "--objective", "Cache check",
+                    "--authorized-root", str(ev_dir), "--allow-non-private-dir",
+                    "--store-dir", str(store_dir), "--company-id", "acme-cache",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            base_cmd = [
+                sys.executable, "-B", str(SCRIPTS_DIR / "verify_checks.py"),
+                "duplicates", "--input", str(txns),
+                "--case-dir", str(case_dir), "--out", str(out_file),
+                "--allow-non-private-dir",
+            ]
+            run1 = subprocess.run(base_cmd, capture_output=True, text=True, env=env, check=True)
+            out1 = json.loads(run1.stdout)
+            self.assertNotIn("cache_hit", out1)
+            self.assertTrue(out_file.is_file())
+            self.assertNotIn("cache_hit", json.loads(out_file.read_text(encoding="utf-8")))
+
+            run2 = subprocess.run(base_cmd, capture_output=True, text=True, env=env, check=True)
+            out2 = json.loads(run2.stdout)
+            self.assertTrue(out2.get("cache_hit"))
+            self.assertNotIn("cache_hit", json.loads(out_file.read_text(encoding="utf-8")))
+
+            run_forced = subprocess.run(
+                [*base_cmd, "--force-rerun"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertNotIn("cache_hit", json.loads(run_forced.stdout))
+
+            run_param_change = subprocess.run(
+                [*base_cmd, "--date-window", "3"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertNotIn("cache_hit", json.loads(run_param_change.stdout))
+
+            txns.write_text(
+                "payment_id,vendor,date,amount,currency\n"
+                "P1,Vendor A,2026-04-01,500.00,INR\n"
+                "P2,Vendor A,2026-04-01,500.00,INR\n"
+                "P3,Vendor B,2026-04-02,900.00,INR\n",
+                encoding="utf-8",
+            )
+            run_file_change = subprocess.run(base_cmd, capture_output=True, text=True, env=env, check=True)
+            self.assertNotIn("cache_hit", json.loads(run_file_change.stdout))
+
+            # Without --store-dir or --case-dir, behavior stays untouched and creates no SQLite file
+            plain_out = root / "plain_dup.json"
+            run_plain = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "verify_checks.py"),
+                    "duplicates", "--input", str(txns),
+                    "--out", str(plain_out), "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertNotIn("cache_hit", json.loads(run_plain.stdout))
+
 
 if __name__ == "__main__":
     unittest.main()

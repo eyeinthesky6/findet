@@ -27,6 +27,24 @@ LIFECYCLE_BASE = os.environ.get("FINDET_LIFECYCLE_BASE", "")
 
 
 class TestReleaseReadiness(unittest.TestCase):
+    def test_release_git_keeps_an_empty_config_value_after_environment_restore(self) -> None:
+        script = """\
+import os
+from unittest.mock import patch
+from build_skill_release import git
+
+with patch.dict(os.environ):
+    pass
+print(git('rev-parse', 'HEAD').decode('ascii').strip())
+"""
+        env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": ""}
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=TOOLS_DIR, env=env,
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), build_skill_release.git("rev-parse", "HEAD").decode("ascii").strip())
+
     def test_root_license_exists_and_is_mit(self) -> None:
         lic = (REPO_ROOT / "LICENSE").read_text(encoding="utf-8")
         self.assertIn("MIT License", lic)

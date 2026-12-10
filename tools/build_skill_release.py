@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import os
 import re
 import stat
 import subprocess
@@ -41,7 +42,9 @@ VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-rc\.[1-
 
 
 def git(*args: str) -> bytes:
-    return subprocess.check_output(["git", *args], cwd=ROOT)
+    # Windows may drop native empty variables after a Python environment restore.
+    # Git needs empty values in GIT_CONFIG_VALUE_* to keep its overrides valid.
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=os.environ.copy())
 
 
 def release_files(commit: str, version: str) -> dict[str, bytes]:

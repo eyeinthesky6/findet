@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import re
+import subprocess
 import sys
+import tempfile
 import unittest
+import uuid
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
+from zipfile import ZipFile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -13,6 +22,8 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import build_skill_release  # noqa: E402
+
+LIFECYCLE_BASE = os.environ.get("FINDET_LIFECYCLE_BASE", "")
 
 
 class TestReleaseReadiness(unittest.TestCase):
@@ -58,6 +69,84 @@ class TestReleaseReadiness(unittest.TestCase):
                 if norm not in files:
                     missing.append(f"{rel_path} -> {target} ({norm})")
         self.assertEqual(missing, [], f"Broken relative links in release archive: {missing}")
+
+
+@unittest.skipUnless(LIFECYCLE_BASE, "Set FINDET_LIFECYCLE_BASE to the earlier package revision")
+class TestPackageLifecycle(unittest.TestCase):
+    def _package(self, root: Path, version: str, ref: str) -> tuple[Path, str]:
+        revision = build_skill_release.git("rev-parse", f"{ref}^{{commit}}").decode("ascii").strip()
+        archive = build_skill_release.build_release(version, revision)
+        checksum = archive.with_suffix(".zip.sha256")
+        self.addCleanup(archive.unlink, missing_ok=True)
+        self.addCleanup(checksum.unlink, missing_ok=True)
+        expected, filename = checksum.read_text(encoding="ascii").split()
+        self.assertEqual(filename, archive.name)
+        self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), expected)
+        with ZipFile(archive) as package:
+            package.extractall(root)
+        return root / "findet", revision
+
+    def _run(self, script: Path, env: dict[str, str], cwd: Path, *args: str) -> dict[str, Any]:
+        result = subprocess.run(
+            [sys.executable, "-B", str(script), *args], cwd=cwd, env=env,
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(result.returncode, 0, f"{script.name}: {result.stderr or result.stdout}")
+        document = json.loads(result.stdout)
+        self.assertIsInstance(document, dict)
+        return dict(document)
+
+    def test_install_update_and_rollback_preserve_case(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="findet-lifecycle-") as directory:
+            root = Path(directory).resolve()
+            build_id = uuid.uuid4().int
+            base = self._package(root / "old package", f"0.0.0-rc.{build_id}", LIFECYCLE_BASE)
+            candidate = self._package(root / "new package", f"0.0.1-rc.{build_id}", "HEAD")
+            self.assertNotEqual(base[1], candidate[1])
+
+            workspace = root / "case workspace"
+            workspace.mkdir()
+            install_env = {**os.environ, "PYTHONUTF8": "1"}
+            install_env.pop("FINDET_WORKSPACE", None)
+            case_env = {**install_env, "FINDET_WORKSPACE": str(workspace)}
+            codex, claude = root / "Codex skills", root / "Claude skills"
+            case = workspace / "findet-cases" / "package-lifecycle"
+            evidence = workspace / "sample invoices.csv"
+            evidence.write_text(
+                "invoice_id,invoice_no,vendor_id,date,amount,currency\n"
+                "INV-001,BILL-123,V-001,2026-04-02,1000.00,INR\n"
+                "INV-002,BILL-123,V-001,2026-04-02,1000.00,INR\n", encoding="utf-8",
+            )
+
+            saved: dict[Path, bytes] = {}
+            for step, (package, revision) in (("install", base), ("update", candidate), ("rollback", base)):
+                with self.subTest(step=step, revision=revision):
+                    self._run(package / "scripts" / "install_skill.py", install_env, workspace,
+                              "--target", "all", "--copy", "--codex-dir", str(codex), "--claude-dir", str(claude))
+                    for destination in (codex, claude):
+                        skill = destination / "findet"
+                        self.assertIn(f'source-revision: "{revision}"', (skill / "SKILL.md").read_text(encoding="utf-8"))
+                        manager = skill / "scripts" / "case_manager.py"
+                        if step == "install" and destination == codex:
+                            self._run(manager, case_env, workspace, "init", "--case-dir", str(case),
+                                      "--case-id", case.name, "--title", "Package smoke", "--concern", "Review a duplicate",
+                                      "--period", "2026-04", "--business", "Smoke fixture", "--objective", "Trace an invoice",
+                                      "--authorized-root", str(workspace))
+                            self._run(manager, case_env, workspace, "add-evidence", "--case-dir", str(case), "--file", str(evidence),
+                                      "--source-owner", "Smoke fixture", "--period", "2026-04", "--independence", "internal_accounting")
+                            self._run(manager, case_env, workspace, "upsert-task", "--case-dir", str(case), "--id", "BANK-FOLLOWUP",
+                                      "--title", "Verify the bank debit", "--status", "blocked", "--blocker", "Get the bank statement")
+                            saved = {path: path.read_bytes() for path in [evidence, *case.glob("*.json*"), case / "CASE.md"]}
+                        resumed = self._run(manager, case_env, workspace, "resume", "--case-dir", str(case), "--json")
+                        self.assertEqual(resumed["case_id"], case.name)
+                        self.assertEqual(resumed["integrity_ok_count"], 1)
+                        self.assertEqual([task["id"] for task in resumed["blocked_tasks"]], ["BANK-FOLLOWUP"])
+                        checked = self._run(skill / "scripts" / "verify_checks.py", case_env, workspace,
+                                            "duplicates", "--input", str(evidence))
+                        finding, = checked["findings"]
+                        self.assertEqual(Decimal(finding["excess_amount"]), Decimal("1000.00"))
+                        self.assertEqual({str(source["row"]) for source in finding["citations"]}, {"2", "3"})
+                    self.assertEqual({path: path.read_bytes() for path in saved}, saved)
 
 
 if __name__ == "__main__":

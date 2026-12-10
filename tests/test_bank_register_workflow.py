@@ -5,10 +5,16 @@ import importlib.util
 import json
 import subprocess
 import sys
+import unittest
 from decimal import Decimal
 from pathlib import Path
 
-import pytest
+try:
+    import pytest
+except ModuleNotFoundError as exc:
+    if exc.name != "pytest":
+        raise
+    raise unittest.SkipTest("The bank register workflow tests use pytest fixtures.") from exc
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 if str(_SCRIPTS) not in sys.path:

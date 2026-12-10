@@ -1,6 +1,6 @@
 # OCR, `.xlsb`, & Document Extraction Strategy (Tiered Architecture)
 
-FinDet keeps its core pure Python 3.9+ standard library (`~250 KB`) so small-team installs stay fast and portable. Heavy multi-GB vision models are **never bundled**. Instead, FinDet uses a four-tier extraction escalation ladder and asks explicit user permission before installing optional libraries or sending files to external tools.
+FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-team installs stay fast and portable. Heavy multi-GB vision models are **never bundled**. Instead, FinDet uses a four-tier extraction escalation ladder and asks explicit user permission before installing optional libraries or sending files to external tools.
 
 ---
 

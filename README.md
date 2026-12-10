@@ -7,8 +7,8 @@
 An **India-first, local-first** AI skill for founders, finance teams, controllers, and Chartered Accountants to run month-end close checks, GST/TDS/payroll reconciliations, 13-week CFO cash forecasts, and deep forensic audits directly on local files—with **exact `Decimal` math**, **`file:row` citations**, and **zero telemetry**.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![Unit Tests](https://img.shields.io/badge/tests-158%20passing-brightgreen.svg)](#verification--quality-gates)
-[![Blinded Evals](https://img.shields.io/badge/blinded%20evals-7%2F7%20(100%25%20recall)-brightgreen.svg)](docs/EVALUATION-RESULTS.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Synthetic Eval](https://img.shields.io/badge/synthetic%20eval-scripted%20baseline-blue.svg)](docs/EVALUATION-RESULTS.md)
 [![Agent Skills](https://img.shields.io/badge/Agent%20Skills-Claude%20%26%20Codex-blueviolet.svg)](SKILL.md)
 
 </div>
@@ -85,18 +85,21 @@ FinDet will greet you in plain English, load [capabilities.md](references/capabi
 ## Verification & Quality Gates
 
 ```powershell
-# Run full 158-test unit & property suite
+# Run stdlib unit & property suite (zero external dependencies)
 python -m unittest discover -s tests -v
 
-# Run 7-case blinded synthetic evaluation (recall=1.0, precision=1.0, 0 lookalike FPs)
+# Run full pytest + benchmark/workflow suite (requires requirements-dev.txt)
+python -m pytest -q --benchmark-disable
+
+# Run deterministic synthetic benchmark evaluation (scripted paths; see docs/EVALUATION-RESULTS.md for scope & limits)
 python eval/run_blind_eval.py --seed 20261123
 ```
 
 ---
 
 ## Documentation
-- [Skill Entrypoint](SKILL.md) · [Founder Capabilities Guide](references/capabilities.md) · [CLI Routing Guide](references/cli-routing.md)
-- [Product Charter](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md) · [V1.6 Modules Roadmap](docs/V1.6-OPTIONAL-MODULES-ROADMAP.md)
+- [Skill Entrypoint](SKILL.md) · [Founder Capabilities Guide](references/capabilities.md) · [CLI Routing Guide](references/cli-routing.md) · [Jurisdiction Packs (IN/UK/UAE/US)](references/jurisdiction-packs.md)
+- [Product Charter](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md) · [V1.6 Modules Roadmap](docs/V1.6-OPTIONAL-MODULES-ROADMAP.md) · [License (MIT)](LICENSE)
 - [Blind Evaluation Results](docs/EVALUATION-RESULTS.md) · [Real-World Format Pilots](docs/REAL-WORLD-PILOT-AND-LESSONS.md) · [Install From Package](docs/INSTALL-SKILL-PACKAGE.md)
 - Playbooks: [Controller Audit](playbooks/controller-audit.md) · [Vendor Payments](playbooks/vendor-payments.md) · [Revenue & Receivables](playbooks/revenue-receivables.md) · [GSTR-2B ITC](playbooks/gst-itc-reconciliation.md) · [CFO 13-Week Cash Flow](playbooks/cfo-cashflow-runway.md) · [General Triage](playbooks/general-leakage-triage.md)
 

@@ -635,7 +635,7 @@ def review_case_deliverables(
         item for item in reversed(journal) if item.get("action") in {"prepare_report", "generate_report"}
         and report_location and item.get("report_path") == report_location
     ), {})
-    latest_map = next((entry for entry in reversed(journal) if entry.get("action") == "verify_money-map"), {})
+    latest_map: dict[str, Any] = next((entry for entry in reversed(journal) if entry.get("action") == "verify_money-map"), {})
     map_outputs = latest_map.get("outputs", {})
     for name in ("out", "mermaid"):
         if filename := map_outputs.get(f"{name}_file"):

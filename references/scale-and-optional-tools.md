@@ -2,7 +2,7 @@
 
 **Small companies do not mean 100 transactions a month.** An Indian SMB, D2C brand, SaaS startup, clinic chain, or retail distributor routinely exports **25,000 to 500,000+ rows** across annual Tally ledgers, Razorpay/Paytm payout batches, UPI settlement sheets, bank statements, and GSTR-2B workbooks.
 
-FinDet keeps its core **100% pure Python 3.9+ stdlib** (`Decimal`-only, zero mandatory third-party packages) and exposes an **optional MIT-licensed scale pack** (`requirements-scale.txt`: `duckdb>=1.1.0` + `rapidfuzz>=3.9.0`) that the executing agent should evaluate and install on explicit user approval whenever dataset volume warrants it.
+FinDet keeps its core **100% pure Python 3.11+ stdlib** (`Decimal`-only, zero mandatory third-party packages) and exposes an **optional MIT-licensed scale pack** (`requirements-scale.txt`: `duckdb>=1.1.0` + `rapidfuzz>=3.9.0`) that the executing agent should evaluate and install on explicit user approval whenever dataset volume warrants it.
 
 ---
 

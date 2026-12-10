@@ -13,6 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 RELEASE_FILES = (
+    "LICENSE",
     "SKILL.md",
     "agents/openai.yaml",
     "requirements-optional.txt",
@@ -20,11 +21,13 @@ RELEASE_FILES = (
     "requirements-scale.txt",
 )
 RELEASE_DOCS = (
+    "docs/EVIDENCE-AND-CAPABILITY-MAP.md",
     "docs/FRAUD-STRESS-TEST-COVERAGE.md",
     "docs/EVALUATION-RESULTS.md",
     "docs/REAL-WORLD-PILOT-AND-LESSONS.md",
     "docs/CODEBASE-MATH-LOGIC-AUDIT.md",
 )
+_PACKAGED_README_SOURCE = "docs/INSTALL-SKILL-PACKAGE.md"
 RUNTIME_PATTERNS = (
     "playbooks/*.md",
     "references/*.md",
@@ -40,7 +43,7 @@ def git(*args: str) -> bytes:
 
 
 def release_files(commit: str, version: str) -> dict[str, bytes]:
-    required = {*RELEASE_FILES, *RELEASE_DOCS}
+    required = {*RELEASE_FILES, *RELEASE_DOCS, _PACKAGED_README_SOURCE}
     tracked = git("ls-tree", "-rz", "--name-only", commit).decode("utf-8").split("\0")
     if missing := required.difference(tracked):
         raise ValueError(f"Missing required release files: {', '.join(sorted(missing))}")
@@ -67,7 +70,7 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
     files["SKILL.md"] = (
         f'---\n{frontmatter}metadata:\n  version: "{version}"\n  source-revision: "{commit}"\n---\n{body}'
     ).encode()
-    files["README.md"] = (ROOT / "docs/INSTALL-SKILL-PACKAGE.md").read_bytes()
+    files["README.md"] = files.pop(_PACKAGED_README_SOURCE)
     return files
 
 

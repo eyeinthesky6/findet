@@ -24,6 +24,7 @@ from finmath import FinDataError, configured_workspace
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_FILES = (
+    "LICENSE",
     "SKILL.md",
     "README.md",
     "requirements-optional.txt",

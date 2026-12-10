@@ -775,7 +775,11 @@ def _detect_input_format(path: Path) -> str:
     ):
         return "image"
     if head_bytes.startswith(OLE_COMPOUND_MAGIC):
-        return "word_doc" if suffix == LEGACY_WORD_SUFFIX else "xls_binary"
+        if suffix == LEGACY_WORD_SUFFIX:
+            return "word_doc"
+        if suffix in WORD_SUFFIXES:
+            return "word_docx"
+        return "xls_binary"
     if head_bytes.startswith(b"PK\x03\x04"):
         try:
             with zipfile.ZipFile(path, "r") as zf:
@@ -807,6 +811,10 @@ def _detect_input_format(path: Path) -> str:
         return "xls_xml_2003"
     if "<table" in low and ("<html" in low or "<!doctype" in low or "<tr" in low or low.startswith("<table")):
         return "xls_html"
+    if suffix in WORD_SUFFIXES:
+        return "word_docx"
+    if suffix == LEGACY_WORD_SUFFIX:
+        return "word_doc"
     if suffix == ".json" or low.startswith("["):
         return "json"
     if suffix in {".jsonl", ".ndjson"} or low.startswith("{"):
@@ -1772,7 +1780,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_pdf_password_options(p_insp)
     p_insp.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory to look up saved company mappings.")
     p_insp.add_argument("--company-id", default="", help="Optional company identifier in SQLite state.")
-    p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
+    p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned PDFs and photographs/scans of printed documents (requires user-approved requirements-ocr-trial.txt).")
     p_insp.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell inspection via xlrd when an OLE2 .xls contains VBA macro streams.")
 
     p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
@@ -1799,7 +1807,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_map.add_argument("--default-currency", default="")
     p_map.add_argument("--static-json", default="", help="Optional constant canonical fields JSON object or file.")
     add_pdf_password_options(p_map)
-    p_map.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned image-only PDFs (requires user-approved requirements-ocr-trial.txt).")
+    p_map.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned PDFs and photographs/scans of printed documents (requires user-approved requirements-ocr-trial.txt).")
     p_map.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell mapping via xlrd when an OLE2 .xls contains VBA macro streams.")
     p_map.add_argument("--case-dir", default="", help="Optional case directory to journal this mapping run.")
     p_map.add_argument("--allow-non-private-dir", action="store_true", help="Allow writing --out inside Git or cloud-synced directories.")

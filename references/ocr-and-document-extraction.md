@@ -8,9 +8,9 @@ FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-te
 
 | Tier | Formats Covered | Package / Tool | Install Path | Default Status |
 | --- | --- | --- | --- | --- |
-| **Tier 1: Built-in Stdlib Core** | `.csv`, `.tsv`, `.json`, `.jsonl`, `.xlsx`, `.xlsm`, `.ods`, HTML `.xls`, Excel 2003 XML `.xls` | Python stdlib (`csv`, `json`, `zipfile`, `xml.etree.ElementTree`, `html.parser`) | Included (`install_skill.py`) | **Always Active** |
+| **Tier 1: Built-in Stdlib Core** | `.csv`, `.tsv`, `.json`, `.jsonl`, `.xlsx`, `.xlsm`, `.ods`, HTML `.xls`, Excel 2003 XML `.xls`, `.docx`, `.docm`, legacy `.doc` (Word documents; `.doc` covers Word 97-2003; macros and embedded objects are never opened; password-protected Word files are refused) | Python stdlib (`csv`, `json`, `zipfile`, `xml.etree.ElementTree`, `html.parser`) | Included (`install_skill.py`) | **Always Active** |
 | **Tier 2: Standard Document Pack** | Binary BIFF `.xls`, digital/password `.pdf`, binary `.xlsb`, fast `>= 2 MB` Excel streaming | `xlrd>=2.0.1`, `pdfplumber>=0.11.0`, `python-calamine>=0.2.0` (MIT) | `install_skill.py --with-doc-libs` (`requirements-optional.txt`) | **Optional (Ask User)** |
-| **Tier 3: Opt-In Trial Local CPU OCR** | Simple scanned image PDFs (printed invoices/statements without a text layer) | `pypdfium2>=4.25.0`, `rapidocr-onnxruntime>=1.3.0`, `pillow>=10.0.0`, `numpy>=1.24.0` (~150–250 MB) | `install_skill.py --with-ocr-trial` (`requirements-ocr-trial.txt`) | **Opt-In Trial Only (Explicit Permission)** |
+| **Tier 3: Opt-In Trial Local CPU OCR** | Simple scanned image PDFs (printed invoices/statements without a text layer); photographs or scans of printed invoices, receipts, cheques or statements (`.png`, `.jpg`, `.jpeg`, `.webp`, `.bmp`, `.tiff`, `.tif`; multi-page TIFF; HEIC photos need export as JPEG); straight printed pages read best, skewed/handwriting/bilingual layouts need Tier 4 | `pypdfium2>=4.25.0`, `rapidocr-onnxruntime>=1.3.0`, `pillow>=13.0.0`, `numpy>=1.24.0` (~150–250 MB) | `install_skill.py --with-ocr-trial` (`requirements-ocr-trial.txt`) | **Opt-In Trial Only (Explicit Permission)** |
 | **Tier 4: External Layout / OCR-VLM Tools** | Skewed phone photos, complex multi-level Tally/GST grids, handwriting, bilingual receipts | External CLI/server/API tools evaluated below (NOT bundled in FinDet) | User runs separately or authorizes workflow | **Not Bundled (Evaluate First)** |
 
 ---
@@ -21,13 +21,21 @@ FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-te
   ```powershell
   python "<SKILL_DIR>/scripts/extract_optional.py" xlsb-to-csv --input "<book.xlsb>" --out "<working/book.csv>"
   ```
-- **Scanned PDF Trial CPU OCR (only after explicit user consent):**
+- **Scanned PDFs and printed images Trial CPU OCR (only after explicit user consent):**
   ```powershell
-  python "<SKILL_DIR>/scripts/install_skill.py" --with-ocr-trial
+  python "<SKILL_DIR>/scripts/install_skill.py" --with-doc-libs --with-ocr-trial
   python "<SKILL_DIR>/scripts/map_table.py" inspect --input "<scan.pdf>" --ocr-trial
-  python "<SKILL_DIR>/scripts/map_table.py" map --input "<scan.pdf>" --ocr-trial --out "<working/scan.csv>"
+  python "<SKILL_DIR>/scripts/map_table.py" inspect --input "<receipt-photo.jpg>" --ocr-trial
+  # Save the mapping below as ocr-lines.json in the current folder first.
+  python "<SKILL_DIR>/scripts/map_table.py" map --input "<scan.pdf>" --ocr-trial --columns-json "@ocr-lines.json" --out "<working/scan.csv>"
+  python "<SKILL_DIR>/scripts/map_table.py" map --input "<scan.png>" --input "<scan2.tiff>" --ocr-trial --columns-json "@ocr-lines.json" --out "<working/images.csv>"
   # Or preview raw OCR text lines per page first:
   python "<SKILL_DIR>/scripts/extract_optional.py" ocr-pdf --input "<scan.pdf>" --out "<working/ocr.json>"
+  ```
+  For PDFs, include `--with-doc-libs` so FinDet can look for selectable text before using OCR. For images alone, `--with-ocr-trial` is sufficient. If `inspect` shows the OCR line headers `Page`, `Line`, `Text` and `Confidence`, use this `ocr-lines.json`. FinDet adds `source_file` and `source_row` automatically. If `inspect` shows a digital table or a different layout, map the inspected headers instead.
+
+  ```json
+  {"page": "Page", "line": "Line", "text": "Text", "confidence": "Confidence"}
   ```
 - **Mandatory OCR safety tag:** Every OCR extraction surfaces `[TRIAL_OCR]` in `conversion_notice` (`map_table.py`) and sets `"experimental_trial_ocr": true` (`extract_optional.py ocr-pdf`). Always inform the user that OCR text—especially digits `0/O`, `1/7`, `3/8`, decimal dots, and merged table columns—must be verified against original invoices or bank CSV/JSON exports before treating discrepancies as finalized facts.
 
@@ -51,7 +59,9 @@ When Tier 3 CPU OCR produces mangled columns, rotated phone captures, handwritte
 
 ## 4. Executing Agent Decision Protocol
 
-1. **Always check simpler portal exports first:** If `map_table.py inspect` stops with `[SCANNED_PDF_UNSUPPORTED]`, ask the user first whether they can download native `.csv`, `.xlsx`, `.xlsb`, or `.json` (GSTR-2B JSON, bank netbanking CSV/XLSX, Tally XML/Excel export). Native structured exports are zero-error compared to OCR.
-2. **Never auto-install OCR packages silently:** Explain the disk/dependency footprint and ask explicit user permission before running `install_skill.py --with-ocr-trial` (Tier 3) or installing any Tier 4 library.
-3. **Never upload books silently:** Before recommending any hosted OCR/VLM API (`Mistral OCR`, hosted `Qwen-VL`), warn clearly about transmitting sensitive GST/bank documents off-machine and wait for explicit approval.
-4. **Always verify OCR numbers deterministically:** Treat OCR-converted CSVs as unverified working extracts—immediately run `verify_checks.py discrepancies` (line-item & header footing math) and `verify_checks.py match` against bank CSVs so OCR digit misreads (`8` vs `3`, dropped decimals) surface right away instead of masquerading as vendor overbilling.
+1. **Always check simpler portal exports first:** If `map_table.py inspect` stops with `[SCANNED_PDF_UNSUPPORTED]`, ask the user first whether they can download native `.csv`, `.xlsx`, `.xlsb`, or `.json` (GSTR-2B JSON, bank netbanking CSV/XLSX, Tally XML/Excel export). Native structured exports are zero-error compared to OCR. For scans or photos, say plainly: FinDet cannot read scanned pages or images until the user approves `--ocr-trial`; results are unverified until checked against the original.
+2. **On `[IMAGE_OCR_UNSUPPORTED]`, `[SCANNED_PDF_UNSUPPORTED]`, `[OCR_TRIAL_MISSING]`, `[IMAGE_NO_TEXT]`, `[UNREADABLE_IMAGE]`:** check first for a digital text export; only then explain the disk/dependency footprint and ask explicit user permission before running `install_skill.py --with-ocr-trial` (Tier 3). An `[UNREADABLE_IMAGE]` file needs a clearer JPEG/PNG copy; HEIC photos need export as JPEG.
+3. **On `[PASSWORD_PROTECTED_WORD]`, `[PASSWORD_PROTECTED_PDF]`, `[WORD_UNRECOGNIZED]`, `[INVALID_WORD_FILE]`, `[LEGACY_WORD_UNSUPPORTED]`, `[WORD_IMAGES_ONLY]`, `[UNSAFE_XML_XXE]`, `[UNSAFE_ZIP_BOMB]`:** ask for an unlocked copy, or a `.docx`/PDF export, or a native structured export; never retry a damaged or hostile file. `[WORD_UNRECOGNIZED]` usually means the `.doc`/`.docx` is really RTF, HTML or plain text, or damaged — a re-save as `.docx` or PDF fixes it. `[LEGACY_WORD_UNSUPPORTED]` needs re-saving in any Word version as `.docx`. `[WORD_IMAGES_ONLY]` means the Word file holds pictures and no text (a screenshot or scan deck), so it cannot be read or cited: ask for the text/PDF version, or read the pages as images and map that OCR text separately.
+4. **Never auto-install OCR packages silently:** Explain the disk/dependency footprint and ask explicit user permission before running `install_skill.py --with-ocr-trial` (Tier 3) or installing any Tier 4 library.
+5. **Never upload books silently:** Before recommending any hosted OCR/VLM API (`Mistral OCR`, hosted `Qwen-VL`), warn clearly about transmitting sensitive GST/bank documents off-machine and wait for explicit approval.
+6. **Always verify OCR numbers deterministically:** Treat OCR-converted CSVs as unverified working extracts—immediately run `verify_checks.py discrepancies` (line-item & header footing math) and `verify_checks.py match` against bank CSVs so OCR digit misreads (`8` vs `3`, dropped decimals) surface right away instead of masquerading as vendor overbilling.

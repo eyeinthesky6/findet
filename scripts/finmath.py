@@ -721,6 +721,7 @@ def load_records(
             ck = k.replace("\xa0", " ").strip() if isinstance(k, str) else str(k)
             cv = v.replace("\xa0", " ") if isinstance(v, str) else v
             cleaned[ck] = cv
+        original_source = trusted_input_identity
         if use_mapped_provenance:
             # Mapped exports use the unprefixed fields, while records passed
             # between checks already carry the canonical underscored fields.
@@ -729,9 +730,10 @@ def load_records(
             normalized_sources = (
                 str(cleaned.get("_source_file") or "").replace("\xa0", " ").strip(),
                 str(cleaned.get("source_file") or "").replace("\xa0", " ").strip(),
-                str(source_default).replace("\xa0", " ").strip(),
             )
-            sf = next((source for source in normalized_sources if source), source_default)
+            mapped_source = next((source for source in normalized_sources if source), "")
+            sf = mapped_source or source_default
+            original_source = mapped_source or trusted_input_identity
             sr_raw = cleaned.get("_source_row")
             if sr_raw is None or str(sr_raw).strip() == "":
                 sr_raw = cleaned.get("source_row")
@@ -749,6 +751,7 @@ def load_records(
         cleaned["_source_row"] = sr
         if include_input_identity:
             cleaned["_input_identity"] = trusted_input_identity
+            cleaned["_original_source"] = original_source
         enriched.append(cleaned)
     return enriched
 

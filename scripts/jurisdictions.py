@@ -10,6 +10,8 @@ Rules:
 
 from __future__ import annotations
 
+import os
+import posixpath
 import re
 from collections import defaultdict
 from collections.abc import Iterable
@@ -327,15 +329,34 @@ def _discovery_scope(kind: str, fields: dict[str, Any]) -> tuple[str, ...]:
     ))
 
 
+def _discovery_source_file(label: str) -> str:
+    # map_table labels workbook citations as file#sheet. All sheets share an original.
+    name = re.sub(r"(\.(?:xlsx|xlsm|xlsb|xls|ods))#.*$", r"\1", label, flags=re.IGNORECASE)
+    name = posixpath.normpath(name.replace("\\", "/"))
+    return name.casefold() if os.name == "nt" or re.match(r"^(?:[A-Za-z]:/|//)", name) else name
+
+
+def _independent_discovery_sources(left: tuple[str, str], right: tuple[str, str]) -> bool:
+    left_input, left_original = left
+    right_input, right_original = right
+    if left_input == right_input or left_original == right_original:
+        return False
+    # A bare citation cannot disambiguate an original with the same filename.
+    return not (
+        left_original == posixpath.basename(right_original)
+        or right_original == posixpath.basename(left_original)
+    )
+
+
 def _scoped_pair_status(
-    first: dict[tuple[str, ...], set[str]], second: dict[tuple[str, ...], set[str]]
+    first: dict[tuple[str, ...], set[tuple[str, str]]],
+    second: dict[tuple[str, ...], set[tuple[str, str]]],
 ) -> str:
     if not first or not second:
         return "missing_evidence"
     common_scopes = first.keys() & second.keys()
     for scope in common_scopes:
-        inputs = first[scope] | second[scope]
-        if len(inputs) > 1:
+        if any(_independent_discovery_sources(left, right) for left in first[scope] for right in second[scope]):
             return "ready"
     return "independent_source_needed" if common_scopes else "scope_needed"
 
@@ -352,7 +373,9 @@ def build_us_discovery_plan(
     citations: dict[str, dict[tuple[str, str], None]] = {kind: {} for kind in all_kinds}
     inputs: dict[str, set[str]] = {kind: set() for kind in all_kinds}
     paired_kinds = {kind for _, kinds, _, _ in _US_DISCOVERY_ROUTES.values() if len(kinds) == 2 for kind in kinds}
-    scoped_inputs: dict[str, dict[tuple[str, ...], set[str]]] = {kind: defaultdict(set) for kind in paired_kinds}
+    scoped_inputs: dict[str, dict[tuple[str, ...], set[tuple[str, str]]]] = {
+        kind: defaultdict(set) for kind in paired_kinds
+    }
     excluded_rows = 0
     for row in records or ():
         if not isinstance(row, dict):
@@ -369,6 +392,7 @@ def build_us_discovery_plan(
         label = str(first_supplied(row, "_source_file", "source_file", "_mapped_file", "mapped_file", "file",
                                    "_input_file", "input_file", "input_filename") or "provided-records").strip()
         origin = str(first_supplied(row, "_input_identity") or label).strip()
+        original = _discovery_source_file(str(first_supplied(row, "_original_source") or label).strip())
         locator = first_supplied(row, "_source_row", "source_row")
         for kind in kinds:
             counts[kind] += 1
@@ -376,7 +400,7 @@ def build_us_discovery_plan(
                 citations[kind][(label, str(locator) if locator is not None else "?")] = None
             inputs[kind].add(origin)
             if kind in scoped_inputs:
-                scoped_inputs[kind][_discovery_scope(kind, fields)].add(origin)
+                scoped_inputs[kind][_discovery_scope(kind, fields)].add((origin, original))
 
     evidence = {
         kind: {

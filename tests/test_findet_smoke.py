@@ -2516,6 +2516,26 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 self.assertEqual(insp_img["headers"], ["Page", "Line", "Text", "Confidence"])
                 self.assertIn("Taxi Receipt", insp_img["records"][0]["Text"])
 
+                mapping = tpath / "ocr-lines.json"
+                mapping.write_text(json.dumps({
+                    "page": "Page", "line": "Line", "text": "Text", "confidence": "Confidence",
+                }), encoding="utf-8")
+                second_scan = tpath / "scan2.tiff"
+                second_scan.write_bytes(b"II\x2a\x00\x08\x00\x00\x00")
+                output = tpath / "images.csv"
+                args = map_table.build_parser().parse_args([
+                    "map", "--input", str(img_p), "--input", str(second_scan), "--ocr-trial",
+                    "--columns-json", f"@{mapping}", "--out", str(output),
+                ])
+                result = map_table.cmd_map(args)
+                self.assertTrue(all("[TRIAL_OCR]" in notice for notice in result["conversion_notices"].values()))
+                with output.open(encoding="utf-8", newline="") as handle:
+                    mapped = list(csv.DictReader(handle))
+                self.assertEqual([(row["source_file"], row["source_row"]) for row in mapped], [
+                    ("receipt.png", "p1-l1"), ("scan2.tiff", "p1-l1"),
+                ])
+                self.assertEqual([row["confidence"] for row in mapped], ["0.940", "0.940"])
+
     def test_optional_scale_duckdb_rapidfuzz_and_inspect_advisory(self) -> None:
         from finmath import _get_rapidfuzz_fuzz
 

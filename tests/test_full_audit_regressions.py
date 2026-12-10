@@ -70,6 +70,31 @@ def test_us_discovery_keeps_source_provenance_but_rejects_same_input_labels(tmp_
     assert any("state sales-tax" in limitation for limitation in result["coverage_limitations"])
 
 
+def test_us_discovery_rejects_two_maps_from_the_same_workbook(tmp_path: Path) -> None:
+    payments = tmp_path / "mapped-payments.json"
+    vendors = tmp_path / "mapped-w9.json"
+    original = tmp_path / "combined.xlsx"
+    payments.write_text(json.dumps([
+        {"Contractor": "Example Services", "Amount": "1250.00",
+         "source_file": f"{original}#Payments", "source_row": 2},
+    ]), encoding="utf-8")
+    vendor = {"Vendor Name": "Example Services", "W9 On File": "Y", "source_row": 3}
+    vendors.write_text(json.dumps([{**vendor, "source_file": "combined.xlsx#Vendor"}]), encoding="utf-8")
+    args = ("--input", str(payments), "--input", str(vendors), "--focus", "contractors")
+    waiting = _check(tmp_path, "us-discover", extra=args)
+    assert waiting["next_check"] is None
+    assert waiting["recommended_next_checks"][0]["blocker"] == "independent_source_needed"
+    assert "independent" in waiting["critical_question"]
+    assert waiting["evidence_inventory"]["vendor_master_or_w9"]["sources"] == [
+        {"file": "combined.xlsx#Vendor", "row": "3"},
+    ]
+
+    vendors.write_text(json.dumps([{**vendor, "source_file": str(tmp_path / "verified-w9.csv")}]), encoding="utf-8")
+    ready = _check(tmp_path, "us-discover", extra=args)
+    assert ready["next_check"]["focus"] == "contractors"
+    assert ready["critical_question"] is None
+
+
 def test_us_discovery_accepts_one_size_independent_bank_export(tmp_path: Path) -> None:
     result = _check(
         tmp_path,

@@ -60,7 +60,7 @@ The agent may reason about many leakage categories but only claim verified detec
 3. **Scanned PDFs are read on demand**, when the agent or the user needs one.
 4. **Other file types are out of scope.** Ask for a standard export instead of adding a parser for database backups, proprietary ERP files or media.
 
-**Still to build against this decision:** Word documents and images cannot be read yet. `invoice-forensics` only inspects image metadata, and scanned PDFs currently need the opt-in trial OCR install (`references/ocr-and-document-extraction.md`).
+**Implemented:** Word documents (`.docx`, `.docm`, legacy Word 97-2003 `.doc`; main-body text and tables; macros and embedded objects are never opened; password-protected Word files are refused; a Word file that holds only pictures and no text is refused as `[WORD_IMAGES_ONLY]` because its content could not be cited), images (PNG, JPEG, WEBP, BMP, TIFF; multi-page TIFF; `.tif`; `.tiff`; HEIC photos need export as JPEG), scanned PDFs and printed photographs/scans read on demand after opt-in `--ocr-trial`, with every OCR result flagged unverified (`[TRIAL_OCR]`); the optional local OCR pack needs explicit permission to install (`references/ocr-and-document-extraction.md`). `invoice-forensics` separately inspects document metadata on PDFs and images.
 
 ## Open decisions
 Release audience, license and commercial terms for the [versioned Agent Skills package](GTM-STRATEGY.md#4-distribution-and-updates). The package works locally, with the release channel and any host listings still to be chosen. Hosted MCP depends on a confirmed need for a remotely executable tool.

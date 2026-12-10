@@ -30,8 +30,10 @@ cd findet
 python scripts/install_skill.py --with-doc-libs    # adds binary .xls, digital .pdf, .xlsb
 # Optional for 25k–500k+ row exports:
 # python scripts/install_skill.py --with-scale-libs  # adds DuckDB + RapidFuzz
+# Optional OCR for scanned PDFs and printed images (asks for your permission first):
+# python scripts/install_skill.py --with-ocr-trial  # adds local OCR; results stay flagged as unverified
 ```
-*(Core CSV, TSV, XLSX/XLSM, ODS, HTML/XML `.xls`, and JSON work with **zero external dependencies** on Python 3.11+ stdlib.)*
+*(Core CSV, TSV, XLSX/XLSM, ODS, HTML/XML `.xls`, JSON, Word `.docx`/`.docm`/`.doc`, and other built-in formats work with **zero external dependencies** on Python 3.11+ stdlib. Scanned PDFs and images read on demand after opt-in `--ocr-trial`. Plain-text, Markdown, `.eml`, PDF and Word documents can be read as evidence with source citations.)*
 
 ---
 

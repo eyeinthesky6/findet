@@ -290,8 +290,12 @@ def test_bank_balance_check_finds_row_error_even_when_period_ties(tmp_path: Path
     assert partial["statement_balances"][0]["running_rows_checked"] == 1
 
 
-def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(tmp_path: Path) -> None:
+def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(tmp_path: Path, monkeypatch) -> None:
     from fractions import Fraction
+
+    monkeypatch.syspath_prepend(str(_SCRIPTS))
+    import case_manager
+    from state_store import FinDetStateStore
 
     case = tmp_path / "case"
 
@@ -312,23 +316,59 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
         return {"entity_id": "CO", "supplier_id": "V1", "currency": "INR",
                 "date": day, "amount": amount, **fields}
 
+    def credit_args(day: str) -> tuple[str, ...]:
+        return ("reassess-supplier-credit", "--entity-id", "CO", "--supplier-id", "V1",
+                "--currency", "INR", "--credit-id", "CN-1", "--as-of", day)
+
     def assess(day: str = "2026-04-30") -> dict:
-        return cm("reassess-supplier-credit", "--entity-id", "CO", "--supplier-id", "V1",
-                  "--currency", "INR", "--credit-id", "CN-1", "--as-of", day)["assessment"]
+        return cm(*credit_args(day))["assessment"]
 
     cm("init", "--case-id", "su-credit", "--title", "Trace a supplier credit",
        "--concern", "Determine settlement", "--period", "2026-04", "--business", "Example business",
-       "--objective", "Verify the amount outstanding", "--authorized-root", tmp_path)
+       "--objective", "Verify the amount outstanding", "--authorized-root", tmp_path,
+       "--store-dir", tmp_path / "company-state", "--company-id", "test-co")
+    request = cm("record-input", "--kind", "request", "--text", "Check whether the supplier refund arrived.")
+    cm("upsert-task", "--id", "T-1", "--title", "Trace credit CN-1", "--status", "in_progress",
+       "--request-ref", request["id"])
+    store = FinDetStateStore(tmp_path / "company-state")
+    store.upsert_information_need(
+        company_id="test-co", case_id="su-credit", need_id="T-1", question="Trace credit CN-1",
+        why_it_matters="Needed to complete open investigation task.", smallest_input="Prior information request",
+    )
     add("invoice", "invoices.csv", [
         row("2026-04-01", "1000", invoice_id="INV-1"), row("2026-04-15", "250", invoice_id="INV-2"),
     ], "internal_accounting")
     add("note", "credit-note.csv", [
         row("2026-04-02", "100.01", credit_id="CN-1", invoice_id="INV-1"),
     ], "independent_operational")
-    pending = assess()
+    def fail_task_write(*args, **kwargs):
+        raise OSError("simulated task write failure")
+
+    def information_requests() -> list[dict]:
+        return [item for item in cm("inbox", "--mode", "advanced")["items"]
+                if item["source_kind"] == "information_need"]
+
+    with monkeypatch.context() as fault:
+        fault.setattr(case_manager, "upsert_task_record", fail_task_write)
+        assert case_manager.main([*credit_args("2026-04-30"), "--task-id", "T-1", "--case-dir", str(case)]) == 2
+    assert cm("resume", "--json")["tasks_by_status"] == {"in_progress": 1}
+
+    retry = cm(*credit_args("2026-04-30"))  # Uses the task ID from the already saved assessment.
+    pending = retry["assessment"]
     assert not pending["outstanding"] and pending["state"] == "awaiting_evidence"
     assert "supplier statement" in pending["next_action"]
     assert any("bank refund and reversal coverage" in gap for gap in pending["missing_evidence"])
+    task = cm("resume", "--json")["blocked_tasks"][0]
+    assert (task["id"], task["title"], task["request_ref"], task["blocker"]) == (
+        "T-1", "Trace credit CN-1", request["id"], retry["evidence_request"],
+    )
+    [inbox_item] = information_requests()
+    assert inbox_item["source_id"] == "T-1"
+    assert retry["evidence_request"] in inbox_item["recommended_action"]
+    journal = case / "investigation-log.jsonl"
+    checkpoint = journal.read_bytes()
+    assert cm(*credit_args("2026-04-30")) == retry
+    assert journal.read_bytes() == checkpoint
 
     coverage = ("--credit-scope", "CO", "V1", "INR")
     add("offset", "supplier-statement.csv", [
@@ -358,6 +398,8 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
 
     settled = assess("2026-05-02")
     assert (settled["state"], settled["bank_refunds"], settled["outstanding"]) == ("settled", "40.00", "0.00")
+    assert cm("resume", "--json")["tasks_by_status"] == {"done": 1}
+    assert information_requests() == []
     assert run("review_report.py", "--strict-evidence", expected=1)["passed"] is False
     cm("report", "--xlsx")
     assert run("review_report.py", "--strict-evidence")["passed"]
@@ -371,6 +413,9 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
     assert {error["kind"] for error in run("review_report.py", "--strict-evidence", expected=1)["errors"]} == {"unresolved_gap"}
     partial_reversal = assess("2026-05-06")
     assert (partial_reversal["state"], partial_reversal["bank_refunds"], partial_reversal["outstanding"]) == ("awaiting_evidence", "35.00", "")
+    assert cm("resume", "--json")["blocked_tasks"][0]["id"] == "T-1"
+    [reopened_request] = information_requests()
+    assert reopened_request["source_id"] == inbox_item["source_id"]
     add("bank", "bank-with-reversal.csv", [
         bank30, row("2026-05-01", "10", event_id="B2", credit_id="CN-1", direction="credit"), bank_reversal,
     ], "independent_financial", *coverage)

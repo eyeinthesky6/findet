@@ -35,6 +35,8 @@ python "<SKILL_DIR>/scripts/verify_checks.py" us-discover --input "<bank-export.
 
 Repeat `--input` for authorized CSV, JSON arrays or JSONL exports. For spreadsheets and supported documents, use `map_table.py inspect` and map the relevant columns first. When the user requests a particular review, set `--focus` to `bank`, `invoices`, `ledger`, `contractors`, `sales-tax` or `payroll`. Discovery lists recognized evidence with sample source rows, indicates unreadable inputs, and proposes the next check or one blocking evidence request. With no inputs it proposes the smallest useful export.
 
+Keep original source locators when mapping. Two mapped files or workbook tabs from one cited original do not establish independent evidence. Use an independently obtained record when FinDet asks for one. Confirm the actual origin with the case evidence before relying on a comparison.
+
 | Evidence on hand | First check |
 | --- | --- |
 | One bank or card activity export | Confirm the account, dates, currency and amount direction from the statement, then use `bank-activity`. Keep accounts separate until their ownership and transfers can be established. |

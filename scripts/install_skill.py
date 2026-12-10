@@ -223,7 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--with-ocr-trial",
         action="store_true",
-        help="Also install experimental local CPU OCR libraries (pypdfium2, rapidocr-onnxruntime) for scanned PDFs after user confirmation.",
+        help="Also install experimental local CPU OCR libraries (pypdfium2, rapidocr-onnxruntime, pillow, numpy) for scanned PDFs and images after user confirmation.",
     )
     parser.add_argument(
         "--with-scale-libs",

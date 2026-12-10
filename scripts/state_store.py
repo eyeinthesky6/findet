@@ -709,6 +709,31 @@ class FinDetStateStore:
             )
         return {"need_id": need_id, "priority": int(priority), "status": status}
 
+    def sync_case_task_need(
+        self, *, company_id: str, case_id: str, task_id: str, title: str, status: str, blocker: str = "",
+    ) -> None:
+        """Keep the inbox request aligned with its durable case task."""
+        reason = "Needed to complete open investigation task."
+        with self._connect() as conn:
+            legacy = conn.execute(
+                "SELECT need_id FROM information_needs "
+                "WHERE company_id = ? AND case_id = ? AND need_id = ? AND why_it_matters = ?;",
+                (company_id, case_id, task_id, reason),
+            ).fetchone()
+            need_id = legacy["need_id"] if legacy else f"case-task:{case_id}:{task_id}"
+            if status == "done":
+                conn.execute(
+                    "UPDATE information_needs SET status = 'resolved', updated_at = ? "
+                    "WHERE company_id = ? AND case_id = ? AND need_id = ? AND status = 'open';",
+                    (_utc_now(), company_id, case_id, need_id),
+                )
+                return
+
+        self.upsert_information_need(
+            company_id=company_id, case_id=case_id, need_id=need_id, question=title,
+            why_it_matters=reason, smallest_input=blocker or title,
+        )
+
     def upsert_decision(
         self,
         *,

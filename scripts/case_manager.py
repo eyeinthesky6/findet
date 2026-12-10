@@ -1163,7 +1163,23 @@ def cmd_reassess_supplier_credit(args: argparse.Namespace) -> dict[str, Any]:
                 "inputs": [entry["resolved_path"] for entry in evidence.values()],
                 "summary": assessment["next_action"], "task_id": task_id,
             })
-        return {"assessment": assessment}
+        missing = assessment["missing_evidence"]
+        request = missing[0] if missing else ""
+        if task_id:
+            task = next(
+                item for item in _load_tasks_doc(case_dir, manifest["case_id"])["tasks"]
+                if item["id"] == task_id
+            )
+            status = "blocked" if request else "done"
+            outcome = "" if request else assessment["next_action"]
+            # A retry must repair the task even when the assessment was already saved.
+            if (task["status"], task.get("blocker", ""), task.get("outcome", "")) != (status, request, outcome):
+                upsert_task_record(
+                    case_dir, task_id=task_id, title=task["title"], status=status, blocker=request, outcome=outcome,
+                )
+    if task_id and manifest.get("store_dir"):
+        sync_case_to_state_store(case_dir, preserve_existing_company=True)
+    return {"assessment": assessment, "evidence_request": request}
 
 
 def supplier_credit_rows(
@@ -3051,7 +3067,6 @@ def sync_case_to_state_store(
         return None
 
     find_doc = _read_json(resolved_case_dir / "findings.json")
-    tasks_doc = _load_tasks_doc(resolved_case_dir, str(manifest["case_id"]))
     integrity_rows = _verify_evidence_integrity(manifest)
     case_meta = manifest.get("case_meta") or {}
 
@@ -3169,15 +3184,12 @@ def sync_case_to_state_store(
                 citations=list(f.get("citations") or []),
             )
 
-    for task in tasks_doc.get("tasks", []):
-        if task.get("status") in {"pending", "in_progress", "insufficient_evidence"}:
-            store.upsert_information_need(
-                company_id=resolved_company,
-                need_id=str(task["id"]),
-                case_id=case_id,
-                question=str(task.get("title") or task["id"]),
-                why_it_matters=str(task.get("detail") or "Needed to complete open investigation task."),
-                smallest_input=str(task.get("missing_evidence") or task.get("title") or "Supporting export"),
+    with dir_lock(resolved_case_dir):
+        for task in _load_tasks_doc(resolved_case_dir, case_id).get("tasks", []):
+            store.sync_case_task_need(
+                company_id=resolved_company, case_id=case_id, task_id=str(task["id"]),
+                title=str(task.get("title") or task["id"]), status=str(task["status"]),
+                blocker=str(task.get("blocker") or task.get("missing_evidence") or ""),
             )
 
     return {

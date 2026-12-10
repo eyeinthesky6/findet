@@ -17,6 +17,7 @@ from finmath import (
     make_citation,
     normalize_actor,
     normalize_id,
+    normalize_name,
     parse_date,
     parse_decimal,
     parse_optional_date,
@@ -198,12 +199,31 @@ def _sequence_gaps(
     return gaps
 
 
+def _resolve_category_role(
+    row: dict[str, Any],
+    cat: str,
+    rtype: str,
+    coa_roles: dict[str, str] | None,
+) -> str:
+    for rfld in ("category_role", "account_role", "role"):
+        val = str(row.get(rfld) or "").strip().lower().replace(" ", "_").replace("-", "_")
+        if val:
+            return val
+    if coa_roles:
+        for raw_label in (cat, rtype):
+            norm = normalize_name(raw_label)
+            if norm and norm in coa_roles:
+                return str(coa_roles[norm]).strip().lower().replace(" ", "_").replace("-", "_")
+    return ""
+
+
 def check_completeness_and_controls(
     *,
     invoices: list[dict[str, Any]] | None = None,
     payments: list[dict[str, Any]] | None = None,
     purchase_orders: list[dict[str, Any]] | None = None,
     goods_receipts: list[dict[str, Any]] | None = None,
+    coa_roles: dict[str, str] | None = None,
     approval_threshold: Decimal | None = None,
     split_window_days: int = 7,
     split_lower_ratio: Decimal = Decimal("0.45"),
@@ -213,6 +233,11 @@ def check_completeness_and_controls(
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
     """Check sequence gaps, missing calendar periods, missing GRN delivery proof, and split approvals."""
+    norm_coa_roles = (
+        {normalize_name(k): str(v).strip().lower().replace(" ", "_").replace("-", "_") for k, v in coa_roles.items()}
+        if coa_roles
+        else None
+    )
     all_tables = [t for t in (invoices, payments, purchase_orders, goods_receipts) if t]
     warnings = [w for tbl in all_tables for w in detect_prompt_injection_markers(tbl)]
     findings: list[dict[str, Any]] = []
@@ -324,11 +349,14 @@ def check_completeness_and_controls(
             cat = str(row.get("category") or "").strip().lower()
             if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
                 continue
-            if rtype in _NON_GOODS_GRN_CATEGORIES or cat in _NON_GOODS_GRN_CATEGORIES:
+            crole = _resolve_category_role(row, cat, rtype, norm_coa_roles)
+            if crole in {"non_goods", "service", "intangible", "lease", "rent", "utility", "subscription"}:
+                continue
+            if crole != "goods" and (rtype in _NON_GOODS_GRN_CATEGORIES or cat in _NON_GOODS_GRN_CATEGORIES):
                 continue
             po_norm = normalize_id(row.get("po_id") or "")
             inv_norm = normalize_id(row.get("invoice_id") or row.get("invoice_no") or "")
-            requires_delivery = bool(po_norm) or cat == "goods"
+            requires_delivery = bool(po_norm) or cat == "goods" or crole == "goods"
             if not requires_delivery:
                 continue
             vkey = vendor_key(row)
@@ -371,7 +399,12 @@ def check_completeness_and_controls(
         for row in source_rows:
             amt = parse_decimal(row.get("amount"), field_name="amount")
             cat = str(row.get("category") or "").strip().lower()
-            if amt <= Decimal("0") or is_credit_or_reversal(row, amt) or cat in _NON_AP_SPLIT_CATEGORIES:
+            if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
+                continue
+            crole = _resolve_category_role(row, cat, str(row.get("record_type") or "").strip().lower(), norm_coa_roles)
+            if crole in {"non_ap_split", "lease", "rent", "utility", "subscription", "tax"}:
+                continue
+            if crole != "ap_split" and cat in _NON_AP_SPLIT_CATEGORIES:
                 continue
             if lower_bound <= amt < thresh:
                 dt = parse_date(row.get("date"), field_name="date", fmt=date_format)

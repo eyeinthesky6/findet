@@ -16,6 +16,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from checks.process_gaps import check_process_gaps  # noqa: E402
+from export_excel import write_multi_sheet_xlsx  # noqa: E402
 from finmath import FinDataError  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 from triage import _build_title  # noqa: E402
@@ -578,6 +579,172 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
             self.assertEqual(kpis["ar_overdue"], "50000.00")
             self.assertEqual(kpis["ap_total"], "30000.00")
             self.assertEqual(kpis["ap_overdue"], "30000.00")
+
+    def test_completeness_respects_sqlite_coa_roles_for_custom_categories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store_dir = root / "store"
+            invoices = root / "inv.csv"
+            invoices.write_text(
+                "invoice_no,po_id,vendor_name,date,category,amount,currency\n"
+                "INV-1,PO-1,Cloud Co,2026-05-01,Cloud Infrastructure,40000.00,INR\n"
+                "INV-2,,SaaS Co,2026-05-02,Retainer Subscription,6000.00,INR\n"
+                "INV-3,,SaaS Co,2026-05-03,Retainer Subscription,6000.00,INR\n"
+                "INV-4,PO-2,Hardware Co,2026-05-04,goods,20000.00,INR\n",
+                encoding="utf-8",
+            )
+            grns = root / "grns.csv"
+            grns.write_text(
+                "grn_id,po_id,vendor_name,date,amount,currency\n"
+                "GRN-0,PO-0,Other Co,2026-05-01,1000.00,INR\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+            cat_roles = {
+                "Cloud Infrastructure": "non_goods",
+                "Retainer Subscription": "non_ap_split",
+            }
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "acme-cmp", "--currency", "INR",
+                    "--kind", "coa_role", "--scope-key", "custom_categories",
+                    "--mapping-json", json.dumps(cat_roles),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            out_file = root / "cmp.json"
+            p_cmp = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "verify_checks.py"),
+                    "completeness", "--invoices", str(invoices),
+                    "--goods-receipts", str(grns),
+                    "--approval-threshold", "10000",
+                    "--store-dir", str(store_dir), "--company-id", "acme-cmp",
+                    "--out", str(out_file), "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            res = json.loads(p_cmp.stdout)
+            findings = res.get("findings", [])
+            po_ids = [f.get("po_id") for f in findings]
+            self.assertEqual(po_ids, ["PO-2"])
+            self.assertEqual(findings[0]["kind"], "missing_independent_delivery_proof")
+
+    def test_portability_multitab_xlsx_misleading_columns_and_just_help_me(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store_dir = root / "store"
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            xlsx_path = ev_dir / "export_231.xlsx"
+            orig_ws = os.environ.get("FINDET_WORKSPACE")
+            os.environ["FINDET_WORKSPACE"] = str(root)
+            try:
+                write_multi_sheet_xlsx(
+                    xlsx_path,
+                    [
+                        (
+                            "Tab_B",
+                            [
+                                ["Ticket_ID", "Ref_Code", "Settlement_Dt", "Counterparty", "Net_Value"],
+                                ["TX-1", "9981", "15/05/2026", "NS Labs", "₹1,25,000"],
+                                ["TX-2", "9982", "16/05/2026", "NS Labs", "₹25,000"],
+                                ["Grand Total", "", "", "", "₹1,50,000"],
+                            ],
+                        ),
+                        (
+                            "Tab_A",
+                            [
+                                ["Stream_Label", "Period_End", "Gross_Billings", "Cur"],
+                                ["SaaS Billings", "2026-05-31", "180000.00", "INR"],
+                                ["Advisory Retainers", "2026-05-31", "70000.00", "INR"],
+                                ["Delivery Cost", "2026-05-31", "90000.00", "INR"],
+                            ],
+                        ),
+                    ],
+                )
+            finally:
+                if orig_ws is None:
+                    os.environ.pop("FINDET_WORKSPACE", None)
+                else:
+                    os.environ["FINDET_WORKSPACE"] = orig_ws
+
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+            orig_bytes = xlsx_path.read_bytes()
+
+            # 1. Inspect unfamiliar workbook via discover & map_table without guessing
+            p_disc = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "discover.py"), "inspect", "--input", str(xlsx_path)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertEqual(json.loads(p_disc.stdout)["files_count"], 1)
+
+            p_insp = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"), "inspect", "--input", str(xlsx_path), "--sheet", "Tab_B"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            insp = json.loads(p_insp.stdout)
+            self.assertEqual(insp["sheets"], ["Tab_B", "Tab_A"])
+            self.assertEqual(insp["mapping_confidence"], "unconfirmed_hint")
+            self.assertNotIn("Ref_Code", insp["suggested_column_map"].values())
+
+            # 2. Agent specifies columns to normalize Tab_B into working/
+            p_norm = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "discover.py"), "normalize",
+                    "--input", str(xlsx_path), "--workspace-dir", str(store_dir),
+                    "--company-id", "acme-xlsx", "--money-cols", "Net_Value",
+                    "--date-cols", "Settlement_Dt", "--drop-footer-labels", "Grand Total",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            norm_res = json.loads(p_norm.stdout)
+            self.assertEqual(norm_res["footers_dropped"], 1)
+            self.assertEqual(norm_res["money_cells_fixed"], 2)
+            self.assertEqual(norm_res["dates_fixed"], 2)
+            self.assertEqual(xlsx_path.read_bytes(), orig_bytes)
+
+            # 3. Map Tab_A (multiple revenue streams) and evaluate via SQLite COA roles in cfo_brief.py
+            mapped_pnl = root / "mapped_tab_a.csv"
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "map_table.py"),
+                    "map", "--input", str(xlsx_path), "--sheet", "Tab_A",
+                    "--out", str(mapped_pnl),
+                    "--columns-json", json.dumps({"account": "Stream_Label", "amount": "Gross_Billings", "currency": "Cur"}),
+                    "--allow-non-private-dir",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "acme-xlsx", "--currency", "INR",
+                    "--kind", "coa_role", "--scope-key", "stream_coa",
+                    "--mapping-json", json.dumps({
+                        "SaaS Billings": "revenue",
+                        "Advisory Retainers": "revenue",
+                        "Delivery Cost": "cogs",
+                    }),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            p_cfo = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "cfo_brief.py"),
+                    "--company-id", "acme-xlsx", "--entity", "Acme XLSX",
+                    "--period", "2026-05", "--currency", "INR",
+                    "--pnl", str(mapped_pnl), "--store-dir", str(store_dir),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            kpis = json.loads(p_cfo.stdout)["kpis"]
+            self.assertEqual(kpis["revenue"], "250000.00")
+            self.assertEqual(kpis["gross_profit"], "160000.00")
+            self.assertEqual(kpis["gross_margin_pct"], "64.00")
 
 
 if __name__ == "__main__":

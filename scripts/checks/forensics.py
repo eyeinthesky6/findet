@@ -1354,8 +1354,19 @@ def check_forensic_red_flags(
                 lag = (out_tx["date"] - in_tx["date"]).days
                 if lag < 0 or lag > 3:
                     continue
+                out_role = _resolve_forensic_account_role(
+                    out_tx.get("row"),
+                    str(out_tx.get("category") or ""),
+                    norm_coa_roles,
+                ) or _resolve_forensic_account_role(
+                    None,
+                    str(out_tx.get("vendor_name") or ""),
+                    norm_coa_roles,
+                )
+                if out_role in {"routine", "routine_outflow", "statutory"}:
+                    continue
                 out_text = " ".join(x for x in (out_tx["memo"], out_tx["category"], out_tx["vendor_name"]) if x)
-                if _STATUTORY_OR_ROUTINE_OUTFLOW_RE.search(out_text):
+                if not out_role and _STATUTORY_OR_ROUTINE_OUTFLOW_RE.search(out_text):
                     continue
                 same_party = bool(
                     (

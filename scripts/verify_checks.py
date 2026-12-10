@@ -204,6 +204,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--split-lower-ratio", default="0.45")
     p_cmp.add_argument("--expected-start", default="")
     p_cmp.add_argument("--expected-end", default="")
+    p_cmp.add_argument("--coa-map", default="", help="Optional JSON string/file mapping category/type labels to roles.")
     _add_common_flags(p_cmp)
 
     p_dsc = sub.add_parser("discrepancies", help="Check line math, footing, rates, and delivered quantities.")
@@ -712,6 +713,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             payments=load_records(args.payments) if args.payments else None,
             purchase_orders=load_records(args.purchase_orders) if args.purchase_orders else None,
             goods_receipts=load_records(args.goods_receipts) if args.goods_receipts else None,
+            coa_roles=_resolve_coa_roles(args, profile),
             approval_threshold=thresh,
             split_window_days=args.split_window_days,
             split_lower_ratio=parse_decimal(args.split_lower_ratio, "split_lower_ratio"),
@@ -1274,7 +1276,7 @@ def _resolve_check_cache_context(
     profile_rules: dict[str, Any] = {}
     if getattr(args, "profile_dir", ""):
         profile_rules = load_profile(args.profile_dir) or {}
-    coa_roles_policy = _resolve_coa_roles(args, profile_rules) if args.command in {"controller", "ar-close", "forensics"} else None
+    coa_roles_policy = _resolve_coa_roles(args, profile_rules) if args.command in {"completeness", "controller", "ar-close", "forensics"} else None
     policy_rules = {
         "findet_version": FINDET_VERSION,
         "profile": _json_safe_param(profile_rules),

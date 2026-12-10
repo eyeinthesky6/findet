@@ -263,10 +263,9 @@ def verify_finding_against_sources(
         if acc_rule.get("kind") == "group_consolidation" and len(row_curs) > 1 and not acc_rule.get("fx_rate_supplied", False):
             units_status = "unknown"
             reasons.append("units:missing_fx_rate_for_multi_currency")
-        elif ev_cur and ev_cur != "PCT":
-            if len(row_curs) > 1 or (row_curs and ev_cur not in row_curs):
-                units_status = "fail"
-                reasons.append(f"units:currency_mismatch:{sorted(row_curs)}!={ev_cur}")
+        elif ev_cur and ev_cur != "PCT" and (len(row_curs) > 1 or (row_curs and ev_cur not in row_curs)):
+            units_status = "fail"
+            reasons.append(f"units:currency_mismatch:{sorted(row_curs)}!={ev_cur}")
 
         if units_status == "pass" and ev_entity and ev_entity.lower() != "group":
             row_ents = {str(r.get("entity") or r.get("company_name") or "").strip() for r in cited_row_dicts if str(r.get("entity") or r.get("company_name") or "").strip()}

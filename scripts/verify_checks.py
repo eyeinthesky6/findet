@@ -1559,6 +1559,12 @@ def main(argv: list[str] | None = None) -> int:
             )
         if args.case_dir:
             case_dir = Path(args.case_dir).expanduser()
+            transfer_examples: dict[str, dict[str, Any]] = {}
+            if args.command == "cross-border-transfers" and out_path is not None:
+                for gap in result["coverage_limitations"]:
+                    transfer_examples.setdefault(gap["kind"], gap)
+                    if len(transfer_examples) == 3:
+                        break
             append_journal_entry(
                 case_dir,
                 {
@@ -1583,7 +1589,8 @@ def main(argv: list[str] | None = None) -> int:
                            if args.command == "bank-activity" and out_path is not None else {}),
                         **({"bank_pattern_review": result["bank_pattern_review"]}
                            if args.command == "bank-patterns" and out_path is not None else {}),
-                        **({"cross_border_pairs": result["cross_border_pairs"]}
+                        **({"cross_border_pairs": result["cross_border_pairs"],
+                            "cross_border_limit_examples": list(transfer_examples.values())}
                            if args.command == "cross-border-transfers" and out_path is not None else {}),
                         **({key: result[key] for key in ("cash_register_review", "bank_review_summary") if key in result}
                            if args.command in {"bank-register", "bank-review"} and out_path is not None else {}),

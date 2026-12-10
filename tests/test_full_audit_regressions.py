@@ -228,11 +228,12 @@ def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_term
            for key in ("entity_id", "bank_account_id", "currency", "movement_id")},
     }
 
-    def check(rows: list[dict], terms: list[dict], owners: list[dict] | None = None) -> dict:
+    def check(rows: list[dict], terms: list[dict], owners: list[dict] | None = None, *,
+              case_args: tuple[str, ...] = ()) -> dict:
         activity = tmp_path / "bank-posted.json"
         activity.write_text(json.dumps(rows), encoding="utf-8")
         return _check(tmp_path, "cross-border-transfers", extra=(
-            "--bank-statements", str(activity), "--positive-means", "inflow", "--as-of-date", "2026-04-30",
+            "--bank-statements", str(activity), "--positive-means", "inflow", "--as-of-date", "2026-04-30", *case_args,
         ), owned_accounts=group if owners is None else owners, settlements=terms)
 
     verified = check([debit, credit], [settlement])
@@ -254,6 +255,60 @@ def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_term
         result = check(rows, terms, owners)
         assert result["cross_border_pairs"] == []
         assert gap in {limitation["kind"] for limitation in result["coverage_limitations"]}
+
+
+def test_cross_border_report_shows_follow_up_and_verified_fx_sources(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    case = tmp_path / "case"
+    case_args = ("--case-dir", str(case))
+
+    def case_command(command: str, *args: str) -> dict:
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "case_manager.py"), command, *case_args, *args],
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        assert result.returncode == 0, result.stderr or result.stdout
+        return json.loads(result.stdout)
+
+    case_command("init", "--case-id", "fx", "--title", "FX trace", "--concern", "Confirm a transfer",
+                 "--period", "2026-04", "--business", "Trial", "--objective", "Cross-border cash",
+                 "--authorized-root", str(tmp_path))
+    posted = tmp_path / "bank-posted.json"
+    posted.write_text("[]", encoding="utf-8")
+    args = (*case_args, "--bank-statements", str(posted), "--positive-means", "inflow", "--as-of-date", "2026-04-30")
+    current = _check(tmp_path, "cross-border-transfers", extra=(*args, "--out", str(case / "working" / "empty.json")),
+                     owned_accounts=[], settlements=[])
+    assert {gap["kind"] for gap in current["coverage_limitations"]} == {
+        "cross_border_transfer_no_posted_movements", "cross_border_transfer_no_account_ownership",
+        "cross_border_transfer_no_confirmations",
+    }
+    path = case / "reports" / "fx.md"
+    case_command("report", "--out", str(path))
+    empty_report = path.read_text(encoding="utf-8")
+    assert "0 posted movements, 0 transfer records reviewed, 0 confirmed pairs" in empty_report
+    assert "Supply original posted bank movements" in empty_report
+    assert "Supply account ownership evidence" in empty_report
+    assert "Supply dated settlement confirmations" in empty_report
+
+    source = {"entity_id": "US", "bank_account_id": "A", "currency": "USD", "movement_id": "D"}
+    destination = {"entity_id": "UK", "bank_account_id": "B", "currency": "GBP", "movement_id": "C"}
+    posted.write_text(json.dumps([{**source, "date": "2026-04-04", "amount": "-100"},
+                                  {**destination, "date": "2026-04-04", "amount": "80"}]), encoding="utf-8")
+    owners = [{"entity_id": leg["entity_id"], "bank_account_id": leg["bank_account_id"], "group_id": "G"}
+              for leg in (source, destination)]
+    terms = {"transfer_ref": "FX1", "settlement_date": "2026-04-04", "from_principal": "100", "fx_rate": "0.8",
+             "from_fee": "0", "to_fee": "0", **{f"from_{key}": value for key, value in source.items()},
+             **{f"to_{key}": value for key, value in destination.items()}}
+    _check(tmp_path, "cross-border-transfers", extra=(*args, "--out", str(case / "working" / "paired.json")),
+           owned_accounts=owners, settlements=[terms])
+    case_command("report", "--out", str(path))
+    verified_report = path.read_text(encoding="utf-8")
+    assert "2 posted movements, 1 transfer records reviewed, 1 confirmed pairs" in verified_report
+    assert "Settled 2026-04-04" in verified_report
+    assert "FX 0.8 GBP per USD" in verified_report
+    assert "Settlement and posted sources settlements.json:1, bank-posted.json:1, bank-posted.json:2" in verified_report
+    assert "Supply original posted bank movements" not in verified_report
 
 
 def test_us_discovery_accepts_one_size_independent_bank_export(tmp_path: Path) -> None:

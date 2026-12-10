@@ -56,6 +56,8 @@ AUDIT_SCOPE_COUNTS = {
     "money-map": (("flows_mapped", "money flows mapped"), ("links_reviewed", "relationships checked")),
     "bank-activity": (("rows_counted", "rows counted"), ("rows_excluded", "rows excluded"),
                       ("repeated_copies", "repeated copies removed")),
+    "cross-border-transfers": (("posted_rows", "posted movements"), ("settlement_records", "transfer records reviewed"),
+                               ("confirmed_pairs", "confirmed pairs")),
     "bank-patterns": (("return_cases_reviewed", "expected returns reviewed"), ("overdue_returns", "overdue returns"),
                       ("returned_cases", "confirmed returned"), ("recurring_comparisons", "monthly charge comparisons"),
                       ("recurring_increases", "charge increases"), ("transfer_refs_checked", "transfer references reviewed"),
@@ -257,8 +259,17 @@ def audit_coverage_rows(journal: list[dict[str, Any]]) -> list[list[str]]:
                         result += (
                             f" {pair['transfer_ref']} tied {pair['from_entity_id']} {pair['from_currency']} "
                             f"{pair['from_principal']} to {pair['to_entity_id']} {pair['to_currency']} {pair['to_principal']}. "
-                            f"Fees {pair['from_currency']} {pair['from_fee']} and {pair['to_currency']} {pair['to_fee']}."
+                            f"Settled {pair['settlement_date']}. Fees {pair['from_currency']} {pair['from_fee']} and "
+                            f"{pair['to_currency']} {pair['to_fee']}."
                         )
+                        if pair["from_currency"] != pair["to_currency"]:
+                            result += f" FX {pair['fx_rate']} {pair['to_currency']} per {pair['from_currency']}."
+                        if sources := pair["citations"][:3]:
+                            result += " Settlement and posted sources " + ", ".join(f"{source['file']}:{source['row']}" for source in sources) + "."
+                    for gap in run.get("cross_border_limit_examples", []):
+                        result += f" {gap['detail']}"
+                        if source := next(iter(gap["citations"]), None):
+                            result += f" Source {source['file']}:{source['row']}."
                 if check == "bank-activity" and "statement_activity" in run:
                     for item in run["statement_activity"]:
                         currency = item["currency"]

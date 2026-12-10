@@ -237,6 +237,12 @@ def check_cross_border_transfers(
         return _scope(scoped, None), _text(row, f"{side}_movement_id")
 
     seen, repeated = split_export_copies(settlements, "transfer_ref")
+    if not movements:
+        gaps.append(_gap("cross_border_transfer_no_posted_movements", "Supply original posted bank movements for the sending and receiving accounts.", []))
+    if not owned:
+        gaps.append(_gap("cross_border_transfer_no_account_ownership", "Supply account ownership evidence for the sending and receiving accounts.", []))
+    if not seen:
+        gaps.append(_gap("cross_border_transfer_no_confirmations", "Supply dated settlement confirmations with the linked movements and any FX and fees.", []))
     references = Counter(_text(row, "transfer_ref") for row in seen)
     reserved: Counter[tuple[Scope, str]] = Counter()
     requests = []
@@ -244,7 +250,7 @@ def check_cross_border_transfers(
         try:
             out_key, in_key = leg(row, "from"), leg(row, "to")
         except FinDataError:
-            gaps.append(_gap("cross_border_transfer_scope_missing", "Get the entity, bank account and currency for both confirmed settlement legs.", [row]))
+            gaps.append(_gap("cross_border_transfer_scope_missing", "Get the entities, accounts and currencies for both sides of the candidate transfer, with the dated confirmation.", [row]))
             continue
         reserved.update((out_key, in_key))
         requests.append((row, out_key, in_key))

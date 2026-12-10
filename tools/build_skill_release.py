@@ -26,6 +26,8 @@ RELEASE_DOCS = (
     "docs/EVALUATION-RESULTS.md",
     "docs/REAL-WORLD-PILOT-AND-LESSONS.md",
     "docs/CODEBASE-MATH-LOGIC-AUDIT.md",
+    "docs/ROADMAP.md",
+    "docs/V1.6-OPTIONAL-MODULES-ROADMAP.md",
 )
 _PACKAGED_README_SOURCE = "docs/INSTALL-SKILL-PACKAGE.md"
 RUNTIME_PATTERNS = (
@@ -70,7 +72,7 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
     files["SKILL.md"] = (
         f'---\n{frontmatter}metadata:\n  version: "{version}"\n  source-revision: "{commit}"\n---\n{body}'
     ).encode()
-    files["README.md"] = files.pop(_PACKAGED_README_SOURCE)
+    files["README.md"] = files[_PACKAGED_README_SOURCE]
     return files
 
 

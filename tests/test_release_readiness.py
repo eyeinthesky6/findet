@@ -25,7 +25,7 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertIn("LICENSE", files)
         self.assertIn("README.md", files)
         self.assertIn("docs/EVIDENCE-AND-CAPABILITY-MAP.md", files)
-        self.assertNotIn("docs/INSTALL-SKILL-PACKAGE.md", files)
+        self.assertIn("docs/INSTALL-SKILL-PACKAGE.md", files)
         # Ensure packaged README.md matches the committed docs/INSTALL-SKILL-PACKAGE.md
         committed_install_doc = build_skill_release.git("show", "HEAD:docs/INSTALL-SKILL-PACKAGE.md")
         self.assertEqual(files["README.md"], committed_install_doc)

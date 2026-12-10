@@ -42,6 +42,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from finverify import validate_evidence_verification
 from finmath import (
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -985,6 +986,12 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
             out["resolution"] = {"decision": resolution_decision, "citations": resolution_citations}
             if resolution.get("reason") == "outside_lookahead":
                 out["resolution"]["reason"] = "outside_lookahead"
+        if "evidence_verification" in raw and raw["evidence_verification"] is not None:
+            out["evidence_verification"] = validate_evidence_verification(
+                raw["evidence_verification"],
+                finding_status=status,
+                finding_currency=currency,
+            )
     except (FinDataError, AttributeError, KeyError) as exc:
         raise CaseError(str(exc)) from exc
     for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):

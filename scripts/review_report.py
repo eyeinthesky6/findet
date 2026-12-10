@@ -59,6 +59,7 @@ from case_manager import (  # noqa: E402
 from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
+from finverify import verify_finding_against_sources  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -428,6 +429,38 @@ def _read_citable_rows(path: Path, section: str) -> dict[str, set[str]] | None:
         if cells:
             result[str(index)] = cells
     return result
+
+
+def _read_citable_row_dicts(path: Path, section: str) -> dict[str, dict[str, Any]]:
+    """Read structured column->value dicts keyed by citable row string for 5-dimension FinVerify checks."""
+    suffix = path.suffix.lower()
+    rows: list[tuple[str | int, Any]] = []
+    if suffix in {".csv", ".tsv"}:
+        text, _ = read_text_auto(path)
+        raw_rows = list(read_csv_rows(text, delimiter="\t" if suffix == ".tsv" else ","))
+        if raw_rows:
+            headers = [str(h or "").strip() for h in raw_rows[0][1]]
+            for idx, cells in raw_rows[1:]:
+                rows.append((idx, {h: (cells[i] if i < len(cells) else "") for i, h in enumerate(headers) if h}))
+    elif suffix in {".jsonl", ".ndjson"}:
+        text, _ = read_text_auto(path)
+        rows = [(number, json.loads(line)) for number, line in iter_jsonl_lines(text)]
+    elif suffix == ".json":
+        text, _ = read_text_auto(path)
+        doc = json.loads(text)
+        if isinstance(doc, list):
+            rows = list(enumerate(doc, 1))
+        elif isinstance(doc, dict):
+            rows = [(record["_source_row"], record) for record in load_gstr2b_records(path)]
+    elif suffix in {".xlsx", ".xlsm"}:
+        sheets, _, sheet_rows = _read_xlsx_rows(path, sheet_name=section)
+        if not section and len(sheets) > 1:
+            return {}
+        if sheet_rows:
+            headers = [str(h or "").strip() for h in sheet_rows[0][1]]
+            for idx, cells in sheet_rows[1:]:
+                rows.append((idx, {h: (cells[i] if i < len(cells) else "") for i, h in enumerate(headers) if h}))
+    return {str(index): dict(record) for index, record in rows if isinstance(record, dict)}
 
 
 def _check_citation_row(
@@ -843,6 +876,7 @@ def review_case_deliverables(
     validated_findings: list[dict[str, Any]] = []
     hypothesis_ids = {str(h["id"]) for h in hyp_doc.get("hypotheses", [])}
     citation_rows: dict[tuple[Path, str], dict[str, set[str]] | None] = {}
+    citation_row_dicts: dict[tuple[Path, str], dict[str, dict[str, Any]]] = {}
     tested_hypotheses = []
     for hypothesis in hyp_doc.get("hypotheses", []):
         if "common_cause_tests" not in hypothesis:
@@ -971,6 +1005,60 @@ def review_case_deliverables(
                 _add_issue(errors, "unverified_payment_timing",
                            f"Finding '{fid}' needs a saved, journaled date comparison using the same invoice and payment rows.",
                            finding_id=fid)
+        if vf.get("evidence_verification"):
+            cited_dicts: list[dict[str, Any]] = []
+            cited_cells: list[set[str]] = []
+            all_prim_located = bool(primary_citations)
+            for cit in primary_citations:
+                ref = _resolve_citation(str(cit.get("file") or "").strip(), tracked)
+                rval = cit.get("row")
+                if ref is None or rval is None:
+                    all_prim_located = False
+                    continue
+                rstr = str(rval).strip()
+                if (*ref, rstr) not in located_citations:
+                    all_prim_located = False
+                    continue
+                if ref not in citation_row_dicts:
+                    try:
+                        citation_row_dicts[ref] = _read_citable_row_dicts(*ref)
+                    except (FinDataError, ValueError, OSError, BadZipFile, csv.Error):
+                        citation_row_dicts[ref] = {}
+                rdict = citation_row_dicts[ref].get(rstr)
+                if rdict is not None:
+                    cited_dicts.append(rdict)
+                cset = (citation_rows.get(ref) or {}).get(rstr)
+                if cset is not None:
+                    cited_cells.append(cset)
+            fv = verify_finding_against_sources(
+                vf,
+                cited_row_dicts=cited_dicts,
+                cited_cell_sets=cited_cells,
+                all_citations_located=all_prim_located,
+            )
+            if fv["verdict"] == "contradicted":
+                _add_issue(
+                    errors,
+                    "evidence_verification_contradicted",
+                    f"Finding '{fid}' failed 5-dimension evidence verification: {', '.join(fv['reasons'])}.",
+                    finding_id=fid,
+                    reasons=fv["reasons"],
+                )
+            elif fv["verdict"] == "insufficient_evidence" and vf["status"] != "insufficient_evidence":
+                _add_issue(
+                    errors,
+                    "evidence_verification_abstain_required",
+                    f"Finding '{fid}' has incomplete/unverified dimensions ({', '.join(fv['reasons'])}) and must abstain as insufficient_evidence.",
+                    finding_id=fid,
+                    reasons=fv["reasons"],
+                )
+            elif not fv["matches_recorded"]:
+                _add_issue(
+                    errors,
+                    "evidence_verification_drift",
+                    f"Finding '{fid}' evidence_verification outcomes differ from source recomputation ({fv['checks']}).",
+                    finding_id=fid,
+                )
         if strict_evidence and substantive and vf.get("decision") and any(c.get("excerpt") for c in primary_citations):
             comparison_key = (str(vf.get("check_kind") or ""), vf["summary"])
             if not any(locations <= located_citations for locations in comparison_proofs.get(comparison_key, [])):

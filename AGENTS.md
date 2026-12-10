@@ -96,11 +96,12 @@ New CFO/MIS/business-performance capabilities must preserve FinDet's existing fi
 - entity/currency/period isolation;
 - source provenance;
 - explicit distinction between verified, derived, forecast, assumption, stale and unknown;
+- 5-dimension claim verification (`period`, `source`, `units`, `accounting`, `formula`) via optional `evidence_verification` in `findings.json` / `review_report.py` when asserting material monetary/rate/variance claims;
 - evidence limitations;
 - non-accusatory forensic language;
 - review/parity gates where applicable.
 
-Agent flexibility applies to implementation and local operations, not to inventing financial facts or silently changing definitions.
+Agent flexibility applies to discovery, schema interpretation, and disposable read-only `Decimal` scan scripts in `working/` (never hardcode brittle filename/column regexes to guess business meaning), not to inventing financial facts or silently changing definitions.
 
 ### Local-first architecture
 

@@ -149,6 +149,113 @@ def test_country_discovery_requires_complete_balance_sheet_rows_in_one_scope(tmp
     assert complete["next_check"]["routes"] == [{"command": "controller", "input_flags": ["--balance-sheet"]}]
 
 
+def test_scoped_operational_check_keeps_cross_country_invoice_ids_apart(tmp_path: Path) -> None:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+        process = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
+                                 capture_output=True, text=True, encoding="utf-8")
+        assert process.returncode == expected, process.stderr or process.stdout
+        return json.loads(process.stdout or process.stderr)
+
+    case = tmp_path / "case"
+    run("case_manager.py", "init", "--case-dir", case, "--case-id", "mixed-group", "--title", "Review group payments",
+        "--concern", "Resolve repeated invoice references", "--period", "2026-04", "--business", "Example group",
+        "--objective", "Check each legal entity's payments", "--authorized-root", tmp_path)
+    row = {"currency": "USD", "period": "2026-04", "invoice_id": "INV-1", "invoice_no": "INV-1", "vendor_id": "V-1",
+           "vendor_name": "Example Vendor", "date": "2026-04-04", "amount": "150.00", "record_type": "invoice"}
+    us = {**row, "entity_id": "US-1", "jurisdiction": "US"}
+    uk = {**row, "entity_id": "UK-1", "jurisdiction": "UK"}
+    mixed = tmp_path / "group-invoices.json"
+    mixed.write_text(json.dumps([
+        {**us, "record_id": "US-I1"}, {**us, "record_id": "US-I2"}, uk,
+        {**us, "entity_id": ""}, {**us, "period": "2026-03"},
+    ]), encoding="utf-8")
+    run("case_manager.py", "add-evidence", "--case-dir", case, "--file", mixed, "--source-owner", "Finance",
+        "--period", "2026-04", "--independence", "internal_accounting")
+
+    def scope(entity: str, country: str) -> str:
+        return json.dumps({"entity_id": entity, "jurisdiction": country, "currency": "USD", "period": "2026-04"})
+
+    us_out = case / "working" / "us-duplicates.json"
+    for entity, country, output, count in (("US-1", "US", us_out, 2), ("UK-1", "UK", "working/uk-duplicates.json", 1)):
+        result = run("verify_checks.py", "duplicates", "--case-dir", case, "--input", mixed,
+                     "--scope-json", scope(entity, country), "--out", output)
+        assert result["scope_state"] == "checked" and result["scope_inputs"][0]["included"] == count
+        assert all(finding["review_scope"]["entity_id"] == entity for finding in result["findings"])
+        if country == "US":
+            assert result["findings"] and result["scope_inputs"][0]["scope_unverified"] == 1
+            assert sorted(c["row"] for c in result["findings"][0]["citations"]) == [1, 2]
+        else:
+            assert not result["findings"]
+
+    result = run("verify_checks.py", "uk-audit", "--case-dir", case, "--vat-books", mixed,
+                 "--scope-json", scope("US-1", "US"), expected=2)
+    assert "does not apply" in result["error"]
+    blocked = run("verify_checks.py", "duplicates", "--case-dir", case, "--input", mixed,
+                  "--scope-json", scope("AE-1", "AE"))
+    assert blocked["scope_state"] == "blocked" and not blocked["findings"]
+
+    triaged = run("triage.py", "--case-dir", case, "--input", us_out)
+    assert triaged["findings"][0]["review_scope"]["entity_id"] == "US-1"
+    report = run("case_manager.py", "report", "--case-dir", case)
+    text = Path(report["report_path"]).read_text(encoding="utf-8")
+    assert "**Review scope:** US-1 / US / USD / 2026-04" in text
+    assert "UK-1 / UK / USD / 2026-04 · checked" in text
+    assert "AE-1 / AE / USD / 2026-04 · blocked" in text
+    assert run("review_report.py", "--case-dir", case, "--markdown-only")["passed"]
+
+
+def test_overseas_scope_in_rupees_does_not_activate_india_cash_receipt_rules(tmp_path: Path) -> None:
+    cash = {"record_id": "R-1", "customer_name": "Customer One", "date": "2026-04-06",
+            "currency": "INR", "period": "2026-04", "direction": "inflow", "payment_mode": "cash", "amount": "200000"}
+    for country, expected in (("UK", False), ("IN", True)):
+        scope = {"entity_id": "Operator", "jurisdiction": country, "currency": "INR", "period": "2026-04"}
+        run = _check(tmp_path, "spend-summary", extra=("--scope-json", json.dumps(scope)), input=[{**cash, **scope}])
+        assert run["scope_state"] == "checked"
+        assert ("sec_269st_cash_receipt_limit_exceeded" in {finding["kind"] for finding in run["findings"]}) is expected
+
+
+def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_terms(tmp_path: Path) -> None:
+    debit = {"entity_id": "US-1", "bank_account_id": "US-USD", "currency": "USD", "date": "2026-04-04",
+             "movement_id": "D-1", "amount": "-105.00", "movement_kind": "intercompany_transfer"}
+    credit = {"entity_id": "UK-1", "bank_account_id": "UK-GBP", "currency": "GBP", "date": "2026-04-05",
+              "movement_id": "C-1", "amount": "79.00", "movement_kind": "intercompany_transfer"}
+    group = [{"entity_id": row["entity_id"], "bank_account_id": row["bank_account_id"], "group_id": "GROUP"}
+             for row in (debit, credit)]
+    settlement = {
+        "transfer_ref": "X-1", "settlement_date": "2026-04-04", "from_principal": "100.00", "fx_rate": "0.8",
+        "from_fee": "5.00", "to_fee": "1.00",
+        **{f"{side}_{key}": row[key] for side, row in (("from", debit), ("to", credit))
+           for key in ("entity_id", "bank_account_id", "currency", "movement_id")},
+    }
+
+    def check(rows: list[dict], terms: list[dict], owners: list[dict] | None = None) -> dict:
+        activity = tmp_path / "bank-posted.json"
+        activity.write_text(json.dumps(rows), encoding="utf-8")
+        return _check(tmp_path, "cross-border-transfers", extra=(
+            "--bank-statements", str(activity), "--positive-means", "inflow", "--as-of-date", "2026-04-30",
+        ), owned_accounts=group if owners is None else owners, settlements=terms)
+
+    verified = check([debit, credit], [settlement])
+    [pair] = verified["cross_border_pairs"]
+    assert (pair["from_principal"], pair["to_principal"], pair["from_fee"], pair["to_fee"]) == ("100.00", "80.00", "5.00", "1.00")
+    assert verified["coverage_limitations"] == [] and len(pair["citations"]) == 5
+    one_entity = check([debit, {**credit, "entity_id": "US-1"}], [{**settlement, "to_entity_id": "US-1"}],
+                       [{**owner, "entity_id": "US-1", "group_id": ""} for owner in group])
+    assert len(one_entity["cross_border_pairs"]) == 1
+    reversed_credit = {**credit, "movement_id": "R-1", "amount": "-79.00", "reverses_movement_id": "C-1"}
+    for rows, terms, owners, gap in (
+        ([debit], [settlement], group, "cross_border_transfer_missing_posted_leg"),
+        ([debit, credit, reversed_credit], [settlement], group, "cross_border_transfer_missing_posted_leg"),
+        ([debit, credit], [{**settlement, "fx_rate": ""}], group, "cross_border_transfer_terms_missing"),
+        ([debit, credit], [{**settlement, "fx_rate": "0.81"}], group, "cross_border_transfer_amount_or_date_unresolved"),
+        ([debit, credit], [settlement, {**settlement, "transfer_ref": "X-2"}], group, "cross_border_transfer_reused_reference"),
+        ([debit, credit], [settlement], [group[0], {**group[1], "group_id": "OTHER"}], "cross_border_transfer_unverified_ownership"),
+    ):
+        result = check(rows, terms, owners)
+        assert result["cross_border_pairs"] == []
+        assert gap in {limitation["kind"] for limitation in result["coverage_limitations"]}
+
+
 def test_us_discovery_accepts_one_size_independent_bank_export(tmp_path: Path) -> None:
     result = _check(
         tmp_path,

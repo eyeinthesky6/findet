@@ -100,10 +100,11 @@ def _check_194c_pan_rate_class(
     finding_seq: int,
     tds_rate_sections: dict[str, list[dict[str, Any]]],
     coverage: list[dict[str, Any]],
+    jurisdiction: str = "",
 ) -> tuple[int, dict[str, Any] | None]:
     """Screen a net settlement against the dated contractor rates by PAN class."""
     rate_str = net_match.get("matched_rate")
-    if cur != "INR" or rate_str is None:
+    if jurisdiction not in {"", "IN"} or cur != "INR" or rate_str is None:
         return finding_seq, None
     pan = next((x["pan"] for x in (inv_list + pay_list) if x.get("pan")), "")
     if not pan:
@@ -287,6 +288,7 @@ def check_invoice_payment_matching(
     deduction_rates: list[Decimal] | None = None,
     deduction_tolerance: Decimal = Decimal("1.00"),
     as_of_date: str | date | None = None,
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Reconcile invoices against payments across exact, credit-netted, and split-settlement passes."""
     warnings = detect_prompt_injection_markers(invoices) + detect_prompt_injection_markers(payments)
@@ -341,7 +343,7 @@ def check_invoice_payment_matching(
         "citations": [make_citation(first, "first row"), make_citation(copy, "repeated row")],
     } for first, copy in payment_copies)
 
-    tds_rate_sections = load_tds_rate_sections() if deduction_rates else {}
+    tds_rate_sections = load_tds_rate_sections() if deduction_rates and jurisdiction in {"", "IN"} else {}
     pos_invs: list[dict[str, Any]] = []
     credit_invs: list[dict[str, Any]] = []
     for row in unique_invoices:
@@ -845,6 +847,7 @@ def check_invoice_payment_matching(
                     finding_seq,
                     tds_rate_sections,
                     coverage,
+                    jurisdiction,
                 )
                 if tds_finding is not None:
                     findings.append(tds_finding)
@@ -1018,7 +1021,7 @@ def check_invoice_payment_matching(
                 }
             )
             finding_seq, tds_finding = _check_194c_pan_rate_class(
-                [inv], [pay], nm, inv["currency"], finding_seq, tds_rate_sections, coverage,
+                [inv], [pay], nm, inv["currency"], finding_seq, tds_rate_sections, coverage, jurisdiction,
             )
             if tds_finding is not None:
                 findings.append(tds_finding)
@@ -1131,6 +1134,7 @@ def check_invoice_payment_matching(
                             finding_seq,
                             tds_rate_sections,
                             coverage,
+                            jurisdiction,
                         )
                         if tds_finding is not None:
                             findings.append(tds_finding)

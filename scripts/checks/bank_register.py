@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date
 from fractions import Fraction
 from typing import Any
 
 from checks.bank_balance import StatementMovement, check_statement_balances, parse_bank_amount
 from checks.bank_patterns import Scope, _gap, _load_movements, _money, _own_transfers, _scope, _text
-from finmath import FinDataError, detect_prompt_injection_markers, make_check_result, make_citation, parse_date
+from finmath import FinDataError, detect_prompt_injection_markers, make_check_result, make_citation, parse_date, parse_decimal, quantize_money, split_export_copies
+from jurisdictions import independent_record_sources
+
+_GROUP_TRANSFER_KINDS = frozenset({"cross_border_transfer", "intercompany_transfer", "fx_transfer"})
 
 
 def _statement_checks(
@@ -139,7 +142,7 @@ def check_bank_register(
             state = "unclassified_account"
             issues.append(_gap("cash_register_account_unconfirmed", "Confirm the account owner and type.", [item.row]))
         elif state == "posted_activity" and (
-            ref or item.field("movement_kind").casefold() in {"internal_transfer", "card_settlement", "card_payment"}
+            ref or item.field("movement_kind").casefold() in (_GROUP_TRANSFER_KINDS | {"internal_transfer", "card_settlement", "card_payment"})
         ):
             state = "unresolved_transfer"
             if not ref:
@@ -211,6 +214,107 @@ def register_movements(document: dict[str, Any]) -> list[dict[str, Any]]:
             raise FinDataError("The cash register contains invalid or duplicate movement evidence.")
         seen.add(key)
     return records
+
+
+def check_cross_border_transfers(
+    bank_rows: list[dict[str, Any]], ownership: list[dict[str, Any]], settlements: list[dict[str, Any]], *,
+    as_of: date, positive_means: str, date_format: str = "%Y-%m-%d", transfer_days: int = 7,
+) -> dict[str, Any]:
+    """Tie confirmed cross-entity or FX transfers without netting their currencies."""
+    if transfer_days < 0:
+        raise FinDataError("Use a nonnegative settlement window.")
+    movements, blocked, gaps = _load_movements(bank_rows, as_of, date_format, positive_means, None)
+    reversals = {(item.scope, item.field("reverses_movement_id")) for item in movements.values()
+                 if item.field("reverses_movement_id")}
+    owned: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for row in ownership:
+        key = (_text(row, "entity_id"), _text(row, "bank_account_id"))
+        if all(key):
+            owned[key].append(row)
+
+    def leg(row: dict[str, Any], side: str) -> tuple[Scope, str]:
+        scoped = {key: row.get(f"{side}_{key}") for key in ("entity_id", "bank_account_id", "currency")}
+        return _scope(scoped, None), _text(row, f"{side}_movement_id")
+
+    seen, repeated = split_export_copies(settlements, "transfer_ref")
+    references = Counter(_text(row, "transfer_ref") for row in seen)
+    reserved: Counter[tuple[Scope, str]] = Counter()
+    requests = []
+    for row in seen:
+        try:
+            out_key, in_key = leg(row, "from"), leg(row, "to")
+        except FinDataError:
+            gaps.append(_gap("cross_border_transfer_scope_missing", "Get the entity, bank account and currency for both confirmed settlement legs.", [row]))
+            continue
+        reserved.update((out_key, in_key))
+        requests.append((row, out_key, in_key))
+
+    pairs = []
+    for row, debit_key, credit_key in requests:
+        ref = _text(row, "transfer_ref")
+        debit, credit = movements.get(debit_key), movements.get(credit_key)
+        debit_owners, credit_owners = owned[debit_key[0][:2]], owned[credit_key[0][:2]]
+        if not ref or references[ref] != 1 or reserved[debit_key] != 1 or reserved[credit_key] != 1:
+            gaps.append(_gap("cross_border_transfer_reused_reference", "Resolve the repeated confirmation or bank movement before pairing it.", [row]))
+            continue
+        if not debit or not credit or any(key[0] in blocked or key in reversals for key in (debit_key, credit_key)):
+            gaps.append(_gap("cross_border_transfer_missing_posted_leg", "Get both original posted movements and any reversal before pairing the transfer.", [row]))
+            continue
+        if len(debit_owners) != 1 or len(credit_owners) != 1:
+            gaps.append(_gap("cross_border_transfer_unverified_ownership", "Confirm each sending and receiving account owner.", [row]))
+            continue
+        debit_owner, credit_owner = debit_owners[0], credit_owners[0]
+        group = _text(debit_owner, "group_id")
+        same_entity = debit.scope[0] == credit.scope[0]
+        if not same_entity and (not group or group != _text(credit_owner, "group_id")):
+            gaps.append(_gap("cross_border_transfer_unverified_ownership", "Get evidence that both entities are within the reporting group.", [row, debit_owner, credit_owner]))
+            continue
+        evidence = [row, debit.row, credit.row, debit_owner, credit_owner]
+        if not all(independent_record_sources(row, item.row) for item in (debit, credit)):
+            gaps.append(_gap("cross_border_transfer_confirmation_needed", "Get a settlement confirmation independent of the posted statements.", evidence))
+            continue
+        from_currency, to_currency = debit.scope[2], credit.scope[2]
+        try:
+            settled = parse_date(row.get("settlement_date"), fmt=date_format)
+            principal = parse_bank_amount(row.get("from_principal"), from_currency)
+            send_fee = parse_bank_amount(row.get("from_fee"), from_currency)
+            receive_fee = parse_bank_amount(row.get("to_fee"), to_currency)
+            rate = Fraction(parse_decimal(row.get("fx_rate"), "fx_rate"))
+            if principal <= 0 or send_fee < 0 or receive_fee < 0 or rate <= 0 or (from_currency == to_currency and rate != 1):
+                raise FinDataError("Invalid settlement principal, FX quote or fee.")
+        except (FinDataError, TypeError, ValueError):
+            gaps.append(_gap("cross_border_transfer_terms_missing", "Get the dated settlement confirmation with source principal, destination units per source unit and both fees.", evidence))
+            continue
+        expected_credit = Fraction(quantize_money(principal * rate, to_currency)) - receive_fee
+        if (
+            settled > as_of or max(abs((item.posted - settled).days) for item in (debit, credit)) > transfer_days
+            or (same_entity and from_currency == to_currency)
+            or debit.field("counterparty_account_id") not in {"", credit.scope[1]}
+            or credit.field("counterparty_account_id") not in {"", debit.scope[1]}
+            or any(item.field("return_ref") or item.field("reverses_movement_id") for item in (debit, credit))
+            or debit.cash != -(principal + send_fee) or credit.cash != expected_credit or expected_credit <= 0
+        ):
+            gaps.append(_gap("cross_border_transfer_amount_or_date_unresolved", "Reconcile the directions, posting dates, FX and fees before excluding these amounts from group spend.", evidence))
+            continue
+        pairs.append({
+            "transfer_ref": ref, "group_id": group, "settlement_date": settled.isoformat(),
+            "from_entity_id": debit.scope[0], "from_currency": from_currency, "from_movement_id": debit.movement_id,
+            "from_principal": _money(principal, from_currency), "from_fee": _money(send_fee, from_currency),
+            "to_entity_id": credit.scope[0], "to_currency": to_currency, "to_movement_id": credit.movement_id,
+            "to_principal": _money(credit.cash + receive_fee, to_currency), "to_fee": _money(receive_fee, to_currency),
+            "fx_rate": str(parse_decimal(row["fx_rate"], "fx_rate")),
+            "citations": [make_citation(item) for item in evidence],
+        })
+    for movement_key, item in movements.items():
+        if movement_key not in reserved and item.field("movement_kind").casefold() in _GROUP_TRANSFER_KINDS:
+            gaps.append(_gap("cross_border_transfer_confirmation_needed", "Get a settlement confirmation and the other posted leg for this movement.", [item.row]))
+    return make_check_result(
+        check_name="cross_border_transfers", parameters={"as_of": as_of.isoformat(), "transfer_days": transfer_days},
+        input_summary={"posted_rows": len(movements), "settlement_records": len(seen), "confirmed_pairs": len(pairs)},
+        findings=[], lookalikes_filtered=[{"kind": "duplicate_settlement_export", "count": len(repeated)}] if repeated else [],
+        coverage_limitations=gaps, untrusted_text_warnings=detect_prompt_injection_markers(bank_rows + ownership + settlements),
+        extra={"cross_border_pairs": pairs},
+    )
 
 
 def forecast_movements(document: dict[str, Any]) -> list[dict[str, Any]]:

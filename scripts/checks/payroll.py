@@ -81,6 +81,7 @@ def check_payroll_reconciliation(
     mom_spike_pct: Decimal = Decimal("25"),
     mom_min_amount: Decimal = Decimal("5000"),
     default_currency: str | None = None,
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Run HR & Payroll reconciliation checks across register, bank, prior month, challans, and F&F."""
     if not payroll_register and not bank_payments and not fnf_settlements:
@@ -278,7 +279,7 @@ def check_payroll_reconciliation(
                     "citations": [make_citation(row, f"{head.upper()} deduction") for row in statutory_rows[head]]
                     + challan_cites[head],
                 })
-    else:
+    elif jurisdiction in {"", "IN"}:
         coverage.append({"kind": "statutory_challans_missing", "detail": "No --challans provided; EPF/ESIC/PT/TDS challan tie-out skipped."})
 
     # 5. F&F Recovery Leakage

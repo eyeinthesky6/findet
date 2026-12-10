@@ -89,6 +89,7 @@ from incidents import (
     incident_reference,
     operational_review_key,
 )
+from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 
 SCHEMA_VERSION = "1.0"
@@ -975,7 +976,14 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         out["check_family"] = str(raw["check_family"])
     if raw.get("coverage_gap") is True and status == "insufficient_evidence":
         out["coverage_gap"] = True
+    if raw.get("review_status") == "unvalidated_pending_practitioner_review":
+        out["review_status"] = raw["review_status"]
     try:
+        if "review_scope" in raw:
+            scope = normalize_review_scope(raw["review_scope"])
+            if currency and currency != scope["currency"]:
+                raise FinDataError("Finding currency does not match its review scope.")
+            out["review_scope"] = scope
         if raw.get("incident"):
             out["incident"] = incident_reference(raw["incident"])
         if "connections" in raw:
@@ -1450,6 +1458,7 @@ def save_triage_findings(
         return (
             finding.get("check_kind"), finding.get("currency"), sources, finding.get("summary"),
             _parse_impact(finding.get("financial_impact")), finding.get("status"),
+            tuple(sorted(finding.get("review_scope", {}).items())),
         )
 
     _ensure_case_exists(case_dir)
@@ -2434,6 +2443,11 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             issue = issue_by_finding.get(f["id"])
             if issue:
                 lines.insert(len(lines) - 1, f"- **Review queue:** Issue {issue}")
+            if scope := f.get("review_scope"):
+                label = " / ".join(scope[field] for field in ("entity_id", "jurisdiction", "currency", "period", "registration_id") if field in scope)
+                lines.insert(len(lines) - 1, f"- **Review scope:** {label}")
+            if f.get("review_status") == "unvalidated_pending_practitioner_review":
+                lines.insert(len(lines) - 1, "- **Statutory screen:** Practitioner validation pending.")
             if f["citations"]:
                 for cit in f["citations"]:
                     loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])

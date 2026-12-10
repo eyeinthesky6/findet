@@ -6,6 +6,7 @@ Subcommands:
   bank-close     - explain the close between bank postings and the cash book
   bank-patterns  - missing returns, recurring debit increases and internal transfers
   bank-register  - consolidate posted bank and card activity
+  cross-border-transfers - tie both bank legs to ownership and FX settlement evidence
   bank-review    - compare bills to terms and review recurring charges
   duplicates     - exact and near-duplicate invoices/payments (lookalike-aware)
   match          - invoice-to-payment matching (credit/TDS/PG netted & subset-sum)
@@ -41,7 +42,7 @@ import csv
 import hashlib
 import json
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -56,7 +57,7 @@ from checks.ar_close import check_ar_close_controls
 from checks.bank_activity import check_bank_activity
 from checks.bank_close import check_bank_close
 from checks.bank_patterns import check_bank_patterns
-from checks.bank_register import check_bank_register, forecast_movements
+from checks.bank_register import check_bank_register, check_cross_border_transfers, forecast_movements
 from checks.bank_review import check_bank_review
 from checks.completeness import check_completeness_and_controls
 from checks.controller import check_controller_audit
@@ -83,10 +84,10 @@ from checks.uae_statutory import check_uae_statutory_audit
 from checks.uk_statutory import check_uk_statutory_audit
 from checks.us_statutory import check_us_statutory_audit
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FINDET_VERSION, FinDataError, atomic_write_text, load_json_object, load_records, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
+from finmath import FINDET_VERSION, FinDataError, atomic_write_text, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
-from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, resolve_active_jurisdictions
+from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, normalize_review_scope, resolve_active_jurisdictions, review_scope_match
 from profile_manager import load_profile
 
 
@@ -96,6 +97,7 @@ def _add_common_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--task-id", default="", help="Associate the run with an existing task in --case-dir.")
     p.add_argument("--profile-dir", default="", help="Optional company profile dir to inherit currency/limits/recipes.")
     p.add_argument("--default-currency", default="", help="Fallback ISO currency when rows omit currency.")
+    p.add_argument("--scope-json", default="", help="Restrict mapped rows to an explicit entity, jurisdiction, currency and period before checking.")
     p.add_argument("--date-format", default="%Y-%m-%d", help="Expected strptime date format (default: %%Y-%%m-%%d).")
     p.add_argument(
         "--allow-non-private-dir",
@@ -159,6 +161,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_register_cash.add_argument("--as-of-date", required=True)
     p_register_cash.add_argument("--transfer-days", type=int, default=7)
     _add_common_flags(p_register_cash)
+
+    p_cross_border = sub.add_parser("cross-border-transfers", help="Verify cross-entity and FX transfers from both posted bank legs.")
+    p_cross_border.add_argument("--bank-statements", action="append", required=True)
+    p_cross_border.add_argument("--owned-accounts", required=True)
+    p_cross_border.add_argument("--settlements", required=True)
+    p_cross_border.add_argument("--as-of-date", required=True)
+    p_cross_border.add_argument("--positive-means", choices=("inflow", "outflow"), required=True)
+    p_cross_border.add_argument("--transfer-days", type=int, default=7)
+    _add_common_flags(p_cross_border)
 
     p_review_cash = sub.add_parser("bank-review", help="Check paid bills and recurring purchases against supplied evidence.")
     p_review_cash.add_argument("--cash-register", default="")
@@ -550,7 +561,7 @@ def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None)
     return coa_roles or None
 
 
-def _run_command(args: argparse.Namespace) -> dict[str, Any]:
+def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[dict[str, Any]]] = load_records) -> dict[str, Any]:
     profile: dict[str, Any] | None = load_profile(Path(args.profile_dir)) if getattr(args, "profile_dir", "") else None
     default_cur = (
         (args.default_currency or "").strip()
@@ -558,6 +569,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
         or None
     )
     date_fmt = args.date_format
+    review_jurisdiction = getattr(args, "review_jurisdiction", "")
     if args.command == "bank-activity":
         return check_bank_activity(
             load_records(args.input), positive_means=args.positive_means, movement_id_field=args.movement_id_field,
@@ -601,6 +613,15 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             load_records(args.statement_controls) if args.statement_controls else [],
             as_of=parse_date(args.as_of_date), positive_means=args.positive_means, date_format=date_fmt, transfer_days=args.transfer_days,
             supplied_files={Path(path).name for path in args.bank_statements},
+        )
+    if args.command == "cross-border-transfers":
+        _require_distinct_inputs(*args.bank_statements, args.owned_accounts, args.settlements)
+        return check_cross_border_transfers(
+            [row for path in args.bank_statements for row in load_records(path, include_input_identity=True)],
+            load_records(args.owned_accounts, include_input_identity=True),
+            load_records(args.settlements, include_input_identity=True),
+            as_of=parse_date(args.as_of_date, fmt=date_fmt), positive_means=args.positive_means,
+            date_format=date_fmt, transfer_days=args.transfer_days,
         )
     if args.command == "bank-review":
         _require_distinct_inputs(args.cash_register, args.bill_lines, args.rates, args.renewals, args.invoice_summaries)
@@ -699,6 +720,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             deduction_rates=rates,
             deduction_tolerance=parse_decimal(args.deduction_tolerance, "deduction_tolerance"),
             as_of_date=args.as_of_date or None,
+            jurisdiction=review_jurisdiction,
         )
         result["comparison_source"] = payment_input
         return result
@@ -808,6 +830,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             concentration_alert_pct=conc_pct,
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
+            jurisdiction=review_jurisdiction,
         )
     if args.command == "cfo-cashflow":
         if not any((args.input, args.cash_register, args.open_invoices)):
@@ -941,6 +964,7 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             mom_spike_pct=_resolve_threshold(args.mom_spike_pct, profile, "mom_spike_pct", "25"),
             mom_min_amount=_resolve_threshold(args.mom_min_amount, profile, "mom_min_amount", "5000"),
             default_currency=str(default_cur or ""),
+            jurisdiction=review_jurisdiction,
         )
     if args.command == "tax-crossfile":
         return check_tax_crossfile_reconciliation(
@@ -1083,6 +1107,100 @@ def _run_command(args: argparse.Namespace) -> dict[str, Any]:
             default_currency=str(default_cur or ""),
         )
     raise ValueError(f"Unsupported command: {args.command}")
+
+
+_ROW_SCOPED_CHECKS = frozenset({
+    "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
+    "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
+    "forensics", "controller", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
+    "treasury-audit", "check-delta", "process-gaps", "uk-audit", "uae-audit", "us-audit",
+})
+_CHECK_JURISDICTIONS = {
+    "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "tax-crossfile": "IN", "statutory-audit": "IN",
+}
+_PRIOR_SCOPE_INPUTS = {"controller": "prior_trial_balance", "payroll": "prior_payroll", "check-delta": "prior"}
+
+
+class _ScopeInputMissing(Exception):
+    """A supplied input has no records in the requested comparison scope."""
+
+
+def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
+    scope_config = load_json_object(args.scope_json)
+    prior_period = scope_config.pop("prior_period", None)
+    scope = normalize_review_scope(scope_config)
+    if (
+        args.command not in _ROW_SCOPED_CHECKS
+        or (args.command == "operational-review" and args.evidence_packet)
+        or (args.command == "cfo-cashflow" and args.cash_register)
+    ):
+        raise FinDataError("For this workflow, prepare and register its scope-specific inputs before running the check.")
+    country = _CHECK_JURISDICTIONS.get(args.command)
+    if (country and country != scope["jurisdiction"]) or (
+        args.command == "payroll" and args.challans and scope["jurisdiction"] != "IN"
+    ):
+        raise FinDataError("This statutory check or input does not apply to the selected jurisdiction.")
+    if args.default_currency and args.default_currency.strip().upper() != scope["currency"]:
+        raise FinDataError("Default currency must agree with the review scope currency.")
+    args = argparse.Namespace(**{**vars(args), "default_currency": scope["currency"], "review_jurisdiction": scope["jurisdiction"]})
+    prior_path = getattr(args, _PRIOR_SCOPE_INPUTS.get(args.command, ""), None)
+    prior_scope = None
+    if prior_path or prior_period is not None:
+        prior_scope = normalize_review_scope({**scope, "period": prior_period})
+        if not prior_path or prior_scope == scope:
+            raise FinDataError("Provide a prior input and a distinct prior_period together for a scoped comparison.")
+        resolved_prior = Path(prior_path).expanduser().resolve()
+        if _collect_input_paths(args).count(str(resolved_prior)) > 1:
+            raise FinDataError("Prepare separate current and prior inputs before comparing the periods.")
+    else:
+        resolved_prior = None
+
+    input_coverage: list[dict[str, Any]] = []
+    limitations: list[dict[str, Any]] = []
+
+    def load_scoped(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
+        records = load_records(path, **kwargs)
+        source = Path(path).expanduser().resolve()
+        wanted = prior_scope if source == resolved_prior and prior_scope else scope
+        counts = dict.fromkeys(("included", "outside_scope", "scope_unverified"), 0)
+        selected = []
+        unknown: list[dict[str, Any]] = []
+        for row in records:
+            state = review_scope_match(row, wanted)
+            counts[state] += 1
+            if state == "included":
+                selected.append(row)
+            elif state == "scope_unverified" and len(unknown) < 5:
+                unknown.append(make_citation(row))
+        input_coverage.append({"file": str(source), "period": wanted["period"], **counts})
+        if counts["scope_unverified"]:
+            limitations.append({
+                "kind": "check_input_scope_unverified",
+                "detail": f"{source.name} has {counts['scope_unverified']} row(s) with missing or conflicting scope. Confirm the original scope fields.",
+                "citations": unknown,
+            })
+        if not selected:
+            raise _ScopeInputMissing(f"{source.name} has no usable rows in the selected scope for {wanted['period']}.")
+        return selected
+
+    try:
+        result = _run_command(args, load_records=load_scoped)
+        state = "checked"
+    except _ScopeInputMissing as exc:
+        result = make_check_result(check_name=args.command, parameters={}, input_summary={}, findings=[],
+                                   lookalikes_filtered=[], coverage_limitations=[], untrusted_text_warnings=[])
+        limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
+        state = "blocked"
+    result["parameters"]["review_scope"] = scope
+    if prior_scope:
+        result["parameters"]["prior_period"] = prior_scope["period"]
+    result["review_scope"] = scope
+    result["scope_state"] = state
+    result["scope_inputs"] = input_coverage
+    for finding in result["findings"]:
+        finding["review_scope"] = scope
+    result["coverage_limitations"].extend({**limitation, "review_scope": scope} for limitation in limitations)
+    return result
 
 
 def _discover_us_inputs(paths: list[str], *, focus: str) -> dict[str, Any]:
@@ -1259,11 +1377,14 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     if recipe_val:
         resolved_recipe = _resolve_recipe_path(recipe_val, getattr(args, "profile_dir", ""))
         resolved.append(str(Path(resolved_recipe).expanduser().resolve()))
+    scope_input = getattr(args, "scope_json", "")
+    if scope_input.startswith("@"):
+        resolved.append(str(Path(scope_input[1:]).expanduser().resolve()))
     if args.command == "invoice-forensics":
         resolved.extend(map(str, _invoice_doc_paths(args)))
     if args.command == "operational-review" and args.evidence_packet and args.case_dir:
         resolved.append(str((Path(args.case_dir).expanduser() / "evidence-manifest.json").resolve()))
-    if args.command in {"bank-patterns", "bank-register"}:
+    if args.command in {"bank-patterns", "bank-register", "cross-border-transfers"}:
         resolved.extend(str(Path(path).expanduser().resolve()) for path in args.bank_statements)
     return resolved
 
@@ -1405,7 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
                             max_stdout_findings=args.max_stdout_findings,
                         )
                         return 0
-        result = _run_command(args)
+        result = _run_scoped_command(args) if args.scope_json else _run_command(args)
         if args.command == "bank-close" or (args.command == "operational-review" and args.evidence_packet):
             original_inputs = result["original_evidence_files"]
             if out_path is not None:
@@ -1450,6 +1571,8 @@ def main(argv: list[str] | None = None) -> int:
                         "findings_count": len(result.get("findings", [])),
                         "lookalikes_filtered_count": len(result.get("lookalikes_filtered", [])),
                         "coverage_limitations_count": len(result.get("coverage_limitations", [])),
+                        **({"scope_state": result["scope_state"], "scope_inputs": result["scope_inputs"]}
+                           if "scope_state" in result else {}),
                         "scope_counts": {
                             name: value for name, value in result.get("input_summary", {}).items()
                             if type(value) is int and value >= 0
@@ -1460,6 +1583,8 @@ def main(argv: list[str] | None = None) -> int:
                            if args.command == "bank-activity" and out_path is not None else {}),
                         **({"bank_pattern_review": result["bank_pattern_review"]}
                            if args.command == "bank-patterns" and out_path is not None else {}),
+                        **({"cross_border_pairs": result["cross_border_pairs"]}
+                           if args.command == "cross-border-transfers" and out_path is not None else {}),
                         **({key: result[key] for key in ("cash_register_review", "bank_review_summary") if key in result}
                            if args.command in {"bank-register", "bank-review"} and out_path is not None else {}),
                         **({"cash_register_source": result["cash_register_source"]} if "cash_register_source" in result else {}),

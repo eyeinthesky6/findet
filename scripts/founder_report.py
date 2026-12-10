@@ -185,12 +185,19 @@ def _bank_close_result(run: dict[str, Any]) -> str:
 def audit_coverage_rows(journal: list[dict[str, Any]]) -> list[list[str]]:
     """Show what the case actually ran alongside unresolved core questions."""
     runs: dict[str, dict[str, Any]] = {}
+    scoped: dict[str, dict[tuple[str, ...], dict[str, Any]]] = {}
     for entry in journal:
         action = str(entry.get("action", ""))
         outputs = entry.get("outputs")
         if not action.startswith("verify_") or not isinstance(outputs, dict):
             continue
         check = action.removeprefix("verify_")
+        parameters = entry.get("parameters") or {}
+        scope = parameters.get("review_scope")
+        if isinstance(scope, dict) and outputs.get("scope_state") in {"checked", "blocked"}:
+            key = tuple(str(scope.get(field) or "") for field in ("entity_id", "jurisdiction", "currency", "period", "registration_id"))
+            scoped.setdefault(check, {})[key] = outputs
+            continue
         if check == "payout_reassessment" or all(
             type(outputs.get(field)) is int and outputs[field] >= 0
             for field in ("findings_count", "coverage_limitations_count")
@@ -207,11 +214,20 @@ def audit_coverage_rows(journal: list[dict[str, Any]]) -> list[list[str]]:
                 runs.pop("contract-payment-timing", None)
 
     rows = [AUDIT_COVERAGE_HEADER]
-    extra = sorted(set(runs) - {check for _, checks, _ in AUDIT_AREAS for check in checks})
+    extra = sorted((runs.keys() | scoped.keys()) - {check for _, checks, _ in AUDIT_AREAS for check in checks})
     audit_areas = (*AUDIT_AREAS, ("Other checks run", tuple(extra), "See the saved check results.")) if extra else AUDIT_AREAS
     for area, checks, evidence in audit_areas:
         results: list[str] = []
         for check in checks:
+            for key, scoped_run in sorted(scoped.get(check, {}).items()):
+                label = " / ".join(filter(None, key))
+                included = sum(record["included"] for record in scoped_run.get("scope_inputs", []))
+                unresolved = sum(record["scope_unverified"] for record in scoped_run.get("scope_inputs", []))
+                results.append(
+                    f"{check.replace('-', ' ').capitalize()} · {label} · {scoped_run['scope_state']}. "
+                    f"{included} rows selected, {unresolved} rows need scope confirmation, "
+                    f"{scoped_run['findings_count']} flags and {scoped_run['coverage_limitations_count']} coverage limits."
+                )
             if check == "bank-close":
                 results.extend(_bank_close_result(run) for run in latest_bank_close_runs(journal))
                 continue
@@ -236,6 +252,13 @@ def audit_coverage_rows(journal: list[dict[str, Any]]) -> list[list[str]]:
                     ]
                     if counts:
                         result += ". " + ", ".join(counts) + "."
+                if check == "cross-border-transfers":
+                    for pair in run.get("cross_border_pairs", []):
+                        result += (
+                            f" {pair['transfer_ref']} tied {pair['from_entity_id']} {pair['from_currency']} "
+                            f"{pair['from_principal']} to {pair['to_entity_id']} {pair['to_currency']} {pair['to_principal']}. "
+                            f"Fees {pair['from_currency']} {pair['from_fee']} and {pair['to_currency']} {pair['to_fee']}."
+                        )
                 if check == "bank-activity" and "statement_activity" in run:
                     for item in run["statement_activity"]:
                         currency = item["currency"]

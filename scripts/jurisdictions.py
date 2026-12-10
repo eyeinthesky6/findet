@@ -94,6 +94,64 @@ def normalize_jurisdiction(value: str) -> str:
     return _ALIASES[token]
 
 
+_SCOPE_FIELDS = {
+    "entity_id": ("entity_id", "legal_entity_id"),
+    "jurisdiction": ("jurisdiction", "entity_jurisdiction", "tax_jurisdiction"),
+    "currency": ("currency", "currency_code", "ccy"),
+    "period": ("period", "reporting_period", "filing_period", "vat_period", "pay_period", "tax_month"),
+    "registration_id": ("registration_id", "filing_registration_id", "vat_registration_id", "sales_tax_registration_id"),
+}
+
+
+def _scope_value(field: str, value: str) -> str:
+    if field == "jurisdiction":
+        token = value.upper()
+        # A group can include a country outside the installed statutory packs.
+        return _ALIASES.get(token, token) if re.fullmatch(r"[A-Z]{2}", token) else normalize_jurisdiction(value)
+    if field == "currency":
+        value = value.upper()
+        if not re.fullmatch(r"[A-Z]{3}", value):
+            raise ValueError("Scope currency must be a three-letter code.")
+    return value
+
+
+def normalize_review_scope(raw: Any) -> dict[str, str]:
+    """Validate an explicit scope that can travel with a check result and finding."""
+    required = {"entity_id", "jurisdiction", "currency", "period"}
+    if not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - _SCOPE_FIELDS.keys():
+        raise FinDataError("Supply entity_id, jurisdiction, currency and period in the review scope, with registration_id if needed.")
+    scope = {}
+    for name, value in raw.items():
+        if not isinstance(value, str) or not value.strip() or len(value) > 160 or any(ord(char) < 32 for char in value):
+            raise FinDataError(f"Invalid review scope field '{name}'.")
+        try:
+            scope[name] = _scope_value(name, value.strip())
+        except ValueError as exc:
+            raise FinDataError(str(exc)) from exc
+    return scope
+
+
+def review_scope_match(row: dict[str, Any], wanted: dict[str, str]) -> str:
+    """Use only explicit source fields. Conflicting or missing fields never establish membership."""
+    incomplete = False
+    for field, expected in wanted.items():
+        actual = set()
+        for key in _SCOPE_FIELDS[field]:
+            value = str(row.get(key) or "").strip()
+            if value:
+                try:
+                    actual.add(_scope_value(field, value))
+                except ValueError:
+                    incomplete = True
+        if len(actual) > 1:
+            incomplete = True
+        elif actual and expected not in actual:
+            return "outside_scope"
+        elif not actual:
+            incomplete = True
+    return "scope_unverified" if incomplete else "included"
+
+
 def normalize_jurisdiction_list(values: list[str] | tuple[str, ...] | str | None) -> list[str]:
     """Parse and deduplicate a list or comma-separated string of jurisdictions."""
     if values is None:
@@ -463,6 +521,17 @@ def _independent_discovery_sources(left: tuple[str, str], right: tuple[str, str]
         left_original == posixpath.basename(right_original)
         or right_original == posixpath.basename(left_original)
     )
+
+
+def independent_record_sources(left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """Check that loaded records cite distinguishable originals and physical inputs."""
+    def identities(row: dict[str, Any]) -> tuple[str, str]:
+        original = str(row.get("_original_source") or row.get("_source_file") or "").strip()
+        physical = str(row.get("_input_identity") or "").strip()
+        return physical, _discovery_source_file(original) if original else ""
+
+    first, second = identities(left), identities(right)
+    return all(first + second) and _independent_discovery_sources(first, second)
 
 
 def _scoped_pair_status(

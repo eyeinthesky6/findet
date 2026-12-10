@@ -28,6 +28,7 @@ from checks.spend_channels import CHANNEL_TITLES
 from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, normalize_account, normalize_id, normalize_name, parse_decimal, protect_inputs, read_text_auto, workspace_output_path
 from founder_report import recorded_connections
 from incidents import bind_incident_links, decision_reference, incident_reference, operational_review_key
+from jurisdictions import normalize_review_scope
 from profile_manager import load_profile
 
 _STATUS_ORDER = {
@@ -228,11 +229,12 @@ def _infer_check_family(check_name: str, kind: str) -> str:
     return "other"
 
 
-def _rank_key(item: dict[str, Any]) -> tuple[int, Decimal, str, str, str, str, str]:
+def _rank_key(item: dict[str, Any]) -> tuple[int, str, Decimal, str, str, str, str, str]:
     raw_imp = item.get("excess_amount")
     impact = parse_decimal(raw_imp, "excess_amount") if raw_imp not in (None, "") else Decimal("0")
     return (
         _STATUS_ORDER.get(item.get("status", "unexplained_anomaly"), 9),
+        str(item.get("currency") or "") if item.get("review_scope") else "",
         -impact,
         str(item.get("kind") or ""),
         str(item.get("currency") or ""),
@@ -256,7 +258,7 @@ def _merge_citations(existing: list[dict[str, Any]], incoming: list[dict[str, An
     return merged
 
 
-_SourceClaim = tuple[str, str, str, str, Decimal, tuple[tuple[str, int, str], ...]]
+_SourceClaim = tuple[str, str, str, str, Decimal, tuple[tuple[str, int, str], ...], tuple[tuple[str, str], ...]]
 
 
 def _source_claim(
@@ -287,7 +289,8 @@ def _source_claim(
         rows.add((file, row, record))
     if len(rows) < 2 or len(rows) != len(ids) or sorted(row[2] for row in rows) != sorted(map(str, ids)):
         return None
-    return (path, digest, vendor, currency, parse_decimal(amount, "excess_amount"), tuple(sorted(rows)))
+    scope = normalize_review_scope(finding["review_scope"]) if "review_scope" in finding else {}
+    return (path, digest, vendor, currency, parse_decimal(amount, "excess_amount"), tuple(sorted(rows)), tuple(sorted(scope.items())))
 
 
 def _build_title(raw: dict[str, Any], fid: str) -> str:
@@ -557,6 +560,8 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
         "missing_evidence": list(raw.get("missing_evidence") or raw.get("recommended_corroboration") or []),
         "hypothesis_ids": [],
         "playbook": playbook,
+        **({"review_scope": normalize_review_scope(raw["review_scope"])} if "review_scope" in raw else {}),
+        **({"review_status": raw["review_status"]} if raw.get("review_status") == "unvalidated_pending_practitioner_review" else {}),
         **({"incident": incident_reference(raw["incident"])} if raw.get("incident") else {}),
         **({"decision": decision_reference(raw["decision"])} if raw.get("decision") else {}),
     }

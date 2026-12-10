@@ -41,6 +41,26 @@ When the document supplies a role that its columns cannot establish, add an `evi
 
 For UK and UAE paired checks, provide a common `entity_id`, `currency` and `period` in both records. VAT also needs `filing_registration_id` or `vat_registration_id`, identifying the registration on the return and its books. Preserve any dates, amounts, scope and role citation when making these assignments.
 
+### Multi-country investigations
+
+Start one case for the business objective. A US supplier, a UK bank account and a UAE filing registration can belong to one operation and still answer different questions. Use the governing entity or filing registration for the check. Keep management consolidations, standalone books and equity-accounted investments as separate reporting scopes. Identify a branch or subsidiary where its evidence can affect the answer. Keep statutory packs limited to the relevant jurisdiction. Other explicitly named two-letter country codes can use universal scoped checks.
+
+Map `entity_id`, `jurisdiction`, `currency` and `period` on each checked row using verified scope from the source. Add `registration_id` for a particular filing population. Identify the entity from the account owner, ledger or return. Keep the transaction's original units and provenance. For historical comparisons give the applicable case period to the working data and preserve each original transaction date. Add `prior_period` and prepare a separate prior export when the command takes a prior trial balance, payroll file or snapshot.
+
+For example, save a case-local `uk-scope.json` with the confirmed values and use it for the relevant checks. This invoice check can safely take a mapped multi-entity export and keeps the selected source row references.
+
+```json
+{"entity_id":"UK-OPERATING-ENTITY","jurisdiction":"UK","currency":"GBP","period":"2026-11"}
+```
+
+```text
+python "<SKILL_DIR>/scripts/verify_checks.py" duplicates --case-dir "<case>" --input "<mapped-invoices.csv>" --scope-json "@<case>/working/uk-scope.json" --out "working/uk-invoices.json"
+```
+
+Run the same mechanism for supported bank, supplier, collections, payroll, Controller, forecasting, process and local statutory checks. Keep an independent task for each material scope. Missing or conflicting scope fields stay out of the calculation and appear in coverage. A blocked check leaves other entity tasks running. Prepare separate case inputs for workflows that already enforce their own evidence contracts, including bank close, India GST portal returns and document evidence packets. Review all resulting findings and gaps together through the existing case report.
+
+For a cross-entity or cross-currency settlement, use `cross-border-transfers` with posted bank rows (`entity_id`, `bank_account_id`, `currency`, `movement_id`, `date`, `amount`), an account owner register (`entity_id`, `bank_account_id`, `group_id` for separate entities), and independently sourced settlement records. Map each `transfer_ref` to exact `from_` and `to_` entity, account, currency and movement IDs. Include `settlement_date`, `from_principal`, `from_fee`, `to_fee` and `fx_rate` in destination units per source unit. A documented zero fee is valid. The check keeps the native principals and actual fees visible, blocks reused or reversed legs, and does not calculate a translated group balance. On the case taskboard, keep unresolved movements and report the first missing original. Use dated FX, ownership, eliminations and the approved reporting basis before reporting a consolidated amount.
+
 Keep original source locators when mapping. Two mapped files or workbook tabs from one cited original do not establish independent evidence. Use an independently obtained record when FinDet asks for one. Confirm the actual origin with the case evidence before relying on a comparison.
 
 | Evidence on hand | First check |

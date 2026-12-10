@@ -114,10 +114,12 @@ def check_finance_ops_summary(
     date_format: str = "%Y-%m-%d",
     review_expense_heads: bool = False,
     expense_heads: list[dict[str, Any]] | None = None,
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Compute monthly burn rollups, vendor spikes, AR/AP ageing, and daily cash limit checks."""
     if ageing_basis not in {"due_date", "invoice_date"}:
         raise ValueError(f"Invalid ageing_basis '{ageing_basis}'. Must be 'due_date' or 'invoice_date'.")
+    indian_rules = jurisdiction in {"", "IN"}
     all_rows = transactions + (open_invoices or [])
     warnings = detect_prompt_injection_markers(all_rows)
     findings: list[dict[str, Any]] = []
@@ -292,7 +294,7 @@ def check_finance_ops_summary(
             if day_sum > limit:
                 vname = items[0]["vendor_name"]
                 is_gta_group = all(i["is_gta"] for i in items)
-                if cur == "INR" and is_gta_group and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                if indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
                     lookalikes.append(
                         {
                             "kind": "sec_40a3_gta_35k_exception",
@@ -309,13 +311,13 @@ def check_finance_ops_summary(
                         }
                     )
                     continue
-                eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
-                limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if eff_limit == Decimal("35000") else ""
+                eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+                limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if indian_rules and eff_limit == Decimal("35000") else ""
                 has_freight_hint = any(i["has_freight_hint"] for i in items)
                 alt_notes = [
                     "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
                 ]
-                if cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                if indian_rules and cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
                     alt_notes.insert(
                         0,
                         "Income Tax Sec 40A(3A) / 2nd proviso raises the daily cash limit to Rs 35,000 specifically for plying, hiring, or leasing goods carriages (GTA); verify whether this freight/logistics vendor qualifies as a GTA carriage payment.",
@@ -348,7 +350,7 @@ def check_finance_ops_summary(
                 continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             is_gta_group = all(i["is_gta"] for i in items)
-            eff_limit = Decimal("35000") if (cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+            eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
             band_floor = eff_limit * Decimal("0.75")
             if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
                 cash_band_by_vendor_cur[(vkey, cur, eff_limit)].append(
@@ -417,7 +419,7 @@ def check_finance_ops_summary(
     eff_receipt_limit = (
         cash_receipt_daily_limit
         if cash_receipt_daily_limit is not None
-        else Decimal("200000")
+        else Decimal("200000") if indian_rules else None
     )
     if eff_receipt_limit is not None:
         for (ckey, dt, cur), items in sorted(cash_receipts_by_day.items()):
@@ -435,7 +437,7 @@ def check_finance_ops_summary(
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
-                        "kind": "sec_269st_cash_receipt_limit_exceeded" if cur == "INR" and cur_limit == Decimal("200000") else "cash_receipt_policy_limit_exceeded",
+                        "kind": "sec_269st_cash_receipt_limit_exceeded" if indian_rules and cur == "INR" and cur_limit == Decimal("200000") else "cash_receipt_policy_limit_exceeded",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
                         "customer_key": ckey,
@@ -446,7 +448,7 @@ def check_finance_ops_summary(
                         "calculation": (
                             f"{len(items)} cash receipt(s) from '{cname}' on {dt.isoformat()} total "
                             f"{cur} {fmt_report_amount(day_sum, cur)}, reaching or exceeding the "
-                            f"{'Section 269ST' if cur == 'INR' and cur_limit == Decimal('200000') else 'configured daily cash receipt'} "
+                            f"{'Section 269ST' if indian_rules and cur == 'INR' and cur_limit == Decimal('200000') else 'configured daily cash receipt'} "
                             f"threshold of {cur} {fmt_report_amount(cur_limit, cur)}."
                         ),
                         "citations": [make_citation(i["row"], f"cash receipt {fmt_report_amount(i['amount'], cur)}") for i in items],
@@ -560,7 +562,7 @@ def check_finance_ops_summary(
             is_overdue_alert = (overdue > overdue_alert_days) if ageing_basis == "invoice_date" else (overdue >= overdue_alert_days)
             if is_overdue_alert:
                 if (
-                    ageing_basis == "invoice_date"
+                    indian_rules and ageing_basis == "invoice_date"
                     and item["side"] == "AP"
                     and item["msme_cat"] in _EXCLUDED_MSME_43BH_CATEGORIES
                 ):
@@ -581,7 +583,7 @@ def check_finance_ops_summary(
                     )
                     continue
                 if (
-                    ageing_basis == "invoice_date"
+                    indian_rules and ageing_basis == "invoice_date"
                     and item["side"] == "AP"
                     and has_udyam_column
                     and item["udyam_no"] in {"", "N/A", "NA", "NONE", "NIL", "-"}
@@ -625,7 +627,7 @@ def check_finance_ops_summary(
                         "Receipt or credit note recorded in bank/ERP after extract date, or approved extended credit terms.",
                     ],
                 }
-                if item["udyam_no"] not in {"", "N/A", "NA", "NONE", "NIL", "-"}:
+                if indian_rules and item["udyam_no"] not in {"", "N/A", "NA", "NONE", "NIL", "-"}:
                     ops_finding["udyam_no"] = item["udyam_no"]
                     ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
                 findings.append(ops_finding)

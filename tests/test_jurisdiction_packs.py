@@ -20,7 +20,8 @@ from checks.uae_statutory import check_uae_statutory_audit, is_valid_uae_trn  # 
 from checks.uk_statutory import check_uk_statutory_audit, is_valid_uk_vat  # noqa: E402
 from checks.us_statutory import check_us_statutory_audit, is_valid_us_ein  # noqa: E402
 from jurisdictions import resolve_active_jurisdictions  # noqa: E402
-from triage import _build_title  # noqa: E402
+from map_table import _suggest_column_mapping, _suggest_currency_hint  # noqa: E402
+from triage import _build_title, _compute_detective_correlations, _infer_check_family  # noqa: E402
 
 
 def _write_csv(path: Path, headers: list[str], rows: list[list[str]]) -> Path:
@@ -218,6 +219,55 @@ class TestJurisdictionIsolationAndPacks(unittest.TestCase):
             uk_out = json.loads(p3.stdout)
             self.assertEqual(uk_out["check"], "uk_audit")
             self.assertEqual(uk_out["findings"][0]["kind"], "uk_invalid_vat_number")
+
+    def test_map_table_currency_and_column_hints_for_uk_uae_us(self) -> None:
+        uk_headers = ["Contact Name", "VAT Number", "BACS Ref", "Net Amount", "VAT Amount"]
+        uk_map, _ = _suggest_column_mapping(uk_headers, [])
+        self.assertEqual(uk_map["vendor_name"], "Contact Name")
+        self.assertEqual(uk_map["tax_id"], "VAT Number")
+        self.assertEqual(uk_map["payment_id"], "BACS Ref")
+        self.assertEqual(uk_map["taxable_value"], "Net Amount")
+        self.assertEqual(uk_map["total_tax"], "VAT Amount")
+        self.assertEqual(_suggest_currency_hint(uk_headers, [{"BACS Ref": "Faster Payments 101"}]), "GBP")
+
+        uae_headers = ["Vendor Name", "TRN", "Amount"]
+        self.assertEqual(_suggest_currency_hint(uae_headers, [{"Amount": "AED 10500.00"}]), "AED")
+        self.assertEqual(_suggest_currency_hint(["WPS", "TRN", "Amount"], []), "AED")
+
+        us_headers = ["Payee Name", "EIN", "ACH Trace", "Sales Tax Collected"]
+        us_map, _ = _suggest_column_mapping(us_headers, [])
+        self.assertEqual(us_map["vendor_name"], "Payee Name")
+        self.assertEqual(us_map["tax_id"], "EIN")
+        self.assertEqual(us_map["payment_id"], "ACH Trace")
+        self.assertEqual(us_map["total_tax"], "Sales Tax Collected")
+        self.assertEqual(_suggest_currency_hint(us_headers, [{"ACH Trace": "ACH-99"}]), "USD")
+
+    def test_triage_correlates_uk_vat_uae_trn_and_us_ein_across_modules(self) -> None:
+        self.assertEqual(_infer_check_family("", "uk_invalid_vat_number"), "uk_audit")
+        self.assertEqual(_infer_check_family("", "uae_wps_salary_mismatch"), "uae_audit")
+        self.assertEqual(_infer_check_family("", "us_sales_tax_mismatch"), "us_audit")
+        self.assertEqual(_infer_check_family("", "process_gap_unapproved_disbursement"), "process_gaps")
+
+        raw_items = [
+            {"kind": "exact_duplicate_invoice_or_payment", "vendor_id": "V-UK1", "vendor_name": "London Ops Ltd", "vat_number": "GB123456789"},
+            {"kind": "round_sum_high_value_anomalies", "vendor_id": "V-UK1", "vendor_name": "London Ops Ltd"},
+            {"kind": "uk_invalid_vat_number", "vat_number": "GB123456789", "invoice_id": "UK-1"},
+            {"kind": "exact_duplicate_invoice_or_payment", "vendor_id": "V-AE1", "vendor_name": "Dubai Fleet LLC", "trn": "100123456789012"},
+            {"kind": "round_sum_high_value_anomalies", "vendor_id": "V-AE1", "vendor_name": "Dubai Fleet LLC"},
+            {"kind": "uae_vat_rate_anomaly", "trn": "100123456789012", "invoice_id": "AE-1"},
+            {"kind": "exact_duplicate_invoice_or_payment", "vendor_id": "V-US1", "vendor_name": "Austin Solo LLC", "ein": "07-1234567"},
+            {"kind": "round_sum_high_value_anomalies", "vendor_id": "V-US1", "vendor_name": "Austin Solo LLC"},
+            {"kind": "us_invalid_ein", "ein": "07-1234567", "vendor_name": "Austin Solo LLC"},
+        ]
+        case_findings = [{"id": f"F-{i}", "check_kind": r["kind"]} for i, r in enumerate(raw_items, 1)]
+        corr = _compute_detective_correlations(raw_items, case_findings, {})
+        convergences = {c["entity_key"]: c for c in corr["entity_convergence"]}
+        self.assertIn("ID:V-UK1", convergences)
+        self.assertIn("ID:V-AE1", convergences)
+        self.assertIn("ID:V-US1", convergences)
+        self.assertEqual(set(convergences["ID:V-UK1"]["distinct_check_families"]), {"duplicates", "forensics", "uk_audit"})
+        self.assertEqual(set(convergences["ID:V-AE1"]["distinct_check_families"]), {"duplicates", "forensics", "uae_audit"})
+        self.assertEqual(set(convergences["ID:V-US1"]["distinct_check_families"]), {"duplicates", "forensics", "us_audit"})
 
 
 if __name__ == "__main__":

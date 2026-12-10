@@ -1049,21 +1049,21 @@ def _norm_hdr(header: str) -> str:
 
 _COLUMN_SYNONYMS: tuple[tuple[str, set[str]], ...] = (
     ("supplier_gstin", {"gstin", "gstin of supplier", "supplier gstin", "ctin", "vendor gstin", "party gstin"}),
-    ("tax_id", {"pan", "pan no", "pan number", "tax id", "gstin uin"}),
+    ("tax_id", {"pan", "pan no", "pan number", "tax id", "gstin uin", "vat number", "uk vat number", "trn", "uae trn", "tax registration number", "ein", "us ein", "tin", "fein"}),
     ("invoice_no", {"invoice no", "invoice number", "inv no", "inum", "vch no", "voucher no", "voucher number", "bill no", "bill number", "ntnum", "note number"}),
-    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "ref no cheque no", "ref no chq no", "chq no", "ch no", "utr", "utr no", "utr number", "instrument no", "transaction id", "transaction number", "txn id", "ref no", "reference no"}),
+    ("payment_id", {"payment id", "chq ref no", "cheque ref no", "ref no cheque no", "ref no chq no", "chq no", "ch no", "utr", "utr no", "utr number", "instrument no", "transaction id", "transaction number", "txn id", "ref no", "reference no", "bacs ref", "faster payments ref", "ach trace", "wire ref", "check no"}),
     ("po_id", {"po id", "po no", "po number", "purchase order"}),
     ("grn_id", {"grn id", "grn no", "gr number", "goods receipt"}),
     ("date", {"date", "payment date", "date of payment", "document date", "invoice date", "po date", "receipt date", "value dt", "value date", "txn dt", "vch date", "voucher date", "txn date", "transaction date", "bill date", "dt", "idt"}),
     ("due_date", {"due date", "payment due date"}),
-    ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee"}),
+    ("vendor_name", {"vendor name", "supplier", "supplier name", "party", "party name", "particulars", "narration", "trade name", "trdnm", "customer name", "payee", "payee name", "merchant", "contact", "contact name"}),
     ("vendor_id", {"vendor id", "supplier id", "party id", "account code"}),
-    ("taxable_value", {"taxable value", "taxable amount", "txval", "assessable value"}),
+    ("taxable_value", {"taxable value", "taxable amount", "txval", "assessable value", "net amount"}),
     ("igst", {"igst", "igst amount", "iamt"}),
     ("cgst", {"cgst", "cgst amount", "camt"}),
     ("sgst", {"sgst", "sgst amount", "utgst", "samt"}),
     ("cess", {"cess", "cess amount", "csamt"}),
-    ("total_tax", {"total tax", "tax amount", "gst amount"}),
+    ("total_tax", {"total tax", "tax amount", "gst amount", "vat", "vat amount", "sales tax", "sales tax collected"}),
     ("itcavl", {"itc availability", "itcavl", "itc eligible", "itc eligibility"}),
     ("rcm", {"rcm", "rchrg", "reverse charge", "reverse charge applicable"}),
     ("doc_type", {"document type", "doc type", "voucher type", "vch type", "record type", "ntty"}),
@@ -1210,16 +1210,24 @@ def _suggest_currency_hint(headers: list[str], records: list[dict[str, Any]]) ->
         return "INR"
     if re.search(r"\b\d{1,2},\d{2},\d{3}(?:\.\d+)?\b", joined):
         return "INR"
-    if "£" in joined or re.search(r"\bGBP\b", joined, re.IGNORECASE):
+    if "£" in joined or re.search(r"\b(?:GBP|BACS|FASTER\s+PAYMENTS|SORT\s+CODE|PAYE)\b", joined, re.IGNORECASE):
         return "GBP"
+    if re.search(r"\b(?:AED|DHS|DIRHAM|WPS|EMIRATES\s+NBD|ADCB|FAB)\b", joined, re.IGNORECASE):
+        return "AED"
     if "€" in joined or re.search(r"\bEUR\b", joined, re.IGNORECASE):
         return "EUR"
-    if "$" in joined or re.search(r"\bUSD\b", joined, re.IGNORECASE):
+    if "$" in joined or re.search(r"\b(?:USD|ACH|FEDWIRE|FEIN|ZELLE|VENMO)\b", joined, re.IGNORECASE):
         return "USD"
 
     norm_hdrs = {_norm_hdr(h) for h in headers}
     if norm_hdrs & {"gstin", "supplier gstin", "gstin of supplier", "igst", "cgst", "sgst"}:
         return "INR"
+    if norm_hdrs & {"vat number", "uk vat number", "sort code"}:
+        return "GBP"
+    if norm_hdrs & {"trn", "uae trn", "wps"}:
+        return "AED"
+    if norm_hdrs & {"ein", "us ein", "fein", "sales tax", "sales tax collected"}:
+        return "USD"
     return None
 
 

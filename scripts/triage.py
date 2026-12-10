@@ -83,6 +83,16 @@ _SYSTEMIC_NEGLIGENCE_KINDS = {
     "rapid_onboarding_or_dormant_spike",
     "round_sum_high_value_anomalies",
     "unbalanced_journal_entry",
+    "uk_vat_return_mismatch",
+    "uk_paye_rti_mismatch",
+    "uk_dormant_account_activity",
+    "uae_vat_return_mismatch",
+    "uae_wps_salary_mismatch",
+    "us_sales_tax_mismatch",
+    "us_payroll_941_mismatch",
+    "process_gap_same_actor_approval_release",
+    "process_gap_unapproved_disbursement",
+    "process_gap_post_payment_approval",
 }
 
 _CONTROL_BYPASS_KINDS = {
@@ -93,6 +103,9 @@ _CONTROL_BYPASS_KINDS = {
     "weekend_manual_journal_entries",
     "period_end_reversing_journal",
     "ar_credit_memo_sod_or_threshold",
+    "process_gap_same_actor_approval_release",
+    "process_gap_unapproved_disbursement",
+    "process_gap_post_payment_approval",
 }
 
 _GENERIC_ENTITY_NAMES = {
@@ -138,6 +151,14 @@ def _infer_check_family(check_name: str, kind: str) -> str:
     if cname:
         return cname
     k = str(kind or "").strip().lower()
+    if k.startswith("uk_"):
+        return "uk_audit"
+    if k.startswith("uae_"):
+        return "uae_audit"
+    if k.startswith("us_"):
+        return "us_audit"
+    if k.startswith("process_gap_"):
+        return "process_gaps"
     if k.startswith("procurement_"):
         return "procurement"
     if k.startswith("register_"):
@@ -662,10 +683,27 @@ def _match_benign_exception(item: dict[str, Any], exceptions: list[dict[str, Any
     return None
 
 
+def _extract_tax_tokens(raw: dict[str, Any]) -> list[tuple[str, str]]:
+    """Extract normalized jurisdiction tax identifiers (GSTIN, UK VAT, UAE TRN, US EIN)."""
+    tokens: list[tuple[str, str]] = []
+    for prefix, fields in (
+        ("GSTIN", ("gstin",)),
+        ("VAT", ("vat_number", "uk_vat_number")),
+        ("TRN", ("trn", "uae_trn", "tax_registration_number")),
+        ("EIN", ("ein", "us_ein")),
+    ):
+        for fld in fields:
+            val = str(raw.get(fld) or "").strip().upper()
+            if val:
+                tokens.append((prefix, val))
+                break
+    return tokens
+
+
 def _extract_entity_candidates(
     raw: dict[str, Any],
     name_to_id: dict[str, str],
-    gstin_to_id: dict[str, str] | None = None,
+    tax_id_to_id: dict[tuple[str, str], str] | None = None,
 ) -> list[tuple[str, str]]:
     """Extract canonicalized entity (key, display_name) pairs from a check finding."""
     results: list[tuple[str, str]] = []
@@ -676,6 +714,8 @@ def _extract_entity_candidates(
         or raw.get("vendor_name")
         or raw.get("employee_name")
         or raw.get("customer_name")
+        or raw.get("entity")
+        or raw.get("company_name")
         or raw.get("party")
         or raw.get("counterparty")
         or ""
@@ -710,33 +750,37 @@ def _extract_entity_candidates(
                 results.append((key, disp))
 
     if not results:
-        gst = str(raw.get("gstin") or "").strip().upper()
+        tax_tokens = _extract_tax_tokens(raw)
         cand_names: list[str] = []
         if vkey.upper().startswith("NAME:"):
             cand_names.append(vkey[5:].strip())
         ekey_raw = str(raw.get("employee_key") or "").strip()
         if ekey_raw.upper().startswith("NAME:"):
             cand_names.append(ekey_raw[5:].strip())
-        for n_fld in ("outflow_vendor_name", "vendor_name", "employee_name", "employee", "customer_name", "party", "counterparty"):
+        for n_fld in ("outflow_vendor_name", "vendor_name", "employee_name", "employee", "customer_name", "entity", "company_name", "party", "counterparty"):
             nv = str(raw.get(n_fld) or "").strip()
             if nv:
                 cand_names.append(nv)
         cand_names.extend(v_names)
 
-        resolved_from_gstin = gstin_to_id.get(gst) if (gst and gstin_to_id) else None
+        resolved_from_tax = next(
+            (tax_id_to_id[tok] for tok in tax_tokens if tax_id_to_id and tok in tax_id_to_id),
+            None,
+        )
+        primary_tax_key = f"{tax_tokens[0][0]}:{tax_tokens[0][1]}" if tax_tokens else ""
         for nm in cand_names:
             norm = normalize_name(nm)
             if not norm or norm.lower() in _GENERIC_ENTITY_NAMES:
                 continue
-            key = name_to_id.get(norm) or resolved_from_gstin or (f"GSTIN:{gst}" if gst else f"NAME:{norm}")
+            key = name_to_id.get(norm) or resolved_from_tax or (primary_tax_key or f"NAME:{norm}")
             if key not in seen_keys:
                 seen_keys.add(key)
                 results.append((key, nm))
 
-        if not results and gst:
-            key = resolved_from_gstin or f"GSTIN:{gst}"
+        if not results and tax_tokens:
+            key = resolved_from_tax or primary_tax_key
             seen_keys.add(key)
-            results.append((key, disp_fallback or gst))
+            results.append((key, disp_fallback or tax_tokens[0][1]))
 
     return results
 
@@ -748,7 +792,7 @@ def _compute_detective_correlations(
 ) -> dict[str, Any]:
     """Correlate findings across independent checks by entity and actor, and classify pattern tiers."""
     name_to_id: dict[str, str] = {}
-    gstin_to_id: dict[str, str] = {}
+    tax_id_to_id: dict[tuple[str, str], str] = {}
     for raw in raw_items:
         vid_key = ""
         for id_fld in ("vendor_id", "outflow_vendor_id"):
@@ -763,13 +807,13 @@ def _compute_detective_correlations(
                 if raw_vk and raw_vk.lower() not in _GENERIC_ENTITY_NAMES:
                     vid_key = f"ID:{raw_vk.upper()}"
         if vid_key:
-            for n_fld in ("vendor_name", "outflow_vendor_name"):
+            for n_fld in ("vendor_name", "outflow_vendor_name", "entity", "company_name"):
                 nm = normalize_name(str(raw.get(n_fld) or ""))
                 if nm and nm.lower() not in _GENERIC_ENTITY_NAMES and nm not in name_to_id:
                     name_to_id[nm] = vid_key
-            gst = str(raw.get("gstin") or "").strip().upper()
-            if gst and gst not in gstin_to_id:
-                gstin_to_id[gst] = vid_key
+            for tok in _extract_tax_tokens(raw):
+                if tok not in tax_id_to_id:
+                    tax_id_to_id[tok] = vid_key
 
     entity_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str, str]]] = defaultdict(list)
     actor_buckets: dict[str, list[tuple[dict[str, Any], dict[str, Any], str]]] = defaultdict(list)
@@ -791,7 +835,7 @@ def _compute_detective_correlations(
             "pattern_tier": tier,
         }
 
-        for ekey, edisp in _extract_entity_candidates(raw, name_to_id, gstin_to_id):
+        for ekey, edisp in _extract_entity_candidates(raw, name_to_id, tax_id_to_id):
             entity_buckets[ekey].append((raw, cf, fam, edisp))
 
         if kind in _CONTROL_BYPASS_KINDS:

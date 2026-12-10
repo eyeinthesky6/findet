@@ -96,27 +96,6 @@ jobs:
           tests/test_failure_isolation.py::test_interrupted_journal_update_preserves_previous_history
           tests/test_operational_fraud_checks.py::test_connected_evidence_preserves_approval_scope_and_partial_coverage
 
-  package-lifecycle:
-    name: Package lifecycle (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-latest, macos-15, macos-15-intel]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: "3.12"
-      - name: Install, update and roll back a saved case
-        env:
-          FINDET_LIFECYCLE_BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'HEAD^' }}
-        run: python -B -m unittest discover -s tests -p test_release_readiness.py -q
-
   dependency-scan:
     name: Optional Dependency Scan (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

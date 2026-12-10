@@ -74,7 +74,7 @@ class TestReleaseReadiness(unittest.TestCase):
 @unittest.skipUnless(LIFECYCLE_BASE, "Set FINDET_LIFECYCLE_BASE to the earlier package revision")
 class TestPackageLifecycle(unittest.TestCase):
     def _package(self, root: Path, version: str, ref: str) -> tuple[Path, str]:
-        revision = build_skill_release.git("rev-parse", f"{ref}^{{commit}}").decode("ascii").strip()
+        revision = build_skill_release.git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode("ascii").strip()
         archive = build_skill_release.build_release(version, revision)
         checksum = archive.with_suffix(".zip.sha256")
         self.addCleanup(archive.unlink, missing_ok=True)

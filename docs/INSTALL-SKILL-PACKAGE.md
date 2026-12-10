@@ -33,7 +33,7 @@ Use `--target codex` or `--target claude` to install one host. The installer def
 
 For an update or rollback, run the installer from the unpacked version you want. The installer stages and checks the replacement before swapping it into place. The installed `SKILL.md` lists the version and its source revision. Store case folders and company profiles in a separate, host-authorized workspace. Reopening the case uses `case_manager.py resume`; keep a copy of important case data before switching across versions with different case formats.
 
-The CI package check runs the same install, update and rollback sequence on Windows x64 and macOS 15 on Apple Silicon and Intel. It checks that both skill installations can reopen the saved case and read its unchanged evidence.
+Before publishing a release, run **Pre-release Package Lifecycle** manually from GitHub Actions on the candidate branch. Enter the previous shipped tag or a known rollback commit. It checks install, update and rollback on Windows x64 and macOS 15 on Apple Silicon and Intel, including reopening the saved case and reading its unchanged evidence in both skill installations.
 
 If you already use Vercel's `skills` installer, it can copy an unpacked local package to the project's host-specific directories. Run the same command with the desired unpacked version to switch versions.
 

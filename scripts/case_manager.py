@@ -2161,6 +2161,12 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
             if sync_info:
                 store = FinDetStateStore(manifest["store_dir"])
                 payload["continuity_summary"] = store.load_control_context(sync_info["company_id"])
+                inbox = store.build_decision_inbox(sync_info["company_id"], mode="simple", limit=5)
+                payload["inbox_summary"] = {
+                    "total_count": inbox["total_count"],
+                    "counts_by_state": inbox["counts_by_state"],
+                    "top_items": inbox["items"],
+                }
         except (FinDataError, OSError, ValueError) as exc:
             payload["continuity_warning"] = str(exc)
     return payload
@@ -2974,6 +2980,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("--store-dir", required=True)
     p_ctx.add_argument("--company-id", required=True)
 
+    p_goal = sub.add_parser("set-goal", help="Set or update a management goal linked to a case or SQLite store.")
+    p_goal.add_argument("--case-dir", default="")
+    p_goal.add_argument("--store-dir", default="")
+    p_goal.add_argument("--company-id", default="")
+    p_goal.add_argument("--goal-id", required=True)
+    p_goal.add_argument("--title", required=True)
+    p_goal.add_argument("--category", required=True, choices=("runway", "profitability", "growth", "working_capital", "compliance", "controls"))
+    p_goal.add_argument("--target-value", default="")
+    p_goal.add_argument("--target-date", default="")
+    p_goal.add_argument("--priority", type=int, default=1)
+    p_goal.add_argument("--source-type", default="explicit_management")
+    p_goal.add_argument("--status", default="active", choices=("active", "achieved", "paused", "archived"))
+    p_goal.add_argument("--currency", default="INR")
+
+    p_goals = sub.add_parser("goals", help="List persisted management goals for a case or company.")
+    p_goals.add_argument("--case-dir", default="")
+    p_goals.add_argument("--store-dir", default="")
+    p_goals.add_argument("--company-id", default="")
+    p_goals.add_argument("--include-inactive", action="store_true")
+
+    p_inbox = sub.add_parser("inbox", help="View the unified One Decision Inbox (#32) for a case or company.")
+    p_inbox.add_argument("--case-dir", default="")
+    p_inbox.add_argument("--store-dir", default="")
+    p_inbox.add_argument("--company-id", default="")
+    p_inbox.add_argument("--mode", default="simple", choices=("simple", "guided", "advanced"))
+    p_inbox.add_argument("--limit", type=int, default=0)
+
     return parser
 
 
@@ -3182,6 +3215,56 @@ def cmd_control_context(args: argparse.Namespace) -> dict[str, Any]:
     return store.load_control_context(args.company_id)
 
 
+def _resolve_store_and_company(args: argparse.Namespace) -> tuple[Any, str]:
+    from state_store import FinDetStateStore  # noqa: E402
+
+    manifest: dict[str, Any] = {}
+    if getattr(args, "case_dir", ""):
+        case_dir = Path(args.case_dir).expanduser().resolve()
+        _ensure_case_exists(case_dir)
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+    resolved_store, resolved_company = resolve_case_store_settings(
+        manifest,
+        store_dir=getattr(args, "store_dir", ""),
+        company_id=getattr(args, "company_id", ""),
+    )
+    if not resolved_store or not resolved_company:
+        raise CaseError("Provide --case-dir with configured store_dir, or both --store-dir and --company-id.")
+    return FinDetStateStore(resolved_store), resolved_company
+
+
+def cmd_set_goal(args: argparse.Namespace) -> dict[str, Any]:
+    store, company_id = _resolve_store_and_company(args)
+    try:
+        store.load_control_context(company_id)
+    except FinDataError:
+        store.upsert_company(company_id=company_id, name=company_id, default_currency=args.currency)
+    return store.upsert_goal(
+        company_id=company_id,
+        goal_id=args.goal_id,
+        title=args.title,
+        category=args.category,
+        target_value=args.target_value,
+        target_date=args.target_date,
+        priority=args.priority,
+        source_type=args.source_type,
+        status=args.status,
+    )
+
+
+def cmd_goals(args: argparse.Namespace) -> dict[str, Any]:
+    store, company_id = _resolve_store_and_company(args)
+    return {
+        "company_id": company_id,
+        "goals": store.get_goals(company_id, include_inactive=bool(args.include_inactive)),
+    }
+
+
+def cmd_inbox(args: argparse.Namespace) -> dict[str, Any]:
+    store, company_id = _resolve_store_and_company(args)
+    return store.build_decision_inbox(company_id, mode=args.mode, limit=args.limit or None)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -3203,6 +3286,9 @@ def main(argv: list[str] | None = None) -> int:
         "record-fix": cmd_record_fix,
         "state-sync": cmd_state_sync,
         "control-context": cmd_control_context,
+        "set-goal": cmd_set_goal,
+        "goals": cmd_goals,
+        "inbox": cmd_inbox,
     }
     try:
         result = dispatch[args.command](args)

@@ -746,6 +746,146 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
             self.assertEqual(kpis["gross_profit"], "160000.00")
             self.assertEqual(kpis["gross_margin_pct"], "64.00")
 
+    def test_goals_cli_and_one_decision_inbox_progressive_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            case_dir = root / "case_inbox"
+            store_dir = root / "store"
+            ev_dir = root / "ev"
+            ev_dir.mkdir()
+            src = ev_dir / "bank.csv"
+            src.write_text("payment_id,amount,currency\nP1,15000.00,INR\n", encoding="utf-8")
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "init", "--case-dir", str(case_dir), "--case-id", "c-inb-1",
+                    "--title", "Inbox Test", "--concern", "Controls & runway",
+                    "--period", "2026-06", "--business", "Acme Co",
+                    "--objective", "Prioritize actions",
+                    "--authorized-root", str(ev_dir), "--allow-non-private-dir",
+                    "--store-dir", str(store_dir), "--company-id", "acme-inb",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "add-evidence", "--case-dir", str(case_dir), "--file", str(src),
+                    "--source-owner", "bank", "--period", "2026-06", "--independence", "independent_financial",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            # Set two goals via case_manager CLI (one active, one achieved)
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "set-goal", "--case-dir", str(case_dir), "--goal-id", "G-RUNWAY",
+                    "--title", "Protect 13-week cash runway", "--category", "runway",
+                    "--target-value", "2500000", "--priority", "1",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "set-goal", "--case-dir", str(case_dir), "--goal-id", "G-CTRL",
+                    "--title", "Tighten payout controls", "--category", "controls",
+                    "--status", "active", "--priority", "2",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"),
+                    "set-goal", "--case-dir", str(case_dir), "--goal-id", "G-OLD",
+                    "--title", "Old margin goal", "--category", "profitability",
+                    "--status", "achieved", "--priority", "3",
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            p_goals_active = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"), "goals", "--case-dir", str(case_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertEqual([g["goal_id"] for g in json.loads(p_goals_active.stdout)["goals"]], ["G-RUNWAY", "G-CTRL"])
+            p_goals_all = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"), "goals", "--case-dir", str(case_dir), "--include-inactive"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertEqual(len(json.loads(p_goals_all.stdout)["goals"]), 3)
+
+            # Seed items across all 4 inbox states in FinDetStateStore
+            store = FinDetStateStore(store_dir)
+            store.upsert_decision(
+                company_id="acme-inb", decision_id="DEC-HIGH", case_id="c-inb-1",
+                title="Stop unapproved payout", impact_amount="150000.00", currency="INR",
+                confidence_tier="verified", recommended_action="Hold transfer and obtain CFO sign-off.",
+                authority_level="execute_with_approval", citations=[{"file": "bank.csv", "row": 2}],
+            )
+            store.upsert_decision(
+                company_id="acme-inb", decision_id="DEC-PREP", case_id="c-inb-1",
+                title="Prepare weekly collection draft", impact_amount="45000.00", currency="INR",
+                confidence_tier="derived", recommended_action="Draft polite payment reminder for customer.",
+                authority_level="prepare",
+            )
+            store.upsert_control_gap(
+                company_id="acme-inb", gap_id="GAP-SOD", case_id="c-inb-1",
+                process_name="vendor_payouts", gap_type="control_never_existed",
+                applicable_control="Require second approver above threshold.",
+            )
+            store.upsert_information_need(
+                company_id="acme-inb", need_id="NEED-PAY", case_id="c-inb-1",
+                question="Confirm November payroll total",
+                why_it_matters="Changes week-5 cash buffer warning.",
+                smallest_input="November payroll register CSV", priority=1,
+            )
+            store.upsert_issue_continuity(
+                company_id="acme-inb", issue_key="misc:OBS-1", case_id="c-inb-1",
+                status="observed", summary="Small rounding variance under watch.",
+            )
+            # Mark source stale via modification + resume
+            src.write_text("payment_id,amount,currency\nP1,15000.00,INR\nP2,100.00,INR\n", encoding="utf-8")
+            p_res = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"), "resume", "--case-dir", str(case_dir), "--json"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            res_out = json.loads(p_res.stdout)
+            self.assertIn("inbox_summary", res_out)
+            self.assertEqual(res_out["inbox_summary"]["total_count"], 6)
+
+            # Simple mode caps at 5 items, omits citations/authority_level, ranks needs_you first
+            p_simple = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"), "inbox", "--case-dir", str(case_dir), "--mode", "simple"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            simple_box = json.loads(p_simple.stdout)
+            self.assertEqual(simple_box["total_count"], 6)
+            self.assertEqual(simple_box["shown_count"], 5)
+            self.assertEqual(simple_box["counts_by_state"], {
+                "needs_you": 2,
+                "waiting_for_info": 2,
+                "findet_handling": 1,
+                "monitoring": 1,
+            })
+            self.assertEqual(simple_box["items"][0]["inbox_id"], "DEC-HIGH")
+            self.assertEqual(simple_box["items"][0]["state"], "needs_you")
+            self.assertNotIn("citations", simple_box["items"][0])
+            self.assertNotIn("authority_level", simple_box["items"][0])
+            self.assertIn("Tighten payout controls", simple_box["items"][0]["goal_aligned"])
+
+            # Advanced mode surfaces all 6 items with full provenance/authority metadata
+            p_adv = subprocess.run(
+                [sys.executable, "-B", str(SCRIPTS_DIR / "case_manager.py"), "inbox", "--case-dir", str(case_dir), "--mode", "advanced"],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            adv_box = json.loads(p_adv.stdout)
+            self.assertEqual(adv_box["shown_count"], 6)
+            self.assertEqual(adv_box["items"][0]["authority_level"], "execute_with_approval")
+            self.assertEqual(adv_box["items"][0]["citations"], [{"file": "bank.csv", "row": 2}])
+
 
 if __name__ == "__main__":
     unittest.main()

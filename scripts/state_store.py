@@ -975,6 +975,241 @@ class FinDetStateStore:
             )
         return {"goal_id": goal_id, "category": cat, "source_type": source_type, "status": status}
 
+    def get_goals(self, company_id: str, *, include_inactive: bool = False) -> list[dict[str, Any]]:
+        """List persisted management goals for a company ordered by priority."""
+        with self._connect() as conn:
+            comp = conn.execute("SELECT company_id FROM companies WHERE company_id = ?;", (company_id,)).fetchone()
+            if not comp:
+                raise FinDataError(f"Unknown company_id '{company_id}'.")
+            if include_inactive:
+                rows = conn.execute(
+                    "SELECT goal_id, title, category, target_value, target_date, priority, source_type, status, updated_at "
+                    "FROM goals WHERE company_id = ? ORDER BY priority ASC, updated_at DESC;",
+                    (company_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT goal_id, title, category, target_value, target_date, priority, source_type, status, updated_at "
+                    "FROM goals WHERE company_id = ? AND status = 'active' ORDER BY priority ASC, updated_at DESC;",
+                    (company_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def build_decision_inbox(
+        self,
+        company_id: str,
+        *,
+        mode: str = "simple",
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Build the unified ranked One Decision Inbox (#32 §54) across decisions, needs, gaps, and stale sources."""
+        m = str(mode or "simple").strip().lower()
+        if m not in _VALID_INTERACTION_MODES:
+            raise FinDataError(f"Unsupported mode '{mode}'. Choose from: {', '.join(sorted(_VALID_INTERACTION_MODES))}.")
+
+        with self._connect() as conn:
+            comp = conn.execute("SELECT company_id, name, default_currency, interaction_mode FROM companies WHERE company_id = ?;", (company_id,)).fetchone()
+            if not comp:
+                raise FinDataError(f"Unknown company_id '{company_id}'.")
+            goals = [dict(r) for r in conn.execute(
+                "SELECT goal_id, title, category, target_value, target_date, priority, source_type FROM goals WHERE company_id = ? AND status = 'active' ORDER BY priority ASC;",
+                (company_id,),
+            ).fetchall()]
+            decisions = [dict(r) for r in conn.execute(
+                "SELECT decision_id, case_id, title, impact_amount, currency, confidence_tier, recommended_action, authority_level, citations_json, updated_at "
+                "FROM decisions WHERE company_id = ? AND status = 'open';",
+                (company_id,),
+            ).fetchall()]
+            needs = [dict(r) for r in conn.execute(
+                "SELECT need_id, case_id, question, why_it_matters, smallest_input, priority, updated_at "
+                "FROM information_needs WHERE company_id = ? AND status = 'open';",
+                (company_id,),
+            ).fetchall()]
+            gaps = [dict(r) for r in conn.execute(
+                "SELECT gap_id, case_id, process_name, gap_type, applicable_control, compensating_control, updated_at "
+                "FROM control_gaps WHERE company_id = ? AND remediation_status = 'open';",
+                (company_id,),
+            ).fetchall()]
+            stale_sources = [dict(r) for r in conn.execute(
+                "SELECT source_id, case_id, file_path, freshness_status, last_verified_at "
+                "FROM sources WHERE company_id = ? AND freshness_status != 'fresh';",
+                (company_id,),
+            ).fetchall()]
+            issues = [dict(r) for r in conn.execute(
+                "SELECT issue_key, last_case_id, status, financial_impact, currency, summary, control_gap_type, citations_json, last_assessed "
+                "FROM issues_continuity WHERE company_id = ? AND status IN ('observed', 'reported', 'inferred');",
+                (company_id,),
+            ).fetchall()]
+
+        active_goal_cats = {str(g["category"]).lower() for g in goals}
+        goal_titles_by_cat: dict[str, list[str]] = {}
+        for g in goals:
+            goal_titles_by_cat.setdefault(str(g["category"]).lower(), []).append(str(g["title"]))
+
+        def _goal_alignment(source_kind: str, extra_cats: set[str]) -> list[str]:
+            aligned: list[str] = []
+            candidates = set(extra_cats)
+            if source_kind in {"control_gap", "stale_source"}:
+                candidates.update({"controls", "compliance"})
+            for cat in sorted(candidates & active_goal_cats):
+                aligned.extend(goal_titles_by_cat.get(cat, []))
+            return aligned
+
+        raw_items: list[dict[str, Any]] = []
+        decision_ids = {str(d["decision_id"]) for d in decisions}
+
+        for d in decisions:
+            auth = str(d.get("authority_level") or "recommend").lower()
+            state = "findet_handling" if auth in {"prepare", "auto_policy"} else "needs_you"
+            aligned = _goal_alignment("decision", {"controls", "profitability", "working_capital"} if d.get("impact_amount") else {"controls"})
+            raw_items.append({
+                "inbox_id": str(d["decision_id"]),
+                "source_kind": "decision",
+                "source_id": str(d["decision_id"]),
+                "case_id": str(d.get("case_id") or ""),
+                "state": state,
+                "title": str(d["title"]),
+                "why_it_matters": str(d["recommended_action"]),
+                "impact_amount": str(d["impact_amount"]) if d.get("impact_amount") is not None else None,
+                "currency": str(d.get("currency") or comp["default_currency"]),
+                "trust_status": str(d["confidence_tier"]),
+                "authority_level": auth,
+                "recommended_action": str(d["recommended_action"]),
+                "goal_aligned": aligned,
+                "citations": json.loads(str(d.get("citations_json") or "[]")),
+                "_rank_priority": 1,
+            })
+
+        for g in gaps:
+            dec_id = f"DEC-{g['gap_id']}"
+            if dec_id in decision_ids:
+                continue
+            aligned = _goal_alignment("control_gap", {"controls", "compliance"})
+            raw_items.append({
+                "inbox_id": f"GAP-{g['gap_id']}",
+                "source_kind": "control_gap",
+                "source_id": str(g["gap_id"]),
+                "case_id": str(g.get("case_id") or ""),
+                "state": "needs_you",
+                "title": f"Control gap ({g['process_name']}): {g['applicable_control']}",
+                "why_it_matters": f"Process weakness classified as {g['gap_type']}.",
+                "impact_amount": None,
+                "currency": str(comp["default_currency"]),
+                "trust_status": "verified",
+                "authority_level": "recommend",
+                "recommended_action": str(g.get("compensating_control") or g["applicable_control"]),
+                "goal_aligned": aligned,
+                "citations": [],
+                "_rank_priority": 2,
+            })
+
+        for n in needs:
+            aligned = _goal_alignment("information_need", {"runway", "compliance", "controls"})
+            raw_items.append({
+                "inbox_id": f"NEED-{n['need_id']}",
+                "source_kind": "information_need",
+                "source_id": str(n["need_id"]),
+                "case_id": str(n.get("case_id") or ""),
+                "state": "waiting_for_info",
+                "title": str(n["question"]),
+                "why_it_matters": str(n["why_it_matters"]),
+                "impact_amount": None,
+                "currency": str(comp["default_currency"]),
+                "trust_status": "unknown",
+                "authority_level": "observe",
+                "recommended_action": f"Provide smallest input: {n['smallest_input']}",
+                "goal_aligned": aligned,
+                "citations": [],
+                "_rank_priority": int(n.get("priority") or 1),
+            })
+
+        for s in stale_sources:
+            aligned = _goal_alignment("stale_source", {"compliance", "controls"})
+            raw_items.append({
+                "inbox_id": f"STALE-{s['case_id']}-{s['source_id']}",
+                "source_kind": "stale_source",
+                "source_id": str(s["source_id"]),
+                "case_id": str(s.get("case_id") or ""),
+                "state": "waiting_for_info",
+                "title": f"Refresh stale source {s['source_id']} ({Path(str(s['file_path'])).name})",
+                "why_it_matters": f"Source status is '{s['freshness_status']}'; dependent metrics degrade until re-verified.",
+                "impact_amount": None,
+                "currency": str(comp["default_currency"]),
+                "trust_status": "stale",
+                "authority_level": "prepare",
+                "recommended_action": f"Verify or re-register updated file at {s['file_path']}.",
+                "goal_aligned": aligned,
+                "citations": [],
+                "_rank_priority": 1,
+            })
+
+        covered_findings = {
+            did.removeprefix("DEC-")
+            for did in decision_ids
+            if did.startswith("DEC-")
+        }
+        for iss in issues:
+            key = str(iss["issue_key"])
+            suffix = key.split(":", 1)[-1]
+            if suffix in covered_findings or key in covered_findings:
+                continue
+            aligned = _goal_alignment("continuity_issue", {"controls"})
+            raw_items.append({
+                "inbox_id": f"MON-{key}",
+                "source_kind": "continuity_issue",
+                "source_id": key,
+                "case_id": str(iss.get("last_case_id") or ""),
+                "state": "monitoring",
+                "title": str(iss["summary"]),
+                "why_it_matters": f"Continuity item currently '{iss['status']}'.",
+                "impact_amount": str(iss["financial_impact"]) if iss.get("financial_impact") is not None else None,
+                "currency": str(iss.get("currency") or comp["default_currency"]),
+                "trust_status": "derived",
+                "authority_level": "observe",
+                "recommended_action": "Monitor in subsequent period or collect additional corroborating evidence.",
+                "goal_aligned": aligned,
+                "citations": json.loads(str(iss.get("citations_json") or "[]")),
+                "_rank_priority": 4,
+            })
+
+        state_order = {"needs_you": 0, "waiting_for_info": 1, "findet_handling": 2, "monitoring": 3}
+        trust_order = {"verified": 0, "derived": 1, "forecast": 2, "assumption": 3, "stale": 4, "unknown": 5}
+
+        def _sort_key(item: dict[str, Any]) -> tuple[int, int, int, Decimal, int, str]:
+            imp = parse_optional_decimal(item.get("impact_amount"), "impact_amount", default=Decimal("0")) or Decimal("0")
+            return (
+                state_order.get(str(item["state"]), 9),
+                0 if item.get("goal_aligned") else 1,
+                int(item.get("_rank_priority", 5)),
+                -abs(imp),
+                trust_order.get(str(item.get("trust_status")), 9),
+                str(item["inbox_id"]),
+            )
+
+        raw_items.sort(key=_sort_key)
+        counts_by_state = dict.fromkeys(state_order, 0)
+        for it in raw_items:
+            counts_by_state[it["state"]] = counts_by_state.get(it["state"], 0) + 1
+
+        max_items = limit if (limit is not None and limit > 0) else (5 if m == "simple" else len(raw_items))
+        visible: list[dict[str, Any]] = []
+        for it in raw_items[:max_items]:
+            clean_it = {k: v for k, v in it.items() if k != "_rank_priority"}
+            if m == "simple":
+                clean_it.pop("citations", None)
+                clean_it.pop("authority_level", None)
+            visible.append(clean_it)
+
+        return {
+            "company_id": company_id,
+            "mode": m,
+            "active_goals": goals,
+            "total_count": len(raw_items),
+            "shown_count": len(visible),
+            "counts_by_state": counts_by_state,
+            "items": visible,
+        }
+
     def record_data_repair(
         self,
         *,
@@ -1209,6 +1444,30 @@ def main(argv: list[str] | None = None) -> int:
     p_lm.add_argument("--company-id", required=True)
     p_lm.add_argument("--kind", default="")
 
+    p_sg = sub.add_parser("set-goal", help="Create or update a management goal in SQLite.")
+    p_sg.add_argument("--store-dir", required=True)
+    p_sg.add_argument("--company-id", required=True)
+    p_sg.add_argument("--goal-id", required=True)
+    p_sg.add_argument("--title", required=True)
+    p_sg.add_argument("--category", required=True, choices=sorted(_VALID_GOAL_CATEGORIES))
+    p_sg.add_argument("--target-value", default="")
+    p_sg.add_argument("--target-date", default="")
+    p_sg.add_argument("--priority", type=int, default=1)
+    p_sg.add_argument("--source-type", default="explicit_management")
+    p_sg.add_argument("--status", default="active", choices=("active", "achieved", "paused", "archived"))
+    p_sg.add_argument("--currency", default="INR")
+
+    p_gl = sub.add_parser("goals", help="List persisted company goals.")
+    p_gl.add_argument("--store-dir", required=True)
+    p_gl.add_argument("--company-id", required=True)
+    p_gl.add_argument("--include-inactive", action="store_true")
+
+    p_in = sub.add_parser("inbox", help="Render the unified One Decision Inbox from SQLite state.")
+    p_in.add_argument("--store-dir", required=True)
+    p_in.add_argument("--company-id", required=True)
+    p_in.add_argument("--mode", default="simple", choices=sorted(_VALID_INTERACTION_MODES))
+    p_in.add_argument("--limit", type=int, default=0)
+
     args = parser.parse_args(argv)
     try:
         if args.command == "backup":
@@ -1254,6 +1513,36 @@ def main(argv: list[str] | None = None) -> int:
                     args.company_id, mapping_kind=args.kind,
                 ),
             }
+        elif args.command == "set-goal":
+            store = FinDetStateStore(args.store_dir)
+            try:
+                store.load_control_context(args.company_id)
+            except FinDataError:
+                store.upsert_company(company_id=args.company_id, name=args.company_id, default_currency=args.currency)
+            res = store.upsert_goal(
+                company_id=args.company_id,
+                goal_id=args.goal_id,
+                title=args.title,
+                category=args.category,
+                target_value=args.target_value,
+                target_date=args.target_date,
+                priority=args.priority,
+                source_type=args.source_type,
+                status=args.status,
+            )
+        elif args.command == "goals":
+            res = {
+                "company_id": args.company_id,
+                "goals": FinDetStateStore(args.store_dir).get_goals(
+                    args.company_id, include_inactive=bool(args.include_inactive),
+                ),
+            }
+        elif args.command == "inbox":
+            res = FinDetStateStore(args.store_dir).build_decision_inbox(
+                args.company_id,
+                mode=args.mode,
+                limit=args.limit or None,
+            )
         else:
             raise FinDataError(f"Unsupported command: {args.command}")
     except (FinDataError, FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as exc:

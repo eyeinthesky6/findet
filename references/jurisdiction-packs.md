@@ -25,15 +25,21 @@ FinDet keeps universal financial and operational checks (`duplicates`, `matching
 
 *Note on cross-border practice:* A practitioner's home credential (e.g., Indian CA, UK ICAEW, US CPA) does **not** automatically confer statutory audit or tax-agent signing rights in another jurisdiction. Always distinguish advisory/investigative screening from licensed statutory audit or tax representation.
 
-### US evidence-first intake
+### Evidence-first intake
 
-Start from the files, registered evidence and already authorized sources associated with the user's question. Use known account names, entity IDs, filing periods and transaction IDs to find supporting records. A sole proprietor can begin with a single export. For a group, map stable legal entity, account or book, currency and period fields before checking balances or matching transactions. Slice large exports by the scope of the check while preserving original row references and complete comparison periods. See the [large-export guide](scale-and-optional-tools.md) and the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md#find-the-next-source).
+Start from the files, registered evidence and already authorized sources associated with the user's question. Use known account names, entity IDs, filing periods and transaction IDs to find supporting records. A sole proprietor can begin with a single export. For a group, map stable legal entity, account or book, currency and period fields before checking balances or matching transactions. Slice exports to the common legal entity, currency, filing registration where applicable, and period before running a suggested comparison. Preserve original row references and complete comparison periods. See the [large-export guide](scale-and-optional-tools.md) and the [connected evidence playbook](../playbooks/connected-evidence-and-public-research.md#find-the-next-source).
 
 ```text
 python "<SKILL_DIR>/scripts/verify_checks.py" us-discover --input "<bank-export.csv>" --input "<ledger.jsonl>"
+python "<SKILL_DIR>/scripts/verify_checks.py" uk-discover --focus vat --input "<mapped-vat-books.csv>"
+python "<SKILL_DIR>/scripts/verify_checks.py" uae-discover --focus payroll --input "<mapped-payroll.csv>"
 ```
 
-Repeat `--input` for authorized CSV, JSON arrays or JSONL exports. For spreadsheets and supported documents, use `map_table.py inspect` and map the relevant columns first. When the user requests a particular review, set `--focus` to `bank`, `invoices`, `ledger`, `contractors`, `sales-tax` or `payroll`. Discovery lists recognized evidence with sample source rows, indicates unreadable inputs, and proposes the next check or one blocking evidence request. With no inputs it proposes the smallest useful export.
+Repeat `--input` for authorized CSV, JSON arrays or JSONL exports. For spreadsheets and supported documents, inspect and map the relevant fields first. All packs support `bank`, `invoices`, `ledger`, `balance-sheet` and `payroll` focuses. The US also supports `contractors` and `sales-tax`. The UK and UAE support `vat` and `vat-invoices`, with `dormancy` for the UK and `corporate-tax` for the UAE. Discovery lists evidence, source rows and unreadable inputs, then proposes the next supported check or one blocking request.
+
+When the document supplies a role that its columns cannot establish, add an `evidence_role` to the mapped records after checking the original. UK roles are `uk_vat_books`, `uk_vat_return`, `uk_payroll_register`, `uk_rti_remittances` and `uk_dormant_entities`. UAE roles are `uae_vat_books`, `uae_vat_return`, `uae_payroll_register`, `uae_wps_transfers` and `uae_tax_summary`. For financial statement totals, use `balance_sheet` with a verified account type (`asset`, `liability` or `equity`) and signed or debit/credit values as required by Controller. A published cash or tax total does not establish the underlying ledger, filing or bank transactions.
+
+For UK and UAE paired checks, provide a common `entity_id`, `currency` and `period` in both records. VAT also needs `filing_registration_id` or `vat_registration_id`, identifying the registration on the return and its books. Preserve any dates, amounts, scope and role citation when making these assignments.
 
 Keep original source locators when mapping. Two mapped files or workbook tabs from one cited original do not establish independent evidence. Use an independently obtained record when FinDet asks for one. Confirm the actual origin with the case evidence before relying on a comparison.
 

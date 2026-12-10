@@ -49,7 +49,7 @@ FinDet will greet you in plain English, load [capabilities.md](references/capabi
 
 ## Start With Whatever File You Have
 
-US businesses can start with one authorized bank or card export, invoice or bill register, or general ledger. FinDet uses the records in hand to choose a check and looks for supporting evidence within the sources you've authorized. When a gap affects the result, FinDet asks for the one record or clarification that can resolve it. [US evidence-first intake](references/jurisdiction-packs.md#us-evidence-first-intake)
+US, UK and UAE businesses can start with one authorized bank export, invoice register, ledger or balance sheet. FinDet uses the records in hand to choose a check and looks for supporting evidence within the sources you've authorized. When a gap affects the result, FinDet asks for the one record or clarification that can resolve it. [Country evidence discovery](references/jurisdiction-packs.md#evidence-first-intake)
 
 | What You Have Today | What FinDet Checks Immediately |
 | --- | --- |

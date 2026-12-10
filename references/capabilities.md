@@ -2,7 +2,7 @@
 
 Use this guide whenever a user asks *"What can you do?"*, *"Check my finances"*, or shares one file without knowing where to start. Keep jargon out of the conversation—start from **whatever file they already have**, deliver one clear answer first, and ask for only one next file at a time.
 
-For a US business, start with the authorized records already available. One bank or card export can show posted cash activity. One bill register can surface repeated invoices. One trial balance can show whether the books balance for that scope. For larger groups, use entity, account, currency and period from the records to scope the same checks. [US evidence-first intake](jurisdiction-packs.md#us-evidence-first-intake)
+For a US, UK or UAE business, start with the authorized records already available. One bank export can show posted activity, one bill register can surface repeated invoices, and one trial balance can let you check whether the books balance. Use the entity, account, currency and period from the evidence to scope each check. [Country evidence discovery](jurisdiction-packs.md#evidence-first-intake)
 
 ---
 

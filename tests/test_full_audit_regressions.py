@@ -95,6 +95,60 @@ def test_us_discovery_rejects_two_maps_from_the_same_workbook(tmp_path: Path) ->
     assert ready["critical_question"] is None
 
 
+def test_uk_and_uae_discovery_route_only_scoped_independent_evidence(tmp_path: Path) -> None:
+    for command, country, currency, focus, left, right, question, flags in (
+        ("uk-discover", "UK", "GBP", "vat",
+         {"evidence_role": "uk_vat_books", "vat_amount": "20.00", "net_amount": "100.00", "side": "output"},
+         {"Box 1": "20.00"}, "filed VAT return", ("vat_books", "vat_return")),
+        ("uae-discover", "AE", "AED", "payroll",
+         {"evidence_role": "uae_payroll_register", "net_pay": "100.00"},
+         {"WPS Amount": "100.00"}, "posted WPS transfer", ("payroll_register", "wps_transfers")),
+    ):
+        scope = {"entity_id": "Co-1", "entity_jurisdiction": country, "currency": currency,
+                 "period": "2026-04", "filing_registration_id": "REG-1"}
+        row_a = {**scope, **left, "source_file": "first.csv"}
+        row_b = {**scope, **right, "source_file": "second.csv"}
+        second = tmp_path / "mapped-second.json"
+        second.write_text(json.dumps([{**row_b, "entity_jurisdiction": "US"}]), encoding="utf-8")
+        bad = tmp_path / "unreadable.json"
+        bad.write_text("{", encoding="utf-8")
+        args = ("--focus", focus, "--input", str(second), "--input", str(bad))
+        missing = _check(tmp_path, command, extra=args, input=[row_a])
+        assert missing["next_check"] is None and question in missing["critical_question"]
+        assert any(entry["status"] == "could_not_read" for entry in missing["inputs"])
+        for rejection, blocker in (
+            ({"source_file": "first.csv"}, "independent_source_needed"),
+            ({"period": "2026-05"}, "scope_needed"),
+            ({"entity_id": ""}, "scope_needed"),
+        ):
+            second.write_text(json.dumps([{**row_b, **rejection}]), encoding="utf-8")
+            result = _check(tmp_path, command, extra=args, input=[row_a])
+            candidate = next(item for item in result["recommended_next_checks"] if item["focus"] == focus)
+            assert result["next_check"] is None and candidate["blocker"] == blocker
+
+        second.write_text(json.dumps([row_b]), encoding="utf-8")
+        ready = _check(tmp_path, command, extra=args, input=[row_a])
+        check = command.replace("discover", "audit")
+        assert ready["next_check"]["routes"] == [{"command": check, "input_flags": [f"--{flag.replace('_', '-')}" for flag in flags]}]
+        column_map = {"Box 1": "box1", "WPS Amount": "wps_amount"}
+        mapped_row_b = {column_map.get(header, header): value for header, value in row_b.items()}
+        audit = _check(tmp_path, check, extra=("--default-currency", currency), **{flags[0]: [row_a], flags[1]: [mapped_row_b]})
+        assert not audit["findings"]
+        assert audit["review_status"] == "unvalidated_pending_practitioner_review"
+
+
+def test_country_discovery_requires_complete_balance_sheet_rows_in_one_scope(tmp_path: Path) -> None:
+    scope = {"evidence_role": "balance_sheet", "entity_id": "Entity 1", "currency": "GBP", "period": "2026-04"}
+    asset = {**scope, "account_type": "asset", "balance": "100"}
+    liability = {**scope, "account_type": "liability", "balance": "-60"}
+    equity = {**scope, "account_type": "equity", "balance": "-40"}
+    args = ("--focus", "balance-sheet")
+    partial = _check(tmp_path, "uk-discover", extra=args, input=[asset, liability, {**equity, "period": "2026-03"}])
+    assert partial["next_check"] is None
+    complete = _check(tmp_path, "uk-discover", extra=args, input=[asset, liability, equity])
+    assert complete["next_check"]["routes"] == [{"command": "controller", "input_flags": ["--balance-sheet"]}]
+
+
 def test_us_discovery_accepts_one_size_independent_bank_export(tmp_path: Path) -> None:
     result = _check(
         tmp_path,

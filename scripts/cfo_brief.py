@@ -21,6 +21,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
 from finmath import (  # noqa: E402
     FINDET_VERSION,
     FinDataError,
@@ -29,6 +30,7 @@ from finmath import (  # noqa: E402
     fmt_report_amount,
     load_json_object,
     load_records,
+    make_citation,
     parse_optional_decimal,
     require_single_currency,
     workspace_output_path,
@@ -166,19 +168,29 @@ def _compare_forecast_to_bank(
 
 
 def _pnl_totals(
-    rows: list[dict[str, Any]], columns: dict[str, str], coa: dict[str, str],
+    rows: list[dict[str, Any]],
+    columns: dict[str, str],
+    coa: dict[str, str],
+    *,
+    amount_field_override: str = "",
 ) -> dict[str, Decimal | None]:
     totals = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
     seen: set[str] = set()
     incomplete: set[str] = set()
     wide_map = any(columns.get(key) for key in _PNL_COLUMNS)
+    amt_key = amount_field_override or "amount"
+    amt_aliases = (
+        (amount_field_override, "amount", "net_amount", "value", "balance")
+        if amount_field_override
+        else ("amount", "net_amount", "value", "balance")
+    )
     for row in rows:
         account = _mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category")
         role = ""
         if not wide_map:
             role = str(row.get("account_role") or coa.get(" ".join(str(account or "").lower().split())) or "").strip().lower()
         if role in totals:
-            values = {role: _mapped_value(row, columns, "amount", "amount", "net_amount", "value", "balance")}
+            values = {role: _mapped_value(row, columns, amt_key, *amt_aliases)}
         elif not wide_map and account and not role:
             incomplete.update(totals)
             continue
@@ -195,6 +207,247 @@ def _pnl_totals(
     return {key: total if key in seen and key not in incomplete else None for key, total in totals.items()}
 
 
+def _compute_budget_variance(
+    *,
+    budget_rows: list[dict[str, Any]],
+    pnl_rows: list[dict[str, Any]],
+    pnl_totals: dict[str, Decimal | None],
+    columns: dict[str, str],
+    coa: dict[str, str],
+    currency: str,
+    variance_pct: Decimal,
+    min_variance_amount: Decimal,
+    has_stale: bool,
+) -> dict[str, Any] | None:
+    """Compare scoped budget vs actual rows, reusing FPA price/volume bridge where quantities exist."""
+    if not budget_rows or not pnl_rows:
+        return None
+    trust = "stale" if has_stale else "verified"
+    wide_budget = any(first_supplied(r, key) is not None for r in budget_rows for key in _PNL_COLUMNS) or any(columns.get(k) for k in _PNL_COLUMNS)
+    wide_actual = any(first_supplied(r, key) is not None for r in pnl_rows for key in _PNL_COLUMNS) or any(columns.get(k) for k in _PNL_COLUMNS)
+    outliers: list[dict[str, Any]] = []
+
+    if wide_budget and wide_actual:
+        b_totals = _pnl_totals(budget_rows, columns, coa, amount_field_override="budget_amount")
+        b_sum = Decimal("0")
+        a_sum = Decimal("0")
+        for key in _PNL_COLUMNS:
+            b_val = b_totals.get(key)
+            a_val = pnl_totals.get(key)
+            if b_val is None or a_val is None:
+                continue
+            b_sum += b_val
+            a_sum += a_val
+            diff = a_val - b_val
+            pct = _q2((abs(diff) / abs(b_val)) * Decimal("100")) if b_val != Decimal("0") else (Decimal("100.00") if diff else Decimal("0.00"))
+            favorable = (diff >= 0) if key == "revenue" else (diff <= 0)
+            outliers.append({
+                "account": key,
+                "role": key,
+                "budget": str(_q2(b_val)),
+                "actual": str(_q2(a_val)),
+                "variance": str(_q2(diff)),
+                "variance_pct": str(pct),
+                "direction": "favorable" if favorable else "unfavorable",
+                "citations": [make_citation(budget_rows[0], f"budget {key}"), make_citation(pnl_rows[0], f"actual {key}")],
+            })
+        outliers.sort(key=lambda it: abs(Decimal(it["variance"])), reverse=True)
+        return {
+            "currency": currency,
+            "trust_status": trust,
+            "mode": "wide_pnl",
+            "total_budget": str(_q2(b_sum)),
+            "total_actual": str(_q2(a_sum)),
+            "net_variance": str(_q2(a_sum - b_sum)),
+            "outliers": outliers,
+        }
+
+    b_map: dict[str, dict[str, Any]] = {}
+    a_map: dict[str, dict[str, Any]] = {}
+    norm_budget_rows: list[dict[str, Any]] = []
+    norm_actual_rows: list[dict[str, Any]] = []
+
+    for src, target_map, norm_list, amt_field, aliases in (
+        (budget_rows, b_map, norm_budget_rows, "budget_amount", ("budget_amount", "plan_amount", "amount", "net_amount", "value")),
+        (pnl_rows, a_map, norm_actual_rows, "actual_amount", ("actual_amount", "amount", "net_amount", "value")),
+    ):
+        for idx, row in enumerate(src, 1):
+            label = str(_mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category") or "").strip()
+            raw_amt = _mapped_value(row, columns, amt_field if columns.get(amt_field) else "amount", *aliases)
+            if not label or raw_amt is None:
+                continue
+            amt = parse_optional_decimal(raw_amt, amt_field)
+            norm_lbl = " ".join(label.lower().split())
+            role = str(row.get("account_role") or coa.get(norm_lbl) or "unmapped").strip().lower()
+            entry = target_map.setdefault(norm_lbl, {"label": label, "role": role, "amt": Decimal("0"), "rows": []})
+            entry["amt"] += amt
+            entry["rows"].append(row)
+            qty = _mapped_value(row, columns, "qty", "qty", "quantity", "units")
+            n_rec: dict[str, Any] = {
+                "category": norm_lbl,
+                "amount": str(amt),
+                "currency": currency,
+                "_source_file": row.get("_source_file", row.get("file", "bva")),
+                "_source_row": row.get("_source_row", row.get("row", idx)),
+            }
+            if qty is not None and str(qty).strip():
+                n_rec["qty"] = str(qty)
+            norm_list.append(n_rec)
+
+    if not norm_budget_rows or not norm_actual_rows:
+        return None
+
+    fpa_res = check_fpa_and_marketplace(
+        budget=norm_budget_rows,
+        actual=norm_actual_rows,
+        variance_pct=variance_pct,
+        min_variance_amount=min_variance_amount,
+        default_currency=currency,
+    )
+    fpa_by_cat = {str(f.get("category") or ""): f for f in fpa_res.get("findings", []) if f.get("kind") == "bva_variance_outlier"}
+
+    b_sum = Decimal("0")
+    a_sum = Decimal("0")
+    for norm_lbl in sorted(set(b_map) | set(a_map)):
+        b_ent = b_map.get(norm_lbl, {})
+        a_ent = a_map.get(norm_lbl, {})
+        b_val = b_ent.get("amt", Decimal("0"))
+        a_val = a_ent.get("amt", Decimal("0"))
+        b_sum += b_val
+        a_sum += a_val
+        diff = a_val - b_val
+        pct = _q2((abs(diff) / abs(b_val)) * Decimal("100")) if b_val != Decimal("0") else (Decimal("100.00") if diff else Decimal("0.00"))
+        role = str(a_ent.get("role") or b_ent.get("role") or "unmapped")
+        if role not in _PNL_COLUMNS:
+            direction = "unknown"
+        else:
+            favorable = (diff >= 0) if role == "revenue" else (diff <= 0)
+            direction = "favorable" if favorable else "unfavorable"
+        fpa_match = fpa_by_cat.get(norm_lbl)
+        outliers.append({
+            "account": str(a_ent.get("label") or b_ent.get("label") or norm_lbl),
+            "role": role,
+            "budget": str(_q2(b_val)),
+            "actual": str(_q2(a_val)),
+            "variance": str(_q2(diff)),
+            "variance_pct": str(pct),
+            "direction": direction,
+            "material_outlier": fpa_match is not None,
+            **({"fpa_calculation": fpa_match["calculation"]} if fpa_match else {}),
+            "citations": (fpa_match["citations"] if fpa_match else [
+                make_citation(r, "budget/actual row") for r in [*b_ent.get("rows", [])[:2], *a_ent.get("rows", [])[:2]]
+            ]),
+        })
+    outliers.sort(key=lambda it: abs(Decimal(it["variance"])), reverse=True)
+    return {
+        "currency": currency,
+        "trust_status": trust,
+        "mode": "account_level",
+        "total_budget": str(_q2(b_sum)),
+        "total_actual": str(_q2(a_sum)),
+        "net_variance": str(_q2(a_sum - b_sum)),
+        "outliers": outliers,
+        "coverage": fpa_res.get("coverage_limitations", []),
+    }
+
+
+def _compute_segment_breakdown(
+    rows: list[dict[str, Any]],
+    columns: dict[str, str],
+    coa: dict[str, str],
+    total_revenue: Decimal | None,
+) -> list[dict[str, Any]]:
+    """Compute segment/business-line margin only when an explicit segment dimension is present."""
+    if not rows:
+        return []
+    seg_acc: dict[str, dict[str, Decimal]] = {}
+    for row in rows:
+        seg_raw = _mapped_value(row, columns, "segment", "segment", "business_line", "product", "stream", "customer")
+        seg = str(seg_raw or "").strip()
+        if not seg:
+            continue
+        account = _mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category")
+        role = str(row.get("account_role") or coa.get(" ".join(str(account or "").lower().split())) or "").strip().lower()
+        amt_raw = _mapped_value(row, columns, "amount", "amount", "net_amount", "value", "balance")
+        if role in _PNL_COLUMNS and amt_raw is not None:
+            bucket = seg_acc.setdefault(seg, {"revenue": Decimal("0"), "cogs": Decimal("0"), "opex": Decimal("0")})
+            bucket[role] += parse_optional_decimal(amt_raw, role)
+        else:
+            wide_vals = [
+                (key, val) for key in _PNL_COLUMNS
+                if (val := _mapped_value(row, columns, key, key)) is not None
+            ]
+            if wide_vals:
+                bucket = seg_acc.setdefault(seg, {"revenue": Decimal("0"), "cogs": Decimal("0"), "opex": Decimal("0")})
+                for key, val in wide_vals:
+                    bucket[key] += parse_optional_decimal(val, key)
+
+    if not seg_acc:
+        return []
+    out: list[dict[str, Any]] = []
+    for seg, vals in sorted(seg_acc.items(), key=lambda kv: kv[1]["revenue"], reverse=True):
+        s_rev = vals["revenue"]
+        s_cogs = vals["cogs"]
+        s_opex = vals["opex"]
+        s_gp = s_rev - s_cogs
+        gm_pct = _q2((s_gp / s_rev) * Decimal("100")) if s_rev > 0 else None
+        share_pct = _q2((s_rev / total_revenue) * Decimal("100")) if (total_revenue is not None and total_revenue > 0) else None
+        out.append({
+            "segment": seg,
+            "revenue": str(_q2(s_rev)),
+            "cogs": str(_q2(s_cogs)),
+            "opex": str(_q2(s_opex)),
+            "gross_profit": str(_q2(s_gp)),
+            "gross_margin_pct": str(gm_pct) if gm_pct is not None else None,
+            "revenue_share_pct": str(share_pct) if share_pct is not None else None,
+        })
+    return out
+
+
+def _compute_driver_bridge(
+    *,
+    rev: Decimal | None,
+    gross_profit: Decimal | None,
+    gross_margin_pct: Decimal | None,
+    operating_profit: Decimal | None,
+    prior_facts: dict[str, Decimal],
+    latest_prev_period: str | None,
+    driver_rules: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Quantify deterministic period-over-period revenue/margin/opex bridges and stored driver rules."""
+    if latest_prev_period is None or rev is None or gross_profit is None or operating_profit is None:
+        return None
+    if "revenue" not in prior_facts or "gross_profit" not in prior_facts or "operating_profit" not in prior_facts:
+        return None
+    prev_rev = prior_facts["revenue"]
+    prev_gp = prior_facts["gross_profit"]
+    prev_op = prior_facts["operating_profit"]
+    prev_opex = prev_gp - prev_op
+    cur_opex = gross_profit - operating_profit
+    rev_delta = rev - prev_rev
+    gp_delta = gross_profit - prev_gp
+    opex_delta = cur_opex - prev_opex
+    op_delta = operating_profit - prev_op
+
+    prev_gm_pct = prior_facts.get("gross_margin_pct")
+    scale_eff: Decimal | None = None
+    rate_eff: Decimal | None = None
+    if prev_gm_pct is not None and gross_margin_pct is not None:
+        scale_eff = _q2((rev_delta * prev_gm_pct) / Decimal("100"))
+        rate_eff = _q2((rev * (gross_margin_pct - prev_gm_pct)) / Decimal("100"))
+
+    return {
+        "prior_period": latest_prev_period,
+        "revenue_delta": str(_q2(rev_delta)),
+        "gross_profit_delta": str(_q2(gp_delta)),
+        "revenue_scale_margin_effect": str(scale_eff) if scale_eff is not None else None,
+        "gross_margin_rate_effect": str(rate_eff) if rate_eff is not None else None,
+        "opex_delta": str(_q2(opex_delta)),
+        "operating_profit_delta": str(_q2(op_delta)),
+        "learned_driver_links": driver_rules,
+    }
+
+
 def build_cfo_brief(
     *,
     company_id: str,
@@ -202,6 +455,7 @@ def build_cfo_brief(
     period: str,
     currency: str = "",
     pnl_rows: list[dict[str, Any]] | None = None,
+    budget_rows: list[dict[str, Any]] | None = None,
     ar_ap_rows: list[dict[str, Any]] | None = None,
     cash_balance: Decimal | str | None = None,
     min_cash_buffer: Decimal | str | None = None,
@@ -214,6 +468,8 @@ def build_cfo_brief(
     column_map: dict[str, str] | None = None,
     coa_roles: dict[str, str] | None = None,
     side_map: dict[str, str] | None = None,
+    variance_pct: Decimal | str = Decimal("15"),
+    min_variance_amount: Decimal | str = Decimal("10000"),
 ) -> dict[str, Any]:
     """Build a deterministic, lineage-tracked CFO snapshot and progressive brief."""
     m = str(mode or "simple").strip().lower()
@@ -225,8 +481,9 @@ def build_cfo_brief(
         raise FinDataError("Supply the entity and reporting period for the CFO brief.")
     limitations: list[str] = []
     pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations)
+    budget_rows = _scope_brief_rows(budget_rows, entity=entity, period=period, source="Budget", limitations=limitations)
     ar_ap_rows = _scope_brief_rows(ar_ap_rows, entity=entity, period=period, source="AR/AP", limitations=limitations)
-    combined = [*pnl_rows, *ar_ap_rows]
+    combined = [*pnl_rows, *budget_rows, *ar_ap_rows]
     cur = require_single_currency(combined, default_currency=currency) if combined else (currency.strip().upper() or "INR")
     if currency.strip() and cur != currency.strip().upper():
         raise FinDataError("The CFO inputs must match the requested currency.")
@@ -240,6 +497,7 @@ def build_cfo_brief(
     learned_coa: dict[str, str] = {}
     learned_cols: dict[str, str] = {}
     learned_sides: dict[str, str] = {}
+    driver_rules: list[dict[str, Any]] = []
     if store is not None:
         try:
             ctx = store.load_cfo_context(company_id, entity=entity, period=period, currency=cur)
@@ -254,11 +512,17 @@ def build_cfo_brief(
                         learned_sides[" ".join(str(k).strip().lower().split())] = str(v).strip().upper()
             for row_m in store.get_semantic_mappings(company_id, mapping_kind="column_map", confirmed_only=True):
                 cfg = row_m.get("mapping")
-                if row_m["scope_key"] in {"cfo_pnl", "cfo_ar_ap"} and isinstance(cfg, dict):
+                if row_m["scope_key"] in {"cfo_pnl", "cfo_ar_ap", "cfo_budget"} and isinstance(cfg, dict):
                     raw_cols = cfg.get("columns")
                     cols_cfg: dict[str, Any] = raw_cols if isinstance(raw_cols, dict) else cfg
                     for k, v in cols_cfg.items():
                         learned_cols[str(k)] = str(v)
+            for row_m in store.get_semantic_mappings(company_id, mapping_kind="driver_rule", confirmed_only=True):
+                driver_rules.append({
+                    "scope_key": row_m["scope_key"],
+                    "source_status": row_m["source_status"],
+                    "rule": row_m["mapping"],
+                })
         except FinDataError:
             store.upsert_company(company_id=company_id, name=entity or company_id, default_currency=cur, interaction_mode=m)
 
@@ -471,6 +735,29 @@ def build_cfo_brief(
                         if r["period"] == latest_prev_period and r["trust_status"] in {"verified", "derived"}:
                             prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
 
+    var_pct_dec = parse_optional_decimal(variance_pct, "variance_pct", default=Decimal("15")) or Decimal("15")
+    min_var_dec = parse_optional_decimal(min_variance_amount, "min_variance_amount", default=Decimal("10000")) or Decimal("10000")
+    budget_variance = _compute_budget_variance(
+        budget_rows=budget_rows,
+        pnl_rows=pnl_rows,
+        pnl_totals=pnl,
+        columns=eff_col_map,
+        coa=eff_coa,
+        currency=cur,
+        variance_pct=var_pct_dec,
+        min_variance_amount=min_var_dec,
+        has_stale=has_stale,
+    )
+    segment_breakdown = _compute_segment_breakdown(pnl_rows, eff_col_map, eff_coa, rev)
+    driver_bridge = _compute_driver_bridge(
+        rev=rev,
+        gross_profit=gross_profit,
+        gross_margin_pct=gross_margin_pct,
+        operating_profit=operating_profit,
+        prior_facts=prior_facts,
+        latest_prev_period=latest_prev_period,
+        driver_rules=driver_rules,
+    )
 
     # 5. Build prioritized CFO actions (combining liquidity, collections, margin & forensic decisions)
     actions: list[dict[str, Any]] = []
@@ -508,6 +795,18 @@ def build_cfo_brief(
                 "confidence": pnl_trust,
                 "action": "Review subcontractor/COGS spikes and unbilled revenue/rate discounts.",
             })
+    if budget_variance:
+        for out in budget_variance.get("outliers", [])[:2]:
+            var_dec = abs(Decimal(out["variance"]))
+            pct_dec = Decimal(out["variance_pct"])
+            if out["direction"] == "unfavorable" and var_dec >= min_var_dec and pct_dec >= var_pct_dec:
+                actions.append({
+                    "priority": 2,
+                    "title": f"Address unfavorable budget variance on '{out['account']}' ({pct_dec}%)",
+                    "impact": fmt_report_amount(var_dec, cur),
+                    "confidence": budget_variance["trust_status"],
+                    "action": f"Actual {fmt_report_amount(Decimal(out['actual']), cur)} vs budget {fmt_report_amount(Decimal(out['budget']), cur)}; inspect underlying vouchers.",
+                })
 
     actions.sort(key=lambda item: int(item["priority"]))
 
@@ -571,6 +870,9 @@ def build_cfo_brief(
         next_input=next_input,
         open_gaps=open_gaps,
         metrics_to_record=metrics_to_record,
+        budget_variance=budget_variance,
+        segment_breakdown=segment_breakdown,
+        driver_bridge=driver_bridge,
     )
     if forecast_actual:
         rendered += (
@@ -589,6 +891,9 @@ def build_cfo_brief(
             for k in ("revenue", "gross_margin_pct", "operating_profit")
             if kpis.get(k) is not None and k in prior_facts
         },
+        "budget_variance": budget_variance,
+        "segment_breakdown": segment_breakdown,
+        "driver_bridge": driver_bridge,
         "actions": actions,
         "limitations": limitations,
         "next_smallest_input": next_input,
@@ -608,6 +913,9 @@ def _render_brief(
     next_input: str,
     open_gaps: list[dict[str, Any]],
     metrics_to_record: list[tuple[str, str, str, str, str]],
+    budget_variance: dict[str, Any] | None = None,
+    segment_breakdown: list[dict[str, Any]] | None = None,
+    driver_bridge: dict[str, Any] | None = None,
 ) -> str:
     lines = [f"## Business Health Brief — {entity} ({period})", ""]
     lines.append("### What Happened")
@@ -628,6 +936,17 @@ def _render_brief(
         lines.append(f"- Open receivables: **{fmt_report_amount(Decimal(kpis['ar_total']), cur)}** (**{ageing}**)")
     if kpis["ap_total"] is not None:
         lines.append(f"- Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}**")
+    if budget_variance and budget_variance.get("outliers"):
+        top = budget_variance["outliers"][0]
+        lines.append(
+            f"- Budget vs Actual top variance: **{top['account']}** is **{top['direction']}** "
+            f"({fmt_report_amount(Decimal(top['variance']), cur)}, {top['variance_pct']}%)"
+        )
+    if driver_bridge:
+        lines.append(
+            f"- Period bridge vs {driver_bridge['prior_period']}: revenue {fmt_report_amount(Decimal(driver_bridge['revenue_delta']), cur)}, "
+            f"operating profit {fmt_report_amount(Decimal(driver_bridge['operating_profit_delta']), cur)}"
+        )
     lines.extend(["", "### Recommended Actions"])
     if actions:
         for idx, act in enumerate(actions[:5], 1):
@@ -649,6 +968,21 @@ def _render_brief(
             lines.append(f"- DSO: {kpis['dso_days'] or 'N/A'} days | DPO: {kpis['dpo_days'] or 'N/A'} days")
         if open_gaps:
             lines.append(f"- Open control gaps: {len(open_gaps)} ({', '.join(g['process_name'] for g in open_gaps[:3])})")
+        if budget_variance and budget_variance.get("outliers"):
+            lines.extend(["", "### Budget vs Actual Drivers"])
+            for out in budget_variance["outliers"]:
+                extra = f" — {out['fpa_calculation']}" if out.get("fpa_calculation") else ""
+                lines.append(
+                    f"- **{out['account']}** ({out['direction']}): Budget {fmt_report_amount(Decimal(out['budget']), cur)} vs Actual {fmt_report_amount(Decimal(out['actual']), cur)} "
+                    f"(Variance {fmt_report_amount(Decimal(out['variance']), cur)}, {out['variance_pct']}%){extra}"
+                )
+        if segment_breakdown:
+            lines.extend(["", "### Segment Margin Breakdown"])
+            for seg in segment_breakdown:
+                lines.append(
+                    f"- **{seg['segment']}**: Revenue {fmt_report_amount(Decimal(seg['revenue']), cur)} ({seg['revenue_share_pct'] or '?'}%), "
+                    f"Gross margin {seg['gross_margin_pct'] or '?'}%"
+                )
 
     if mode == "advanced" and metrics_to_record:
         lines.extend(["", "### Fact Lineage & Formulas"])
@@ -733,6 +1067,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--period", required=True)
     p.add_argument("--currency", default="")
     p.add_argument("--pnl", default="")
+    p.add_argument("--budget", default="", help="Optional budget CSV/XLSX/JSON rows for variance & driver analysis.")
     p.add_argument("--ar-ap", default="")
     p.add_argument("--cash-balance", default="")
     p.add_argument("--min-cash-buffer", default="")
@@ -751,6 +1086,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--columns-json", default="", help="Optional JSON string/file mapping P&L/AR-AP columns.")
     p.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account labels to revenue/cogs/opex roles.")
     p.add_argument("--side-map", default="", help="Optional JSON string/file mapping custom AR/AP side labels to AR/AP.")
+    p.add_argument("--variance-pct", default="15", help="Material budget variance %% threshold (default 15).")
+    p.add_argument("--min-variance-amount", default="10000", help="Material minimum monetary budget variance (default 10000).")
     p.add_argument("--out", default="")
     return p
 
@@ -784,6 +1121,7 @@ def main(argv: list[str] | None = None) -> int:
             period=args.period,
             currency=args.currency,
             pnl_rows=load_records(args.pnl) if args.pnl else None,
+            budget_rows=load_records(args.budget) if args.budget else None,
             ar_ap_rows=load_records(args.ar_ap) if args.ar_ap else None,
             cash_balance=args.cash_balance or None,
             min_cash_buffer=args.min_cash_buffer or None,
@@ -796,6 +1134,8 @@ def main(argv: list[str] | None = None) -> int:
             column_map=col_map if isinstance(col_map, dict) else None,
             coa_roles=coa_map if isinstance(coa_map, dict) else None,
             side_map=side_map if isinstance(side_map, dict) else None,
+            variance_pct=args.variance_pct,
+            min_variance_amount=args.min_variance_amount,
         )
         if args.simulate:
             res["simulation"] = simulate_scenario(

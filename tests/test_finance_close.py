@@ -32,6 +32,104 @@ def _case(root: Path, period: str) -> Path:
     return case
 
 
+def _profitability_inputs(root: Path, period: str) -> dict[str, str]:
+    scope = _scope(period)
+    entries = [
+        {"entry_id": "L1", "business_line": "Channel A", "account_role": "revenue", "amount": "100.00"},
+        {"entry_id": "L2", "business_line": "Channel A", "account_role": "cogs", "amount": "30.00"},
+        {"entry_id": "L3", "business_line": "Channel A", "account_role": "opex", "amount": "12.00"},
+        {"entry_id": "L4", "business_line": "Channel B", "account_role": "revenue", "amount": "30.00"},
+        {"entry_id": "L5", "business_line": "Channel B", "account_role": "cogs", "amount": "40.00"},
+        {"entry_id": "L6", "pool_id": "HQ", "account_role": "opex", "amount": "0.01"},
+    ]
+    return {
+        "profitability_entries": _write(root / f"{period}-detailed-ledger.json", [
+            *[{**scope, **row} for row in entries], {**scope, **entries[0], "entity_id": "OUTSIDE"},
+        ]),
+        "profitability_controls": _write(root / f"{period}-company-pnl.json", [
+            {**scope, "account_role": role, "amount": amount}
+            for role, amount in (("revenue", "130"), ("cogs", "70"), ("opex", "12.01"))
+        ]),
+        "shared_allocations": _write(root / f"{period}-approved-splits.json", [
+            {**scope, "pool_id": "HQ", "business_line": line, "share_bps": "5000",
+             "approval_status": "approved", "approval_ref": "Signed allocation A7"}
+            for line in ("Channel B", "Channel A")
+        ]),
+    }
+
+
+def test_india_profitability_and_evidence_backed_followthrough_in_monthly_close(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    april = _case(tmp_path, "2026-04")
+    inputs = _profitability_inputs(tmp_path, "2026-04")
+    plan = _write(tmp_path / "profitability-plan.json", {"modules": {"profitability": {"inputs": inputs}}})
+
+    def close(case: Path, plan_file: str) -> dict:
+        return _run("finance_close.py", "--case-dir", case, "--plan", plan_file)
+
+    def decision(case: Path, operation: str, *flags: str) -> dict:
+        return _run("finance_decisions.py", operation, "--case-dir", case, *flags)
+
+    def approval(case: Path, status: str, note: str, evidence: list[str] | None = None) -> str:
+        return _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
+                    json.dumps({"decision_id": loss_id, "status": status, "note": note, "evidence_ids": evidence or []}))["id"]
+
+    first = close(april, plan)
+    module = first["modules"]["profitability"]
+    assert module["status"] == "checked", module
+    assert first["report"]["status"] == "reviewed", first["report"]
+    a, b = module["profitability"]["lines"]
+    assert (a["gross_profit"], a["direct_contribution"], a["allocated_shared_cost"], a["operating_profit"]) == (
+        "70.00", "58.00", "0.01", "57.99",
+    )
+    assert (b["operating_profit"], b["operating_margin_pct"]) == ("-10.00", "-33.33")
+    item, = first["decision_followthrough"]["items"]
+    loss_id = item["decision_id"]
+    assert item["status"] == "proposed" and item["due_date"] == "2026-05-07"
+    assert decision(april, "record", "--approval-ref", approval(april, "accepted", "Finance will review."))["status"] == "accepted"
+    assert close(april, plan)["decision_followthrough"]["items"][0]["decision_id"] == loss_id
+    assert json.loads(Path(first["file"]).read_text(encoding="utf-8"))["decision_followthrough"]["items"][0]["status"] == "proposed"
+
+    may = _case(tmp_path, "2026-05")
+    may_plan = _write(tmp_path / "may-plan.json", {"modules": {"profitability": {"inputs": _profitability_inputs(tmp_path, "2026-05")}}})
+    carry, = close(may, may_plan)["decision_followthrough"]["items"]
+    assert (carry["decision_id"], carry["status"], carry["overdue"]) == (loss_id, "accepted", True)
+    outcome = _write(tmp_path / "may-dashboard-review.json", {"result": "Reviewed price and shared-cost drivers"})
+    evidence = _run("case_manager.py", "add-evidence", "--case-dir", may, "--file", outcome, "--source-owner", "Finance",
+                    "--period", "2026-05", "--independence", "internal_accounting")["evidence_id"]
+    dashboard = decision(may, "propose", "--key", "dashboard-currency", "--title", "Confirm dashboard currency",
+                         "--action", "Show the approved INR reporting basis on the dashboard.", "--owner-role", "Reporting",
+                         "--due-date", "2026-06-07", "--evidence-id", evidence)["decision_id"]
+    premature = approval(may, "completed", "Reviewed price and cost drivers.")
+    _run("finance_decisions.py", "record", "--case-dir", may, "--approval-ref", premature, expected=2)
+    approved = approval(may, "completed", "Reviewed price and cost drivers.", [evidence])
+    assert decision(may, "record", "--approval-ref", approved) == decision(may, "record", "--approval-ref", approved)
+    final = close(may, may_plan)
+    items = {row["decision_id"]: row for row in final["decision_followthrough"]["items"]}
+    assert set(items) == {dashboard, loss_id}
+    assert items[loss_id]["status"] == "completed" and items[loss_id]["outcome_review"]["evidence"][0]["sha256"]
+    assert items[dashboard]["status"] == "proposed"
+    assert "Reviewed price and cost drivers." in Path(final["management_pack"]).read_text(encoding="utf-8")
+    historical, = decision(april, "list")["items"]
+    assert historical["status"] == "accepted"
+
+
+def test_india_profitability_withholds_margins_when_coverage_is_unknown(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    inputs = _profitability_inputs(tmp_path, "2026-04")
+    path = Path(inputs["profitability_entries"])
+    entries = json.loads(path.read_text(encoding="utf-8"))
+    _write(path, [*entries, {"entry_id": "UNKNOWN", "business_line": "Channel A", "account_role": "revenue", "amount": "1000"}])
+    plan = _write(tmp_path / "profitability-plan.json", {"modules": {"profitability": {"inputs": inputs}}})
+    pack = _run("finance_close.py", "--case-dir", case, "--plan", plan, "--module", "profitability")
+    module = pack["modules"]["profitability"]
+    assert module["status"] == "needs_review", module
+    assert module["profitability"]["status"] == "evidence_needed"
+    assert all(row["operating_profit"] is None for row in module["profitability"]["lines"])
+    assert not pack["decision_followthrough"]["items"]
+
+
 def _collection_inputs(root: Path, period: str, *, mismatch: bool = False) -> dict[str, str]:
     scope = _scope(period)
     link = {"bank_account_id": "A", "bank_reference": "BATCH-2"}

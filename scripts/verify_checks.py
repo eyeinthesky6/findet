@@ -74,6 +74,7 @@ from checks.invoice_forensics import check_invoice_forensics
 from checks.matching import check_invoice_payment_matching
 from checks.payroll import check_payroll_reconciliation
 from checks.process_gaps import check_process_gaps
+from checks.profitability import check_profitability
 from checks.operational_intake import load_operational_packet
 from checks.operational_review import check_operational_review
 from checks.procurement import check_procurement_bids
@@ -409,6 +410,12 @@ def build_parser() -> argparse.ArgumentParser:
     for name in ("ar-invoices", "ar-receipts", "receipt-allocations", "bank-credits"):
         p_col.add_argument("--" + name, required=True)
     _add_common_flags(p_col)
+
+    p_profit = sub.add_parser("profitability", help="Tie business-line profit and approved shared costs to company totals.")
+    p_profit.add_argument("--profitability-entries", required=True)
+    p_profit.add_argument("--profitability-controls", required=True)
+    p_profit.add_argument("--shared-allocations", default="")
+    _add_common_flags(p_profit)
 
     p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
     p_fpa.add_argument("--budget", default="")
@@ -1065,6 +1072,15 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             load_records(args.receipt_allocations, include_input_identity=True), load_records(args.bank_credits, include_input_identity=True),
             default_currency=str(default_cur or ""),
         )
+    if args.command == "profitability":
+        if not args.scope_json:
+            raise FinDataError("Confirm entity, period, jurisdiction and currency for profitability using --scope-json.")
+        _require_distinct_inputs(args.profitability_entries, args.profitability_controls, args.shared_allocations)
+        return check_profitability(
+            load_records(args.profitability_entries, include_input_identity=True),
+            load_records(args.profitability_controls, include_input_identity=True),
+            load_records(args.shared_allocations) if args.shared_allocations else [], currency=str(default_cur or ""),
+        )
     if args.command == "statutory-audit":
         _require_distinct_inputs(args.transactions, args.relationship_register, args.rpt_approvals)
         return check_statutory_caro_audit(
@@ -1173,7 +1189,7 @@ _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
     "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
-    "treasury-audit", "check-delta", "process-gaps", "collections-close", "uk-audit", "uae-audit", "us-audit",
+    "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
     "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
@@ -1286,6 +1302,12 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
         state = "blocked"
     result["parameters"]["review_scope"] = scope
+    if limitations and (profitability := result.get("profitability")):
+        profitability["status"] = "evidence_needed"
+        for line in profitability["lines"]:
+            for metric in ("gross_profit", "direct_contribution", "allocated_shared_cost", "operating_profit", "operating_margin_pct"):
+                line[metric] = None
+            line["loss_making"] = False
     if prior_scope:
         result["parameters"]["prior_period"] = prior_scope["period"]
     if history_scopes:
@@ -1455,6 +1477,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "bank_statement", "cash_book", "close_balances", "timing_items", "previous_close", "vouchers",
         "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
         "receipts", "approvals", "approval_evidence", "compensating_controls",
+        "profitability_entries", "profitability_controls", "shared_allocations",
     )
     resolved: list[str] = []
     for attr in path_attrs:

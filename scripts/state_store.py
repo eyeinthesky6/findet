@@ -29,7 +29,7 @@ from checks.process_gaps import CONTROL_GAP_TYPES
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 5
+CURRENT_SCHEMA_VERSION = 6
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
@@ -113,7 +113,7 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (3, _utc_now()),
                 )
-            if current < 5:
+            if current < 6:
                 # Serialize additive migrations for concurrent workspace opens.
                 conn.commit()
                 conn.execute("BEGIN IMMEDIATE;")
@@ -137,6 +137,12 @@ class FinDetStateStore:
                         );
                     """)
                     conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (5, _utc_now()))
+                if current < 6:
+                    conn.execute("ALTER TABLE decisions ADD COLUMN followup_key TEXT NOT NULL DEFAULT ''; ")
+                    conn.execute("ALTER TABLE decisions ADD COLUMN followup_owner TEXT NOT NULL DEFAULT ''; ")
+                    conn.execute("ALTER TABLE decisions ADD COLUMN followup_due TEXT NOT NULL DEFAULT ''; ")
+                    conn.execute("ALTER TABLE decision_outcomes ADD COLUMN followup_review_json TEXT NOT NULL DEFAULT '{}'; ")
+                    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (6, _utc_now()))
 
     def _apply_v3(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -780,6 +786,8 @@ class FinDetStateStore:
             raise FinDataError(f"Invalid authority_level '{authority_level}'.")
         now = _utc_now()
         with self._connect() as conn:
+            if decision_id.startswith("FUP-"):
+                raise FinDataError("Use the scoped finance decision workflow for follow-ups.")
             conn.execute(
                 """
                 INSERT INTO decisions (
@@ -805,6 +813,129 @@ class FinDetStateStore:
                 ),
             )
         return {"decision_id": decision_id, "title": title, "confidence_tier": tier, "authority_level": auth}
+
+    def propose_finance_followup(
+        self, *, company_id: str, case_id: str, scope: dict[str, str], key: str, title: str,
+        action: str, owner: str, due: str, citations: list[dict[str, Any]], confidence: str, carry_open: bool,
+    ) -> str:
+        decision_id = "FUP-" + stable_hash([company_id, scope, key])[:24]
+        with self._connect() as conn:
+            if carry_open:
+                conn.execute("BEGIN IMMEDIATE;")
+                carried = conn.execute(
+                    """SELECT d.decision_id FROM decisions AS d
+                       WHERE d.company_id = ? AND d.followup_key = ?
+                         AND json_extract(d.review_scope_json, '$.entity_id') = ?
+                         AND json_extract(d.review_scope_json, '$.currency') = ?
+                         AND json_extract(d.review_scope_json, '$.jurisdiction') = ?
+                         AND json_extract(d.review_scope_json, '$.period') < ?
+                         AND COALESCE((SELECT o.user_decision FROM decision_outcomes AS o
+                                       WHERE o.company_id = d.company_id AND o.decision_id = d.decision_id
+                                         AND json_extract(o.followup_review_json, '$.period') < ?
+                                       ORDER BY o.rowid DESC LIMIT 1), 'proposed') IN ('proposed', 'accepted')
+                       ORDER BY json_extract(d.review_scope_json, '$.period') DESC LIMIT 1;""",
+                    (company_id, key, scope["entity_id"], scope["currency"], scope["jurisdiction"], scope["period"], scope["period"]),
+                ).fetchone()
+                if carried:
+                    return str(carried["decision_id"])
+            conn.execute(
+                """INSERT INTO decisions (decision_id, company_id, case_id, title, currency, confidence_tier,
+                     recommended_action, authority_level, status, citations_json, updated_at, review_scope_json,
+                     followup_owner, followup_due, followup_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, 'recommend', 'open', ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT (company_id, decision_id) DO NOTHING;""",
+                (decision_id, company_id, case_id, title, scope["currency"], confidence, action,
+                 json.dumps(citations), _utc_now(), json.dumps(scope), owner, due, key),
+            )
+        return decision_id
+
+    def record_finance_followup(
+        self, *, company_id: str, case_id: str, scope: dict[str, str], decision_id: str,
+        approval_ref: str, status: str, note: str, evidence: list[dict[str, Any]],
+    ) -> dict[str, str]:
+        if status not in {"accepted", "rejected", "completed"} or not approval_ref or not note:
+            raise FinDataError("Supply a recorded user decision and a description of the update.")
+        if status == "completed" and not evidence:
+            raise FinDataError("An observed outcome and registered evidence are required to complete a decision.")
+        event_id = "FUE-" + stable_hash([company_id, case_id, approval_ref])[:24]
+        result = {"event_id": event_id, "decision_id": decision_id, "status": status}
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE;")
+            item = conn.execute(
+                "SELECT review_scope_json FROM decisions WHERE company_id = ? AND decision_id = ? AND followup_owner != '';",
+                (company_id, decision_id),
+            ).fetchone()
+            if not item:
+                raise FinDataError("No such finance decision in this company.")
+            origin = json.loads(item["review_scope_json"])
+            if (any(origin.get(key) != scope[key] for key in ("entity_id", "currency", "jurisdiction"))
+                    or origin["period"] > scope["period"]):
+                raise FinDataError("The review case must match the decision's entity, currency and jurisdiction and be on or after its month.")
+            review = {"case_id": case_id, "period": scope["period"], "approval_ref": approval_ref, "evidence": evidence}
+            existing = conn.execute(
+                """SELECT decision_id, user_decision, observed_outcome, followup_review_json
+                   FROM decision_outcomes WHERE company_id = ? AND outcome_id = ?;""",
+                (company_id, event_id),
+            ).fetchone()
+            if existing:
+                if tuple(existing) != (decision_id, status, note, json.dumps(review)):
+                    raise FinDataError("This approval reference has already recorded a different update.")
+                return result
+            latest = conn.execute(
+                """SELECT user_decision, followup_review_json FROM decision_outcomes
+                   WHERE company_id = ? AND decision_id = ? AND followup_review_json != '{}' ORDER BY rowid DESC LIMIT 1;""",
+                (company_id, decision_id),
+            ).fetchone()
+            if latest:
+                previous = latest["user_decision"]
+                if json.loads(latest["followup_review_json"])["period"] > scope["period"]:
+                    raise FinDataError("Use a review case on or after the last recorded update.")
+                if previous != "accepted" or status == "accepted":
+                    raise FinDataError(f"Cannot move a {previous} decision to {status}.")
+            elif status == "completed":
+                raise FinDataError("Record user acceptance before completing this decision.")
+            now = _utc_now()
+            conn.execute(
+                """INSERT INTO decision_outcomes (outcome_id, company_id, decision_id, user_decision,
+                     observed_outcome, recorded_at, followup_review_json) VALUES (?, ?, ?, ?, ?, ?, ?);""",
+                (event_id, company_id, decision_id, status, note, now, json.dumps(review)),
+            )
+            conn.execute("UPDATE decisions SET status = ?, updated_at = ? WHERE company_id = ? AND decision_id = ?;",
+                         ("open" if status == "accepted" else "closed", now, company_id, decision_id))
+        return result
+
+    def finance_followups(self, company_id: str, scope: dict[str, str], as_of: str) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT d.decision_id, d.case_id, d.title, d.recommended_action, d.followup_owner, d.followup_due,
+                          d.citations_json, d.review_scope_json, d.confidence_tier, o.user_decision, o.observed_outcome,
+                          o.followup_review_json AS outcome_review
+                   FROM decisions AS d LEFT JOIN decision_outcomes AS o ON o.rowid = (
+                       SELECT e.rowid FROM decision_outcomes AS e
+                       WHERE e.company_id = d.company_id AND e.decision_id = d.decision_id
+                         AND json_extract(e.followup_review_json, '$.period') <= ? ORDER BY e.rowid DESC LIMIT 1)
+                   WHERE d.company_id = ? AND d.followup_owner != ''
+                     AND json_extract(d.review_scope_json, '$.entity_id') = ?
+                     AND json_extract(d.review_scope_json, '$.currency') = ?
+                     AND json_extract(d.review_scope_json, '$.jurisdiction') = ?
+                     AND json_extract(d.review_scope_json, '$.period') <= ?
+                   ORDER BY d.followup_due, d.decision_id;""",
+                (scope["period"], company_id, scope["entity_id"], scope["currency"], scope["jurisdiction"], scope["period"]),
+            ).fetchall()
+        items = []
+        for row in rows:
+            status = row["user_decision"] or "proposed"
+            review = json.loads(row["outcome_review"] or "{}")
+            open_item = status in {"proposed", "accepted"}
+            if open_item or review["period"] == scope["period"]:
+                items.append({"decision_id": row["decision_id"], "title": row["title"],
+                              "action": row["recommended_action"], "owner_role": row["followup_owner"],
+                              "source_case": row["case_id"], "source_period": json.loads(row["review_scope_json"])["period"],
+                              "confidence": row["confidence_tier"], "due_date": row["followup_due"], "status": status,
+                              "overdue": open_item and row["followup_due"] < as_of,
+                              "citations": json.loads(row["citations_json"]), "outcome": row["observed_outcome"],
+                              "outcome_review": review})
+        return items
 
     def record_financial_fact(
         self,
@@ -1400,6 +1531,8 @@ class FinDetStateStore:
         currency: str = "",
         evidence_locator: str = "",
     ) -> dict[str, Any]:
+        if decision_id.startswith("FUP-") or outcome_id.startswith("FUE-"):
+            raise FinDataError("Use the scoped finance decision workflow for follow-ups.")
         now = _utc_now()
         with self._connect() as conn:
             conn.execute(

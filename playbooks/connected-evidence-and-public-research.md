@@ -22,6 +22,8 @@ For a comprehensive audit, inventory the relevant authorized sources early. Use 
 
 Record the tool or source considered, the missing record, the status of access and the next action against the existing case task or hypothesis. Reuse that state on resume. A gap that can be resolved from sources already within scope stays with the agent. A material gap that needs the user gets one actionable request.
 
+When a finance review depends on an existing dashboard, operating report or workflow tool, identify which business process and owner use it. Read the authorized report or export and trace its metrics, date coverage and unresolved exceptions back to the appropriate original records. Look for freshness gaps, missing approvals or handoffs, and totals that fail to reconcile. Record the report or dashboard locator, the supporting evidence, who can resolve it, and the specific correction or decision. Save recommendations in the case. For a monthly close, use `finance_decisions.py propose` with registered evidence, an owner role and a due date. Prepare wording, a revised calculation or a proposed report change for review when useful. Apply external changes only under the stated authority for that system and action.
+
 **Example:** “The vendor invoice and payment agree. The receiving record would tell us whether the equipment arrived. Do you track receipt or installation in your ERP, an asset register, or another system? If you can share the receiving record for this order, I can check it against the invoice.”
 
 ## Connect to company systems

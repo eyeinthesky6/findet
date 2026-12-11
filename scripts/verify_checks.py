@@ -570,7 +570,7 @@ def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None)
     if resolved_store and resolved_company:
         from state_store import FinDetStateStore  # noqa: E402
 
-        for k, v in FinDetStateStore(resolved_store).get_coa_roles(resolved_company).items():
+        for k, v in FinDetStateStore(resolved_store).get_coa_roles(resolved_company, confirmed_only=True).items():
             coa_roles[k] = v
     if getattr(args, "coa_map", ""):
         raw_map = load_json_object(args.coa_map)

@@ -361,43 +361,44 @@ def _compute_segment_breakdown(
     if not rows:
         return []
     seg_acc: dict[str, dict[str, Decimal]] = {}
+    unassigned_roles: set[str] = set()
+    incomplete: dict[str, set[str]] = {}
     for row in rows:
         seg_raw = _mapped_value(row, columns, "segment", "segment", "business_line", "product", "stream", "customer")
         seg = str(seg_raw or "").strip()
-        if not seg:
-            continue
         account = _mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category")
         role = str(row.get("account_role") or coa.get(" ".join(str(account or "").lower().split())) or "").strip().lower()
         amt_raw = _mapped_value(row, columns, "amount", "amount", "net_amount", "value", "balance")
-        if role in _PNL_COLUMNS and amt_raw is not None:
-            bucket = seg_acc.setdefault(seg, {"revenue": Decimal("0"), "cogs": Decimal("0"), "opex": Decimal("0")})
-            bucket[role] += parse_optional_decimal(amt_raw, role)
-        else:
-            wide_vals = [
-                (key, val) for key in _PNL_COLUMNS
-                if (val := _mapped_value(row, columns, key, key)) is not None
-            ]
-            if wide_vals:
-                bucket = seg_acc.setdefault(seg, {"revenue": Decimal("0"), "cogs": Decimal("0"), "opex": Decimal("0")})
-                for key, val in wide_vals:
-                    bucket[key] += parse_optional_decimal(val, key)
+        values = [(role, _known_decimal(amt_raw, role))] if role in _PNL_COLUMNS else [
+            (key, _known_decimal(raw_value, key)) for key in _PNL_COLUMNS
+            if (raw_value := _mapped_value(row, columns, key, key)) is not None
+        ]
+        uncertain = {key for key, amount in values if amount is None}
+        if not values and amt_raw is not None:
+            uncertain.update(_PNL_COLUMNS)
+        if not seg:
+            unassigned_roles.update(uncertain | {key for key, _ in values})
+            continue
+        if uncertain:
+            incomplete.setdefault(seg, set()).update(uncertain)
+        for key, amount in values:
+            if amount is not None:
+                bucket = seg_acc.setdefault(seg, {})
+                bucket[key] = bucket.get(key, Decimal("0")) + amount
 
-    if not seg_acc:
-        return []
     out: list[dict[str, Any]] = []
-    for seg, vals in sorted(seg_acc.items(), key=lambda kv: kv[1]["revenue"], reverse=True):
-        s_rev = vals["revenue"]
-        s_cogs = vals["cogs"]
-        s_opex = vals["opex"]
-        s_gp = s_rev - s_cogs
-        gm_pct = _q2((s_gp / s_rev) * Decimal("100")) if s_rev > 0 else None
-        share_pct = _q2((s_rev / total_revenue) * Decimal("100")) if (total_revenue is not None and total_revenue > 0) else None
+    for seg, vals in sorted(seg_acc.items(), key=lambda item: item[1].get("revenue", Decimal("0")), reverse=True):
+        blocked = unassigned_roles | incomplete.get(seg, set())
+        s_rev, s_cogs, s_opex = (None if key in blocked else vals.get(key) for key in _PNL_COLUMNS)
+        s_gp = s_rev - s_cogs if s_rev is not None and s_cogs is not None else None
+        gm_pct = _q2((s_gp / s_rev) * Decimal("100")) if s_gp is not None and s_rev is not None and s_rev > 0 else None
+        share_pct = _q2((s_rev / total_revenue) * Decimal("100")) if (s_rev is not None and total_revenue is not None and total_revenue > 0) else None
         out.append({
             "segment": seg,
-            "revenue": str(_q2(s_rev)),
-            "cogs": str(_q2(s_cogs)),
-            "opex": str(_q2(s_opex)),
-            "gross_profit": str(_q2(s_gp)),
+            "revenue": str(_q2(s_rev)) if s_rev is not None else None,
+            "cogs": str(_q2(s_cogs)) if s_cogs is not None else None,
+            "opex": str(_q2(s_opex)) if s_opex is not None else None,
+            "gross_profit": str(_q2(s_gp)) if s_gp is not None else None,
             "gross_margin_pct": str(gm_pct) if gm_pct is not None else None,
             "revenue_share_pct": str(share_pct) if share_pct is not None else None,
         })
@@ -979,10 +980,10 @@ def _render_brief(
         if segment_breakdown:
             lines.extend(["", "### Segment Margin Breakdown"])
             for seg in segment_breakdown:
-                lines.append(
-                    f"- **{seg['segment']}**: Revenue {fmt_report_amount(Decimal(seg['revenue']), cur)} ({seg['revenue_share_pct'] or '?'}%), "
-                    f"Gross margin {seg['gross_margin_pct'] or '?'}%"
-                )
+                revenue_text = fmt_report_amount(Decimal(seg["revenue"]), cur) if seg["revenue"] is not None else "unknown"
+                share_text = f" ({seg['revenue_share_pct']}%)" if seg["revenue_share_pct"] is not None else ""
+                margin_text = f"{seg['gross_margin_pct']}%" if seg["gross_margin_pct"] is not None else "unknown"
+                lines.append(f"- **{seg['segment']}**: Revenue {revenue_text}{share_text}, gross margin {margin_text}")
 
     if mode == "advanced" and metrics_to_record:
         lines.extend(["", "### Fact Lineage & Formulas"])

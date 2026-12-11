@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -17,13 +18,28 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from cfo_brief import build_cfo_brief, simulate_scenario  # noqa: E402
+from cfo_brief import _compute_segment_breakdown, build_cfo_brief, simulate_scenario  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
 
+
+    def test_segment_margin_withholds_unassigned_costs_and_distinguishes_known_zero(self) -> None:
+        revenue = {"segment": "Services", "account_role": "revenue", "amount": "100"}
+        unknown, = _compute_segment_breakdown([revenue], {}, {}, Decimal("100"))
+        self.assertIsNone(unknown["gross_margin_pct"])
+        partially_mapped, = _compute_segment_breakdown(
+            [revenue, {"segment": "Services", "account_role": "cogs", "amount": "10"}, {"account_role": "cogs", "amount": "60"}],
+            {}, {}, Decimal("100"),
+        )
+        self.assertIsNone(partially_mapped["cogs"])
+        self.assertIsNone(partially_mapped["gross_margin_pct"])
+        confirmed_zero, = _compute_segment_breakdown(
+            [revenue, {"segment": "Services", "account_role": "cogs", "amount": "0"}], {}, {}, Decimal("100"),
+        )
+        self.assertEqual(confirmed_zero["gross_margin_pct"], "100.00")
 
     def test_scenario_deltas_stay_reproducible_without_inventing_missing_baselines(self) -> None:
         baseline = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": "900.00",

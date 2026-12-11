@@ -1032,7 +1032,9 @@ class FinDetStateStore:
             )
         return {"company_id": company_id, "mapping_kind": kind, "scope_key": key, "source_status": status, "updated_at": now}
 
-    def get_semantic_mappings(self, company_id: str, *, mapping_kind: str = "") -> list[dict[str, Any]]:
+    def get_semantic_mappings(
+        self, company_id: str, *, mapping_kind: str = "", confirmed_only: bool = False,
+    ) -> list[dict[str, Any]]:
         """Retrieve learned company semantic mappings, optionally filtered by mapping_kind."""
         kind = str(mapping_kind or "").strip().lower()
         with self._connect() as conn:
@@ -1059,12 +1061,13 @@ class FinDetStateStore:
                 "updated_at": str(r["updated_at"]),
             }
             for r in rows
+            if not confirmed_only or r["source_status"] == "user_confirmed"
         ]
 
-    def get_coa_roles(self, company_id: str) -> dict[str, str]:
+    def get_coa_roles(self, company_id: str, *, confirmed_only: bool = False) -> dict[str, str]:
         """Return normalized COA/category role map from company SQLite semantic_mappings."""
         roles: dict[str, str] = {}
-        for row in self.get_semantic_mappings(company_id, mapping_kind="coa_role"):
+        for row in self.get_semantic_mappings(company_id, mapping_kind="coa_role", confirmed_only=confirmed_only):
             val = row["mapping"]
             if isinstance(val, dict):
                 for acct, role in val.items():

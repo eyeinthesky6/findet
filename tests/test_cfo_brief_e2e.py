@@ -147,6 +147,21 @@ class TestCfoBriefE2E(unittest.TestCase):
             bank_scope["as_of"] = "2026-04-05"
             self.assertIsNone(scoped_brief(period="2026-04", bank_register=(register, receipt))["forecast_actual"])
 
+    def test_cfo_treats_saved_mapping_guesses_as_hints_until_confirmed(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"FINDET_WORKSPACE": root}):
+            store = FinDetStateStore(root)
+            store.upsert_company(company_id="SME", name="India SME", default_currency="INR")
+            mapping = {"revenue": "Turnover", "cogs": "Direct Spend", "opex": "Overheads"}
+            rows = [{"Turnover": "1000", "Direct Spend": "0", "Overheads": "75", "currency": "INR"}]
+            scoped_brief = partial(build_cfo_brief, company_id="SME", entity="INDIA", period="2026-04", currency="INR", store_dir=root)
+            store.upsert_semantic_mapping(company_id="SME", mapping_kind="column_map", scope_key="cfo_pnl", mapping=mapping)
+            store.upsert_semantic_mapping(company_id="SME", mapping_kind="coa_role", scope_key="Invoice value", mapping="revenue")
+            self.assertIsNone(scoped_brief(pnl_rows=rows)["kpis"]["revenue"])
+            self.assertNotIn("invoice value", store.get_coa_roles("SME", confirmed_only=True))
+            store.upsert_semantic_mapping(company_id="SME", mapping_kind="column_map", scope_key="cfo_pnl",
+                                          mapping=mapping, source_status="user_confirmed")
+            self.assertEqual(scoped_brief(pnl_rows=rows)["kpis"]["operating_profit"], "925.00")
+
     def test_unmapped_pnl_abstains_and_explicit_zero_survives_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pnl_rows = [{"Turnover": "1000", "Direct Spend": "0", "Overheads": "75"}]

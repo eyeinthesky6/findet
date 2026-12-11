@@ -247,12 +247,12 @@ def build_cfo_brief(
             open_decisions = ctx.get("open_decisions", [])
             open_needs = ctx.get("open_information_needs", [])
             open_gaps = ctx.get("open_control_gaps", [])
-            learned_coa = store.get_coa_roles(company_id)
-            for row_m in store.get_semantic_mappings(company_id, mapping_kind="side_label"):
+            learned_coa = store.get_coa_roles(company_id, confirmed_only=True)
+            for row_m in store.get_semantic_mappings(company_id, mapping_kind="side_label", confirmed_only=True):
                 if isinstance(row_m.get("mapping"), dict):
                     for k, v in row_m["mapping"].items():
                         learned_sides[" ".join(str(k).strip().lower().split())] = str(v).strip().upper()
-            for row_m in store.get_semantic_mappings(company_id, mapping_kind="column_map"):
+            for row_m in store.get_semantic_mappings(company_id, mapping_kind="column_map", confirmed_only=True):
                 cfg = row_m.get("mapping")
                 if row_m["scope_key"] in {"cfo_pnl", "cfo_ar_ap"} and isinstance(cfg, dict):
                     raw_cols = cfg.get("columns")

@@ -12,15 +12,17 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
-from finmath import FinDataError, configured_workspace
+from finmath import FINDET_VERSION, FinDataError, configured_workspace, workspace_write_path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_FILES = (
@@ -116,23 +118,91 @@ def _populate_copy(target: Path) -> None:
         shutil.copytree(REPO_ROOT / dname, target / dname, ignore=_ignore_pycache)
 
 
-def _swap_staged_into_dest(staged: Path, dest: Path) -> None:
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+DEFAULT_RELEASE_REPO = "eyeinthesky6/findet"
+
+
+def _parse_semver(raw: str) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
+    m = _SEMVER_RE.fullmatch(str(raw or "").strip())
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre = m.group(4) or ""
+    if not pre:
+        return (major, minor, patch, 1, ())
+    pre_parts: list[tuple[int, int | str]] = []
+    for tok in pre.split("."):
+        if tok.isdigit():
+            pre_parts.append((0, int(tok)))
+        else:
+            pre_parts.append((1, tok))
+    return (major, minor, patch, 0, tuple(pre_parts))
+
+
+def _read_skill_metadata(skill_dir: Path) -> dict[str, str]:
+    skill_md = skill_dir / "SKILL.md"
+    info = {"version": FINDET_VERSION, "source_revision": "", "skill_dir": str(skill_dir)}
+    if not skill_md.is_file():
+        return info
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return info
+    parts = text.split("---\n", 2)
+    if len(parts) < 3 or parts[0].strip():
+        return info
+    fm = parts[1]
+    ver_m = re.search(r'^\s*version:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
+    rev_m = re.search(r'^\s*source-revision:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
+    if ver_m:
+        info["version"] = ver_m.group(1).strip()
+    if rev_m:
+        info["source_revision"] = rev_m.group(1).strip()
+    return info
+
+
+def _rollback_dir_for(dest: Path) -> Path:
+    return dest.parent / ".findet-rollback" / dest.name
+
+
+def _swap_staged_into_dest(staged: Path, dest: Path, *, keep_rollback: bool = False) -> bool:
     backup: Path | None = None
+    rollback_saved = False
+    rollback_dir = _rollback_dir_for(dest)
+    old_rollback: Path | None = None
     try:
         if _is_reparse_or_junction(dest):
             _remove_existing(dest)
         elif dest.exists():
-            backup = Path(tempfile.mkdtemp(prefix=f".{dest.name}-backup-", dir=str(dest.parent)))
-            os.rmdir(backup)
-            os.rename(dest, backup)
+            if keep_rollback:
+                rollback_dir.parent.mkdir(parents=True, exist_ok=True)
+                if rollback_dir.exists():
+                    old_rollback = Path(
+                        tempfile.mkdtemp(prefix=f".{dest.name}-oldrb-", dir=str(rollback_dir.parent))
+                    )
+                    os.rmdir(old_rollback)
+                    os.rename(rollback_dir, old_rollback)
+                os.rename(dest, rollback_dir)
+                rollback_saved = True
+            else:
+                backup = Path(tempfile.mkdtemp(prefix=f".{dest.name}-backup-", dir=str(dest.parent)))
+                os.rmdir(backup)
+                os.rename(dest, backup)
         os.rename(staged, dest)
     except Exception:
+        if rollback_saved and rollback_dir.exists() and not dest.exists():
+            os.rename(rollback_dir, dest)
+        if old_rollback is not None and old_rollback.exists() and not rollback_dir.exists():
+            os.rename(old_rollback, rollback_dir)
         if backup is not None and backup.exists() and not dest.exists():
             os.rename(backup, dest)
         raise
     finally:
         if backup is not None and backup.exists():
             shutil.rmtree(backup, ignore_errors=True)
+        if old_rollback is not None and old_rollback.exists():
+            shutil.rmtree(old_rollback, ignore_errors=True)
+    return rollback_saved
 
 
 def _assert_safe_dest(dest: Path) -> None:
@@ -149,35 +219,53 @@ def _assert_safe_dest(dest: Path) -> None:
         )
 
 
-def _install_copy(dest: Path) -> None:
+def _install_copy(dest: Path) -> bool:
     _assert_safe_dest(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=str(dest.parent)))
     try:
         _populate_copy(staging)
         _self_check(staging)
-        _swap_staged_into_dest(staging, dest)
+        return _swap_staged_into_dest(staging, dest, keep_rollback=True)
     finally:
         if staging.exists():
             _remove_existing(staging)
 
 
-def _install_link_or_copy(dest: Path, force_copy: bool) -> str:
+def _rollback_dest(dest: Path) -> dict[str, Any]:
+    _assert_safe_dest(dest)
+    rb_dir = _rollback_dir_for(dest)
+    if not rb_dir.is_dir():
+        raise RuntimeError(f"No rollback snapshot found for '{dest}' at '{rb_dir}'.")
+    _self_check(rb_dir)
+    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-rbstage-", dir=str(dest.parent)))
+    try:
+        shutil.copytree(rb_dir, staging, dirs_exist_ok=True, ignore=_ignore_pycache)
+        _self_check(staging)
+        _swap_staged_into_dest(staging, dest, keep_rollback=False)
+    finally:
+        if staging.exists():
+            _remove_existing(staging)
+    meta = _read_skill_metadata(dest)
+    return {"path": str(dest), "rolled_back_to_version": meta["version"], "source_revision": meta["source_revision"]}
+
+
+def _install_link_or_copy(dest: Path, force_copy: bool) -> tuple[str, bool]:
     _assert_safe_dest(dest)
     if force_copy:
-        _install_copy(dest)
-        return "copied"
+        rb = _install_copy(dest)
+        return "copied", rb
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dest.name}-linkdir-", dir=str(dest.parent)))
     tmp_link = tmp_dir / dest.name
     try:
         os.symlink(REPO_ROOT, tmp_link, target_is_directory=True)
         _self_check(tmp_link)
-        _swap_staged_into_dest(tmp_link, dest)
-        return "symlinked"
+        rb = _swap_staged_into_dest(tmp_link, dest, keep_rollback=False)
+        return "symlinked", rb
     except OSError:
-        _install_copy(dest)
-        return "copied"
+        rb = _install_copy(dest)
+        return "copied", rb
     finally:
         if _is_reparse_or_junction(tmp_link):
             _remove_existing(tmp_link)
@@ -229,6 +317,38 @@ def build_parser() -> argparse.ArgumentParser:
         "--with-scale-libs",
         action="store_true",
         help="Also install optional high-volume SMB scale libraries (duckdb, rapidfuzz) via pip after user confirmation.",
+    )
+    parser.add_argument(
+        "--check-update",
+        action="store_true",
+        help="Check local/host release metadata against installed FinDet version without modifying disk.",
+    )
+    parser.add_argument(
+        "--release-file",
+        default="",
+        help="Optional path to a host-fetched release metadata JSON file for offline update verification.",
+    )
+    parser.add_argument(
+        "--include-prerelease",
+        action="store_true",
+        help="Consider -rc prerelease versions when running --check-update.",
+    )
+    parser.add_argument(
+        "--cache-file",
+        default="",
+        help="Optional local JSON cache path to avoid repeated noisy update notifications.",
+    )
+    parser.add_argument(
+        "--cache-ttl-hours",
+        type=int,
+        default=24,
+        help="Hours before cached update status is refreshed (default: 24).",
+    )
+    parser.add_argument("--force-check", action="store_true", help="Ignore cached update metadata.")
+    parser.add_argument(
+        "--rollback",
+        action="store_true",
+        help="Restore the previous copied FinDet skill snapshot after verifying self-check (preserves cases/profiles).",
     )
     return parser
 
@@ -292,13 +412,124 @@ def _install_req_file(req_file: Path) -> dict[str, Any]:
     return {"status": "installed", "requirements": str(req_file)}
 
 
+def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) -> dict[str, Any]:
+    """Compare installed skill version against host-supplied or local repo release metadata without network calls."""
+    raw_cache = getattr(args, "cache_file", "")
+    cache_path = Path(raw_cache).expanduser().resolve() if raw_cache else None
+    if cache_path is not None and configured_workspace() is not None:
+        cache_path = workspace_write_path(cache_path)
+    now_epoch = time.time()
+    if cache_path and cache_path.is_file() and not getattr(args, "force_check", False):
+        cached: Any = None
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            cached = None
+        if isinstance(cached, dict):
+            checked_at = float(cached.get("checked_at_epoch") or 0)
+            ttl_sec = max(1, int(getattr(args, "cache_ttl_hours", 24))) * 3600
+            if (now_epoch - checked_at) < ttl_sec:
+                return {**cached, "from_cache": True}
+
+    source_meta = _read_skill_metadata(REPO_ROOT)
+    installed_targets: list[dict[str, Any]] = []
+    for harness, dest in targets:
+        meta = _read_skill_metadata(dest) if dest.exists() else source_meta
+        installed_targets.append({
+            "harness": harness,
+            "path": str(dest),
+            "installed": dest.exists(),
+            "version": meta["version"],
+            "source_revision": meta["source_revision"],
+            "rollback_available": _rollback_dir_for(dest).is_dir(),
+        })
+    installed_ver = installed_targets[0]["version"] if installed_targets else source_meta["version"]
+    installed_parsed = _parse_semver(installed_ver)
+
+    release_doc: dict[str, Any] | None = None
+    release_file = str(getattr(args, "release_file", "") or "").strip()
+    if release_file:
+        rpath = Path(release_file).expanduser().resolve()
+        if rpath.is_file():
+            loaded = json.loads(rpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                release_doc = loaded
+
+    if release_doc is None:
+        result = {
+            "status": "offline_unknown",
+            "update_available": False,
+            "installed_version": installed_ver,
+            "latest_version": None,
+            "requires_user_opt_in": True,
+            "from_cache": False,
+            "recommended_action": (
+                f"Fetch latest stable metadata via host tools (`gh release view --repo {DEFAULT_RELEASE_REPO} --json tagName,prerelease,body,url`) "
+                "and pass --release-file to check offline without risking air-gap invariants."
+            ),
+            "targets": installed_targets,
+            "checked_at_epoch": now_epoch,
+        }
+    else:
+        latest_raw = str(release_doc.get("tag_name") or release_doc.get("tagName") or release_doc.get("version") or "").strip().lstrip("v")
+        is_pre = bool(release_doc.get("prerelease")) or ("-" in latest_raw)
+        latest_parsed = _parse_semver(latest_raw)
+        if is_pre and not getattr(args, "include_prerelease", False):
+            newer = False
+        elif installed_parsed is not None and latest_parsed is not None:
+            newer = latest_parsed > installed_parsed
+        else:
+            newer = bool(latest_raw and latest_raw != installed_ver)
+        result = {
+            "status": "update_available" if newer else "up_to_date",
+            "update_available": newer,
+            "installed_version": installed_ver,
+            "latest_version": latest_raw or None,
+            "is_prerelease": is_pre,
+            "release_date": str(release_doc.get("published_at") or release_doc.get("publishedAt") or ""),
+            "release_url": str(release_doc.get("html_url") or release_doc.get("url") or ""),
+            "release_notes": str(release_doc.get("body") or ""),
+            "migrations": release_doc.get("migrations") or [],
+            "criticality": str(release_doc.get("criticality") or "normal"),
+            "requires_user_opt_in": True,
+            "from_cache": False,
+            "recommended_action": (
+                "Update explicitly when ready using `python scripts/install_skill.py --copy` (your cases and profiles will be preserved and a rollback snapshot saved)."
+                if newer else "Current FinDet version matches the latest approved release."
+            ),
+            "targets": installed_targets,
+            "checked_at_epoch": now_epoch,
+        }
+
+    if cache_path:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
         workspace = configured_workspace()
-        if workspace is not None and not args.dry_run:
+        if workspace is not None and not args.dry_run and not args.check_update:
             raise RuntimeError("Install FinDet and its dependencies outside the workspace-bound investigation session.")
+        targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
+        if args.check_update:
+            update_out = _check_updates(args, targets)
+            print(json.dumps(update_out, indent=2, ensure_ascii=False))
+            return 0
+        if args.rollback:
+            rolled = [
+                {"harness": harness, **_rollback_dest(dest)}
+                for harness, dest in targets
+            ]
+            print(json.dumps({
+                "status": "rolled_back",
+                "targets": rolled,
+                "note": "Case directories and company profiles were untouched.",
+            }, indent=2, ensure_ascii=False))
+            return 0
         _verify_runtime_source()
         doc_install: dict[str, Any] | None = None
         ocr_install: dict[str, Any] | None = None
@@ -309,15 +540,20 @@ def main(argv: list[str] | None = None) -> int:
             ocr_install = _install_req_file((REPO_ROOT / "requirements-ocr-trial.txt").resolve())
         if args.with_scale_libs and not args.dry_run:
             scale_install = _install_req_file((REPO_ROOT / "requirements-scale.txt").resolve())
-        targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
         installed: list[dict[str, Any]] = []
         for harness, dest in targets:
             if args.dry_run:
                 installed.append({"harness": harness, "path": str(dest), "mode": "dry_run"})
                 continue
             # Attempt symlink unless --copy is passed or OS permissions fall back to staged copy
-            mode = _install_link_or_copy(dest, force_copy=args.copy)
-            installed.append({"harness": harness, "path": str(dest), "mode": mode, "self_check": "ok"})
+            mode, rb_saved = _install_link_or_copy(dest, force_copy=args.copy)
+            installed.append({
+                "harness": harness,
+                "path": str(dest),
+                "mode": mode,
+                "self_check": "ok",
+                "rollback_snapshot_saved": rb_saved,
+            })
     except (FinDataError, RuntimeError, OSError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

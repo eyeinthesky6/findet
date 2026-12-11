@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Prepare evidence-backed finance decisions and follow their outcomes across monthly closes."""
+
+from __future__ import annotations
+
+import argparse
+import calendar
+import json
+import sqlite3
+import sys
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+from case_manager import CaseError, _read_jsonl, _verify_evidence_integrity, read_json, resolve_case_store_settings
+from finmath import FinDataError, workspace_output_path
+from jurisdictions import normalize_review_scope
+from state_store import FinDetStateStore
+
+
+class FinanceDecisions:
+    def __init__(self, case: Path) -> None:
+        self.case = workspace_output_path(case)
+        self.manifest = read_json(self.case / "evidence-manifest.json")
+        meta = self.manifest.get("case_meta") or {}
+        scope = normalize_review_scope(meta.get("review_scope"))
+        if scope["period"] != meta.get("period") or len(scope["period"]) != 7:
+            raise FinDataError("Use a case scoped to a finance review month.")
+        self.scope = {key: value for key, value in scope.items() if key != "registration_id"}
+        year, month = map(int, scope["period"].split("-"))
+        self.month_end = date(year, month, calendar.monthrange(year, month)[1])
+        workspace, self.company = resolve_case_store_settings(self.manifest)
+        if not workspace:
+            raise FinDataError("Initialize the case with the company's shared local finance store.")
+        self.case_id = meta["case_id"]
+        self.store = FinDetStateStore(workspace)
+
+    def evidence(self, evidence_ids: list[str]) -> list[dict[str, Any]]:
+        by_id = {entry["evidence_id"]: entry for entry in self.manifest.get("evidence", [])}
+        selected = []
+        for evidence_id in dict.fromkeys(evidence_ids):
+            if evidence_id not in by_id:
+                raise FinDataError(f"Register {evidence_id} in this case before using it in a decision.")
+            selected.append(by_id[evidence_id])
+        if any(result["integrity"] != "ok" for result in _verify_evidence_integrity({"evidence": selected})):
+            raise FinDataError("A registered decision source is missing or has changed. Refresh the affected evidence.")
+        return [{"evidence_id": item["evidence_id"], "source_file": item["resolved_path"], "sha256": item["sha256"]}
+                for item in selected]
+
+    def propose(
+        self, *, key: str, title: str, action: str, owner: str, due: date, citations: list[dict[str, Any]],
+        confidence: str, carry_open: bool = False,
+    ) -> str:
+        if not all(field.strip() for field in (key, title, action, owner)) or not citations:
+            raise FinDataError("Supply a decision key, title, recommendation, owner role and supporting evidence.")
+        if due < self.month_end:
+            raise FinDataError("Use a due date on or after the close month ends.")
+        return self.store.propose_finance_followup(
+            company_id=self.company, case_id=self.case_id, scope=self.scope, key=key.strip(), title=title.strip(),
+            action=action.strip(), owner=owner.strip(), due=due.isoformat(), citations=citations, confidence=confidence,
+            carry_open=carry_open,
+        )
+
+    def propose_profitability_reviews(self, profitability: dict[str, Any], receipt: dict[str, str]) -> None:
+        if profitability["status"] != "reconciled":
+            return
+        for line in profitability["lines"]:
+            if line["loss_making"]:
+                name = line["business_line"]
+                self.propose(
+                    key=f"profitability/{name}", title=f"Review the operating loss for {name}",
+                    action="Compare realized prices, direct costs and approved shared cost drivers before recommending a change.",
+                    owner="Finance owner", due=self.month_end + timedelta(days=7),
+                    citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]}, *line["citations"]],
+                    confidence="derived", carry_open=True,
+                )
+
+    def record(self, approval_ref: str) -> dict[str, str]:
+        user_input = next((item for item in _read_jsonl(self.case / "user-inputs.jsonl")
+                           if item["id"] == approval_ref and item.get("kind") == "approval" and item.get("source") == "user"), None)
+        if user_input is None:
+            raise FinDataError("Use a recorded user approval in this case.")
+        try:
+            decision = json.loads(user_input["text"])
+            fields = decision.keys()
+            if not {"decision_id", "status", "note"} <= fields or fields - {"decision_id", "status", "note", "evidence_ids"}:
+                raise ValueError
+            evidence_ids = decision.get("evidence_ids", [])
+            if (not all(isinstance(decision[key], str) and decision[key].strip() for key in ("decision_id", "status", "note"))
+                    or not isinstance(evidence_ids, list) or not all(isinstance(item, str) for item in evidence_ids)):
+                raise ValueError
+        except (AttributeError, ValueError) as exc:
+            raise FinDataError("Record approval as JSON with decision_id, status, note and optional evidence_ids.") from exc
+        return self.store.record_finance_followup(
+            company_id=self.company, case_id=self.case_id, scope=self.scope, decision_id=decision["decision_id"],
+            approval_ref=approval_ref, status=decision["status"], note=decision["note"].strip(), evidence=self.evidence(evidence_ids),
+        )
+
+    def snapshot(self) -> list[dict[str, Any]]:
+        return self.store.finance_followups(self.company, self.scope, self.month_end.isoformat())
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+    listing = sub.add_parser("list", help="Show open proposals and the outcomes recorded in this close month.")
+    propose = sub.add_parser("propose", help="Prepare a recommendation from registered evidence for review.")
+    record = sub.add_parser("record", help="Apply a user-approved decision update to company memory.")
+    for command in (listing, propose, record):
+        command.add_argument("--case-dir", type=Path, required=True)
+    for field in ("key", "title", "action", "owner-role", "due-date"):
+        propose.add_argument("--" + field, required=True)
+    propose.add_argument("--evidence-id", action="append", required=True)
+    record.add_argument("--approval-ref", required=True)
+    args = parser.parse_args(argv)
+    try:
+        decisions = FinanceDecisions(args.case_dir)
+        result: dict[str, Any]
+        if args.command == "record":
+            result = decisions.record(args.approval_ref)
+        elif args.command == "propose":
+            decision_id = decisions.propose(key="review/" + args.key, title=args.title, action=args.action, owner=args.owner_role,
+                                            due=date.fromisoformat(args.due_date), citations=decisions.evidence(args.evidence_id),
+                                            confidence="assumption")
+            result = {"decision_id": decision_id, "status": "registered"}
+        else:
+            result = {"items": decisions.snapshot()}
+    except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
+    print(json.dumps(result, ensure_ascii=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

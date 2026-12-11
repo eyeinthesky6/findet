@@ -46,6 +46,12 @@ The Markdown report and optional workbook include the same ledger, and report re
 
 Use `finance_close.py --case-dir <case> --plan <plan.json>` for an Indian calendar-month close with a confirmed review scope and the company's shared local store. Prepare the plan after inspecting and mapping authorized evidence. The founder can ask for a month-end review in ordinary language. Use `--module` for a specific workstream. A run saves the management pack, check receipts, report review, CFO brief and next evidence requests in the case.
 
+### Business-line profit and decisions
+
+Map the business lines with the finance owner. In `modules.profitability.inputs`, provide `profitability_entries` with unique `entry_id`, confirmed `account_role` (`revenue`, `cogs` or `opex`), and signed `amount`. Use positive amounts for ordinary revenue and expenses, and opposing signs for reversals. Assign every row a `business_line` or an operating expense `pool_id`. Supply `profitability_controls` from an independent company P&L with exactly one `account_role` and `amount` per role, including explicit zero totals. When shared expenses exist, supply the confirmed `shared_allocations` workpaper with `pool_id`, `business_line`, `share_bps`, `approval_status` of `approved`, and a traceable `approval_ref`. Use shares that sum to 10,000 per pool. All rows carry the confirmed entity, month, currency and jurisdiction. Report the unresolved evidence and withhold margins when these controls fail.
+
+The pack proposes a review for each reconciled loss-making line and shows earlier open decisions, due dates and this month's outcomes. Use `finance_decisions.py propose` with registered evidence to add a recommendation from another workstream. Record the user's decision with `case_manager.py record-input` as kind `approval`, including JSON fields `decision_id`, `status` and `note`. For `completed`, include `evidence_ids` for the observed outcome. Apply the response with `finance_decisions.py record --case-dir <case> --approval-ref <input-id>`. Acceptance keeps the item open until the outcome is recorded. The recommendation by itself grants no authority to change a company system.
+
 Group sources by workstream in `modules`. The `inputs` keys use the check's evidence names with underscores. A plan can start with the records available today.
 
 ```json

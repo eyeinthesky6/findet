@@ -6,16 +6,19 @@ from __future__ import annotations
 import argparse
 import calendar
 import json
+import sqlite3
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import date
+from html import escape
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, resolve_case_store_settings
 from checks.gst_reconcile import load_gstr2b_records
+from finance_decisions import FinanceDecisions
 from finmath import FinDataError, atomic_write_text, load_records, workspace_output_path
 from incidents import active_finding
 from jurisdictions import normalize_review_scope, review_scope_match
@@ -47,9 +50,10 @@ MODULES = {
     "sales_gst": Module("tax-crossfile", ("sales_register", "gstr1", "gstr3b")),
     "tds": Module("tax-crossfile", ("books_tds", "portal_26as"), ("tds_challans",)),
     "budget": Module("fpa-audit", ("budget", "actual"), options=("variance_pct", "min_variance_amount")),
+    "profitability": Module("profitability", ("profitability_entries", "profitability_controls"), ("shared_allocations",)),
     "forecast": Module("cfo-cashflow", (), ("input", "open_invoices"), options=("min_cash_buffer",)),
 }
-_INAPPLICABLE = {"payroll", "inventory", "purchase_gst", "sales_gst", "tds", "budget", "supplier_controls"}
+_INAPPLICABLE = {"payroll", "inventory", "purchase_gst", "sales_gst", "tds", "budget", "supplier_controls", "profitability"}
 _BRIEF_INPUTS = ("pnl", "ar_ap")
 
 
@@ -233,8 +237,11 @@ class FinanceClose:
         status = "waiting_for_evidence" if result.get("scope_state") == "blocked" else "needs_review" if gaps else "checked"
         if result.get("scope_state") != "blocked":
             self.completed[key] = output
-        return {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
-                "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
+        module = {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
+                  "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
+        if "profitability" in result:
+            module["profitability"] = result["profitability"]
+        return module
 
     def record_module_task(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
         title = f"Review {name.replace('_', ' ')} for {self.scope['period']}"
@@ -307,6 +314,16 @@ class FinanceClose:
                 pack["task_errors"][name] = task_error
             checkpoint()
 
+        try:
+            followthrough = FinanceDecisions(self.case)
+            business_lines = pack["modules"].get("profitability", {})
+            if business_lines.get("status") == "checked":
+                followthrough.propose_profitability_reviews(business_lines["profitability"], business_lines["receipt"])
+            pack["decision_followthrough"] = {"status": "checked", "items": followthrough.snapshot()}
+        except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+            pack["task_errors"]["decision_followthrough"] = {"status": "error", "reason": str(exc)}
+            pack["decision_followthrough"] = {"status": "error", "items": []}
+
         triage_failure: dict[str, Any] | None = None
         if self.receipts:
             triage_flags = [arg for path in self.receipts.values() for arg in ("--input", str(path))]
@@ -345,6 +362,9 @@ class FinanceClose:
 
 
 def render_management_pack(pack: dict[str, Any]) -> str:
+    def cell(value: str | None) -> str:
+        return escape(" ".join(value.split())).replace("|", "&#124;").replace("[", "&#91;").replace("`", "&#96;") if value else "—"
+
     labels = {"waiting_for_evidence": "Waiting for evidence", "needs_review": "Needs review", "checked": "Checked",
               "not_applicable": "Not applicable", "error": "Could not run"}
     lines = [f"# Monthly finance review for {pack['scope']['period']}", "",
@@ -354,6 +374,31 @@ def render_management_pack(pack: dict[str, Any]) -> str:
         count = sum(item.get("findings", 0) for item in module.get("accounts", [module]))
         label = labels[module["status"]]
         lines.append(f"| {name.replace('_', ' ').capitalize()} | {label} | {count if 'receipt' in module or 'accounts' in module else '—'} |")
+    profitability = pack["modules"].get("profitability", {}).get("profitability")
+    if profitability:
+        lines.extend(("", f"## Business-line profit ({profitability['currency']})", ""))
+        if profitability["status"] == "reconciled":
+            lines.extend(("| Business line | Revenue | Direct contribution | Allocated costs | Operating profit | Margin |",
+                          "| --- | ---: | ---: | ---: | ---: | ---: |"))
+            for line in profitability["lines"]:
+                values = [line["business_line"], line["observed_entries"]["revenue"], line["direct_contribution"],
+                          line["allocated_shared_cost"], line["operating_profit"], line["operating_margin_pct"]]
+                lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+        else:
+            lines.append("Confirm the company totals, line assignments and approved shared expenses before using line margins.")
+    followthrough = pack["decision_followthrough"]
+    lines.extend(("", "## Decision follow-through", ""))
+    if followthrough["status"] == "error":
+        lines.append("The decision register could not be read. See the open work for details.")
+    elif followthrough["items"]:
+        lines.extend(("| Decision | Owner role | Due | Status | Next step or outcome |", "| --- | --- | --- | --- | --- |"))
+        for item in followthrough["items"]:
+            status = item["status"].capitalize() + (" (overdue)" if item["overdue"] else "")
+            detail = item["action"] if item["status"] in {"proposed", "accepted"} else item["outcome"]
+            values = [item["title"], item["owner_role"], item["due_date"], status, detail]
+            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+    else:
+        lines.append("There are no open decisions or outcomes recorded for this month.")
     lines.extend(("", "[Module evidence and open work](close.json)"))
     if pack.get("report", {}).get("status") == "reviewed":
         lines.append("[Reviewed case findings and tasks](case-report.md)")

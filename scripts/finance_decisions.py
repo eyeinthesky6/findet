@@ -75,6 +75,22 @@ class FinanceDecisions:
                     confidence="derived", carry_open=True,
                 )
 
+    def propose_dashboard_reviews(self, metrics: list[dict[str, Any]], receipt: dict[str, str]) -> None:
+        actions = {
+            "stale": "Refresh the dashboard from the confirmed reporting source and verify the new coverage date.",
+            "control_stale": "Get the original control through the dashboard coverage date and repeat the comparison.",
+            "differs": "Trace the source rows, filters and calculation and prepare a corrected report for approval.",
+        }
+        for metric in metrics:
+            if action := actions.get(metric["status"]):
+                key = metric["metric_key"]
+                self.propose(
+                    key=f"dashboard/{key}/{metric['status']}", title=f"Review dashboard metric {key}",
+                    action=action, owner="Reporting owner", due=self.month_end + timedelta(days=7),
+                    citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]}, *metric["citations"]],
+                    confidence="derived", carry_open=True,
+                )
+
     def record(self, approval_ref: str) -> dict[str, str]:
         user_input = next((item for item in _read_jsonl(self.case / "user-inputs.jsonl")
                            if item["id"] == approval_ref and item.get("kind") == "approval" and item.get("source") == "user"), None)

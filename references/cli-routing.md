@@ -2,6 +2,8 @@
 
 Run investigation commands via `python -B "<SKILL_DIR>/scripts/..."` with `FINDET_WORKSPACE` set to the absolute, host-authorized workspace root. Inspect unknown files before mapping or running checks. Case output paths resolve from the case folder.
 
+For coordinated work or a single role, start with `finance_department.py catalog --role <role>`. Use `plan` for evidence coverage and `run` for the scoped local workflow. The [finance roles playbook](../playbooks/finance-department.md) describes the plan, workstream selection and decision handoffs.
+
 | User Task or File Format | Command / Tool & Key Flags | Playbook / Reference to Load |
 | --- | --- | --- |
 | **Inspect unknown CSV / TSV / XLSX / XLSM / XLSB / ODS / XLS / PDF / Word (`.docx` `.docm` `.doc`) / JSON / scanned PDF or image (+ `--ocr-trial`)** | `map_table.py inspect --input "<file>" [--sheet Name] [--prompt-pdf-password] [--ocr-trial]` → check `detected_format`, `conversion_notice`, `encoding_detected`, `suggested_skip_rows`, `suggested_column_map`, `suggested_amount_options`, `suggested_date_format`, and `suggested_currency_hint` | Smallest matching playbook |

@@ -62,6 +62,7 @@ from checks.bank_review import check_bank_review
 from checks.collections import check_customer_collections
 from checks.completeness import check_completeness_and_controls
 from checks.controller import check_controller_audit
+from checks.dashboard_review import check_dashboard_review
 from checks.delta_watch import check_delta_watchlist
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
@@ -416,6 +417,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_profit.add_argument("--profitability-controls", required=True)
     p_profit.add_argument("--shared-allocations", default="")
     _add_common_flags(p_profit)
+
+    p_dashboard = sub.add_parser("dashboard-review", help="Check dashboard metric definitions, date coverage and values.")
+    p_dashboard.add_argument("--reported-metrics", required=True)
+    p_dashboard.add_argument("--metric-controls", required=True)
+    _add_common_flags(p_dashboard)
 
     p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
     p_fpa.add_argument("--budget", default="")
@@ -1072,6 +1078,12 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             load_records(args.receipt_allocations, include_input_identity=True), load_records(args.bank_credits, include_input_identity=True),
             default_currency=str(default_cur or ""),
         )
+    if args.command == "dashboard-review":
+        if not args.scope_json:
+            raise FinDataError("Confirm the review scope for dashboard metrics using --scope-json.")
+        _require_distinct_inputs(args.reported_metrics, args.metric_controls)
+        return check_dashboard_review(load_records(args.reported_metrics, include_input_identity=True),
+                                      load_records(args.metric_controls, include_input_identity=True))
     if args.command == "profitability":
         if not args.scope_json:
             raise FinDataError("Confirm entity, period, jurisdiction and currency for profitability using --scope-json.")
@@ -1189,7 +1201,8 @@ _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
     "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
-    "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "uk-audit", "uae-audit", "us-audit",
+    "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "dashboard-review",
+    "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
     "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
@@ -1477,7 +1490,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "bank_statement", "cash_book", "close_balances", "timing_items", "previous_close", "vouchers",
         "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
         "receipts", "approvals", "approval_evidence", "compensating_controls",
-        "profitability_entries", "profitability_controls", "shared_allocations",
+        "profitability_entries", "profitability_controls", "shared_allocations", "reported_metrics", "metric_controls",
     )
     resolved: list[str] = []
     for attr in path_attrs:

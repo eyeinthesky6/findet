@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from finmath import FinDataError
-from maker_feedback import POLICY_VERSION, PUBLIC_ISSUE_REPOSITORY, PUBLIC_ISSUES_URL, _NoRedirect, validate_report
+from feedback_transport import POLICY_VERSION, PUBLIC_ISSUE_REPOSITORY, PUBLIC_ISSUES_URL, _NoRedirect, validate_report
 
 API_URL = f"https://api.github.com/repos/{PUBLIC_ISSUE_REPOSITORY}/issues"
 TOKEN_ENV = "FINDET_FEEDBACK_GITHUB_TOKEN"

@@ -18,8 +18,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+from feedback_transport import POLICY_VERSION, REPORT_LIMIT, REPORT_PATH, validate_report  # noqa: E402
 from finmath import FinDataError  # noqa: E402
-from maker_feedback import POLICY_VERSION, REPORT_LIMIT, REPORT_PATH, validate_report  # noqa: E402
 from maker_feedback_github import DeliveryError, GitHubIssues, issue_contents  # noqa: E402
 from state_store import stable_hash  # noqa: E402
 

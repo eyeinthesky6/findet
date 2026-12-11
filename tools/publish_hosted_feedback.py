@@ -14,8 +14,8 @@ from urllib.request import Request, build_opener
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
+from feedback_transport import _NoRedirect, destination_for_feedback  # noqa: E402
 from finmath import FinDataError  # noqa: E402
-from maker_feedback import _NoRedirect, _destination  # noqa: E402
 from maker_feedback_github import DeliveryError, GitHubIssues, issue_contents  # noqa: E402
 
 MAX_NEW_ISSUES = 5
@@ -25,7 +25,7 @@ class HostedInbox:
     def __init__(self, endpoint: str, key: str) -> None:
         if not isinstance(key, str) or not 32 <= len(key) <= 120 or any(ch.isspace() for ch in key):
             raise DeliveryError("Set the FinDet feedback maintainer key.")
-        self.endpoint = _destination(endpoint)
+        self.endpoint = destination_for_feedback(endpoint)
         origin = urlsplit(self.endpoint)
         self.maintenance = f"{origin.scheme}://{origin.netloc}/v1/maintainer/"
         self._key = key

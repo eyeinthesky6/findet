@@ -4,6 +4,8 @@ FinDet can share a short product report after it verifies a local fix or builds 
 
 The default intake is `https://findet-feedback.6edroid.workers.dev/v1/reports`. A report contains the FinDet version, area, change, reason and a broad role category. The version, area, change and reason can appear together in a [public FinDet issue](https://github.com/eyeinthesky6/findet/issues). The private inbox keeps the report ID and role. Financial records, company details, file paths, the user's wording and diagnostic notes stay in the private workspace.
 
+Financial analysis tools stay offline. The consent-aware feedback command has a separate audited HTTPS sender for the fixed product report format.
+
 ## Agent operation
 
 1. Read `maker_feedback.py status`. Reuse the saved choice. If the user needs to make a choice, disclose the exact destination and public issue tracker shown in that status. Record their actual reply in the case with `case_manager.py record-input`, kind `approval` for allow or `constraint` for decline or revoke. The JSON contains `purpose: findet-product-feedback`, the returned `policy_version`, `choice`, and verbatim `user_text`. An approval includes the exact `destination`. Apply it using `maker_feedback.py record-choice --case-dir <case> --input-id <id>`.

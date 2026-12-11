@@ -7,9 +7,11 @@ import sys
 from contextlib import closing
 from http import HTTPStatus
 from http.client import HTTPConnection
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from queue import Queue
 from threading import Event, Thread
+from typing import Any
 
 import pytest
 
@@ -18,10 +20,10 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / "scripts"))
 
 import maker_feedback_inbox
-from maker_feedback import PUBLIC_ISSUES_URL
+from feedback_transport import PUBLIC_ISSUES_URL
 from maker_feedback_github import DeliveryError, GitHubIssues
 from maker_feedback_inbox import Inbox
-from publish_hosted_feedback import publish
+from publish_hosted_feedback import HostedInbox, publish
 
 
 def _report(report_id: int, **overrides) -> bytes:
@@ -34,8 +36,8 @@ def _report(report_id: int, **overrides) -> bytes:
 class FakeGitHub(GitHubIssues):
     def __init__(self) -> None:
         super().__init__("test-credential")
-        self.issues = []
-        self.posts = []
+        self.issues: list[dict[str, Any]] = []
+        self.posts: list[dict[str, str]] = []
         self.accept_without_receipt = False
         self.reject = False
 
@@ -113,11 +115,10 @@ def test_rejected_request_retries_and_publication_is_bounded_across_restarts(tmp
 
 def test_receiver_acks_intake_and_background_worker_links_the_issue(tmp_path, monkeypatch):
     inbox = Inbox(tmp_path / "maintainer.sqlite3")
-    servers = Queue()
+    servers: Queue[ThreadingHTTPServer] = Queue()
     linked = Event()
-    original = maker_feedback_inbox.ThreadingHTTPServer
 
-    class TestServer(original):
+    class TestServer(ThreadingHTTPServer):
         def serve_forever(self, poll_interval=0.05):
             servers.put(self)
             return super().serve_forever(poll_interval)
@@ -150,7 +151,7 @@ def test_receiver_acks_intake_and_background_worker_links_the_issue(tmp_path, mo
 
 
 def test_hosted_publisher_recovers_a_lost_receipt_on_its_next_wake():
-    class CloudInbox:
+    class CloudInbox(HostedInbox):
         def __init__(self):
             self.group = {
                 "group_key": "f" * 64, "marker": "a" * 32, "attempted_at": "2026-04-01T10:00:00Z",
@@ -159,7 +160,7 @@ def test_hosted_publisher_recovers_a_lost_receipt_on_its_next_wake():
             self.state = "pending"
             self.receipt = None
 
-        def request(self, route, payload=None):
+        def request(self, route, payload=None, *, intake=False):
             if route == "confirming":
                 return {"groups": [self.group] if self.state == "confirming" else []}
             assert route == "claim"

@@ -327,6 +327,13 @@ _FORBIDDEN_MODULE_CALLS = {
 _FORBIDDEN_RUNTIME_IMPORTS = frozenset(
     {"urllib", "requests", "http", "socket", "ftplib", "smtplib", "aiohttp", "httpx"}
 )
+# The only installed network boundary sends a validated feedback report after
+# maker_feedback has checked the user's current, destination-specific consent.
+_FEEDBACK_TRANSPORT_IMPORTS = {
+    "urllib.error": frozenset({"URLError"}),
+    "urllib.parse": frozenset({"urlsplit"}),
+    "urllib.request": frozenset({"HTTPRedirectHandler", "Request", "build_opener"}),
+}
 
 
 def _iter_repo_files(repo_root: Path) -> list[Path]:
@@ -374,17 +381,29 @@ def run_self_audit(repo_root: Path) -> dict[str, Any]:
                             "line": getattr(node, "lineno", 1),
                             "detail": f"Runtime script imports network library '{alias.name}'.",
                         })
-            elif isinstance(node, ast.ImportFrom):
-                if node.module:
-                    top = node.module.split(".", 1)[0]
-                    if top in _FORBIDDEN_RUNTIME_IMPORTS:
-                        findings.append({
-                            "kind": "forbidden_network_import",
-                            "file": rel,
-                            "line": getattr(node, "lineno", 1),
-                            "detail": f"Runtime script imports from network library '{node.module}'.",
-                        })
-            elif isinstance(node, ast.Call):
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                top = node.module.split(".", 1)[0]
+                feedback_import = (
+                    rel == "scripts/feedback_transport.py" and node.level == 0
+                    and {alias.name for alias in node.names} <= _FEEDBACK_TRANSPORT_IMPORTS.get(node.module, frozenset())
+                )
+                if top in _FORBIDDEN_RUNTIME_IMPORTS and not feedback_import:
+                    findings.append({
+                        "kind": "forbidden_network_import",
+                        "file": rel,
+                        "line": getattr(node, "lineno", 1),
+                        "detail": f"Runtime script imports from network library '{node.module}'.",
+                    })
+            if rel != "scripts/maker_feedback.py" and isinstance(node, (ast.Import, ast.ImportFrom)):
+                imported = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    imported.append(node.module)
+                if any(name.split(".")[-1] == "feedback_transport" for name in imported):
+                    findings.append({
+                        "kind": "forbidden_feedback_transport_import", "file": rel, "line": node.lineno,
+                        "detail": "Only the consent-aware product feedback command may import the feedback transport.",
+                    })
+            if isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in _FORBIDDEN_AST_CALLS:
                     findings.append({
                         "kind": "forbidden_dynamic_exec",

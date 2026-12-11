@@ -59,7 +59,9 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
         or any(name.count("/") == pattern.count("/") and PurePosixPath(name).match(pattern) for pattern in RUNTIME_PATTERNS)
     )
     files: dict[str, bytes] = {}
-    with ZipFile(io.BytesIO(git("archive", "--format=zip", commit, "--", *paths))) as source:
+    # Archive on Windows without applying the checkout's line-ending conversion.
+    archive_bytes = git("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=zip", commit, "--", *paths)
+    with ZipFile(io.BytesIO(archive_bytes)) as source:
         for member in source.infolist():
             if member.is_dir():
                 continue

@@ -193,3 +193,30 @@ def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_
         result = output["modules"][name]
         assert result["status"] in {"checked", "needs_review"} and Path(result["receipt"]["path"]).is_file(), (name, result)
     assert output["modules"]["inventory"]["findings"] == 1
+
+
+def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unknown_cash(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    may = _case(tmp_path, "2026-05")
+    missing = _run("finance_plan.py", "--case-dir", may)
+    assert missing["status"] == "waiting_for_evidence" and "2026-04" in missing["next_evidence"]
+    april_pnl = _write(tmp_path / "actual-pnl.json", [{**_scope("2026-04"), "revenue": "1000", "cogs": "400", "opex": "100"}])
+    actual = _run("cfo_brief.py", "--company-id", "IN-MAKER", "--entity", "IN-MAKER", "--period", "2026-04",
+                  "--currency", "INR", "--pnl", april_pnl, "--store-dir", tmp_path / "state")
+    assumptions = _write(tmp_path / "assumptions.json", {
+        "base": {"name": "Expected orders", "revenue_delta_pct": "10"},
+        "alternatives": [{"name": "Hire and buy equipment", "new_hire_monthly_cost": "50", "capital_cash_outlay": "80"}],
+    })
+    draft = _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)
+    assert draft["status"] == "draft" and draft["source_snapshot"]["version_id"] == actual["snapshot_version"]
+    assert draft["budget"]["projected"]["revenue"] == "1100.00"
+    assert draft["budget"]["projected"]["direct_costs"] == "440.00"
+    assert draft["budget"]["projected"]["operating_profit"] == "560.00"
+    alternative = draft["scenarios"][0]
+    assert alternative["projected"]["operating_profit"] == "510.00"
+    assert alternative["projected"]["cash_balance"] is None
+    assert alternative["deltas"]["cash_balance_delta"] == "-70.00"
+    assert _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)["file"] == draft["file"]
+    assert "Unknown" in Path(draft["markdown"]).read_text(encoding="utf-8")
+    june = _case(tmp_path, "2026-06")
+    assert _run("finance_plan.py", "--case-dir", june)["status"] == "waiting_for_evidence"

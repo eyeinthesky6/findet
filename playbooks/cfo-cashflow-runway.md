@@ -37,6 +37,12 @@ Use when a founder, controller, or Virtual CFO asks for:
 
 5. **Compare forecast with checked cash.** Generate the forecast from a case's saved `bank-register` result. In `cfo_brief.py`, pass `--case-dir` and the saved `--cashflow-json` to retain the forecast and its evidence receipt in the company store. On the next close, pass the new case's saved `--bank-register` result. The brief compares the exact forecast week-end date with actual cash when the saved forecast predates that date and both calculations cover the same entity, currency and bank accounts. A manually supplied balance stays an assumption.
 
+## Prepare next month's first budget
+
+After saving a monthly CFO snapshot, use `finance_plan.py --case-dir <next-month-case>` to draft a carry-forward budget. Use `--assumptions <plan.json>` to change the base or compare alternatives. The assumptions file has `base` and `alternatives`. Each named scenario can change revenue, operating costs, hiring, collections, payment timing or capital cash outlay. The JSON fields are `revenue_delta_pct`, `cut_opex_pct`, `new_hire_monthly_cost`, `collect_ar_amount`, `defer_ap_amount` and `capital_cash_outlay`.
+
+Open `plan.md` to compare the drafts. `plan.json` gives the exact prior snapshot and assumptions. The tool requires the expected prior month and leaves cash unknown when the prior close lacks a checked balance. Save a finance-owner-approved budget through the normal budget workflow when one is agreed.
+
 ## Checkpoint Deliverable
 Present:
 - Opening cash, historical monthly inflows/outflows/net burn, and runway weeks (`runway_weeks`)

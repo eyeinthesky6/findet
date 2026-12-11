@@ -41,6 +41,27 @@ def _row(
 
 
 class TestControllerAudit(unittest.TestCase):
+    def test_reported_pnl_footing_keeps_totals_and_detail_in_one_scope(self) -> None:
+        def lines(entity: str, period: str, reported: str) -> list[dict]:
+            return [
+                {**_row("Revenue", "revenue", credit="200", row_no=1), "entity_id": entity, "period": period},
+                {**_row("Operating costs", "expense", debit="100", row_no=2), "entity_id": entity, "period": period},
+                {"account_name": "Printed profit or loss", "account_role": "reported_net_profit",
+                 "entity_id": entity, "period": period, "currency": "INR", "amount": reported,
+                 "_source_file": "printed-pnl.csv", "_source_row": 3},
+            ]
+
+        pnl = [*lines("A", "2026-03", "-25"), *lines("A", "2026-04", "100"), *lines("B", "2026-03", "100")]
+        result = check_controller_audit([], pnl_rows=pnl, default_currency="INR")
+        findings = [item for item in result["findings"] if item["kind"] == "reported_pnl_profit_footing_mismatch"]
+        self.assertEqual([(f["entity"], f["period"], f["excess_amount"]) for f in findings], [("a", "2026-03", "125.00")])
+        self.assertEqual([row["row"] for row in findings[0]["citations"]], [3, 1, 2])
+        self.assertEqual([row["state"] for row in result["pnl_footing"]], ["difference", "matched", "matched"])
+
+        missing = check_controller_audit([], pnl_rows=[lines("A", "2026-03", "100")[2], *lines("B", "2026-03", "100")])
+        self.assertEqual(missing["findings"], [])
+        self.assertIn("reported_pnl_footing_inputs_incomplete", {gap["kind"] for gap in missing["coverage_limitations"]})
+
     def test_clean_balanced_tb_and_contra_lookalikes_filtered(self) -> None:
         prior_tb = [
             _row("Cash at Bank - HDFC", "asset", debit="500000", row_no=2, source="prior_tb.csv"),

@@ -1572,7 +1572,7 @@ def test_missing_payment_export_keeps_standalone_checks_useful(tmp_path: Path) -
         {"vendor_id": "V1", "vendor_name": "First Supplier", "bank_account": "123456789", "ifsc": "invalid"},
         {"vendor_id": "V2", "vendor_name": "Second Supplier", "bank_account": "123456789"},
     ])
-    vendor_review = _check("vendors", "--vendors", vendors)
+    vendor_review = _check("vendors", "--vendors", vendors, "--jurisdiction", "IN")
     findings = {item["kind"]: item for item in vendor_review["findings"]}
     shared = findings["shared_beneficiary_or_tax_id"]
     assert "invalid_vendor_ifsc" in findings

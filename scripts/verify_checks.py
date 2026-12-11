@@ -29,7 +29,7 @@ Subcommands:
   statutory-audit - RPT arm's-length, Sec 269SS/269T, MSMED Sec 16 interest & Drawing Power
   treasury-audit - BRS stale items, FX revaluation, slow/NRV inventory & T&E double-dip
   check-delta    - month-over-month master & sensitive field change watchlist
-  us-discover, uk-discover, uae-discover - inventory country evidence and route the next bounded check
+  in-discover, us-discover, uk-discover, uae-discover - inventory country evidence and route the next bounded check
 
 All outputs are deterministic JSON (sort_keys=True) and can optionally append a
 structured run entry to <case-dir>/investigation-log.jsonl.
@@ -84,10 +84,10 @@ from checks.uae_statutory import check_uae_statutory_audit
 from checks.uk_statutory import check_uk_statutory_audit
 from checks.us_statutory import check_us_statutory_audit
 from checks.vendors import check_vendor_beneficiaries
-from finmath import FINDET_VERSION, FinDataError, atomic_write_text, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
+from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
-from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, normalize_review_scope, resolve_active_jurisdictions, review_scope_match
+from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, normalize_jurisdiction, normalize_review_scope, resolve_active_jurisdictions, review_jurisdiction_match, review_scope_match
 from profile_manager import load_profile
 
 
@@ -290,7 +290,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ops.add_argument(
         "--cash-receipt-daily-limit",
         default="",
-        help="Optional daily cash receipt threshold for Income Tax Sec 269ST check (defaults to 200000 for INR).",
+        help="Company cash receipt limit in the review currency. The Indian statutory screen requires confirmed Indian scope and INR.",
     )
     p_ops.add_argument("--overdue-alert-days", type=int, default=None)
     p_ops.add_argument(
@@ -333,9 +333,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_frd.add_argument("--employees", default="")
     p_frd.add_argument("--inflows", default="")
     p_frd.add_argument("--journals", default="", help="Optional GL/manual journal entries CSV/JSON for imbalance and period-end checks.")
-    p_frd.add_argument("--min-round-amount", default="50000")
-    p_frd.add_argument("--large-amount", default="100000")
-    p_frd.add_argument("--weekend-min-total", default="25000")
+    p_frd.add_argument("--min-round-amount", help="Minimum amount in the review currency for round-sum and related checks.")
+    p_frd.add_argument("--large-amount", help="Large amount in the review currency.")
+    p_frd.add_argument("--weekend-min-total", help="Minimum weekend payment total in the review currency.")
     p_frd.add_argument("--round-trip-window-days", type=int, default=None, help="Window in days to match outbound and inbound round-trip flows (default 14).")
     p_frd.add_argument("--benford-min-sample-size", type=int, default=None, help="Minimum eligible payment count required to run Benford tests (default 50).")
     p_frd.add_argument("--rsf-threshold", default=None, help="Nigrini Relative Size Factor (RSF) threshold (default 10.0).")
@@ -479,7 +479,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_us.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_us)
 
-    for label, jurisdiction in (("US", "US"), ("UK", "UK"), ("UAE", "AE")):
+    for label, jurisdiction in (("IN", "IN"), ("US", "US"), ("UK", "UK"), ("UAE", "AE")):
         discovery = sub.add_parser(
             f"{label.lower()}-discover", help=f"Inventory supplied {label} evidence and select the next bounded screening check.",
         )
@@ -502,6 +502,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_pg.add_argument("--compensating-controls", default="")
     p_pg.add_argument("--approval-threshold", default="")
     _add_common_flags(p_pg)
+
+    for p in (p_match, p_vnd, p_cmp, p_ops, p_frd, p_invf, p_pay):
+        p.add_argument("--jurisdiction", dest="review_jurisdiction", type=normalize_jurisdiction,
+                       help="Confirmed review jurisdiction for prepared records with no row-level jurisdiction.")
 
     return parser
 
@@ -535,9 +539,12 @@ def _resolve_monetary_threshold(
         return parse_decimal(raw_val, key), None
     if profile:
         thresholds = profile.get("investigation_thresholds") or {}
-        currency = str(profile.get("currency") or "").strip()
-        if currency and thresholds.get(key) not in (None, ""):
-            return parse_decimal(str(thresholds[key]), key), currency
+        currency = str(profile.get("currency") or "").strip().upper()
+        value = first_supplied(thresholds, key)
+        if value is None:
+            value = first_supplied(profile, key)
+        if currency and value is not None:
+            return parse_decimal(str(value), key), currency
     return None, None
 
 
@@ -574,7 +581,22 @@ def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None)
     return coa_roles or None
 
 
+def _require_statutory_country(rows: list[dict[str, Any]], path: str | Path, country: str) -> list[dict[str, Any]]:
+    if any(review_jurisdiction_match(row, country, declared=country) != "included" for row in rows):
+        raise FinDataError(f"{Path(path).name} includes foreign or conflicting jurisdiction fields for the {country} statutory check. "
+                           "Confirm the source scope and select the records for this filing.")
+    return rows
+
+
 def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[dict[str, Any]]] = load_records) -> dict[str, Any]:
+    statutory_country = _CHECK_JURISDICTIONS.get(args.command)
+    if statutory_country:
+        source_loader = load_records
+
+        def load_statutory_records(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
+            return _require_statutory_country(source_loader(path, **kwargs), path, statutory_country)
+
+        load_records = load_statutory_records
     profile: dict[str, Any] | None = load_profile(Path(args.profile_dir)) if getattr(args, "profile_dir", "") else None
     default_cur = (
         (args.default_currency or "").strip()
@@ -582,7 +604,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         or None
     )
     date_fmt = args.date_format
-    review_jurisdiction = getattr(args, "review_jurisdiction", "")
+    review_jurisdiction = getattr(args, "review_jurisdiction", None) or ""
     if args.command == "bank-activity":
         return check_bank_activity(
             load_records(args.input), positive_means=args.positive_means, movement_id_field=args.movement_id_field,
@@ -745,6 +767,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             employees=load_records(args.employees) if args.employees else None,
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
+            jurisdiction=review_jurisdiction,
         )
     if args.command == "completeness":
         if not any((args.invoices, args.payments, args.purchase_orders, args.goods_receipts)):
@@ -768,6 +791,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             expected_end=args.expected_end or None,
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
+            jurisdiction=review_jurisdiction,
         )
     if args.command == "discrepancies":
         return check_amount_qty_rate(
@@ -787,7 +811,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             _require_distinct_inputs(args.books, args.gstr2b, args.receipt_evidence)
         return check_gst_itc_reconciliation(
             load_records(args.books),
-            load_gstr2b_records(args.gstr2b),
+            _require_statutory_country(load_gstr2b_records(args.gstr2b), args.gstr2b, "IN"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=default_cur or "INR",
             payments=load_records(args.payments) if args.payments else None,
@@ -799,25 +823,14 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         )
     if args.command == "spend-summary":
         th = (profile.get("investigation_thresholds") or {}) if profile else {}
-        raw_cash_lim = args.cash_daily_limit
-        if (not raw_cash_lim) and th.get("cash_daily_limit") not in (None, ""):
-            raw_cash_lim = str(th["cash_daily_limit"])
-        elif (not raw_cash_lim) and profile and profile.get("cash_daily_limit") not in (None, ""):
-            raw_cash_lim = str(profile["cash_daily_limit"])
-        cash_lim = parse_decimal(raw_cash_lim, "cash_daily_limit") if raw_cash_lim else None
-
-        raw_receipt_lim = getattr(args, "cash_receipt_daily_limit", "")
-        if (not raw_receipt_lim) and th.get("cash_receipt_daily_limit") not in (None, ""):
-            raw_receipt_lim = str(th["cash_receipt_daily_limit"])
-        cash_receipt_lim = parse_decimal(raw_receipt_lim, "cash_receipt_daily_limit") if raw_receipt_lim else None
+        cash_lim, cash_cur = _resolve_monetary_threshold(args.cash_daily_limit, profile, "cash_daily_limit")
+        cash_receipt_lim, cash_receipt_cur = _resolve_monetary_threshold(args.cash_receipt_daily_limit, profile, "cash_receipt_daily_limit")
 
         raw_spike_pct = args.spike_pct
         if raw_spike_pct is None:
             raw_spike_pct = str(th.get("spend_spike_pct") or "30")
 
-        raw_spike_amt = args.min_spike_amount
-        if raw_spike_amt is None:
-            raw_spike_amt = str(th.get("min_spike_amount") or "10000")
+        spike_amt, spike_cur = _resolve_monetary_threshold(args.min_spike_amount, profile, "min_spike_amount")
 
         raw_conc_pct = args.concentration_alert_pct
         if (not raw_conc_pct) and th.get("concentration_alert_pct") not in (None, ""):
@@ -835,9 +848,12 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             open_invoices=load_records(args.open_invoices) if args.open_invoices else None,
             as_of_date=args.as_of_date or None,
             spike_pct=parse_decimal(raw_spike_pct, "spike_pct"),
-            min_spike_amount=parse_decimal(raw_spike_amt, "min_spike_amount"),
+            min_spike_amount=spike_amt,
             cash_daily_limit=cash_lim,
             cash_receipt_daily_limit=cash_receipt_lim,
+            min_spike_currency=spike_cur or (default_cur or None if spike_amt is not None else None),
+            cash_daily_currency=cash_cur or (default_cur or None if cash_lim is not None else None),
+            cash_receipt_currency=cash_receipt_cur or (default_cur or None if cash_receipt_lim is not None else None),
             overdue_alert_days=overdue_days,
             ageing_basis=args.ageing_basis,
             concentration_alert_pct=conc_pct,
@@ -929,14 +945,15 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             inflows=load_records(args.inflows) if args.inflows else None,
             journals=load_records(args.journals) if args.journals else None,
             coa_roles=_resolve_coa_roles(args, profile),
-            min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount"),
-            large_amount=parse_decimal(args.large_amount, "large_amount"),
-            weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total"),
+            min_round_amount=parse_decimal(args.min_round_amount, "min_round_amount") if args.min_round_amount is not None else None,
+            large_amount=parse_decimal(args.large_amount, "large_amount") if args.large_amount is not None else None,
+            weekend_min_total=parse_decimal(args.weekend_min_total, "weekend_min_total") if args.weekend_min_total is not None else None,
             round_trip_window_days=rt_days,
             benford_min_sample_size=benford_n,
             rsf_threshold=rsf_th,
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
+            jurisdiction=review_jurisdiction,
         )
     if args.command == "controller":
         if not any((args.trial_balance, args.pnl, args.balance_sheet)):
@@ -1133,9 +1150,10 @@ _ROW_SCOPED_CHECKS = frozenset({
     "treasury-audit", "check-delta", "process-gaps", "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
-    "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "tax-crossfile": "IN", "statutory-audit": "IN",
+    "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
 }
 _PRIOR_SCOPE_INPUTS = {"controller": "prior_trial_balance", "payroll": "prior_payroll", "check-delta": "prior"}
+_HISTORY_SCOPE_CHECKS = frozenset({"spend-summary", "cfo-cashflow"})
 
 
 class _ScopeInputMissing(Exception):
@@ -1145,6 +1163,7 @@ class _ScopeInputMissing(Exception):
 def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
     scope_config = load_json_object(args.scope_json)
     prior_period = scope_config.pop("prior_period", None)
+    history_periods = scope_config.pop("history_periods", None)
     scope = normalize_review_scope(scope_config)
     if (
         args.command not in _ROW_SCOPED_CHECKS
@@ -1159,6 +1178,8 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         raise FinDataError("This statutory check or input does not apply to the selected jurisdiction.")
     if args.default_currency and args.default_currency.strip().upper() != scope["currency"]:
         raise FinDataError("Default currency must agree with the review scope currency.")
+    if getattr(args, "review_jurisdiction", None) not in {None, scope["jurisdiction"]}:
+        raise FinDataError("The declared jurisdiction must agree with the review scope.")
     args = argparse.Namespace(**{**vars(args), "default_currency": scope["currency"], "review_jurisdiction": scope["jurisdiction"]})
     prior_path = getattr(args, _PRIOR_SCOPE_INPUTS.get(args.command, ""), None)
     prior_scope = None
@@ -1172,6 +1193,21 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
     else:
         resolved_prior = None
 
+    history_scopes: list[dict[str, str]] = []
+    history_source = None
+    if history_periods is not None:
+        if (args.command not in _HISTORY_SCOPE_CHECKS or not args.input
+                or not isinstance(history_periods, list) or not history_periods):
+            raise FinDataError("Provide a nonempty history_periods list with the transaction history input for spend or cash forecasting.")
+        history_source = Path(args.input).expanduser().resolve()
+        if _collect_input_paths(args).count(str(history_source)) != 1:
+            raise FinDataError("Provide a separate transaction history file for the multi-period review.")
+        history_scopes = [
+            normalize_review_scope({**scope, "period": period}) for period in history_periods
+        ]
+        if len({entry["period"] for entry in history_scopes}) != len(history_scopes) or scope in history_scopes:
+            raise FinDataError("List each historical period once. The current period is included automatically.")
+
     input_coverage: list[dict[str, Any]] = []
     limitations: list[dict[str, Any]] = []
 
@@ -1179,17 +1215,32 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         records = load_records(path, **kwargs)
         source = Path(path).expanduser().resolve()
         wanted = prior_scope if source == resolved_prior and prior_scope else scope
+        allowed = [wanted, *history_scopes] if source == history_source else [wanted]
         counts = dict.fromkeys(("included", "outside_scope", "scope_unverified"), 0)
         selected = []
+        covered_periods: set[str] = set()
         unknown: list[dict[str, Any]] = []
         for row in records:
-            state = review_scope_match(row, wanted)
+            matches = {entry["period"]: review_scope_match(row, entry) for entry in allowed}
+            included_periods = {period for period, state in matches.items() if state == "included"}
+            state = "included" if included_periods else ("scope_unverified" if "scope_unverified" in matches.values() else "outside_scope")
             counts[state] += 1
             if state == "included":
                 selected.append(row)
+                covered_periods.update(included_periods)
             elif state == "scope_unverified" and len(unknown) < 5:
                 unknown.append(make_citation(row))
-        input_coverage.append({"file": str(source), "period": wanted["period"], **counts})
+        using_history = source == history_source
+        input_coverage.append({
+            "file": str(source), "period": wanted["period"], **counts,
+            **({"history_periods": [entry["period"] for entry in history_scopes]} if using_history else {}),
+        })
+        if using_history:
+            missing_periods = sorted({entry["period"] for entry in history_scopes} - covered_periods)
+            if missing_periods:
+                limitations.append({"kind": "check_history_scope_missing",
+                                    "detail": f"{source.name} has no usable history for {', '.join(missing_periods)}.",
+                                    "periods": missing_periods})
         if counts["scope_unverified"]:
             limitations.append({
                 "kind": "check_input_scope_unverified",
@@ -1211,6 +1262,8 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
     result["parameters"]["review_scope"] = scope
     if prior_scope:
         result["parameters"]["prior_period"] = prior_scope["period"]
+    if history_scopes:
+        result["parameters"]["history_periods"] = [entry["period"] for entry in history_scopes]
     result["review_scope"] = scope
     result["scope_state"] = state
     result["scope_inputs"] = input_coverage

@@ -38,6 +38,7 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+from jurisdictions import review_jurisdiction_match
 
 # Standard Benford's Law first-digit proportions: log10(1 + 1/d) for d=1..9
 _BENFORD_EXPECTED: dict[int, Decimal] = {
@@ -145,11 +146,14 @@ _REVERSAL_OR_REFUND_MARKERS = (
     "credit_note",
 )
 
-_STATUTORY_OR_ROUTINE_OUTFLOW_RE = re.compile(
-    r"\b(?:gst|igst|cgst|sgst|tds|tcs|epf|pf|esic|esi|ptax|professional\s+tax|salary|salaries|payroll|wages|"
-    r"advance\s+tax|income\s+tax|challan|customs|emi|loan\s+repayment|interest\s+debit|bank\s+charge|statutory|"
+_ROUTINE_OUTFLOW_RE = re.compile(
+    r"\b(?:salary|salaries|payroll|wages|"
+    r"advance\s+tax|income\s+tax|customs|loan\s+repayment|interest\s+debit|bank\s+charge|statutory|"
     r"utility|electricity)\b",
     re.IGNORECASE,
+)
+_INDIAN_ROUTINE_OUTFLOW_RE = re.compile(
+    r"\b(?:gst|igst|cgst|sgst|tds|tcs|epf|pf|esic|esi|ptax|professional\s+tax|challan|emi)\b", re.IGNORECASE,
 )
 
 _INTANGIBLE_HIGH_RISK_CATEGORY_RE = re.compile(
@@ -437,16 +441,48 @@ def check_forensic_red_flags(
     inflows: list[dict[str, Any]] | None = None,
     journals: list[dict[str, Any]] | None = None,
     coa_roles: dict[str, str] | None = None,
-    min_round_amount: Decimal = Decimal("50000"),
-    large_amount: Decimal = Decimal("100000"),
-    weekend_min_total: Decimal = Decimal("25000"),
+    min_round_amount: Decimal | None = None,
+    large_amount: Decimal | None = None,
+    weekend_min_total: Decimal | None = None,
     round_trip_window_days: int = 14,
     benford_min_sample_size: int = 50,
     rsf_threshold: Decimal = Decimal("10.0"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Run 2024-2026 ACFE/SMB forensic fraud indicators with false-positive guardrails."""
+    thresholds_missing: set[str] = set()
+    policy_currency = (default_currency or "").upper()
+
+    def policy_amount(value: Decimal | None, inr_default: Decimal, currency: str) -> Decimal | None:
+        if value is not None and policy_currency in {"", currency}:
+            return value
+        if currency == "INR":
+            return inr_default
+        thresholds_missing.add(currency)
+        return None
+
+    def round_floor(currency: str) -> Decimal | None:
+        return policy_amount(min_round_amount, Decimal("50000"), currency)
+
+    def large_floor(currency: str) -> Decimal | None:
+        return policy_amount(large_amount, Decimal("100000"), currency)
+
+    def weekend_floor(currency: str) -> Decimal | None:
+        return policy_amount(weekend_min_total, Decimal("25000"), currency)
+
+    def passes_round_floor(amount: Decimal, currency: str) -> bool:
+        floor = round_floor(currency)
+        return floor is not None and amount >= floor
+
+    def passes_transfer_floor(amount: Decimal, currency: str) -> bool:
+        floor = round_floor(currency)
+        if floor is None:
+            return False
+        minimum = max(Decimal("10000"), floor / 5) if currency == "INR" else floor / 5
+        return amount >= minimum
+
     norm_coa_roles = (
         {normalize_name(k): str(v).strip().lower().replace(" ", "_").replace("-", "_") for k, v in coa_roles.items()}
         if coa_roles
@@ -538,7 +574,7 @@ def check_forensic_red_flags(
                 or extract_indian_pan(row.get("tax_id"))
                 or extract_indian_pan(row.get("gstin"))
                 or extract_indian_pan(row.get("supplier_gstin"))
-            ),
+            ) if review_jurisdiction_match(row, "IN", declared=jurisdiction) == "included" else "",
             "onboarded_date": onboarded_date,
         }
         vendor_entities.append(ent)
@@ -710,7 +746,9 @@ def check_forensic_red_flags(
         for erow in emp_rows:
             bank_val = normalize_account(erow.get("bank_account") or erow.get("account_no") or "")
             tax_val = normalize_account(erow.get("tax_id") or erow.get("ssn") or "")
-            pan_val = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
+            pan_val = ""
+            if review_jurisdiction_match(erow, "IN", declared=jurisdiction) == "included":
+                pan_val = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
             phone_val = _norm_phone(erow.get("phone") or erow.get("mobile") or erow.get("contact_phone") or "")
             email_val = _norm_email(erow.get("email") or erow.get("contact_email") or "")
             addr_val = _norm_address(erow.get("address") or erow.get("street_address") or "")
@@ -924,7 +962,7 @@ def check_forensic_red_flags(
     round_candidates: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for p in parsed_payments:
         amt = p["amount"]
-        if amt < min_round_amount:
+        if not passes_round_floor(amt, p["currency"]):
             continue
         if amt != amt.to_integral_value():
             continue
@@ -949,8 +987,12 @@ def check_forensic_red_flags(
         round_candidates[(p["vendor_key"], p["currency"])].append(p)
 
     for (vkey, cur), items in sorted(round_candidates.items()):
+        floor = round_floor(cur)
+        if floor is None:
+            continue
         total_round = sum((i["amount"] for i in items), Decimal("0"))
-        has_single_large = any(i["amount"] >= large_amount for i in items)
+        single_floor = large_floor(cur)
+        has_single_large = single_floor is not None and any(i["amount"] >= single_floor for i in items)
         # In bank-statement mode (no PO/GRN columns anywhere), avoid flooding single >=50k below large_amount
         if not has_any_po_or_grn and len(items) < 2 and not has_single_large:
             continue
@@ -967,7 +1009,7 @@ def check_forensic_red_flags(
                 "currency": cur,
                 "excess_amount": fmt_report_amount(total_round, cur),
                 "calculation": (
-                    f"{len(items)} non-recurring unbacked round-sum payment(s) >= {fmt_report_amount(min_round_amount, cur)} "
+                    f"{len(items)} non-recurring unbacked round-sum payment(s) >= {fmt_report_amount(floor, cur)} "
                     f"to {items[0]['vendor_name'] or vkey} totaling {cur} {fmt_report_amount(total_round, cur)}."
                 ),
                 "citations": [make_citation(i["row"], f"round={cur} {fmt_report_amount(i['amount'], cur)}") for i in items[:10]],
@@ -995,7 +1037,7 @@ def check_forensic_red_flags(
             if rapid_items:
                 rapid_total = sum((t["amount"] for t in rapid_items), Decimal("0"))
                 pre_onboard = any((t["date"] - ob_date).days < 0 for t in rapid_items)
-                if pre_onboard or rapid_total >= min_round_amount:
+                if pre_onboard or passes_round_floor(rapid_total, cur):
                     finding_seq += 1
                     reported_spike_vendors.add((vkey, cur))
                     findings.append(
@@ -1034,7 +1076,7 @@ def check_forensic_red_flags(
             prior = [t["amount"] for t in ordered[:idx]]
             median_prior = decimal_median(prior)
             cur_amt = ordered[idx]["amount"]
-            if median_prior > Decimal("0") and cur_amt >= median_prior * Decimal("3") and cur_amt >= min_round_amount:
+            if median_prior > Decimal("0") and cur_amt >= median_prior * Decimal("3") and passes_round_floor(cur_amt, cur):
                 spikes.append((gap_days, median_prior, ordered[idx]))
         if spikes:
             total_spike = sum((s[2]["amount"] for s in spikes), Decimal("0"))
@@ -1086,12 +1128,13 @@ def check_forensic_red_flags(
         if len(routine_rows) < 3 or not (1 <= len(intangible_rows) <= 2):
             continue
         intangible_total = sum((t["amount"] for t in intangible_rows), Decimal("0"))
-        if intangible_total < min_round_amount:
+        floor = round_floor(cur)
+        if floor is None or intangible_total < floor:
             continue
         routine_amts = [t["amount"] for t in routine_rows]
         routine_med = decimal_median(routine_amts)
         max_intangible = max(t["amount"] for t in intangible_rows)
-        if routine_med > Decimal("0") and max_intangible <= (routine_med * Decimal("1.5")) and max_intangible < min_round_amount:
+        if routine_med > Decimal("0") and max_intangible <= (routine_med * Decimal("1.5")) and max_intangible < floor:
             continue
         base_cats = sorted({t["category"] for t in routine_rows})
         anom_cats = sorted({t["category"] for t in intangible_rows})
@@ -1125,8 +1168,8 @@ def check_forensic_red_flags(
                     "Accounting head misclassified during voucher entry despite matching physical goods supply.",
                 ],
                 "recommended_corroboration": [
-                    "Verify GST registration HSN/SAC nature-of-business profile, signed Statement of Work, and tangible deliverable proof.",
-                    "Check TDS deduction section applied (e.g., Sec 194J technical/professional vs Sec 194C contractual) and independent operational receipt.",
+                    "Verify the registered business activity where relevant, the signed scope of work, and delivery evidence.",
+                    "Check the applicable withholding treatment and obtain independent evidence that the service was delivered.",
                 ],
             }
         )
@@ -1140,7 +1183,8 @@ def check_forensic_red_flags(
         m2_item = sorted_amts[1]
         m1 = m1_item["amount"]
         m2 = m2_item["amount"]
-        if m2 <= Decimal("0") or m1 < large_amount:
+        floor = large_floor(cur)
+        if floor is None or m2 <= Decimal("0") or m1 < floor:
             continue
         rsf_val = (m1 / m2).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         if rsf_val >= rsf_threshold:
@@ -1161,7 +1205,7 @@ def check_forensic_red_flags(
                     "excess_amount": fmt_report_amount(m1, cur),
                     "calculation": (
                         f"Vendor '{vname}' largest payout {cur} {fmt_report_amount(m1, cur)} is {rsf_val}x its second largest "
-                        f"payout {cur} {fmt_report_amount(m2, cur)} (Nigrini RSF >= {rsf_threshold} and amount >= {fmt_report_amount(large_amount, cur)})."
+                        f"payout {cur} {fmt_report_amount(m2, cur)} (Nigrini RSF >= {rsf_threshold} and amount >= {fmt_report_amount(floor, cur)})."
                     ),
                     "citations": [
                         make_citation(m1_item["row"], f"max payout={cur} {fmt_report_amount(m1, cur)}"),
@@ -1176,7 +1220,6 @@ def check_forensic_red_flags(
 
     # 5. Potential round-trip / circular fund flows
     if inflows is not None:
-        inflow_min = max(Decimal("10000"), min_round_amount / Decimal("5"))
         parsed_inflows: list[dict[str, Any]] = []
         for row in inflow_rows:
             amt = parse_decimal(row.get("amount"), field_name="inflow.amount")
@@ -1196,7 +1239,7 @@ def check_forensic_red_flags(
                     }
                 )
                 continue
-            if amt < inflow_min:
+            if not passes_transfer_floor(amt, cur):
                 continue
             party = str(
                 row.get("party")
@@ -1231,7 +1274,7 @@ def check_forensic_red_flags(
         ] = []
 
         for idx_out, out_tx in enumerate(parsed_payments):
-            if out_tx["amount"] < inflow_min:
+            if not passes_transfer_floor(out_tx["amount"], out_tx["currency"]):
                 continue
             start_pos = bisect_left(inflow_dates, out_tx["date"])
             cutoff_date = out_tx["date"] + timedelta(days=round_trip_window_days)
@@ -1340,7 +1383,7 @@ def check_forensic_red_flags(
         for idx_in, in_tx in enumerate(parsed_inflows):
             if idx_in in matched_inflow_ids:
                 continue
-            if in_tx["amount"] < min_round_amount:
+            if not passes_round_floor(in_tx["amount"], in_tx["currency"]):
                 continue
             in_amt = in_tx["amount"]
             low_amt = in_amt * Decimal("0.85")
@@ -1366,7 +1409,9 @@ def check_forensic_red_flags(
                 if out_role in {"routine", "routine_outflow", "statutory"}:
                     continue
                 out_text = " ".join(x for x in (out_tx["memo"], out_tx["category"], out_tx["vendor_name"]) if x)
-                if not out_role and _STATUTORY_OR_ROUTINE_OUTFLOW_RE.search(out_text):
+                india = review_jurisdiction_match(out_tx["row"], "IN", declared=jurisdiction) == "included"
+                if not out_role and (_ROUTINE_OUTFLOW_RE.search(out_text)
+                                     or (india and _INDIAN_ROUTINE_OUTFLOW_RE.search(out_text))):
                     continue
                 same_party = bool(
                     (
@@ -1488,7 +1533,7 @@ def check_forensic_red_flags(
     # 5c. Multi-hop circular fund-flow ring detection (3..5 directed hops within 30d & >=80% amount conservation)
     ring_edges_by_cur: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for p in parsed_payments:
-        if p["amount"] < min_round_amount:
+        if not passes_round_floor(p["amount"], p["currency"]):
             continue
         row = p["row"]
         src_raw = str(
@@ -1583,7 +1628,8 @@ def check_forensic_red_flags(
                 wj += 1
             cluster = w_ordered[wi:wj]
             total_w = sum((i["amount"] for i in cluster), Decimal("0"))
-            if len(cluster) >= 3 and total_w >= weekend_min_total:
+            floor = weekend_floor(cur)
+            if len(cluster) >= 3 and floor is not None and total_w >= floor:
                 finding_seq += 1
                 findings.append(
                     {
@@ -1597,7 +1643,7 @@ def check_forensic_red_flags(
                         "calculation": (
                             f"{len(cluster)} non-automated weekend disbursements (Sat/Sun) within 30 days "
                             f"({cluster[0]['date'].isoformat()}..{cluster[-1]['date'].isoformat()}) "
-                            f"totaling {cur} {fmt_report_amount(total_w, cur)} (>= {fmt_report_amount(weekend_min_total, cur)})."
+                            f"totaling {cur} {fmt_report_amount(total_w, cur)} (>= {fmt_report_amount(floor, cur)})."
                         ),
                         "citations": [make_citation(i["row"], i["date"].strftime("%Y-%m-%d %a")) for i in cluster[:12]],
                         "alternative_explanations": [
@@ -1793,7 +1839,7 @@ def check_forensic_red_flags(
                             ),
                             "citations": [make_citation(r, f"leading two digits={max_d2}") for r in flagged_2[:10]],
                             "alternative_explanations": [
-                                "Structured contract pricing or threshold-capping right below approval limits (e.g., INR 49k/99k clusters).",
+                                "Contract pricing or payment bands may cluster just below an approved threshold.",
                                 "Uniform SaaS, freight, or statutory slab charges repeated at fixed two-digit prefixes.",
                             ],
                         }
@@ -1946,7 +1992,7 @@ def check_forensic_red_flags(
             last_dom = calendar.monthrange(year_num, month_num)[1]
             pe_entries = [e for e in entries if e["date"].day >= last_dom - 1]
             pe_total = sum((e["amount"] for e in pe_entries), Decimal("0"))
-            if len(pe_entries) >= 5 and m_total > Decimal("0") and pe_total >= min_round_amount and (pe_total / m_total) >= Decimal("0.40"):
+            if len(pe_entries) >= 5 and m_total > Decimal("0") and passes_round_floor(pe_total, cur) and (pe_total / m_total) >= Decimal("0.40"):
                 pct_pe = (pe_total / m_total * Decimal("100")).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
                 finding_seq += 1
                 findings.append(
@@ -1977,7 +2023,7 @@ def check_forensic_red_flags(
 
         # 8a. Suspicious / missing narration keywords on manual JEs >= min_round_amount (ICAI SA 240 / CAATs)
         for je in all_manual_jes:
-            if je["amount"] < min_round_amount:
+            if not passes_round_floor(je["amount"], je["currency"]):
                 continue
             joined_narr = " | ".join(je["narrations"]).strip()
             kw_hit = _SUSPICIOUS_JE_KEYWORD_RE.search(joined_narr) if joined_narr else None
@@ -2017,7 +2063,7 @@ def check_forensic_red_flags(
 
         # 8b. Period-end reversing journal entries (month-end final 5 days -> next month days 1..7)
         dated_manual = sorted(
-            [je for je in all_manual_jes if je["date"] is not None and je["amount"] >= min_round_amount],
+            [je for je in all_manual_jes if je["date"] is not None and passes_round_floor(je["amount"], je["currency"])],
             key=lambda x: (x["date"], x["journal_id"]),
         )
         used_rev_indices: set[int] = set()
@@ -2111,7 +2157,7 @@ def check_forensic_red_flags(
                 wknd_by_cur[je["currency"]].append(je)
         for cur, wjes in sorted(wknd_by_cur.items()):
             w_tot = sum((j["amount"] for j in wjes), Decimal("0"))
-            if len(wjes) >= 2 and w_tot >= min_round_amount:
+            if len(wjes) >= 2 and passes_round_floor(w_tot, cur):
                 finding_seq += 1
                 findings.append(
                     {
@@ -2201,12 +2247,16 @@ def check_forensic_red_flags(
                 "missing_evidence": ["Obtain the closing balance from the trial balance for this account, entity, book, and period."],
             })
 
+    for cur in sorted(thresholds_missing):
+        coverage.append({"kind": "forensic_threshold_missing", "currency": cur,
+                         "detail": f"Supply approved monetary thresholds in {cur} for the applicable amount-based forensic screens."})
+
     return make_check_result(
         check_name="forensics",
         parameters={
-            "min_round_amount": fmt_report_amount(min_round_amount, default_currency or ""),
-            "large_amount": fmt_report_amount(large_amount, default_currency or ""),
-            "weekend_min_total": fmt_report_amount(weekend_min_total, default_currency or ""),
+            "min_round_amount": fmt_report_amount(min_round_amount, default_currency or "") if min_round_amount is not None else None,
+            "large_amount": fmt_report_amount(large_amount, default_currency or "") if large_amount is not None else None,
+            "weekend_min_total": fmt_report_amount(weekend_min_total, default_currency or "") if weekend_min_total is not None else None,
             "round_trip_window_days": round_trip_window_days,
             "benford_min_sample_size": benford_min_sample_size,
             "rsf_threshold": str(rsf_threshold),

@@ -25,6 +25,7 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+from jurisdictions import review_jurisdiction_match
 
 def _norm_actor(raw: Any) -> str:
     return normalize_actor(raw)
@@ -43,8 +44,10 @@ def _same_actor(maker: Any, checker: Any) -> bool:
     return (" " in m_local) and m_local == c_local
 
 
-def _splitting_entity_key(row: dict[str, Any]) -> tuple[str, str]:
+def _splitting_entity_key(row: dict[str, Any], jurisdiction: str) -> tuple[str, str]:
     """Returns (entity_key, display_label). Uses 10-character PAN if present, else vendor_key."""
+    if review_jurisdiction_match(row, "IN", declared=jurisdiction) != "included":
+        return vendor_key(row), ""
     raw_pan = str(
         row.get("pan")
         or row.get("supplier_pan")
@@ -231,6 +234,7 @@ def check_completeness_and_controls(
     expected_end: str | None = None,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Check sequence gaps, missing calendar periods, missing GRN delivery proof, and split approvals."""
     norm_coa_roles = (
@@ -412,7 +416,7 @@ def check_completeness_and_controls(
                 doc_id = normalize_id(
                     row.get("invoice_no") or row.get("invoice_id") or row.get("po_id") or row.get("record_id") or ""
                 )
-                ekey, elabel = _splitting_entity_key(row)
+                ekey, elabel = _splitting_entity_key(row, jurisdiction)
                 by_vc[(ekey, cur)].append(
                     {
                         "row": row,

@@ -1395,7 +1395,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
             {"id": "R4", "customer_name": "Cust Gamma", "amount": "150000.00", "payment_mode": "cash", "date": "2026-05-15", "direction": "IN", "_source_file": "bank.csv", "_source_row": 5},
             {"id": "R5", "customer_name": "Cust Delta", "amount": "1000000.00", "payment_mode": "neft", "date": "2026-05-16", "direction": "IN", "_source_file": "bank.csv", "_source_row": 6},
         ]
-        res = check_finance_ops_summary(txns, default_currency="INR")
+        res = check_finance_ops_summary(txns, default_currency="INR", jurisdiction="IN")
         findings = [f for f in res["findings"] if f["kind"] == "sec_269st_cash_receipt_limit_exceeded"]
         self.assertEqual(len(findings), 2)
         names = {f["customer_name"] for f in findings}
@@ -1509,6 +1509,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
             invoices=rows,
             approval_threshold=Decimal("50000.00"),
             default_currency="INR",
+            jurisdiction="IN",
         )
         split_findings = [f for f in res["findings"] if f["kind"] == "possible_approval_threshold_splitting"]
         self.assertEqual(len(split_findings), 1)

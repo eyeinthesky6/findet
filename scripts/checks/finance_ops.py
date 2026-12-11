@@ -18,6 +18,7 @@ from finmath import (
     is_credit_or_reversal,
     is_petty_cash,
     is_valid_indian_udyam,
+    ledger_scope,
     make_check_result,
     make_citation,
     normalize_name,
@@ -29,6 +30,7 @@ from finmath import (
     resolve_currency,
     vendor_key,
 )
+from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
 _OPEN_AP_TOKENS = frozenset(
@@ -104,9 +106,12 @@ def check_finance_ops_summary(
     open_invoices: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
     spike_pct: Decimal = Decimal("30"),
-    min_spike_amount: Decimal = Decimal("10000"),
+    min_spike_amount: Decimal | None = None,
     cash_daily_limit: Decimal | None = None,
     cash_receipt_daily_limit: Decimal | None = None,
+    min_spike_currency: str | None = None,
+    cash_daily_currency: str | None = None,
+    cash_receipt_currency: str | None = None,
     overdue_alert_days: int = 60,
     ageing_basis: str = "due_date",
     concentration_alert_pct: Decimal | None = None,
@@ -119,7 +124,6 @@ def check_finance_ops_summary(
     """Compute monthly burn rollups, vendor spikes, AR/AP ageing, and daily cash limit checks."""
     if ageing_basis not in {"due_date", "invoice_date"}:
         raise ValueError(f"Invalid ageing_basis '{ageing_basis}'. Must be 'due_date' or 'invoice_date'.")
-    indian_rules = jurisdiction in {"", "IN"}
     all_rows = transactions + (open_invoices or [])
     warnings = detect_prompt_injection_markers(all_rows)
     findings: list[dict[str, Any]] = []
@@ -130,8 +134,8 @@ def check_finance_ops_summary(
     monthly_totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: Decimal("0")))
     vendor_monthly: dict[tuple[str, str], dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
     vendor_totals: dict[tuple[str, str], Decimal] = defaultdict(lambda: Decimal("0"))
-    cash_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
-    cash_receipts_by_day: dict[tuple[str, date, str], list[dict[str, Any]]] = defaultdict(list)
+    cash_by_day: dict[tuple[str, bool, str, date, str], list[dict[str, Any]]] = defaultdict(list)
+    cash_receipts_by_day: dict[tuple[str, bool, str, date, str], list[dict[str, Any]]] = defaultdict(list)
     seen_months: set[str] = set()
     head_entries: list[tuple[dict[str, Any], date, str, Decimal]] = []
     skipped_settlements = 0
@@ -173,10 +177,12 @@ def check_finance_ops_summary(
             not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
         )
         if not is_rev and amt > Decimal("0") and is_cash_mode:
+            entity, _ = ledger_scope(row)
+            india = review_jurisdiction_match(row, "IN", declared=jurisdiction) == "included"
             if is_inflow_receipt:
                 cname = str(row.get("customer_name") or row.get("payer") or vname).strip()
                 ckey = normalize_name(cname) or vkey
-                cash_receipts_by_day[(ckey, dt, cur)].append(
+                cash_receipts_by_day[(entity, india, ckey, dt, cur)].append(
                     {
                         "row": row,
                         "amount": amt,
@@ -188,7 +194,7 @@ def check_finance_ops_summary(
                     str(row.get(k) or "")
                     for k in ("category", "memo", "description", "narration", "vendor_name")
                 )
-                cash_by_day[(vkey, dt, cur)].append(
+                cash_by_day[(entity, india, vkey, dt, cur)].append(
                     {
                         "row": row,
                         "amount": amt,
@@ -199,10 +205,19 @@ def check_finance_ops_summary(
                 )
 
     # 1. Vendor spend spike check across every month with a positive prior average baseline
+    missing_spike_floors: set[str] = set()
     if len(seen_months) >= 2:
         sorted_months = sorted(seen_months)
         spike_mult = Decimal("1") + (spike_pct / Decimal("100"))
         for (cur, vkey), months_map in sorted(vendor_monthly.items()):
+            if len(months_map) < 2:
+                continue
+            floor = min_spike_amount if min_spike_currency in {None, cur} else None
+            if floor is None and cur != "INR":
+                missing_spike_floors.add(cur)
+                continue
+            if floor is None:
+                floor = Decimal("10000")
             for cur_month in sorted_months:
                 if cur_month not in months_map:
                     continue
@@ -220,7 +235,7 @@ def check_finance_ops_summary(
                 mean_hit = (
                     prior_avg > Decimal("0")
                     and cur_amt >= prior_avg * spike_mult
-                    and mean_delta >= min_spike_amount
+                    and mean_delta >= floor
                 )
                 prior_med: Decimal | None = None
                 mod_z: Decimal | None = None
@@ -232,14 +247,14 @@ def check_finance_ops_summary(
                         mad_delta = cur_amt - prior_med
                         mad_hit = (
                             cur_amt >= prior_med * spike_mult
-                            and mad_delta >= min_spike_amount
+                            and mad_delta >= floor
                             and mod_z is not None
                             and mod_z >= Decimal("3.5")
                         )
                         mad_zero_step_hit = (
                             prior_mad == Decimal("0")
                             and cur_amt >= prior_med * spike_mult
-                            and mad_delta >= min_spike_amount
+                            and mad_delta >= floor
                         )
 
                 if mean_hit or mad_hit or mad_zero_step_hit:
@@ -286,10 +301,18 @@ def check_finance_ops_summary(
                         spike_finding["modified_z_score"] = format(mod_z.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
                     findings.append(spike_finding)
 
+    for cur in sorted(missing_spike_floors):
+        coverage.append({"kind": "spend_spike_threshold_missing", "currency": cur,
+                         "detail": f"Provide an approved spend-spike amount in {cur} for the historical comparison."})
+
     # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day, Rs 35,000 for GTA)
+    unused_cash_policy: set[str] = set()
     if cash_daily_limit is not None:
         limit = parse_decimal(cash_daily_limit, "cash_daily_limit")
-        for (vkey, dt, cur), items in sorted(cash_by_day.items()):
+        for (_, indian_rules, vkey, dt, cur), items in sorted(cash_by_day.items()):
+            if cash_daily_currency not in {None, cur}:
+                unused_cash_policy.add(cur)
+                continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             if day_sum > limit:
                 vname = items[0]["vendor_name"]
@@ -312,10 +335,10 @@ def check_finance_ops_summary(
                     )
                     continue
                 eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
-                limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if indian_rules and eff_limit == Decimal("35000") else ""
+                limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if eff_limit != limit else ""
                 has_freight_hint = any(i["has_freight_hint"] for i in items)
                 alt_notes = [
-                    "Confirm with your Chartered Accountant whether statutory exceptions (e.g., Rule 6DD) apply or disallowance risk exists.",
+                    "Confirm whether the approved cash policy or an applicable statutory exception covers these payments.",
                 ]
                 if indian_rules and cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
                     alt_notes.insert(
@@ -344,16 +367,16 @@ def check_finance_ops_summary(
                 )
 
         # 2b. Structured cash splitting / smurfing just below Sec 40A(3) daily limit (>=3 days in rolling 14d window)
-        cash_band_by_vendor_cur: dict[tuple[str, str, Decimal], list[dict[str, Any]]] = defaultdict(list)
-        for (vkey, dt, cur), items in sorted(cash_by_day.items()):
-            if not vkey:
+        cash_band_by_vendor_cur: dict[tuple[str, bool, str, str, Decimal], list[dict[str, Any]]] = defaultdict(list)
+        for (entity, indian_rules, vkey, dt, cur), items in sorted(cash_by_day.items()):
+            if not vkey or cash_daily_currency not in {None, cur}:
                 continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             is_gta_group = all(i["is_gta"] for i in items)
             eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
             band_floor = eff_limit * Decimal("0.75")
             if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
-                cash_band_by_vendor_cur[(vkey, cur, eff_limit)].append(
+                cash_band_by_vendor_cur[(entity, indian_rules, vkey, cur, eff_limit)].append(
                     {
                         "date": dt,
                         "amount": day_sum,
@@ -363,7 +386,7 @@ def check_finance_ops_summary(
                     }
                 )
 
-        for (vkey, cur, _), day_entries in sorted(cash_band_by_vendor_cur.items()):
+        for (_, _, vkey, cur, _), day_entries in sorted(cash_band_by_vendor_cur.items()):
             day_entries.sort(key=lambda d: d["date"])
             idx = 0
             while idx < len(day_entries):
@@ -398,16 +421,16 @@ def check_finance_ops_summary(
                                     f"{len(window)} separate cash-payment days to {vname} within {span_days} days "
                                     f"({window[0]['date'].isoformat()} to {window[-1]['date'].isoformat()}) each stayed within "
                                     f"[{fmt_report_amount(band_floor, cur)}, {fmt_report_amount(win_limit, cur)}], totaling {cur} {fmt_report_amount(cluster_total, cur)} "
-                                    f"while evading single-day Sec 40A(3) limit triggers."
+                                    "just below the applicable daily limit."
                                 ),
                                 "citations": cits,
                                 "alternative_explanations": [
                                     "Genuine staggered daily labour or petty-cash settlements supported by independent attendance muster rolls and distinct tax invoices/vouchers.",
-                                    "Multiple unrelated field crews settling small daily bills on consecutive days within statutory limits.",
+                                    "Multiple unrelated field crews settling small daily bills on consecutive days within the policy.",
                                 ],
                                 "recommended_corroboration": [
                                     "Inspect physical cash vouchers, consecutive serial numbers on supplier cash receipts, and whether underlying single invoice exceeded daily threshold.",
-                                    "Verify whether payee qualifies under Income-tax Rule 6DD exemptions.",
+                                    "Verify any evidence of an applicable exception.",
                                 ],
                             }
                         )
@@ -416,28 +439,21 @@ def check_finance_ops_summary(
                 idx += 1
 
     # 2c. Daily cash receipt check (India Sec 269ST >= Rs 2,00,000 / day from a person, 100% penalty u/s 271DA)
-    eff_receipt_limit = (
-        cash_receipt_daily_limit
-        if cash_receipt_daily_limit is not None
-        else Decimal("200000") if indian_rules else None
-    )
-    if eff_receipt_limit is not None:
-        for (ckey, dt, cur), items in sorted(cash_receipts_by_day.items()):
-            if cur != "INR" and cash_receipt_daily_limit is None:
-                continue
+    for (_, indian_rules, ckey, dt, cur), items in sorted(cash_receipts_by_day.items()):
+        policy_limit = cash_receipt_daily_limit if cash_receipt_currency in {None, cur} else None
+        if cash_receipt_daily_limit is not None and policy_limit is None:
+            unused_cash_policy.add(cur)
+        statutory = indian_rules and cur == "INR" and policy_limit is None
+        cur_limit = Decimal("200000") if statutory else policy_limit
+        if cur_limit is not None:
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
-            cur_limit = (
-                Decimal("200000")
-                if (cur == "INR" and cash_receipt_daily_limit is None)
-                else eff_receipt_limit
-            )
-            if cur_limit is not None and day_sum >= cur_limit:
+            if day_sum >= cur_limit:
                 cname = items[0]["customer_name"]
                 finding_seq += 1
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
-                        "kind": "sec_269st_cash_receipt_limit_exceeded" if indian_rules and cur == "INR" and cur_limit == Decimal("200000") else "cash_receipt_policy_limit_exceeded",
+                        "kind": "sec_269st_cash_receipt_limit_exceeded" if statutory else "cash_receipt_policy_limit_exceeded",
                         "status": "verified_discrepancy",
                         "evidence_confidence": "high",
                         "customer_key": ckey,
@@ -448,13 +464,13 @@ def check_finance_ops_summary(
                         "calculation": (
                             f"{len(items)} cash receipt(s) from '{cname}' on {dt.isoformat()} total "
                             f"{cur} {fmt_report_amount(day_sum, cur)}, reaching or exceeding the "
-                            f"{'Section 269ST' if indian_rules and cur == 'INR' and cur_limit == Decimal('200000') else 'configured daily cash receipt'} "
+                            f"{'Section 269ST' if statutory else 'configured daily cash receipt'} "
                             f"threshold of {cur} {fmt_report_amount(cur_limit, cur)}."
                         ),
                         "citations": [make_citation(i["row"], f"cash receipt {fmt_report_amount(i['amount'], cur)}") for i in items],
                         "alternative_explanations": [
                             "Direct cash deposit by customer into company bank account via bank branch counter (verify whether bank slip shows cash deposit by bearer or ECS/cheque transfer).",
-                            "Receipt from government, banking company, or post office savings bank exempt under Sec 269ST proviso.",
+                            "An applicable exception may cover this type of receipt.",
                         ],
                         "recommended_corroboration": [
                             "Inspect stamped bank deposit counterfoil and verify whether the receipt relates to multiple separate invoices or a single transaction.",
@@ -463,6 +479,10 @@ def check_finance_ops_summary(
                 )
 
     # 3. AR / AP ageing buckets
+    for cur in sorted(unused_cash_policy):
+        coverage.append({"kind": "cash_policy_currency_uncovered", "currency": cur,
+                         "detail": f"The configured cash policy does not cover {cur}. Supply the policy in the transaction currency."})
+
     ageing_summary: dict[str, dict[str, str]] = {}
     ageing_summary_by_side: dict[str, dict[str, dict[str, str]]] = {}
     banker_dp_ineligible_ar: dict[str, str] = {}
@@ -470,7 +490,8 @@ def check_finance_ops_summary(
     if open_invoices:
         max_seen_dt: date | None = None
         has_udyam_column = any(
-            any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
+            review_jurisdiction_match(r, "IN", declared=jurisdiction) == "included"
+            and any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
             for r in open_invoices
         )
         inferred_side_count = 0
@@ -551,6 +572,7 @@ def check_finance_ops_summary(
         )
         seen_open_sides: set[str] = set()
         for item in parsed_open:
+            indian_rules = review_jurisdiction_match(item["row"], "IN", declared=jurisdiction) == "included"
             overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
             bucket_amt = -abs(item["amount"]) if item["is_credit"] else item["amount"]
@@ -782,9 +804,9 @@ def check_finance_ops_summary(
         check_name="spend_summary",
         parameters={
             "spike_pct": str(spike_pct),
-            "min_spike_amount": fmt_report_amount(min_spike_amount, default_currency or ""),
-            "cash_daily_limit": fmt_report_amount(cash_daily_limit, default_currency or "") if cash_daily_limit is not None else None,
-            "cash_receipt_daily_limit": fmt_report_amount(cash_receipt_daily_limit, default_currency or "") if cash_receipt_daily_limit is not None else None,
+            "min_spike_amount": fmt_report_amount(min_spike_amount, min_spike_currency or default_currency or "") if min_spike_amount is not None else None,
+            "cash_daily_limit": fmt_report_amount(cash_daily_limit, cash_daily_currency or default_currency or "") if cash_daily_limit is not None else None,
+            "cash_receipt_daily_limit": fmt_report_amount(cash_receipt_daily_limit, cash_receipt_currency or default_currency or "") if cash_receipt_daily_limit is not None else None,
             "overdue_alert_days": overdue_alert_days,
             "ageing_basis": ageing_basis,
             "concentration_alert_pct": str(concentration_alert_pct) if concentration_alert_pct is not None else None,
@@ -1129,6 +1151,9 @@ def check_cfo_cashflow_forecast(
     if horizon_weeks < 1:
         raise ValueError("horizon_weeks must be >= 1")
     all_rows = list(transactions) + list(open_invoices or [])
+    entities = {ledger_scope(row)[0] for row in all_rows} - {""}
+    if len(entities) > 1:
+        raise FinDataError("Use one entity's cash history and open items per forecast. Select the entity with --scope-json.")
     warnings = detect_prompt_injection_markers(all_rows)
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []

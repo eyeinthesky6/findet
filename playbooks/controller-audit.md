@@ -33,6 +33,7 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
 ## Review published statements before testing the close
 
 1. Use `controller --balance-sheet … --pnl …` for one entity, period and reporting perimeter at a time. Preserve the PDF page and row. Exclude duplicate subtotals, keep the sign of credits and losses, and convert lakhs or crores to actual currency units before passing the data to FinDet.
+   To verify a printed net profit or loss, map it as `account_role=reported_net_profit` with its signed `amount`. Include the complete income and expense lines for the same entity, book and period. Map any displayed intermediate totals as `account_role=subtotal`.
 2. Compare re-presented and original prior-year figures before measuring a year-over-year change. Recompute cash and equity movements from their statements. Include disclosed disposals, distributions, currency effects and other comprehensive income. Use the original unrounded balances to follow up on a displayed rounding difference.
 3. Obtain trial balances and journals for accounts, entries and consolidation checks. Tie reported cash to the original bank statements and reconciliation schedules for the same entity, period and scope. Track each missing source against the specific close control it would support.
 

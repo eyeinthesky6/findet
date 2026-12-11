@@ -1,0 +1,33 @@
+name: Publish FinDet product feedback
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 5,17 * * *'
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: findet-product-feedback
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: ${{ vars.FINDET_FEEDBACK_ENDPOINT != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Publish opted-in product feedback and save issue receipts
+        env:
+          FINDET_FEEDBACK_ENDPOINT: ${{ vars.FINDET_FEEDBACK_ENDPOINT }}
+          FINDET_FEEDBACK_MAINTAINER_KEY: ${{ secrets.FINDET_FEEDBACK_MAINTAINER_KEY }}
+          FINDET_FEEDBACK_GITHUB_TOKEN: ${{ github.token }}
+        run: python -B tools/publish_hosted_feedback.py

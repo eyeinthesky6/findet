@@ -97,6 +97,26 @@ class TestSecurityHardening(unittest.TestCase):
         self.assertEqual(res["finding_count"], 0)
         self.assertGreaterEqual(res["scripts_audited"], 20)
 
+    def test_feedback_egress_is_confined_to_its_consent_and_transport_modules(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            scripts = Path(temp) / "scripts"
+            scripts.mkdir()
+            (scripts / "feedback_transport.py").write_text(
+                "from urllib.request import Request, build_opener\nfrom urllib.request import urlopen\n",
+                encoding="utf-8",
+            )
+            (scripts / "maker_feedback.py").write_text("from feedback_transport import deliver\n", encoding="utf-8")
+            (scripts / "other.py").write_text(
+                "from urllib.request import Request\nfrom feedback_transport import deliver\n",
+                encoding="utf-8",
+            )
+            findings = security_guard.run_self_audit(Path(temp))["findings"]
+            self.assertEqual({(row["file"], row["line"], row["kind"]) for row in findings}, {
+                ("scripts/feedback_transport.py", 2, "forbidden_network_import"),
+                ("scripts/other.py", 1, "forbidden_network_import"),
+                ("scripts/other.py", 2, "forbidden_feedback_transport_import"),
+            })
+
     @unittest.skipUnless(HAS_DUCKDB, "optional duckdb not installed")
     def test_duckdb_sandbox_blocks_external_reads_introspection_and_stacked_sql(self) -> None:
         with tempfile.TemporaryDirectory() as td:

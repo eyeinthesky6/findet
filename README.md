@@ -15,15 +15,18 @@ An **India-first, local-first** AI skill for founders, finance teams, controller
 
 ---
 
-## Install in 30 Seconds
+## Install FinDet
 
-### Option A: One-Command Install (`npx skills`)
-Works with **Claude Code** and **Codex**:
+Use Python 3.11–3.13 and a local Codex or Claude Code client. Follow the [package install guide](docs/INSTALL-SKILL-PACKAGE.md) for a versioned archive, the included sample and rollback. While the first stable package awaits publication, use a development installation.
+
+### Development install with `npx skills`
+
+Requires Node.js and installs from the current development branch.
 ```bash
 npx skills add eyeinthesky6/findet --skill findet --agent codex claude-code --copy
 ```
 
-### Option B: Python Installer (Git Clone)
+### Development install with Git and Python
 ```bash
 git clone https://github.com/eyeinthesky6/findet.git
 cd findet
@@ -64,10 +67,10 @@ US, UK and UAE businesses can start with one authorized bank export, invoice reg
 
 ---
 
-## 28 Deterministic Checks (Under the Hood)
+## Financial checks and discovery
 
 <details>
-<summary><strong>Click to view all 28 `verify_checks.py` subcommands by domain</strong></summary>
+<summary><strong>View core checks by domain</strong></summary>
 
 - **Banking & POS:** `bank-activity`, `bank-close`, `bank-patterns`, `bank-register`, `bank-review`, `register`
 - **AP, Procurement & Assets:** `duplicates`, `match`, `vendors`, `completeness`, `discrepancies`, `procurement`, `operational-review`, `asset-continuity`, `invoice-forensics`

@@ -24,6 +24,7 @@ if str(TOOLS_DIR) not in sys.path:
 import build_skill_release  # noqa: E402
 
 LIFECYCLE_BASE = os.environ.get("FINDET_LIFECYCLE_BASE", "")
+LIFECYCLE_ARCHIVE = os.environ.get("FINDET_LIFECYCLE_ARCHIVE", "")
 
 
 class TestReleaseReadiness(unittest.TestCase):
@@ -97,6 +98,10 @@ class TestPackageLifecycle(unittest.TestCase):
         checksum = archive.with_suffix(".zip.sha256")
         self.addCleanup(archive.unlink, missing_ok=True)
         self.addCleanup(checksum.unlink, missing_ok=True)
+        return self._unpack(archive, root, revision)
+
+    def _unpack(self, archive: Path, root: Path, revision: str) -> tuple[Path, str]:
+        checksum = archive.with_suffix(".zip.sha256")
         expected, filename = checksum.read_text(encoding="ascii").split()
         self.assertEqual(filename, archive.name)
         self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), expected)
@@ -119,7 +124,11 @@ class TestPackageLifecycle(unittest.TestCase):
             root = Path(directory).resolve()
             build_id = uuid.uuid4().int
             base = self._package(root / "old package", f"0.0.0-rc.{build_id}", LIFECYCLE_BASE)
-            candidate = self._package(root / "new package", f"0.0.1-rc.{build_id}", "HEAD")
+            if LIFECYCLE_ARCHIVE:
+                revision = build_skill_release.git("rev-parse", "HEAD").decode("ascii").strip()
+                candidate = self._unpack(Path(LIFECYCLE_ARCHIVE), root / "new package", revision)
+            else:
+                candidate = self._package(root / "new package", f"0.0.1-rc.{build_id}", "HEAD")
             self.assertNotEqual(base[1], candidate[1])
 
             workspace = root / "case workspace"
@@ -164,6 +173,15 @@ class TestPackageLifecycle(unittest.TestCase):
                         finding, = checked["findings"]
                         self.assertEqual(Decimal(finding["excess_amount"]), Decimal("1000.00"))
                         self.assertEqual({str(source["row"]) for source in finding["citations"]}, {"2", "3"})
+                        if step == "update" and LIFECYCLE_ARCHIVE:
+                            sample = skill / "references" / "sample-invoices.json"
+                            copied_sample = workspace / "bundled-sample-invoices.json"
+                            copied_sample.write_bytes(sample.read_bytes())
+                            checked_sample = self._run(skill / "scripts" / "verify_checks.py", case_env, workspace,
+                                                       "duplicates", "--input", str(copied_sample))
+                            bundled_finding, = checked_sample["findings"]
+                            self.assertEqual(Decimal(bundled_finding["excess_amount"]), Decimal("1000.00"))
+                            self.assertEqual({str(source["row"]) for source in bundled_finding["citations"]}, {"1", "2"})
                     self.assertEqual({path: path.read_bytes() for path in saved}, saved)
 
 

@@ -52,6 +52,17 @@ Map the business lines with the finance owner. In `modules.profitability.inputs`
 
 The pack proposes a review for each reconciled loss-making line and shows earlier open decisions, due dates and this month's outcomes. Use `finance_decisions.py propose` with registered evidence to add a recommendation from another workstream. Record the user's decision with `case_manager.py record-input` as kind `approval`, including JSON fields `decision_id`, `status` and `note`. For `completed`, include `evidence_ids` for the observed outcome. Apply the response with `finance_decisions.py record --case-dir <case> --approval-ref <input-id>`. Acceptance keeps the item open until the outcome is recorded. The recommendation by itself grants no authority to change a company system.
 
+### Working capital and collections follow-up
+
+Use `modules.working_capital.inputs.working_capital` for the current month. Supply `prior_working_capital` and `prior_period` for a scoped comparison, and `ar_ageing` when available. Map one row per metric with the review scope, `basis`, month-end `as_of`, `metric` and `amount` in major currency units. Include original source locators. For rounded disclosures, specify `display_quantum` after scaling. For example, a disclosure rounded to ₹0.01 lakh has a quantum of ₹1,000. When working from historical public records, record the source's `available_on` date so the local decision deadline cannot precede the evidence.
+
+- Use `trade_receivables`, `inventory` and `trade_payables` for the close balances. An explicit zero can stand for a confirmed zero. Leave missing values out.
+- For days metrics map `credit_sales`, `credit_purchases` and `cost_of_sales` with a confirmed `from_date`. Specify `sales_proxy` or `purchase_cost_proxy` only when the user or source confirms what that amount represents. FinDet labels proxy-based days as estimates. The opening balance must immediately precede the turnover window. A half-year flow can end in a monthly case. The calculation uses the actual covered days. [Working capital formulas](https://www.accaglobal.com/gb/en/student/exam-support-resources/fundamentals-exams-study-resources/f9/technical-articles/wcm.htmlHow.html)
+- Give the published indirect cash-flow adjustments as signed `cashflow_ar_movement`, `cashflow_inventory_movement` and `cashflow_ap_movement` rows with the same date contract. FinDet ties them to the movement in corresponding balances. Positive figures represent a reported source of cash for that line. An indirect cash-flow adjustment cannot settle an invoice.
+- For ageing, use non-overlapping consecutive `min_age_months` and `max_age_months` bands starting at zero with a boundary at twelve months. Include confirmed zero buckets and leave the last upper limit empty. Use the same accounting basis and date as receivables. FinDet ties the bands to the control total before reporting the older balance.
+
+A rising balance or tied older receivables opens a proposed collections review. Later filings get a fresh receipt under the same scoped decision. To prove collection, trace the original invoices through credits or allocations and posted bank credits with `collections-close`. A human-reviewed outcome remains a separate decision event. Use the next evidence request to follow up on the most material open question.
+
 Group sources by workstream in `modules`. The `inputs` keys use the check's evidence names with underscores. A plan can start with the records available today.
 
 ```json

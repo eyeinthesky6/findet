@@ -1376,7 +1376,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
             {"payment_id": "P1", "vendor_id": "", "vendor_name": "Orbit Services", "date": "2026-04-02", "amount": "15000", "currency": "INR", "beneficiary_account": "BA-10", "_source_file": "p.csv", "_source_row": 2},
             {"payment_id": "P-REV", "vendor_id": "", "vendor_name": "Orbit Services", "date": "2026-04-03", "amount": "-15000", "currency": "INR", "beneficiary_account": "BA-OTHER", "record_type": "reversal", "_source_file": "p.csv", "_source_row": 3},
         ]
-        vres = check_vendor_beneficiaries(v_rows, p_rows, employees=e_rows, default_currency="INR")
+        vres = check_vendor_beneficiaries(v_rows, p_rows, employees=e_rows, default_currency="INR", jurisdiction="IN")
         self.assertEqual(sorted(f["kind"] for f in vres["findings"]), ["vendor_employee_contact_overlap", "vendor_employee_pan_overlap"])
         self.assertEqual(vres["findings"][0]["excess_amount"], "15000.00")
         self.assertTrue(any(item["kind"] == "credit_or_reversal_payment_excluded" for item in vres["lookalikes_filtered"]))
@@ -1436,6 +1436,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
                 {"inflow_id": "I-UNREL", "date": "2026-04-04", "amount": "55400.00", "currency": "INR", "party_name": "Unrelated Customer Corp", "bank_account": "B-CUST", "_source_file": "i.csv", "_source_row": 3},
             ],
             default_currency="INR",
+            jurisdiction="IN",
         )
         kinds_f = [f["kind"] for f in f_lk["findings"]]
         self.assertNotIn("vendor_impersonation_lookalike", kinds_f)
@@ -2117,6 +2118,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             overdue_alert_days=45,
             ageing_basis="invoice_date",
             default_currency="INR",
+            jurisdiction="IN",
         )
         cash_hits = [f for f in ops_res["findings"] if f["kind"] == "cash_daily_limit_exceeded"]
         self.assertEqual(len(cash_hits), 2)
@@ -2216,7 +2218,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             {"vendor_id": "V1", "vendor_name": "Good IFSC", "bank_account": "BA1", "ifsc": "SBIN0001234", "status": "active"},
             {"vendor_id": "V2", "vendor_name": "Bad IFSC", "bank_account": "BA2", "ifsc": "HDFCO001234", "status": "active"},
         ]
-        vnd_res = check_vendor_beneficiaries(vnds, [], default_currency="INR")
+        vnd_res = check_vendor_beneficiaries(vnds, [], default_currency="INR", jurisdiction="IN")
         ifsc_hits = [f for f in vnd_res["findings"] if f["kind"] == "invalid_vendor_ifsc"]
         self.assertEqual(len(ifsc_hits), 1)
         self.assertEqual(ifsc_hits[0]["vendor_id"], "V2")
@@ -2914,6 +2916,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             [{"payment_id": "P1", "vendor_id": "V1", "vendor_name": "Proprietor Services", "date": "2026-04-05", "amount": "50000.00", "currency": "INR", "beneficiary_account": "BA1"}],
             employees=[{"employee_id": "E1", "name": "Dev", "pan": "ABCPD1234F", "bank_account": "EB1"}],
             default_currency="INR",
+            jurisdiction="IN",
         )
         pan_hits = [f for f in vnd_res["findings"] if f["kind"] == "vendor_employee_pan_overlap"]
         self.assertEqual(len(pan_hits), 1)
@@ -2980,6 +2983,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             overdue_alert_days=45,
             ageing_basis="invoice_date",
             default_currency="INR",
+            jurisdiction="IN",
         )
         ap_hits = [f for f in ops_u["findings"] if f["kind"] == "overdue_receivable_or_payable"]
         self.assertEqual([f["record_id"] for f in ap_hits], ["AP-UDYAM"])
@@ -3522,7 +3526,7 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             {"payment_id": "PAY-2", "vendor_id": "V2", "vendor_name": "Beta Co", "date": "2026-05-10", "amount": "50000.00", "currency": "INR", "beneficiary_account": "ACCT-299"},
             {"payment_id": "PAY-3", "vendor_id": "V3", "vendor_name": "Gamma Clean Co", "date": "2026-05-10", "amount": "30000.00", "currency": "INR", "beneficiary_account": "ACCT-399", "created_by": "ap.desk", "approved_by": "treasury.lead"},
         ]
-        res = check_vendor_beneficiaries(vendors, payments, vendor_changes=changes, default_currency="INR")
+        res = check_vendor_beneficiaries(vendors, payments, vendor_changes=changes, default_currency="INR", jurisdiction="IN")
         kinds = {f["kind"]: f for f in res["findings"]}
         self.assertIn("vendor_gstin_pan_mismatch", kinds)
         self.assertEqual(kinds["vendor_gstin_pan_mismatch"]["vendor_id"], "V1")
@@ -3857,7 +3861,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
                 "_source_row": 7,
             },
         ]
-        res = check_finance_ops_summary(txns, cash_daily_limit=Decimal("10000"), default_currency="INR")
+        res = check_finance_ops_summary(txns, cash_daily_limit=Decimal("10000"), default_currency="INR", jurisdiction="IN")
         self.assertFalse(any(f["kind"] == "cash_daily_limit_exceeded" for f in res["findings"]))
         smurf = [f for f in res["findings"] if f["kind"] == "structured_cash_splitting_smurfing"]
         self.assertEqual(len(smurf), 1)
@@ -3987,6 +3991,7 @@ class TestV153TrueDetectiveCapabilities(unittest.TestCase):
             inflows=inflows,
             min_round_amount=Decimal("25000"),
             default_currency="INR",
+            jurisdiction="IN",
         )
         rt_hits = [f for f in res["findings"] if f["kind"] == "potential_round_trip_flow"]
         pt_hits = [f for f in res["findings"] if f["kind"] == "pass_through_layering_siphoning"]

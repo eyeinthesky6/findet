@@ -31,6 +31,8 @@ from finmath import (
     resolve_currency,
 )
 
+from jurisdictions import review_jurisdiction_match
+
 _norm_phone = normalize_phone
 _norm_email = normalize_email
 _norm_address = normalize_address
@@ -54,6 +56,7 @@ def _norm_vendor_actor(raw: Any) -> str:
 
 def _build_vendor_directory(
     vendors: list[dict[str, Any]],
+    jurisdiction: str = "",
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[dict[str, Any]]]:
     by_id: dict[str, dict[str, Any]] = {}
     by_name: dict[str, dict[str, Any]] = {}
@@ -64,14 +67,15 @@ def _build_vendor_directory(
         nname = normalize_name(vname)
         effective_vid = vid or (f"NAME:{nname}" if nname else f"ROW:{row.get('_source_row', len(all_vendors) + 1)}")
         bank_acct = normalize_account(row.get("bank_account") or "")
+        india = review_jurisdiction_match(row, "IN", declared=jurisdiction) == "included"
         explicit_gstin = ""
-        for gk in ("gstin", "supplier_gstin", "tax_id"):
+        for gk in ("gstin", "supplier_gstin", "tax_id") if india else ():
             gcand = str(row.get(gk) or "").strip().upper()
             if gcand and is_valid_indian_gstin(gcand, verify_checksum=False):
                 explicit_gstin = gcand
                 break
         explicit_pan = ""
-        for pk in ("pan", "pan_no", "vendor_pan", "tax_id"):
+        for pk in ("pan", "pan_no", "vendor_pan", "tax_id") if india else ():
             pcand = str(row.get(pk) or "").strip().upper()
             if len(pcand) == 10 and extract_indian_pan(pcand) == pcand:
                 explicit_pan = pcand
@@ -85,7 +89,7 @@ def _build_vendor_directory(
             "bank_account": bank_acct,
             "bank_accounts": {bank_acct} if bank_acct else set(),
             "raw_bank_account": str(row.get("bank_account") or "").strip(),
-            "ifsc": str(row.get("ifsc") or row.get("ifsc_code") or "").strip().upper(),
+            "ifsc": str(row.get("ifsc") or row.get("ifsc_code") or "").strip().upper() if india else "",
             "gstin": explicit_gstin,
             "explicit_pan": explicit_pan,
             "tax_id": normalize_account(row.get("tax_id") or ""),
@@ -95,7 +99,7 @@ def _build_vendor_directory(
                 or extract_indian_pan(row.get("tax_id"))
                 or extract_indian_pan(row.get("gstin"))
                 or extract_indian_pan(row.get("supplier_gstin"))
-            ),
+            ) if india else "",
             "phone": _norm_phone(row.get("phone") or row.get("mobile") or row.get("contact_phone") or ""),
             "email": _norm_email(row.get("email") or row.get("contact_email") or ""),
             "address": _norm_address(row.get("address") or row.get("street_address") or ""),
@@ -138,6 +142,7 @@ def check_vendor_beneficiaries(
     employees: list[dict[str, Any]] | None = None,
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    jurisdiction: str = "",
 ) -> dict[str, Any]:
     """Check payment beneficiaries against vendor master, change log, and shared identifiers."""
     warnings = (
@@ -150,7 +155,18 @@ def check_vendor_beneficiaries(
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
 
-    by_id, by_name, all_vendors = _build_vendor_directory(vendors)
+    by_id, by_name, all_vendors = _build_vendor_directory(vendors, jurisdiction)
+    unscoped_india_fields = [
+        row for row in vendors
+        if review_jurisdiction_match(row, "IN", declared=jurisdiction) == "scope_unverified"
+        and any(row.get(key) for key in ("pan", "gstin", "supplier_gstin", "ifsc", "ifsc_code"))
+    ]
+    if unscoped_india_fields:
+        coverage.append({
+            "kind": "vendor_indian_identifier_scope_unverified",
+            "detail": "Confirm Indian scope before checking PAN, GSTIN or IFSC on these vendor records.",
+            "citations": [make_citation(row) for row in unscoped_india_fields[:5]],
+        })
 
     # Approved bank account change history per vendor_id, plus full chronological bank-change log for ping-pong detection
     approved_changes: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -425,9 +441,10 @@ def check_vendor_beneficiaries(
         ebank = normalize_account(erow.get("bank_account") or "")
         if ebank:
             emp_banks[ebank].append(erow)
-        epan = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
-        if epan:
-            emp_pans[epan].append(erow)
+        if review_jurisdiction_match(erow, "IN", declared=jurisdiction) == "included":
+            epan = extract_indian_pan(erow.get("pan")) or extract_indian_pan(erow.get("tax_id"))
+            if epan:
+                emp_pans[epan].append(erow)
         ephone = _norm_phone(erow.get("phone") or erow.get("mobile") or erow.get("contact_phone") or "")
         if ephone:
             emp_contacts[("phone", ephone)].append(erow)
@@ -783,7 +800,7 @@ def check_vendor_beneficiaries(
                     "Mistaken master-data update caught and rolled back after confirmation (verify whether payouts hit the intended supplier).",
                 ],
                 "recommended_corroboration": [
-                    "Verify bank UTR beneficiary name/IFSC with bank for payouts during the temporary change window.",
+                    "Verify the beneficiary and bank references for payouts during the temporary change window.",
                     "Perform out-of-band callback verification using pre-change registered supplier telephone numbers and inspect ERP user/IP audit trail.",
                 ],
             }

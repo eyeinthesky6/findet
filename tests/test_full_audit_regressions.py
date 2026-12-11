@@ -149,6 +149,24 @@ def test_country_discovery_requires_complete_balance_sheet_rows_in_one_scope(tmp
     assert complete["next_check"]["routes"] == [{"command": "controller", "input_flags": ["--balance-sheet"]}]
 
 
+def test_india_discovery_prepares_local_checks_and_rejects_conflicting_country_fields(tmp_path: Path) -> None:
+    scope = {"entity_id": "E", "currency": "INR", "jurisdiction": "IN", "period": "2026-04"}
+    books = tmp_path / "mapped-purchases.json"
+    portal = tmp_path / "mapped-return.json"
+    books.write_text(json.dumps([{**scope, "evidence_role": "india_gst_books", "gstin": "27AABCN1111A1ZE",
+                                  "recipient_gstin": "29AABCN1111A1ZA", "invoice_no": "A1", "igst": "18"}]), encoding="utf-8")
+    return_row = {**scope, "evidence_role": "india_gstr2b", "recipient_gstin": "29AABCN1111A1ZA", "igst": "18"}
+    portal.write_text(json.dumps([{**return_row, "entity_jurisdiction": "GB"}]), encoding="utf-8")
+    extra = ("--focus", "gst", "--input", str(books), "--input", str(portal))
+    waiting = _check(tmp_path, "in-discover", extra=extra)
+    assert waiting["next_check"] is None and "GSTR-2B" in waiting["critical_question"]
+    portal.write_text(json.dumps([return_row]), encoding="utf-8")
+    ready = _check(tmp_path, "in-discover", extra=extra)
+    assert ready["next_check"]["routes"] == [{"command": "gst-itc", "input_flags": ["--books", "--gstr2b"]}]
+    assert ready["evidence_inventory"]["india_gstr2b"]["sources"] == [{"file": portal.name, "row": "1"}]
+    assert ready["critical_question"] is None
+
+
 def test_scoped_operational_check_keeps_cross_country_invoice_ids_apart(tmp_path: Path) -> None:
     def run(script: str, *args: str | Path, expected: int = 0) -> dict:
         process = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
@@ -212,6 +230,191 @@ def test_overseas_scope_in_rupees_does_not_activate_india_cash_receipt_rules(tmp
         run = _check(tmp_path, "spend-summary", extra=("--scope-json", json.dumps(scope)), input=[{**cash, **scope}])
         assert run["scope_state"] == "checked"
         assert ("sec_269st_cash_receipt_limit_exceeded" in {finding["kind"] for finding in run["findings"]}) is expected
+
+
+def test_statutory_entry_points_block_explicit_foreign_or_conflicting_inputs(tmp_path: Path) -> None:
+    for command, country, currency, table in (
+        ("tax-crossfile", "IN", "INR", "sales_register"),
+        ("statutory-audit", "IN", "INR", "transactions"),
+        ("uk-audit", "UK", "GBP", "vat_books"),
+        ("uae-audit", "AE", "AED", "vat_books"),
+        ("us-audit", "US", "USD", "vendors"),
+    ):
+        foreign = "US" if country != "US" else "AE"
+        for bad_scope in ({"jurisdiction": foreign}, {"jurisdiction": country, "tax_jurisdiction": foreign}):
+            result = _invoke(tmp_path, command, extra=("--default-currency", currency),
+                             **{table: [{**bad_scope, "currency": currency}]})
+            assert result.returncode == 2 and "foreign or conflicting jurisdiction fields" in result.stderr
+
+    gst_result = _invoke(tmp_path, "gst-itc", books=[{"invoice_no": "I1", "jurisdiction": "GB"}], gstr2b=[])
+    assert gst_result.returncode == 2 and "foreign or conflicting jurisdiction fields" in gst_result.stderr
+
+
+def test_vendor_procurement_forensics_and_cash_rules_respect_country_scope(tmp_path: Path) -> None:
+    for country, currency in (("IN", "INR"), ("GB", "GBP"), ("AE", "AED"), ("US", "USD"), ("", "INR")):
+        scope = {"jurisdiction": country, "currency": currency, "entity_id": "Company", "period": "2026-04"}
+        extra = ("--default-currency", currency)
+        vendors = [
+            {**scope, "vendor_id": "V1", "vendor_name": "Narmada Logistics Pvt Ltd", "bank_account": "B5",
+             "tax_id": "27AABCN1111A1ZE", "gstin": "27AABCN1111A1ZE", "pan": "AAAPA1234A", "ifsc": "NWBKGB2L"},
+            {**scope, "vendor_id": "V2", "vendor_name": "Narmada Logistcs Pvt Ltd", "bank_account": "B6",
+             "tax_id": "29AABCN1111A1ZA"},
+        ]
+        payments = [{**scope, "payment_id": "P1", "vendor_id": "V1", "beneficiary_account": "B7",
+                     "date": "2026-04-01", "amount": "123.45"}]
+        employees = [{**scope, "employee_id": "E1", "pan": "AAAPA1234A"}]
+        result = _check(tmp_path, "vendors", extra=extra, vendors=vendors, payments=payments, employees=employees)
+        findings = {f["kind"]: f for f in result["findings"]}
+        assert findings["beneficiary_account_mismatch"]["excess_amount"] == "123.45"
+        india_vendor_kinds = {"invalid_vendor_ifsc", "vendor_gstin_pan_mismatch", "vendor_employee_pan_overlap"}
+        assert findings.keys() & india_vendor_kinds == (india_vendor_kinds if country == "IN" else set())
+
+        forensic = _check(tmp_path, "forensics", extra=extra, vendors=[{**vendor, "pan": ""} for vendor in vendors])
+        assert any(row["kind"] == "same_pan_interstate_branch_vendor" for row in forensic["lookalikes_filtered"]) == (country == "IN")
+
+        invoices = [
+            {**scope, "invoice_id": f"INV-{i}", "vendor_id": f"V{i}", "vendor_name": f"Vendor {i}",
+             "pan": "AAAPA1234A", "amount": "600", "date": f"2026-04-0{i}"}
+            for i in (1, 2)
+        ]
+        checks = _check(tmp_path, "completeness", extra=(*extra, "--approval-threshold", "1000"), invoices=invoices)
+        assert any(f["kind"] == "possible_approval_threshold_splitting" for f in checks["findings"]) == (country == "IN")
+
+        cash = {**scope, "currency": "INR", "record_id": "R1", "date": "2026-04-06", "amount": "200000",
+                "customer_name": "Buyer", "direction": "inflow", "payment_mode": "cash"}
+        ap = {**scope, "record_id": "AP-1", "date": "2026-02-01", "amount": "1000", "ledger_side": "AP",
+              "vendor_name": "Supplier", "msme_category": "medium"}
+        ops = _check(tmp_path, "spend-summary", extra=(*extra, "--ageing-basis", "invoice_date", "--as-of-date", "2026-04-15"),
+                     input=[cash], open_invoices=[ap])
+        ops_kinds = {f["kind"] for f in ops["findings"]}
+        assert ("sec_269st_cash_receipt_limit_exceeded" in ops_kinds) == (country == "IN")
+        assert ("overdue_receivable_or_payable" in ops_kinds) == (country != "IN")
+
+
+def test_four_country_finance_workflows_keep_records_and_claims_in_scope(tmp_path: Path) -> None:
+    def exercise(country: str, currency: str) -> None:
+        scope = {"entity_id": f"Entity-{country}", "jurisdiction": country, "currency": currency, "period": "2026-04"}
+
+        def run(command: str, *, flags: tuple[str, ...] = (), periods: list[str] | None = None, **inputs: list[dict]) -> dict:
+            specification = {**scope, "history_periods": periods} if periods else scope
+            tables = {
+                name: [
+                    *[{**scope, **row} for row in source],
+                    {**scope, **source[0], "entity_id": "Unrelated", "amount": "999999.99"},
+                    {**scope, **source[0], "period": "2026-01", "amount": "999999.99"},
+                ]
+                for name, source in inputs.items()
+            }
+            result = _check(tmp_path, command, extra=("--default-currency", currency, "--scope-json", json.dumps(specification), *flags), **tables)
+            assert result["scope_state"] == "checked" and result["review_scope"] == scope
+            assert len(result["scope_inputs"]) == len(inputs)
+            assert all(item["outside_scope"] == 2 and item["scope_unverified"] == 0 for item in result["scope_inputs"])
+            assert all(f["review_scope"] == scope for f in result["findings"])
+            return result
+
+        def impact(result: dict, kind: str) -> str:
+            [finding] = [row for row in result["findings"] if row["kind"] == kind]
+            assert finding["currency"] == currency and finding["citations"]
+            return str(finding["excess_amount"])
+
+        movement = {"movement_id": "B1", "date": "2026-04-10", "amount": "120.25", "direction": "inflow"}
+        bank = run("bank-activity", flags=("--positive-means", "inflow", "--movement-id-field", "movement_id"), input=[movement])
+        assert bank["statement_activity"][0]["net_cash_movement"] == "120.25"
+
+        invoice = {"invoice_id": "I1", "vendor_id": "V1", "date": "2026-04-10", "amount": "120.25"}
+        payment = {"payment_id": "P1", "invoice_ref": "I1", "vendor_id": "V1", "date": "2026-04-10", "amount": "125.50"}
+        match = run("match", invoices=[invoice], payments=[payment])
+        assert impact(match, "overpayment") == "5.25"
+
+        payroll = run("payroll", payroll_register=[{"employee_id": "E1", "gross_pay": "120.25", "net_pay": "120.25"}],
+                      bank_payments=[{"employee_id": "E1", "amount": "125.50"}])
+        assert impact(payroll, "payroll_bank_net_pay_mismatch") == "5.25"
+
+        controller = run("controller", flags=("--bank-closing-cash", "120.25"),
+                         trial_balance=[
+                             {"account_name": "Current account", "account_type": "asset", "account_role": "cash_bank",
+                              "debit": "125.50", "credit": "0"},
+                             {"account_name": "Capital", "account_type": "equity", "debit": "0", "credit": "125.50"},
+                         ])
+        assert impact(controller, "cash_balance_tieout_mismatch") == "5.25"
+
+        collections = run("ar-close", ar_invoices=[{"invoice_id": "I1", "customer_id": "A"}],
+                          ar_receipts=[{"invoice_id": "I1", "customer_id": "B", "amount": "125.50", "posted_by": "Operator"}])
+        assert impact(collections, "customer_receipt_lapping") == "125.50"
+
+        books = run("fpa-audit", flags=("--tolerance", "0", "--min-variance-amount", "0", "--variance-pct", "0"),
+                    budget=[{"account_name": "Widget", "qty": 2, "amount": "120.25"}],
+                    actual=[{"account_name": "Widget", "qty": 2, "amount": "125.50"}])
+        assert impact(books, "bva_variance_outlier") == "5.25"
+
+        inventory = run("treasury-audit", inventory=[{"sku": "Stock", "carrying_cost": "125.50", "nrv": "120.25"}])
+        assert impact(inventory, "slow_moving_or_obsolete_inventory") == "5.25"
+
+        operations = run("process-gaps", payments=[payment])
+        assert operations["control_coverage"]["receipt_verified"] == "not_assessable"
+
+        forecast = run(
+            "cfo-cashflow", periods=["2026-03", "2026-02"], flags=("--cash-balance", "100", "--as-of-date", "2026-04-15"),
+            input=[movement, {**movement, "date": "2026-03-10", "period": "2026-03", "amount": "125.50"}],
+            open_invoices=[{"ledger_side": "AR", "date": "2026-04-10", "due_date": "2026-04-16", "amount": "120.25"}],
+        )
+        history = next(item for item in forecast["scope_inputs"] if "history_periods" in item)
+        assert history["included"] == 2 and history["history_periods"] == ["2026-03", "2026-02"]
+        assert any(gap["kind"] == "check_history_scope_missing" and gap["periods"] == ["2026-02"]
+                   for gap in forecast["coverage_limitations"])
+        assert forecast["input_summary"]["rolling_13_week_forecast"][currency][0]["projected_inflows"] == "120.25"
+
+        case_close = _invoke(tmp_path, "cfo-cashflow", extra=("--default-currency", currency, "--as-of-date", "2026-04-15"),
+                             input=[{**scope, **movement}, {**scope, **movement, "entity_id": "Unrelated"}])
+        assert case_close.returncode == 2 and "one entity" in case_close.stderr
+
+    for country, currency in (("IN", "INR"), ("UK", "GBP"), ("AE", "AED"), ("US", "USD")):
+        exercise(country, currency)
+
+
+def test_forensics_applies_amount_screens_only_with_native_thresholds(tmp_path: Path) -> None:
+    payment = {"payment_id": "P-1", "vendor_id": "V1", "date": "2026-04-01", "amount": "100000",
+               "currency": "GBP", "jurisdiction": "UK"}
+    rows = [payment, {**payment, "payment_id": "P-2", "date": "2026-04-08"}]
+    extra = ("--default-currency", "GBP")
+    limited = _check(tmp_path, "forensics", extra=extra, payments=rows)
+    assert not any(f["kind"] == "round_sum_high_value_anomalies" for f in limited["findings"])
+    assert any(gap["kind"] == "forensic_threshold_missing" and gap["currency"] == "GBP"
+               for gap in limited["coverage_limitations"])
+    checked = _check(tmp_path, "forensics", extra=(*extra, "--min-round-amount", "1000", "--large-amount", "5000"),
+                     payments=rows)
+    [round_sum] = [f for f in checked["findings"] if f["kind"] == "round_sum_high_value_anomalies"]
+    assert round_sum["currency"] == "GBP" and round_sum["excess_amount"] == "200000.00"
+
+
+def test_spend_thresholds_use_the_review_currency(tmp_path: Path) -> None:
+    profile = ("--profile-dir", str(tmp_path / "usd-profile"))
+    policy = {"min_spike_amount": "50", "cash_daily_limit": "100", "cash_receipt_daily_limit": "100"}
+    for args in (
+        ("init", *profile, "--company", "Example", "--currency", "USD", "--allow-non-private-dir"),
+        ("set-thresholds", *profile, "--thresholds-json", json.dumps(policy)),
+    ):
+        command = subprocess.run([sys.executable, "-B", str(SCRIPTS / "profile_manager.py"), *args],
+                                 capture_output=True, text=True, encoding="utf-8")
+        assert command.returncode == 0, command.stderr
+    txn = {"currency": "GBP", "jurisdiction": "UK", "vendor_id": "V1", "payment_mode": "cash"}
+    rows = [
+        {**txn, "date": "2026-03-01", "amount": "40"},
+        {**txn, "date": "2026-04-01", "amount": "125"},
+        {**txn, "date": "2026-04-01", "amount": "150", "direction": "inflow", "customer_name": "Customer"},
+    ]
+    extra = (*profile, "--default-currency", "GBP")
+    rejected = _check(tmp_path, "spend-summary", extra=extra, input=rows)
+    assert not rejected["findings"]
+    assert {gap["kind"] for gap in rejected["coverage_limitations"]} >= {
+        "cash_policy_currency_uncovered", "spend_spike_threshold_missing",
+    }
+    checked = _check(tmp_path, "spend-summary", extra=(
+        *extra, "--min-spike-amount", "50", "--cash-daily-limit", "100", "--cash-receipt-daily-limit", "100",
+    ), input=rows)
+    assert {f["kind"]: f["excess_amount"] for f in checked["findings"]} == {
+        "vendor_spend_spike": "85.00", "cash_daily_limit_exceeded": "125.00", "cash_receipt_policy_limit_exceeded": "150.00",
+    }
 
 
 def test_shared_payment_and_payroll_checks_gate_india_rules_on_source_scope(tmp_path: Path) -> None:

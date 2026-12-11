@@ -297,7 +297,15 @@ _UNIVERSAL_DISCOVERY_ROUTES: dict[str, _DiscoveryRoute] = {
     ),
 }
 
-_FOREIGN_DISCOVERY_ROUTES: dict[str, dict[str, _DiscoveryRoute]] = {
+_COUNTRY_DISCOVERY_ROUTES: dict[str, dict[str, _DiscoveryRoute]] = {
+    "IN": {
+        "gst": ("India purchase register to GSTR-2B", ("india_gst_books", "india_gstr2b"),
+                (("gst-itc", ("--books", "--gstr2b")),),
+                "Confirm the recipient GST registration and return period, then use the original GSTR-2B or its mapped export."),
+        "payroll": ("India payroll deductions to statutory remittance", ("india_payroll_register", "india_payroll_challans"),
+                    (("payroll", ("--payroll-register", "--challans")),),
+                    "Confirm the employer and pay period. Run the shared payroll check in Indian scope."),
+    },
     "UK": {
         "vat": ("UK VAT books-to-return tie-out", ("uk_vat_books", "uk_vat_return"),
                 (("uk-audit", ("--vat-books", "--vat-return")),),
@@ -328,7 +336,7 @@ _FOREIGN_DISCOVERY_ROUTES: dict[str, dict[str, _DiscoveryRoute]] = {
 }
 DISCOVERY_FOCUSES = {
     country: ("general", *routes, *_UNIVERSAL_DISCOVERY_ROUTES)
-    for country, routes in _FOREIGN_DISCOVERY_ROUTES.items()
+    for country, routes in _COUNTRY_DISCOVERY_ROUTES.items()
 }
 US_DISCOVERY_FOCUSES = DISCOVERY_FOCUSES["US"]
 
@@ -350,6 +358,8 @@ _941_AMOUNTS = (
 )
 _941_TYPES = {"941", "form 941", "irs form 941", "eftps", "employment tax", "federal employment tax", "payroll tax"}
 _DISCOVERY_PERIODS = {
+    "india_payroll_register": ("pay_period", *_PERIOD),
+    "india_payroll_challans": ("pay_period", "tax_month", *_PERIOD),
     "payroll_register": (*_PERIOD, "pay_period"),
     "form_941_deposits": (*_PERIOD, "liability_period", "pay_period"),
     "uk_vat_books": ("period", "vat_period", *_PERIOD),
@@ -446,6 +456,10 @@ def _us_evidence_types(fields: dict[str, Any]) -> list[str]:
 
 _UK_VAT_BOXES = ("box1_output_vat", "box4_input_vat", "box1", "box4", "box_1", "box_4")
 _ROLE_AMOUNTS = {
+    "india_gst_books": ("tax_amount", "igst", "cgst", "sgst", "igst_amt", "cgst_amt", "sgst_amt"),
+    "india_gstr2b": ("tax_amount", "igst", "cgst", "sgst", "igst_amt", "cgst_amt", "sgst_amt"),
+    "india_payroll_register": ("gross_pay", "net_pay", "tds", "epf"),
+    "india_payroll_challans": ("amount", "paid_amount", "amount_paid"),
     "uk_vat_books": ("vat_amount", "tax_amount"),
     "uk_vat_return": (*_UK_VAT_BOXES, "output_vat", "input_vat"),
     "uk_payroll_register": ("paye_tax", "paye", "employee_nic", "ee_nic", "employer_nic", "er_nic"),
@@ -461,7 +475,7 @@ _ROLE_AMOUNTS = {
 
 def _foreign_evidence_types(jurisdiction: str, fields: dict[str, Any]) -> list[str]:
     """Prefer agent-mapped roles; only infer country roles from distinctive, usable fields."""
-    prefix = "uk" if jurisdiction == "UK" else "uae"
+    prefix = {"IN": "india", "UK": "uk", "AE": "uae"}[jurisdiction]
     billed, ledger, posted = _generic_discovery_types(fields)
     role = str(fields.get("evidence_role", "")).strip().lower()
     if role in _ROLE_AMOUNTS and not role.startswith(prefix + "_"):
@@ -471,6 +485,10 @@ def _foreign_evidence_types(jurisdiction: str, fields: dict[str, Any]) -> list[s
         marker = str(fields.get("report_type", "")).strip().casefold().replace(" ", "_")
         status = str(first_supplied(fields, "company_status", "status") or "").strip().casefold()
         distinctive = {
+            "india_gst_books": False,
+            "india_gstr2b": False,
+            "india_payroll_register": False,
+            "india_payroll_challans": False,
             "uk_vat_books": billed and "vat_amount" in fields,
             "uk_vat_return": any(key in fields for key in _UK_VAT_BOXES),
             "uk_payroll_register": any(key in fields for key in _ROLE_AMOUNTS["uk_payroll_register"]),
@@ -508,6 +526,8 @@ def _discovery_scope(kind: str, fields: dict[str, Any]) -> tuple[str, ...]:
         registration = first_supplied(fields, "sales_tax_registration_id", "sales_tax_account_id")
     elif kind in {"uk_vat_books", "uk_vat_return", "uae_vat_books", "uae_vat_return"}:
         registration = first_supplied(fields, "filing_registration_id", "vat_registration_id")
+    elif kind in {"india_gst_books", "india_gstr2b"}:
+        registration = first_supplied(fields, "filing_registration_id", "registration_id", "recipient_gstin")
     return tuple(str(value).strip().casefold() if value is not None else "" for value in (
         entity, currency, period, state, registration,
     ))
@@ -572,7 +592,7 @@ def build_country_discovery_plan(
     jurisdiction = normalize_jurisdiction(jurisdiction)
     if focus not in DISCOVERY_FOCUSES.get(jurisdiction, ()):
         raise ValueError(f"Unsupported {jurisdiction} discovery focus: {focus}")
-    local_routes = _FOREIGN_DISCOVERY_ROUTES[jurisdiction]
+    local_routes = _COUNTRY_DISCOVERY_ROUTES[jurisdiction]
     route_specs = {**local_routes, **_UNIVERSAL_DISCOVERY_ROUTES}
 
     all_kinds = dict.fromkeys(kind for _, kinds, _, _ in route_specs.values() for kind in kinds)
@@ -589,12 +609,9 @@ def build_country_discovery_plan(
         if not isinstance(row, dict):
             continue
         fields = _discovery_fields(row)
-        row_jurisdiction = first_supplied(fields, "entity_jurisdiction", "jurisdiction", "tax_jurisdiction")
         country = str(fields.get("entity_country", "")).strip().upper()
-        declared_scope = str(row_jurisdiction or "").strip().upper()
         mismatched_country = country and _ALIASES.get(country, _ALIASES.get(country.replace(".", ""))) != jurisdiction
-        unknown_scope_default = jurisdiction if jurisdiction == "US" else None
-        mismatched_scope = declared_scope and _ALIASES.get(declared_scope, unknown_scope_default) != jurisdiction
+        mismatched_scope = review_jurisdiction_match(fields, jurisdiction, declared=jurisdiction) != "included"
         if mismatched_country or mismatched_scope:
             excluded_rows += 1
             continue
@@ -633,7 +650,7 @@ def build_country_discovery_plan(
     }
     recommendations: dict[str, dict[str, Any]] = {}
     for priority, (name, (check, required_kinds, routes, why)) in enumerate(route_specs.items(), 1):
-        required_positions = () if jurisdiction == "US" else (0, 1, 2, 4) if name == "vat" else (0, 1, 2)
+        required_positions = () if jurisdiction == "US" else (0, 1, 2, 4) if name in {"vat", "gst"} else (0, 1, 2)
         status = (
             _scoped_pair_status(*(scoped_inputs[kind] for kind in required_kinds), required_positions=required_positions)
             if len(required_kinds) == 2
@@ -681,7 +698,11 @@ def build_country_discovery_plan(
     }
 
 
-_FOREIGN_DISCOVERY_RECORDS = {
+_COUNTRY_DISCOVERY_RECORDS = {
+    "india_gst_books": "the purchase register mapped to the company's GST registration",
+    "india_gstr2b": "the GSTR-2B download for that registration and return period",
+    "india_payroll_register": "the approved payroll register",
+    "india_payroll_challans": "the posted statutory remittance challans",
     "uk_vat_books": "the VAT invoice register",
     "uk_vat_return": "the filed VAT return with Boxes 1 and 4",
     "uk_payroll_register": "the payroll register showing PAYE and NIC",
@@ -705,17 +726,17 @@ def _discovery_request(
     if jurisdiction == "US":
         return _us_discovery_request(focus, recommendations, counts)
     if focus == "general":
-        country = "UK" if jurisdiction == "UK" else "UAE"
-        return f"Please provide one authorized {country} business export (bank/card activity, invoices/bills, or general ledger)."
+        country = _JURISDICTION_CHECKS[jurisdiction]["name"]
+        return f"Please provide one authorized business export for the entity in {country} (bank/card activity, invoices/bills, or general ledger)."
     check = recommendations[focus]
     kinds = check["evidence_needed"]
     if check["blocker"] == "scope_needed":
-        scope = "legal entity, currency, VAT registration and filing period" if focus == "vat" else "employer, currency and payroll period"
+        scope = "legal entity, currency, tax registration and filing period" if focus in {"vat", "gst"} else "employer, currency and payroll period"
         return f"Which {scope} are covered by both records?"
     if check["blocker"] == "independent_source_needed":
-        return f"Please obtain {_FOREIGN_DISCOVERY_RECORDS[kinds[-1]]} independently of the other record."
+        return f"Please obtain {_COUNTRY_DISCOVERY_RECORDS[kinds[-1]]} independently of the other record."
     kind = next((kind for kind in kinds if not counts[kind]), kinds[0])
-    return f"Please provide {_FOREIGN_DISCOVERY_RECORDS[kind]} for the entity and period under review."
+    return f"Please provide {_COUNTRY_DISCOVERY_RECORDS[kind]} for the entity and period under review."
 
 
 def _us_discovery_request(
@@ -727,7 +748,7 @@ def _us_discovery_request(
         "bank": "a posted bank or card activity export",
         "invoices": "an invoice or bill register",
         "ledger": "a general ledger or trial balance",
-        "balance-sheet": _FOREIGN_DISCOVERY_RECORDS["balance_sheet"],
+        "balance-sheet": _COUNTRY_DISCOVERY_RECORDS["balance_sheet"],
     }
     if focus in exports:
         return f"Please provide {exports[focus]} for the account, entity and period under review."

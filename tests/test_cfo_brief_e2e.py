@@ -15,11 +15,70 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from cfo_brief import build_cfo_brief  # noqa: E402
+from cfo_brief import build_cfo_brief, simulate_scenario  # noqa: E402
+from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
+
+
+    def test_scenario_deltas_stay_reproducible_without_inventing_missing_baselines(self) -> None:
+        baseline = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": "900.00",
+                             "operating_profit": "700.00", "cash_balance": "1000.00"}}
+        scenarios = [
+            ("collections", {"collect_ar_amount": "200"}, "200.00"),
+            ("operating cost reduction", {"cut_opex_pct": "10"}, "20.00"),
+            ("revenue shock", {"revenue_delta_pct": "-10"}, "-90.00"),
+            ("hiring", {"new_hire_monthly_cost": "150"}, "-150.00"),
+            ("deferred supplier payment", {"defer_ap_amount": "50"}, "50.00"),
+        ]
+        for name, assumptions, expected in scenarios:
+            with self.subTest(name=name):
+                result = simulate_scenario(baseline=baseline, scenario_name=name, **assumptions)
+                self.assertEqual(result["deltas"]["cash_balance_delta"], expected)
+
+        incomplete = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": None,
+                               "operating_profit": None, "cash_balance": None}}
+        collect = simulate_scenario(baseline=incomplete, scenario_name="collect", collect_ar_amount="200")
+        self.assertIsNone(collect["baseline"]["cash_balance"])
+        self.assertIsNone(collect["projected"]["cash_balance"])
+        self.assertEqual(collect["deltas"]["cash_balance_delta"], "200.00")
+        shock = simulate_scenario(baseline=incomplete, scenario_name="shock", revenue_delta_pct="-10")
+        self.assertEqual(shock["projected"]["revenue"], "900.00")
+        self.assertIsNone(shock["projected"]["operating_profit"])
+        self.assertIsNone(shock["deltas"]["cash_balance_delta"])
+
+    def test_native_forecast_and_partial_working_capital_preserve_source_scope(self) -> None:
+        pnl = [{"revenue": "1000", "cogs": "100", "opex": "200", "currency": "USD"}]
+        ar = {"entity_id": "Example", "ledger_side": "AR", "currency": "USD", "date": "2026-04-15",
+              "due_date": "2026-04-18", "amount": "200"}
+        forecast = check_cfo_cashflow_forecast([], open_invoices=[ar], cash_balance="1000",
+                                               default_currency="USD", as_of_date="2026-04-15")
+        self.assertEqual(forecast["parameters"]["opening_cash_currency"], "USD")
+        report = build_cfo_brief(company_id="example", entity="Example", period="2026-04", currency="USD",
+                                 pnl_rows=pnl, ar_ap_rows=[ar], cashflow_json=forecast)
+        kpis = report["kpis"]
+        self.assertEqual(kpis["cash_balance"], "1000.00")
+        self.assertEqual(kpis["ar_total"], "200.00")
+        self.assertIsNone(kpis["ar_overdue"])
+        self.assertIsNone(kpis["ap_total"])
+        self.assertIsNone(kpis["ap_overdue"])
+        self.assertIsNone(kpis["dpo_days"])
+        self.assertNotIn("Open payables: **0.00**", report["markdown"])
+
+        payable = {**ar, "ledger_side": "AP", "amount": "0", "days_overdue": "0"}
+        ap_only = build_cfo_brief(company_id="example", entity="Example", period="2026-04", currency="USD",
+                                  pnl_rows=pnl, ar_ap_rows=[payable])
+        self.assertIsNone(ap_only["kpis"]["ar_total"])
+        self.assertEqual(ap_only["kpis"]["ap_total"], "0.00")
+        self.assertEqual(ap_only["kpis"]["ap_overdue"], "0.00")
+
+        for entity, period in (("Other company", "2026-04"), ("Example", "2026-05")):
+            foreign = build_cfo_brief(company_id="example", entity=entity, period=period, currency="USD", cashflow_json=forecast)
+            self.assertIsNone(foreign["kpis"]["cash_balance"])
+            self.assertIn("different entity, period or currency", " ".join(foreign["limitations"]))
+
     def test_unmapped_pnl_abstains_and_explicit_zero_survives_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pnl_rows = [{"Turnover": "1000", "Direct Spend": "0", "Overheads": "75"}]

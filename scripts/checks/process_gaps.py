@@ -24,6 +24,14 @@ from finmath import (
     require_single_currency,
 )
 
+CONTROL_GAP_TYPES = frozenset({
+    "control_never_existed",
+    "policy_not_followed",
+    "no_independent_evidence_of_operation",
+    "evidence_incomplete",
+    "compensating_control_recorded",
+})
+
 
 def _index_by_key(rows: list[dict[str, Any]] | None, *keys: str) -> dict[str, list[dict[str, Any]]]:
     idx: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -238,6 +246,8 @@ def check_process_gaps(
                         ),
                         "citations": citations,
                         "alternative_explanations": ["Founder verbal/email approval or pre-approved standing contract."],
+                        "missing_evidence": [f"For {pay_id or inv_ref}, obtain the applicable approval policy and the complete approval trail."]
+                        if gap_kind == "evidence_incomplete" else [],
                         "recommended_control": "Record owner/approver sign-off or periodic independent bank review.",
                     })
             else:
@@ -296,6 +306,8 @@ def check_process_gaps(
                         "calculation": f"Approval date {appr_date.isoformat()} occurred after payment date {pay_date.isoformat()} for '{pay_id or inv_ref}'.",
                         "citations": citations,
                         "alternative_explanations": ["Emergency payment ratified after release or delayed log timestamp."],
+                        "missing_evidence": [f"For {pay_id or inv_ref}, confirm the rule in effect and check the full approval history."]
+                        if not confirmed_bypass else [],
                         "recommended_control": "Require pre-payment approval capture in accounting/bank workflow.",
                     })
                 else:

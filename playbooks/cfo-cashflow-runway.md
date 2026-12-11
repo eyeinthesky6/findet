@@ -35,6 +35,8 @@ Use when a founder, controller, or Virtual CFO asks for:
    - **Check innocent working-capital buffers:** An interim `projected_cash_crunch`, `cash_buffer_breach`, or `short_cash_runway` alert may be covered by an undrawn overdraft/CC facility, committed investor tranche, or negotiable vendor terms. Also check `spend-summary --concentration-alert-pct 40` (`counterparty_concentration_risk`) when a single buyer/supplier drives working-capital fragility.
 4. **Consolidate via `triage.py`:** Include `--input "<working/cfo_cashflow.json>"` alongside `spend-summary` and `gst-itc` outputs when preparing the monthly founder checkpoint.
 
+5. **Compare forecast with checked cash.** Generate the forecast from a case's saved `bank-register` result. In `cfo_brief.py`, pass `--case-dir` and the saved `--cashflow-json` to retain the forecast and its evidence receipt in the company store. On the next close, pass the new case's saved `--bank-register` result. The brief compares the exact forecast week-end date with actual cash when the saved forecast predates that date and both calculations cover the same entity, currency and bank accounts. A manually supplied balance stays an assumption.
+
 ## Checkpoint Deliverable
 Present:
 - Opening cash, historical monthly inflows/outflows/net burn, and runway weeks (`runway_weeks`)

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
@@ -79,6 +80,72 @@ class TestCfoBriefE2E(unittest.TestCase):
             foreign = build_cfo_brief(company_id="example", entity=entity, period=period, currency="USD", cashflow_json=forecast)
             self.assertIsNone(foreign["kpis"]["cash_balance"])
             self.assertIn("different entity, period or currency", " ".join(foreign["limitations"]))
+
+    def test_india_close_versions_keep_forecast_assumptions_and_reject_other_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"FINDET_WORKSPACE": root}):
+            store = FinDetStateStore(root)
+            pnl = [{"entity_id": "INDIA", "period": "2026-04", "currency": "INR", "revenue": "1000", "cogs": "400",
+                    "opex": "100", "_source_file": "ledger.csv", "_source_row": 7}]
+            open_item = {"entity_id": "INDIA", "currency": "INR", "ledger_side": "AR", "date": "2026-04-15",
+                         "due_date": "2026-04-18", "amount": "100"}
+
+            def forecast(offset: str) -> dict:
+                return check_cfo_cashflow_forecast([], open_invoices=[open_item], cash_balance=offset,
+                                                   default_currency="INR", as_of_date="2026-04-15")
+
+            scoped_brief = partial(build_cfo_brief, company_id="SME", entity="INDIA", currency="INR", store_dir=root)
+            first = scoped_brief(period="2026-04", pnl_rows=pnl, cashflow_json=forecast("1000"))
+            self.assertIsNotNone(first["snapshot_version"])
+            repeated = scoped_brief(period="2026-04", pnl_rows=pnl, cashflow_json=forecast("1000"))
+            self.assertEqual(first["snapshot_version"], repeated["snapshot_version"])
+            revised = scoped_brief(period="2026-04", pnl_rows=pnl, cashflow_json=forecast("900"))
+            self.assertNotEqual(first["snapshot_version"], revised["snapshot_version"])
+
+            prior = store.prior_cfo_snapshot("SME", entity="INDIA", period="2026-05", currency="INR")
+            self.assertIsNotNone(prior)
+            assert prior is not None
+            self.assertEqual(prior["version_id"], revised["snapshot_version"])
+            self.assertEqual(prior["payload"]["forecast"]["parameters"]["opening_cash"], "900.00")
+            self.assertEqual(prior["payload"]["source_rows"]["pnl"], {"ledger.csv": ["7"]})
+            self.assertIsNone(store.prior_cfo_snapshot("SME", entity="OTHER", period="2026-05", currency="INR"))
+            self.assertIsNone(store.prior_cfo_snapshot("SME", entity="INDIA", period="2026-05", currency="GBP"))
+            with store._connect() as conn:
+                saved = conn.execute("SELECT version_id FROM cfo_snapshot_versions;").fetchall()
+            self.assertEqual({row["version_id"] for row in saved}, {first["snapshot_version"], revised["snapshot_version"]})
+
+            may_pnl = [{**pnl[0], "period": "2026-05", "revenue": "1200"}]
+            monthly = scoped_brief(period="2026-05", pnl_rows=may_pnl)
+            self.assertEqual(monthly["prior_period_deltas"]["revenue"], "200.00")
+            mixed_durations = scoped_brief(period="2026-05", pnl_rows=may_pnl, period_days=90)
+            self.assertEqual(mixed_durations["prior_period_deltas"], {})
+
+    def test_scores_bank_based_forecast_only_for_an_earlier_version_with_same_accounts_and_date(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"FINDET_WORKSPACE": root}):
+            scoped_brief = partial(build_cfo_brief, company_id="SME", entity="INDIA", currency="INR", store_dir=root)
+            cashflow = check_cfo_cashflow_forecast([], cash_balance="1000", default_currency="INR", as_of_date="2026-03-29")
+            cashflow["input_summary"].update({"opening_cash_basis": "case_bank_register", "opening_cash_bank_accounts": ["BANK-1"]})
+            self.assertEqual(cashflow["input_summary"]["rolling_13_week_forecast"]["INR"][0]["week_end"], "2026-04-04")
+            with patch("state_store._utc_now", return_value="2026-03-29T08:00:00Z"):
+                scoped_brief(period="2026-03", cashflow_json=cashflow, forecast_receipt={"path": "forecast.json", "sha256": "forecast-hash"})
+            bank_scope: dict[str, object] = {
+                "entity_id": "INDIA", "as_of": "2026-04-04", "verified_statements": 1,
+                "bank_closing_by_currency": {"INR": "960"}, "bank_accounts_by_currency": {"INR": ["BANK-1"]},
+            }
+            register = {"check": "bank_register", "movements": [], "coverage_limitations": [], "cash_register_review": bank_scope}
+            receipt = {"path": "bank-close.json", "sha256": "bank-hash"}
+            brief = scoped_brief(period="2026-04", bank_register=(register, receipt))
+            self.assertEqual(brief["forecast_actual"]["actual_minus_forecast"], "-40.00")
+            late_forecast = check_cfo_cashflow_forecast([], cash_balance="960", default_currency="INR", as_of_date="2026-03-29")
+            late_forecast["input_summary"].update({"opening_cash_basis": "case_bank_register", "opening_cash_bank_accounts": ["BANK-1"]})
+            with patch("state_store._utc_now", return_value="2026-04-06T08:00:00Z"):
+                scoped_brief(period="2026-03", cashflow_json=late_forecast, forecast_receipt={"path": "late.json", "sha256": "late-hash"})
+            rerun = scoped_brief(period="2026-04", bank_register=(register, receipt))
+            self.assertEqual(rerun["forecast_actual"], brief["forecast_actual"])
+            bank_scope["bank_accounts_by_currency"] = {"INR": ["BANK-1", "BANK-2"]}
+            self.assertIsNone(scoped_brief(period="2026-04", bank_register=(register, receipt))["forecast_actual"])
+            bank_scope["bank_accounts_by_currency"] = {"INR": ["BANK-1"]}
+            bank_scope["as_of"] = "2026-04-05"
+            self.assertIsNone(scoped_brief(period="2026-04", bank_register=(register, receipt))["forecast_actual"])
 
     def test_unmapped_pnl_abstains_and_explicit_zero_survives_mapping(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

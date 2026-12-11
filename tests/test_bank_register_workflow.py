@@ -95,6 +95,9 @@ def test_register_feeds_forecast_and_bills_with_provenance(tmp_path: Path) -> No
     register_flags: list[str | Path] = [
         "--owned-accounts", owners, "--statement-controls", control, "--positive-means", "inflow", "--as-of-date", "2026-05-31",
     ]
+    registered_statement = Path(paths[1])
+    run("case_manager.py", "add-evidence", "--file", registered_statement, "--source-owner", "Bank",
+        "--period", "2026-02", "--independence", "independent_financial")
     post = run("verify_checks.py", "bank-register", *paths, *register_flags, "--out", register)
     cash = post["cash_register_review"]
     assert (cash["posted_movements"], cash["paired_transfers"], cash["paired_card_payments"]) == (13, 1, 1)
@@ -102,11 +105,29 @@ def test_register_feeds_forecast_and_bills_with_provenance(tmp_path: Path) -> No
     assert post["coverage_limitations"] == []
     assert cash["by_currency"]["INR"]["observed_outflows"] == "2500.00"
     assert cash["bank_closing_by_currency"] == {"INR": "19390.00"}
+    assert cash["bank_accounts_by_currency"] == {"INR": ["A", "B"]}
     projected = run("verify_checks.py", "cfo-cashflow", "--cash-register", register, "--out", "working/forecast.json")
     assert projected["parameters"]["opening_cash"] == "19390.00"
     forecast = projected["input_summary"]
+    assert forecast["opening_cash_basis"] == "case_bank_register"
+    assert forecast["opening_cash_bank_accounts"] == ["A", "B"]
     assert forecast["currency_summary"]["INR"]["total_inflows"] == "2040.00"
     assert forecast["currency_summary"]["INR"]["total_outflows"] == "2650.00"
+    cfo_args = ("--company-id", "synthetic", "--entity", "CO", "--period", "2026-05", "--currency", "INR")
+    cash_brief = run("cfo_brief.py", *cfo_args, "--bank-register", register, "--cashflow-json", case / "working" / "forecast.json")
+    assert cash_brief["kpis"]["cash_balance"] == "19390.00"
+    assert cash_brief["kpis"]["trust"]["cash"] == "verified"
+    unrecorded = tmp_path / "unrecorded-register.json"
+    unrecorded.write_bytes(register.read_bytes())
+    blocked = run("cfo_brief.py", *cfo_args, "--bank-register", unrecorded, expected=2)
+    assert "latest saved bank-register" in blocked["error"]
+    original_bytes = registered_statement.read_bytes()
+    try:
+        registered_statement.write_bytes(original_bytes + b"\n")
+        stale = run("cfo_brief.py", *cfo_args, "--bank-register", register, expected=2)
+        assert "registered source" in stale["error"]
+    finally:
+        registered_statement.write_bytes(original_bytes)
 
     def line(bill: str, movement: str, line_id: str, day: str, payee: str, charge: str, amount: str) -> dict[str, str]:
         return {**_posted("A", movement, day, amount), "bill_id": bill, "line_id": line_id, "bill_date": day,

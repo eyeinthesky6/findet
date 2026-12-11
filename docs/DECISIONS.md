@@ -62,6 +62,12 @@ The agent may reason about many leakage categories but only claim verified detec
 
 **Implemented:** Word documents (`.docx`, `.docm`, legacy Word 97-2003 `.doc`; main-body text and tables; macros and embedded objects are never opened; password-protected Word files are refused; a Word file that holds only pictures and no text is refused as `[WORD_IMAGES_ONLY]` because its content could not be cited), images (PNG, JPEG, WEBP, BMP, TIFF; multi-page TIFF; `.tif`; `.tiff`; HEIC photos need export as JPEG), scanned PDFs and printed photographs/scans read on demand after opt-in `--ocr-trial`, with every OCR result flagged unverified (`[TRIAL_OCR]`); the optional local OCR pack needs explicit permission to install (`references/ocr-and-document-extraction.md`). `invoice-forensics` separately inspects document metadata on PDFs and images.
 
+## ADR-015 — Keep case evidence and scoped company state in their existing owners
+
+Case files retain the original evidence references, registered hashes, investigation history and reviewed findings. SQLite retains reusable company semantics, snapshots, decisions and evidence requests. To reuse a decision in a scoped brief, use its explicit review scope or the single-scope case it belongs to. Unscoped historical work stays available in the company workspace.
+
+The agent discovers sources and interprets business meaning. Deterministic code enforces scope, calculation, evidence review and permissions. Evidence collection stays read-only. FinDet can prepare work locally and uses an explicit approval policy for authorized external actions. [Implementation roadmap](ROADMAP.md#india-first-execution-order)
+
 ## Open decisions
 Release audience, license and commercial terms for the [versioned Agent Skills package](GTM-STRATEGY.md#4-distribution-and-updates). The package works locally, with the release channel and any host listings still to be chosen. Hosted MCP depends on a confirmed need for a remotely executable tool.
 

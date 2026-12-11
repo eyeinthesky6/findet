@@ -25,21 +25,15 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from checks.process_gaps import CONTROL_GAP_TYPES
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
     "observed", "reported", "inferred", "confirmed", "dismissed", "unresolved", "remediated", "not_assessable",
-})
-_VALID_GAP_TYPES = frozenset({
-    "control_never_existed",
-    "policy_not_followed",
-    "no_independent_evidence_of_operation",
-    "evidence_incomplete",
-    "compensating_control_recorded",
 })
 _VALID_AUTHORITY = frozenset({"observe", "recommend", "prepare", "execute_with_approval", "auto_policy"})
 _VALID_INTERACTION_MODES = frozenset({"simple", "guided", "advanced"})
@@ -119,15 +113,30 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (3, _utc_now()),
                 )
-            if current < 4:
-                # Serialize the additive migration for concurrent workspace opens.
+            if current < 5:
+                # Serialize additive migrations for concurrent workspace opens.
                 conn.commit()
                 conn.execute("BEGIN IMMEDIATE;")
-                if conn.execute("SELECT MAX(version) FROM schema_migrations;").fetchone()[0] < 4:
+                current = conn.execute("SELECT MAX(version) FROM schema_migrations;").fetchone()[0]
+                if current < 4:
                     conn.execute("ALTER TABLE cases ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("ALTER TABLE decisions ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("ALTER TABLE control_gaps ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (4, _utc_now()))
+                if current < 5:
+                    conn.execute("""
+                        CREATE TABLE cfo_snapshot_versions (
+                            company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                            entity TEXT NOT NULL,
+                            period TEXT NOT NULL,
+                            currency TEXT NOT NULL,
+                            version_id TEXT NOT NULL,
+                            payload_json TEXT NOT NULL,
+                            recorded_at TEXT NOT NULL,
+                            PRIMARY KEY (company_id, entity, period, currency, version_id)
+                        );
+                    """)
+                    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (5, _utc_now()))
 
     def _apply_v3(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -659,7 +668,7 @@ class FinDetStateStore:
         review_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         gt = str(gap_type or "").strip()
-        if gt not in _VALID_GAP_TYPES:
+        if gt not in CONTROL_GAP_TYPES:
             raise FinDataError(f"Invalid gap_type '{gap_type}'.")
         now = _utc_now()
         with self._connect() as conn:
@@ -833,6 +842,39 @@ class FinDetStateStore:
                 (fact_id, company_id, entity, period, metric_key, value_decimal, unit_currency, definition, ts, source_locator, now),
             )
         return {"fact_id": fact_id, "metric_key": metric_key, "trust_status": ts}
+
+    def record_cfo_snapshot(
+        self, company_id: str, *, entity: str, period: str, currency: str, payload: dict[str, Any],
+    ) -> str:
+        """Keep existing close and forecast versions while avoiding duplicate records on replay."""
+        version = stable_hash({"company_id": company_id, "entity": entity, "period": period, "currency": currency, "payload": payload})
+        with self._connect() as conn:
+            conn.execute("""
+                INSERT INTO cfo_snapshot_versions (company_id, entity, period, currency, version_id, payload_json, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, entity, period, currency, version_id) DO NOTHING;
+            """, (company_id, entity, period, currency, version, json.dumps(payload, ensure_ascii=False), _utc_now()))
+        return version
+
+    def prior_cfo_snapshot(
+        self, company_id: str, *, entity: str, period: str, currency: str, bank_forecast_before: str = "",
+    ) -> dict[str, Any] | None:
+        """Load the latest earlier close or the last saved bank-backed forecast before a cutoff."""
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT period, version_id, recorded_at, payload_json FROM cfo_snapshot_versions
+                WHERE company_id = ? AND entity = ? AND period < ? AND currency = ?
+                AND (? = '' OR (
+                    recorded_at < ?
+                    AND json_extract(payload_json, '$.forecast.opening_cash_basis') = 'case_bank_register'
+                    AND json_extract(payload_json, '$.forecast.forecast_receipt') IS NOT NULL
+                ))
+                ORDER BY period DESC, rowid DESC LIMIT 1;
+            """, (company_id, entity, period, currency, bank_forecast_before, bank_forecast_before)).fetchone()
+        return {
+            "period": row["period"], "version_id": row["version_id"],
+            "recorded_at": row["recorded_at"], "payload": json.loads(row["payload_json"]),
+        } if row else None
 
     def load_cfo_context(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, list[dict[str, Any]]]:
         """Read the support records for one CFO scope, including explicitly scoped findings in a group case."""

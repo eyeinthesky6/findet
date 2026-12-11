@@ -222,6 +222,66 @@ def test_scoped_operational_check_keeps_cross_country_invoice_ids_apart(tmp_path
     assert run("review_report.py", "--case-dir", case, "--markdown-only")["passed"]
 
 
+def test_india_payment_follow_up_survives_triage_and_reconsiders_the_same_finding(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    scope = {"entity_id": "INDIA-SME", "jurisdiction": "IN", "period": "2026-04", "currency": "INR"}
+    case = tmp_path / "case"
+    store = tmp_path / "company"
+
+    def run(script: str, *args: str | Path) -> dict:
+        proc = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
+                              capture_output=True, text=True, encoding="utf-8")
+        assert proc.returncode == 0, proc.stderr or proc.stdout
+        return json.loads(proc.stdout)
+
+    run("case_manager.py", "init", "--case-dir", case, "--case-id", "india-april", "--title", "Review April payments",
+        "--concern", "Check how suppliers were paid", "--period", scope["period"], "--business", "Small manufacturer",
+        "--objective", "Verify supplier approvals", "--authorized-root", tmp_path, "--scope-json", json.dumps(scope),
+        "--company-id", "SME", "--store-dir", store)
+
+    def source(name: str, row: dict, independence: str) -> Path:
+        path = tmp_path / name
+        path.write_text(json.dumps([{**scope, **row}]), encoding="utf-8")
+        run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", "Finance",
+            "--period", scope["period"], "--independence", independence)
+        return path
+
+    payment = source("bank.json", {"payment_id": "PAY-17", "amount": "38500", "date": "2026-04-15"}, "independent_financial")
+    approvals = source("approvals.json", {"payment_id": "PAY-18"}, "internal_accounting")
+
+    def investigate(*extra: str | Path) -> dict:
+        output = case / "working" / "process.json"
+        run("verify_checks.py", "process-gaps", "--case-dir", case, "--scope-json", json.dumps(scope),
+            "--payments", payment, "--approvals", approvals, "--out", output, *extra)
+        run("triage.py", "--case-dir", case, "--input", output)
+        findings = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
+        matches = [f for f in findings if f["check_kind"] == "process_gap_unapproved_disbursement"]
+        assert len(matches) == 1
+        return matches[0]
+
+    first = investigate()
+    assert first["gap_type"] == "evidence_incomplete" and first["financial_impact"] is None
+    brief_args = ("--company-id", "SME", "--entity", scope["entity_id"], "--period", scope["period"], "--currency", "INR", "--store-dir", store)
+    assert "PAY-17" in run("cfo_brief.py", *brief_args)["next_smallest_input"]
+    resumed = run("case_manager.py", "resume", "--case-dir", case, "--json")
+    assert any("PAY-17" in item["smallest_input"] for item in resumed["continuity_summary"]["open_information_needs"])
+
+    policy = source("confirmed-policy-and-coverage.json", {
+        "payment_id": "PAY-17", "policy_status": "pre_payment_required", "approval_records_complete": True,
+    }, "independent_operational")
+    confirmed = investigate("--approval-evidence", policy)
+    assert confirmed["id"] == first["id"]
+    assert confirmed["gap_type"] == "policy_not_followed" and confirmed["status"] == "verified_discrepancy"
+    assert confirmed["financial_impact"] is None
+    assert confirmed["process_exposure"] == {"amount": "38500.00", "currency": "INR"}
+    brief = run("cfo_brief.py", *brief_args)
+    assert "PAY-17" not in brief["next_smallest_input"]
+    assert any(action["title"] == confirmed["title"] and action["impact"] == "Control / review" for action in brief["actions"])
+    report = run("case_manager.py", "report", "--case-dir", case)
+    assert "Transaction amount under review" in Path(report["report_path"]).read_text(encoding="utf-8")
+    assert run("review_report.py", "--case-dir", case, "--markdown-only")["passed"]
+
+
 def test_overseas_scope_in_rupees_does_not_activate_india_cash_receipt_rules(tmp_path: Path) -> None:
     cash = {"record_id": "R-1", "customer_name": "Customer One", "date": "2026-04-06",
             "currency": "INR", "period": "2026-04", "direction": "inflow", "payment_mode": "cash", "amount": "200000"}

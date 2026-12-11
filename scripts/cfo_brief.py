@@ -22,6 +22,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from finmath import (  # noqa: E402
+    FINDET_VERSION,
     FinDataError,
     atomic_write_text,
     first_supplied,
@@ -32,6 +33,7 @@ from finmath import (  # noqa: E402
     require_single_currency,
     workspace_output_path,
 )
+from checks.bank_register import register_movements  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 _MODES = ("simple", "guided", "advanced")
@@ -78,6 +80,16 @@ def _known_decimal(value: Any, field: str) -> Decimal | None:
     return parse_optional_decimal(value, field)
 
 
+def _snapshot_sources(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    sources: dict[str, set[str]] = {}
+    for row in rows:
+        filename = first_supplied(row, "_source_file", "file")
+        locator = first_supplied(row, "_source_row", "row")
+        if filename is not None and locator is not None:
+            sources.setdefault(str(filename), set()).add(str(locator))
+    return {filename: sorted(locators) for filename, locators in sorted(sources.items())}
+
+
 def _forecast_summary(
     cashflow: dict[str, Any], entity: str, period: str, currency: str, limits: list[str],
 ) -> dict[str, Any]:
@@ -114,6 +126,43 @@ def _forecast_summary(
         "trough_cash": trough[0] if trough else None,
         "trough_week": trough[1] if trough else None,
     }
+
+
+def _checked_bank_actual(
+    bank_register: tuple[dict[str, Any], dict[str, str]], entity: str, period: str, currency: str,
+) -> tuple[Decimal, str, list[str]]:
+    document, _ = bank_register
+    register_movements(document)
+    scope = document["cash_register_review"]
+    as_of = scope["as_of"]
+    if scope["entity_id"] != entity or as_of[:7] != period:
+        raise FinDataError("Use a bank register for the selected entity and reporting period.")
+    amount = _known_decimal((scope.get("bank_closing_by_currency") or {}).get(currency), "bank closing cash")
+    if amount is None or document["coverage_limitations"] or not scope.get("verified_statements"):
+        raise FinDataError("A checked closing balance in the selected currency requires complete bank statement controls.")
+    return amount, as_of, (scope.get("bank_accounts_by_currency") or {}).get(currency, [])
+
+
+def _compare_forecast_to_bank(
+    prior: dict[str, Any], actual_cash: Decimal, actual_date: str, currency: str, bank_accounts: list[str],
+) -> dict[str, str] | None:
+    forecast = prior["payload"].get("forecast") or {}
+    if (forecast.get("opening_cash_basis") != "case_bank_register" or not forecast.get("forecast_receipt")
+            or not bank_accounts or forecast.get("opening_cash_bank_accounts") != bank_accounts
+            or prior["recorded_at"][:10] >= actual_date):
+        return None
+    for week in forecast.get("weekly") or []:
+        if week.get("week_end") != actual_date:
+            continue
+        projected = _known_decimal(week.get("closing_cash"), "forecast closing cash")
+        if projected is not None:
+            return {
+                "as_of": actual_date, "currency": currency, "forecast_version": prior["version_id"],
+                "projected_cash": fmt_report_amount(projected, currency),
+                "checked_bank_cash": fmt_report_amount(actual_cash, currency),
+                "actual_minus_forecast": fmt_report_amount(actual_cash - projected, currency),
+            }
+    return None
 
 
 def _pnl_totals(
@@ -157,6 +206,8 @@ def build_cfo_brief(
     cash_balance: Decimal | str | None = None,
     min_cash_buffer: Decimal | str | None = None,
     cashflow_json: dict[str, Any] | None = None,
+    forecast_receipt: dict[str, str] | None = None,
+    bank_register: tuple[dict[str, Any], dict[str, str]] | None = None,
     store_dir: Path | str | None = None,
     period_days: int = 30,
     mode: str = "simple",
@@ -169,7 +220,8 @@ def build_cfo_brief(
     if m not in _MODES:
         raise FinDataError(f"Unsupported mode '{mode}'. Choose from: {', '.join(_MODES)}.")
 
-    if not entity.strip() or not period.strip():
+    entity, period = entity.strip(), period.strip()
+    if not entity or not period:
         raise FinDataError("Supply the entity and reporting period for the CFO brief.")
     limitations: list[str] = []
     pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations)
@@ -236,6 +288,17 @@ def build_cfo_brief(
     trough_week: int | None = None
     cash_trust = "unknown"
     cash_source = "cash_input"
+    forecast_for_snapshot: dict[str, Any] | None = None
+    actual_date = ""
+    bank_accounts: list[str] = []
+    bank_receipt: dict[str, str] | None = None
+    if bank_register is not None:
+        checked_cash, actual_date, bank_accounts = _checked_bank_actual(bank_register, entity, period, cur)
+        if cash_bal is not None and checked_cash != cash_bal:
+            limitations.append("Supplied cash differs from the checked bank closing balance. The brief uses the checked balance.")
+        cash_bal = checked_cash
+        bank_receipt = bank_register[1]
+        cash_source = f"{bank_receipt['path']}#cash_register_review.bank_closing_by_currency.{cur}"
     if cashflow_json:
         summ = _forecast_summary(cashflow_json, entity, period, cur, limitations)
         opening = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
@@ -249,15 +312,34 @@ def build_cfo_brief(
         trough_cash = _known_decimal(first_supplied(summ, "trough_cash", "minimum_projected_cash"), "trough_cash")
         if summ.get("trough_week") is not None:
             trough_week = int(summ["trough_week"])
-        if cash_bal is not None:
-            cash_trust = "stale" if has_stale else ("derived" if cash_source == "cash_forecast" else "assumption")
         if not summ:
             limitations.append("The supplied forecast has no usable cash and runway values for this brief.")
+        elif cashflow_json.get("check") == "cfo_cashflow":
+            inputs = cashflow_json.get("input_summary") or {}
+            forecast_for_snapshot = {
+                "scope": cashflow_json.get("review_scope"),
+                "parameters": cashflow_json.get("parameters"),
+                "weekly": (inputs.get("rolling_13_week_forecast") or {}).get(cur),
+                "historical_periods": (inputs.get("historical_monthly_cashflow") or {}).get(cur),
+                "coverage_limitations": cashflow_json.get("coverage_limitations"),
+                "opening_cash_basis": inputs.get("opening_cash_basis"),
+                "opening_cash_bank_accounts": inputs.get("opening_cash_bank_accounts"),
+                "cash_register_source": cashflow_json.get("cash_register_source"),
+                "forecast_receipt": forecast_receipt,
+            }
     elif cash_bal is not None:
-        cash_trust = "stale" if has_stale else "assumption"
         limitations.append("13-week cash forecast not supplied; runway weeks not modeled.")
     else:
         limitations.append("Cash balance and 13-week forecast not supplied; liquidity position is unknown.")
+    if cash_bal is not None:
+        if has_stale:
+            cash_trust = "stale"
+        elif bank_receipt:
+            cash_trust = "verified"
+        elif cash_source == "cash_forecast":
+            cash_trust = "derived"
+        else:
+            cash_trust = "assumption"
 
     # 3. Working capital (AR/AP & DSO/DPO)
     ar_total = Decimal("0")
@@ -344,6 +426,8 @@ def build_cfo_brief(
         metrics_to_record.append(("ap_total", str(_q2(ap_total)), "Total open accounts payable", ap_trust, side_locations["AP"]))
 
     prior_facts: dict[str, Decimal] = {}
+    latest_prev_period: str | None = None
+    forecast_actual: dict[str, str] | None = None
     if store is not None:
         for key, val_s, defn, ts, loc in metrics_to_record:
             store.record_financial_fact(
@@ -358,17 +442,35 @@ def build_cfo_brief(
                 trust_status=ts,
                 source_locator=loc,
             )
-        # Fetch most recent earlier period facts for delta explanation
-        with store._connect() as conn:
-            rows = conn.execute(
-                "SELECT metric_key, value_decimal, period FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
-                (company_id, entity, cur, period),
-            ).fetchall()
-            latest_prev_period = rows[0]["period"] if rows else None
-            if latest_prev_period:
-                for r in rows:
-                    if r["period"] == latest_prev_period:
-                        prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
+        prior = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur)
+        if actual_date and cash_bal is not None and cash_trust == "verified":
+            earlier_forecast = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur,
+                                                        bank_forecast_before=actual_date)
+            if earlier_forecast is not None:
+                forecast_actual = _compare_forecast_to_bank(earlier_forecast, cash_bal, actual_date, cur, bank_accounts)
+        if prior is not None:
+            prior_days = prior["payload"]["period_days"]
+            if prior_days == period_days or (28 <= prior_days <= 31 and 28 <= period_days <= 31):
+                latest_prev_period = prior["period"]
+                prior_facts = {
+                    str(key): Decimal(str(value)) for key, value, _, trust, _ in prior["payload"]["facts"]
+                    if trust in {"verified", "derived"}
+                }
+            else:
+                limitations.append("The prior close covers a different reporting duration. Period changes are omitted.")
+        else:
+            # Cases written before snapshot versioning retain their scoped period comparisons.
+            with store._connect() as conn:
+                rows = conn.execute(
+                    "SELECT metric_key, value_decimal, period, trust_status FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
+                    (company_id, entity, cur, period),
+                ).fetchall()
+                latest_prev_period = rows[0]["period"] if rows else None
+                if latest_prev_period:
+                    for r in rows:
+                        if r["period"] == latest_prev_period and r["trust_status"] in {"verified", "derived"}:
+                            prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
+
 
     # 5. Build prioritized CFO actions (combining liquidity, collections, margin & forensic decisions)
     actions: list[dict[str, Any]] = []
@@ -440,6 +542,24 @@ def build_cfo_brief(
         "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": working_capital_trust, "receivables": ar_trust, "payables": ap_trust},
     }
 
+    snapshot_version = None
+    if store is not None and (metrics_to_record or forecast_for_snapshot):
+        snapshot_payload = {
+            "findet_version": FINDET_VERSION,
+            "period_days": period_days,
+            "kpis": kpis,
+            "facts": metrics_to_record,
+            "source_rows": {"pnl": _snapshot_sources(pnl_rows), "ar_ap": _snapshot_sources(ar_ap_rows)},
+            "mappings": {"columns": eff_col_map, "coa_roles": eff_coa, "side_labels": eff_sides},
+            "forecast": forecast_for_snapshot,
+            "bank_actual": {"as_of": actual_date, "receipt": bank_receipt, "account_ids": bank_accounts} if bank_receipt else None,
+            "forecast_actual": forecast_actual,
+        }
+        snapshot_version = store.record_cfo_snapshot(
+            company_id, entity=entity, period=period, currency=cur,
+            payload=json.loads(json.dumps(snapshot_payload, default=str)),
+        )
+
     rendered = _render_brief(
         mode=m,
         entity=entity,
@@ -452,8 +572,16 @@ def build_cfo_brief(
         open_gaps=open_gaps,
         metrics_to_record=metrics_to_record,
     )
+    if forecast_actual:
+        rendered += (
+            f"\nChecked bank cash on {actual_date} was {cur} {forecast_actual['checked_bank_cash']}. "
+            f"The prior forecast projected {cur} {forecast_actual['projected_cash']} for that date. "
+            f"Actual minus forecast was {cur} {forecast_actual['actual_minus_forecast']}.\n"
+        )
     return {
         "company_id": company_id,
+        "snapshot_version": snapshot_version,
+        "forecast_actual": forecast_actual,
         "mode": m,
         "kpis": kpis,
         "prior_period_deltas": {
@@ -609,6 +737,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cash-balance", default="")
     p.add_argument("--min-cash-buffer", default="")
     p.add_argument("--cashflow-json", default="")
+    p.add_argument("--case-dir", default="", help="Case that recorded the bank register used for checked actual cash.")
+    p.add_argument("--bank-register", default="", help="Latest verified bank-register output from --case-dir.")
     p.add_argument("--store-dir", default="")
     p.add_argument("--period-days", type=int, default=30)
     p.add_argument("--mode", default="simple", choices=_MODES)
@@ -628,7 +758,23 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        cf_doc = load_json_object(args.cashflow_json) if args.cashflow_json else None
+        checked_bank_register = forecast_receipt = None
+        case_store_dir = ""
+        if args.bank_register and not args.case_dir:
+            raise FinDataError("Use --case-dir with --bank-register to verify the saved evidence receipt.")
+        cf_doc = load_json_object(args.cashflow_json) if args.cashflow_json and not args.case_dir else None
+        if args.case_dir:
+            from case_manager import read_check_receipt, read_json, resolve_case_store_settings
+
+            case = Path(args.case_dir).expanduser().resolve()
+            manifest = read_json(case / "evidence-manifest.json")
+            case_store_dir, company_id = resolve_case_store_settings(manifest)
+            if company_id != args.company_id:
+                raise FinDataError("The selected case belongs to a different company.")
+            if args.bank_register:
+                checked_bank_register = read_check_receipt(args.bank_register, args.case_dir, "bank-register")
+            if args.cashflow_json:
+                cf_doc, forecast_receipt = read_check_receipt(args.cashflow_json, args.case_dir, "cfo-cashflow")
         col_map = load_json_object(args.columns_json) if args.columns_json else None
         coa_map = load_json_object(args.coa_map) if args.coa_map else None
         side_map = load_json_object(args.side_map) if args.side_map else None
@@ -642,7 +788,9 @@ def main(argv: list[str] | None = None) -> int:
             cash_balance=args.cash_balance or None,
             min_cash_buffer=args.min_cash_buffer or None,
             cashflow_json=cf_doc,
-            store_dir=args.store_dir or None,
+            forecast_receipt=forecast_receipt,
+            bank_register=checked_bank_register,
+            store_dir=args.store_dir or case_store_dir or None,
             period_days=args.period_days,
             mode=args.mode,
             column_map=col_map if isinstance(col_map, dict) else None,

@@ -54,6 +54,7 @@ from finmath import (
     configured_workspace,
     fmt_report_amount,
     iter_jsonl_lines,
+    load_json_object,
     load_records,
     parse_decimal,
     protect_inputs,
@@ -66,6 +67,7 @@ from finmath import (
 )
 from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
 from checks.payout_reassessment import assess_payout
+from checks.process_gaps import CONTROL_GAP_TYPES
 from checks.supplier_credit import REF as CREDIT_REF
 from checks.supplier_credit import SCOPE_FIELDS as CREDIT_SCOPE_FIELDS
 from checks.supplier_credit import SOURCE_FIELDS as CREDIT_SOURCE_FIELDS
@@ -477,6 +479,29 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
         _append_jsonl(case_dir / "investigation-log.jsonl", record)
 
 
+def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """Read a saved check result and, for a case, check its recorded output hash."""
+    receipt = Path(path).expanduser().resolve()
+    raw = receipt.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if case_dir:
+        case = Path(case_dir).expanduser()
+        journal = _read_jsonl(case / "investigation-log.jsonl")
+        latest: dict[str, Any] = next((entry for entry in reversed(journal) if entry.get("action") == f"verify_{check}"), {})
+        outputs = latest.get("outputs") or {}
+        if outputs.get("out_file") != str(receipt) or outputs.get("out_sha256") != digest:
+            raise FinDataError(f"Use the case's latest saved {check} result, or rerun {check}.")
+        inputs = set(latest.get("inputs") or [])
+        manifest = _read_json(case / "evidence-manifest.json")
+        registered = [row for row in manifest.get("evidence", []) if row.get("resolved_path") in inputs]
+        if any(row["integrity"] != "ok" for row in _verify_evidence_integrity({"evidence": registered})):
+            raise FinDataError(f"A registered source used by {check} changed or is missing. Refresh the source and rerun the check.")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        raise FinDataError(f"Supply the JSON output from {check}.")
+    return doc, {"path": str(receipt), "sha256": digest}
+
+
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     case_id = _validate_case_id(args.case_id)
     workspace = configured_workspace() or Path.cwd().resolve()
@@ -498,7 +523,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "allow_non_private_dir": bool(args.allow_non_private_dir),
     }
     if scope_path := str(getattr(args, "scope_json", "") or "").strip():
-        scope = normalize_review_scope(read_json(Path(scope_path).expanduser()))
+        scope = normalize_review_scope(load_json_object(scope_path))
         if scope["period"] != str(args.period).strip():
             raise CaseError("The case period must match the review scope period.")
         meta["review_scope"] = scope
@@ -983,10 +1008,30 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         out["coverage_gap"] = True
     if raw.get("review_status") == "unvalidated_pending_practitioner_review":
         out["review_status"] = raw["review_status"]
+    if check_kind.startswith("process_gap_") and raw.get("gap_type"):
+        gap_type = str(raw["gap_type"])
+        if gap_type not in CONTROL_GAP_TYPES:
+            raise CaseError(f"Finding '{fid}' has an unknown control gap type.")
+        out["gap_type"] = gap_type
+        for field in ("process_name", "recommended_control"):
+            value = str(raw.get(field) or "").strip()
+            if not value:
+                raise CaseError(f"Process finding '{fid}' requires {field}.")
+            _check_non_accusatory(value, field)
+            out[field] = value
+        if exposure := raw.get("process_exposure"):
+            if not isinstance(exposure, dict):
+                raise CaseError(f"Process finding '{fid}' exposure must be an object.")
+            exposed = _parse_impact(exposure.get("amount"))
+            unit = str(exposure.get("currency") or "").strip().upper()
+            if exposed is None or exposed < 0 or not re.fullmatch(CURRENCY_CODE_PATTERN, unit):
+                raise CaseError(f"Process finding '{fid}' exposure requires a nonnegative amount and currency.")
+            out["process_exposure"] = {"amount": str(exposed), "currency": unit}
     try:
         if "review_scope" in raw:
             scope = normalize_review_scope(raw["review_scope"])
-            if currency and currency != scope["currency"]:
+            exposed_currency = out.get("process_exposure", {}).get("currency")
+            if (currency and currency != scope["currency"]) or (exposed_currency and exposed_currency != scope["currency"]):
                 raise FinDataError("Finding currency does not match its review scope.")
             out["review_scope"] = scope
         if raw.get("incident"):
@@ -1456,6 +1501,11 @@ def save_triage_findings(
     def identity(finding: dict[str, Any]) -> tuple[Any, ...]:
         if finding.get("decision"):
             return ("operational-review", *operational_review_key(finding))
+        if finding.get("gap_type") and finding.get("citations"):
+            payment = finding["citations"][0]
+            if payment.get("file") not in {None, "", "unknown"} and payment.get("row") is not None:
+                return ("process-gap", finding.get("check_kind"), payment["file"], payment["row"],
+                        tuple(sorted(finding.get("review_scope", {}).items())))
         sources = tuple(sorted({
             (str(c.get("file") or ""), str(c.get("row") or ""), str(c.get("record_id") or ""))
             for c in finding.get("citations", [])
@@ -1509,7 +1559,7 @@ def save_triage_findings(
             if previous and previous.get("check_family"):
                 validated.setdefault("check_family", previous["check_family"])
             previous_review = previous
-            if previous and validated.get("decision") and any(
+            if previous and (validated.get("decision") or validated.get("gap_type")) and any(
                 previous.get(field) != validated.get(field) for field in ("status", "citations")
             ):
                 previous_review = {"created_at": previous["created_at"]}
@@ -2453,6 +2503,11 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 lines.insert(len(lines) - 1, f"- **Review scope:** {label}")
             if f.get("review_status") == "unvalidated_pending_practitioner_review":
                 lines.insert(len(lines) - 1, "- **Statutory screen:** Practitioner validation pending.")
+            if f.get("gap_type"):
+                lines.insert(len(lines) - 1, f"- **Recommended control:** {f['recommended_control']}")
+                if exposure := f.get("process_exposure"):
+                    display = fmt_report_amount(Decimal(exposure["amount"]), exposure["currency"], grouped=True)
+                    lines.insert(len(lines) - 1, f"- **Transaction amount under review:** {exposure['currency']} {display}")
             if f["citations"]:
                 for cit in f["citations"]:
                     loc = f"{cit['file']}:{cit['row']}" if cit.get("row") is not None else str(cit["file"])
@@ -3142,6 +3197,8 @@ def sync_case_to_state_store(
         if not fid:
             continue
         synced_findings += 1
+        process_gap = bool(f.get("gap_type"))
+        state_finding_id = f"{case_id}:{fid}" if process_gap else fid
         st_raw = str(f.get("status") or "unexplained_anomaly")
         cont_status = {
             "verified_discrepancy": "confirmed",
@@ -3158,7 +3215,7 @@ def sync_case_to_state_store(
 
         store.upsert_issue_continuity(
             company_id=resolved_company,
-            issue_key=f"{f.get('check_kind') or 'finding'}:{fid}",
+            issue_key=f"{f.get('check_kind') or 'finding'}:{state_finding_id}",
             case_id=case_id,
             status=cont_status,
             summary=str(f.get("summary") or f.get("title") or fid),
@@ -3171,18 +3228,25 @@ def sync_case_to_state_store(
         if f.get("gap_type"):
             store.upsert_control_gap(
                 company_id=resolved_company,
-                gap_id=fid,
+                gap_id=state_finding_id,
                 case_id=case_id,
                 process_name=str(f.get("process_name") or "finance_ops"),
                 gap_type=str(f["gap_type"]),
                 applicable_control=str(f.get("recommended_control") or f.get("title") or fid),
+                remediation_status="closed" if fb_outcome == "dismissed" else "open",
                 review_scope=f.get("review_scope"),
+            )
+            missing = f.get("missing_evidence") or []
+            store.sync_case_task_need(
+                company_id=resolved_company, case_id=case_id, task_id=f"process-evidence:{fid}",
+                title=str(f.get("title") or fid), status="blocked" if missing and fb_outcome != "dismissed" else "done",
+                blocker=str(missing[0]) if missing else "",
             )
         if cont_status in {"confirmed", "inferred", "observed"}:
             conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
             store.upsert_decision(
                 company_id=resolved_company,
-                decision_id=f"DEC-{fid}",
+                decision_id=f"DEC-{state_finding_id}",
                 case_id=case_id,
                 title=str(f.get("title") or fid),
                 impact_amount=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,
@@ -3196,7 +3260,7 @@ def sync_case_to_state_store(
             conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
             store.upsert_decision(
                 company_id=resolved_company,
-                decision_id=f"DEC-{fid}",
+                decision_id=f"DEC-{state_finding_id}",
                 case_id=case_id,
                 title=str(f.get("title") or fid),
                 impact_amount=str(f["financial_impact"]) if f.get("financial_impact") is not None else None,

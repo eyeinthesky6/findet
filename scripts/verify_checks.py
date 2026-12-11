@@ -353,7 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctl.add_argument("--bank-closing-cash", default="", help="Optional bank statement closing cash balance for tie-out.")
     p_ctl.add_argument("--tolerance", default="1.00", help="Rounding tolerance for TB/BS/cash tie-outs (default 1.00).")
     p_ctl.add_argument("--flux-pct", default=None, help="MoM/YoY account flux variance threshold %% (inherits profile or default 25).")
-    p_ctl.add_argument("--flux-min-amount", default=None, help="Minimum monetary delta for flux & CapEx jump alerts (inherits profile or default 50000).")
+    p_ctl.add_argument("--flux-min-amount", default=None, help="Minimum monetary delta for flux & CapEx alerts in the review currency (INR default 50000).")
     p_ctl.add_argument("--capex-jump-pct", default=None, help="CapEx-vs-OpEx share jump threshold in percentage points (inherits profile or default 30).")
     p_ctl.add_argument("--suspense-min-amount", default="1.00", help="Minimum balance to flag suspense/clearing accounts (default 1.00).")
     p_ctl.add_argument("--coa-map", default="", help="Optional JSON string/file mapping normalized account names to roles (overrides regexes).")
@@ -378,7 +378,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pay.add_argument("--fnf", default="")
     p_pay.add_argument("--tolerance", default="1.00")
     p_pay.add_argument("--mom-spike-pct", default=None)
-    p_pay.add_argument("--mom-min-amount", default=None)
+    p_pay.add_argument("--mom-min-amount", default=None, help="Minimum salary movement in the review currency (INR default 5000).")
     _add_common_flags(p_pay)
 
     p_tax = sub.add_parser("tax-crossfile", help="Cross-reconcile GSTR-1/3B vs Sales, IRN gaps, 26AS vs Books TDS, and 201(1A).")
@@ -526,6 +526,19 @@ def _resolve_threshold(raw_val: str | None, profile: dict[str, Any] | None, key:
     if th.get(key) not in (None, ""):
         return parse_decimal(str(th[key]), key)
     return parse_decimal(fallback, key)
+
+
+def _resolve_monetary_threshold(
+    raw_val: str | None, profile: dict[str, Any] | None, key: str,
+) -> tuple[Decimal | None, str | None]:
+    if raw_val not in (None, ""):
+        return parse_decimal(raw_val, key), None
+    if profile:
+        thresholds = profile.get("investigation_thresholds") or {}
+        currency = str(profile.get("currency") or "").strip()
+        if currency and thresholds.get(key) not in (None, ""):
+            return parse_decimal(str(thresholds[key]), key), currency
+    return None, None
 
 
 def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None) -> dict[str, str] | None:
@@ -930,6 +943,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             raise FinDataError(
                 "Supply at least one input (--trial-balance, --pnl, or --balance-sheet) for controller check."
             )
+        flux_min_amount, flux_min_currency = _resolve_monetary_threshold(args.flux_min_amount, profile, "flux_min_amount")
         return check_controller_audit(
             load_records(args.trial_balance) if args.trial_balance else [],
             prior_trial_balance=load_records(args.prior_trial_balance) if args.prior_trial_balance else None,
@@ -939,7 +953,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             bank_closing_cash=parse_decimal(args.bank_closing_cash, "bank_closing_cash") if args.bank_closing_cash else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             flux_pct=_resolve_threshold(args.flux_pct, profile, "flux_pct", "25"),
-            flux_min_amount=_resolve_threshold(args.flux_min_amount, profile, "flux_min_amount", "50000"),
+            flux_min_amount=flux_min_amount,
+            flux_min_currency=flux_min_currency,
             capex_jump_pct=_resolve_threshold(args.capex_jump_pct, profile, "capex_jump_pct", "30"),
             suspense_min_amount=parse_decimal(args.suspense_min_amount, "suspense_min_amount"),
             default_currency=str(default_cur or ""),
@@ -954,6 +969,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "payroll":
+        mom_min_amount, mom_min_currency = _resolve_monetary_threshold(args.mom_min_amount, profile, "mom_min_amount")
         return check_payroll_reconciliation(
             load_records(args.payroll_register) if args.payroll_register else [],
             bank_payments=load_records(args.bank_payments) if args.bank_payments else None,
@@ -962,7 +978,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             fnf_settlements=load_records(args.fnf) if args.fnf else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             mom_spike_pct=_resolve_threshold(args.mom_spike_pct, profile, "mom_spike_pct", "25"),
-            mom_min_amount=_resolve_threshold(args.mom_min_amount, profile, "mom_min_amount", "5000"),
+            mom_min_amount=mom_min_amount,
+            mom_min_currency=mom_min_currency,
             default_currency=str(default_cur or ""),
             jurisdiction=review_jurisdiction,
         )

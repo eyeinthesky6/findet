@@ -237,7 +237,8 @@ def check_controller_audit(
     bank_closing_cash: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     flux_pct: Decimal = Decimal("25"),
-    flux_min_amount: Decimal = Decimal("50000"),
+    flux_min_amount: Decimal | None = None,
+    flux_min_currency: str | None = None,
     capex_jump_pct: Decimal = Decimal("30"),
     suspense_min_amount: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
@@ -253,6 +254,10 @@ def check_controller_audit(
     coverage_limitations: list[dict[str, Any]] = []
 
     currency = require_single_currency(all_rows, default_currency)
+    if flux_min_currency and flux_min_currency.upper() != currency:
+        flux_min_amount = None
+    if flux_min_amount is None and currency == "INR":
+        flux_min_amount = Decimal("50000")
     trial_by_scope: dict[tuple[str, str], dict[str, Any]] = {}
 
     assets_total = Decimal("0")
@@ -262,7 +267,8 @@ def check_controller_audit(
     expense_total = Decimal("0")
     cogs_total = Decimal("0")
     cash_bank_tb_total = Decimal("0")
-    has_cash_bank_account = False
+    cash_bank_rows: list[dict[str, Any]] = []
+    unmapped_cash_candidates: list[dict[str, Any]] = []
     has_bs_types = False
     has_pnl_types = False
     pnl_from_tb = False
@@ -293,10 +299,11 @@ def check_controller_audit(
         if acct_type == "asset":
             has_bs_types = True
             assets_total += net_dr
-            is_cash = (acct_role == "cash_bank") or (acct_role == "" and _CASH_BANK_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name))
-            if is_cash:
+            if acct_role == "cash_bank":
                 cash_bank_tb_total += net_dr
-                has_cash_bank_account = True
+                cash_bank_rows.append(row)
+            elif not acct_role and _CASH_BANK_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name):
+                unmapped_cash_candidates.append(row)
         elif acct_type == "liability":
             has_bs_types = True
             liabilities_total += -net_dr
@@ -331,7 +338,7 @@ def check_controller_audit(
             findings.append({
                 "kind": "persistent_suspense_or_clearing_balance",
                 "status": "corroborated_suspicion",
-                "severity": "high" if abs(net_dr) >= flux_min_amount else "medium",
+                "severity": "high" if flux_min_amount is not None and abs(net_dr) >= flux_min_amount else "medium",
                 "account_name": acct_name,
                 "currency": cur,
                 "excess_amount": fmt_report_amount(abs(net_dr), currency),
@@ -606,7 +613,14 @@ def check_controller_audit(
 
     # 8. Bank closing cash tie-out
     if bank_closing_cash is not None:
-        if has_cash_bank_account:
+        cash_periods = {str(first_supplied(row, "period", "reporting_period") or "").strip() for row in cash_bank_rows}
+        if len(trial_by_scope) > 1 or len(cash_periods) > 1:
+            coverage_limitations.append({
+                "kind": "cash_bank_scope_ambiguous",
+                "detail": "Provide the bank closing balance and trial balance for one entity, book and period at a time.",
+                "citations": [make_citation(row, "Confirm the closing balance scope") for row in cash_bank_rows[:5]],
+            })
+        elif cash_bank_rows and not unmapped_cash_candidates:
             cash_diff = cash_bank_tb_total - bank_closing_cash
             if abs(cash_diff) > tolerance:
                 findings.append({
@@ -623,12 +637,13 @@ def check_controller_audit(
                     "innocent_alternatives": [
                         "Unpresented cheques issued at month-end or deposits in transit (BRS timing items).",
                     ],
-                    "citations": [make_citation(trial_balance[0], f"Cash tie-out diff {fmt_report_amount(abs(cash_diff), currency)}")],
+                    "citations": [make_citation(row, "Mapped cash or bank account") for row in cash_bank_rows],
                 })
         else:
             coverage_limitations.append({
                 "kind": "cash_bank_accounts_not_identified",
-                "detail": "bank_closing_cash was supplied but no Cash/Bank Asset accounts were matched in the Trial Balance.",
+                "detail": "Confirm which trial balance accounts belong to the bank comparison. Map cash accounts as cash_bank and map other assets to their actual roles.",
+                "citations": [make_citation(row, "Confirm the account role") for row in unmapped_cash_candidates[:5]],
             })
 
     # 9. Prior-period flux, Retained Earnings roll-forward & CapEx-vs-OpEx ratio jump
@@ -666,7 +681,7 @@ def check_controller_audit(
                         f"unexplained diff = {fmt_report_amount(abs(eq_diff), currency)}."
                     ),
                     "innocent_alternatives": [
-                        "Fresh share capital infusion, prior-period adjustment (Ind AS 8 / AS 5), or direct reserve transfer.",
+                        "Fresh share capital infusion, prior-period correction, or direct reserve transfer.",
                     ],
                     "citations": [make_citation(trial_balance[0], f"Equity roll-forward diff {fmt_report_amount(abs(eq_diff), currency)}")],
                 })
@@ -679,7 +694,7 @@ def check_controller_audit(
         prior_capex, prior_opex, prior_cost_rows = _cost_balances(prior_by_key.values())
         cur_cap_op_denom = Fraction(capex_current) + Fraction(opex_current)
         pri_cap_op_denom = Fraction(prior_capex) + Fraction(prior_opex)
-        if cur_cap_op_denom > 0 and pri_cap_op_denom > 0:
+        if flux_min_amount is not None and cur_cap_op_denom > 0 and pri_cap_op_denom > 0:
             cur_capex_share = Fraction(capex_current) * 100 / cur_cap_op_denom
             pri_capex_share = Fraction(prior_capex) * 100 / pri_cap_op_denom
             share_jump = cur_capex_share - pri_capex_share
@@ -704,13 +719,19 @@ def check_controller_audit(
                 })
 
         # Account flux variance outliers
-        for akey in sorted(set(current_by_key.keys()) | set(prior_by_key.keys())):
+        if flux_min_amount is None:
+            coverage_limitations.append({
+                "kind": "controller_flux_threshold_missing",
+                "detail": f"Supply an approved account movement amount in {currency} with --flux-min-amount for flux and CapEx variance checks.",
+            })
+        flux_keys = sorted(current_by_key.keys() | prior_by_key.keys()) if flux_min_amount is not None else []
+        for akey in flux_keys:
             current_info = current_by_key.get(akey)
             pri_info = prior_by_key.get(akey)
             cur_val = current_info["net_dr"] if current_info else Decimal("0")
             pri_val = pri_info["net_dr"] if pri_info else Decimal("0")
             delta = cur_val - pri_val
-            if abs(delta) < flux_min_amount:
+            if flux_min_amount is None or abs(delta) < flux_min_amount:
                 continue
             reference_info = current_by_key[akey] if akey in current_by_key else prior_by_key[akey]
             acct_name = reference_info["name"]
@@ -764,7 +785,7 @@ def check_controller_audit(
         parameters={
             "tolerance": str(tolerance),
             "flux_pct": str(flux_pct),
-            "flux_min_amount": str(flux_min_amount),
+            "flux_min_amount": str(flux_min_amount) if flux_min_amount is not None else None,
             "capex_jump_pct": str(capex_jump_pct),
             "suspense_min_amount": str(suspense_min_amount),
             "default_currency": currency,

@@ -415,7 +415,7 @@ def test_bad_contractor_rule_leaves_other_rates_and_matches_running(
             {"payment_id": "P1", "invoice_ref": "A1", "vendor_id": "V1", "date": "2025-05-02", "amount": 99000},
             {"payment_id": "P2", "invoice_ref": "A2", "vendor_id": "V2", "date": "2025-05-02", "amount": 500},
         ],
-        deduction_rates=[Decimal("0.01")], default_currency="INR",
+        deduction_rates=[Decimal("0.01")], default_currency="INR", jurisdiction="IN",
     )
     assert not match["findings"]
     assert match["input_summary"]["matched_exact"] == match["input_summary"]["matched_net_of_deduction"] == 1

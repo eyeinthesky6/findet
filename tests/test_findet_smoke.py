@@ -2938,6 +2938,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             m_pays,
             deduction_rates=[Decimal("0.01"), Decimal("0.02")],
             default_currency="INR",
+            jurisdiction="IN",
         )
         tds_hits = [f for f in m_res["findings"] if f["kind"] == "tds_pan_rate_class_mismatch"]
         self.assertEqual(len(tds_hits), 2)
@@ -4857,6 +4858,7 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
             pays,
             deduction_rates=[Decimal("0.01"), Decimal("0.02")],
             as_of_date=dt.datetime(2026, 8, 1, 10, 30),
+            jurisdiction="IN",
         )
         self.assertEqual(m_res["parameters"]["as_of_date"], "2026-08-01")
         self.assertEqual(m_res["input_summary"]["unapplied_credit_notes"], 0)

@@ -33,6 +33,7 @@ from finmath import (
     split_export_copies,
     vendor_key,
 )
+from jurisdictions import review_jurisdiction_match
 
 _ADVANCE_MARKER_RE = re.compile(
     r"\b(?:advance|prepayment|prepaid|security\s+deposit|emd|earnest\s+money|mobilisation|mobilization|on\s+account)\b",
@@ -104,13 +105,22 @@ def _check_194c_pan_rate_class(
 ) -> tuple[int, dict[str, Any] | None]:
     """Screen a net settlement against the dated contractor rates by PAN class."""
     rate_str = net_match.get("matched_rate")
-    if jurisdiction not in {"", "IN"} or cur != "INR" or rate_str is None:
+    if cur != "INR" or rate_str is None:
         return finding_seq, None
-    pan = next((x["pan"] for x in (inv_list + pay_list) if x.get("pan")), "")
+    entries = inv_list + pay_list
+    pan = next((x["pan"] for x in entries if x.get("pan")), "")
     if not pan:
         return finding_seq, None
+    scopes = {review_jurisdiction_match(x["row"], "IN", declared=jurisdiction) for x in entries}
+    if scopes != {"included"}:
+        if "scope_unverified" in scopes and not any(gap["kind"] == "tds_jurisdiction_unverified" for gap in coverage):
+            coverage.append({
+                "kind": "tds_jurisdiction_unverified",
+                "detail": "Confirm Indian tax jurisdiction for both the invoice and settlement before applying the contractor deduction screen.",
+            })
+        return finding_seq, None
 
-    sec_blob = " ".join(x.get("tds_section", "") for x in (inv_list + pay_list)).upper()
+    sec_blob = " ".join(x.get("tds_section", "") for x in entries).upper()
     sec_clean = re.sub(r"[\s-]+", "", sec_blob)
     if any(tok in sec_clean for tok in ("194O", "194IA", "194Q", "LDC", "197")):
         return finding_seq, None
@@ -343,7 +353,8 @@ def check_invoice_payment_matching(
         "citations": [make_citation(first, "first row"), make_citation(copy, "repeated row")],
     } for first, copy in payment_copies)
 
-    tds_rate_sections = load_tds_rate_sections() if deduction_rates and jurisdiction in {"", "IN"} else {}
+    may_screen_indian_tds = review_jurisdiction_match({}, "IN", declared=jurisdiction) != "outside_scope"
+    tds_rate_sections = load_tds_rate_sections() if deduction_rates and may_screen_indian_tds else {}
     pos_invs: list[dict[str, Any]] = []
     credit_invs: list[dict[str, Any]] = []
     for row in unique_invoices:
@@ -542,12 +553,12 @@ def check_invoice_payment_matching(
                     "citations": [make_citation(inv["row"], f"quarter_end_inv={fmt_report_amount(inv['original_amount'], inv['currency'])}")]
                     + [make_citation(c["row"], f"next_q_cn={fmt_report_amount(abs(c['amount']), inv['currency'])}") for c in creds],
                     "alternative_explanations": [
-                        "Genuine post-delivery quality rejection or short-supply return documented with physical return GRN and transporter e-way bill.",
+                        "Genuine post-delivery quality rejection or short-supply return documented by a goods return or transport record.",
                         "Clerical duplicate billing generated at period close and reversed promptly upon reconciliation.",
                     ],
                     "recommended_corroboration": [
-                        "Inspect physical dispatch proof, e-way bill, transporter LR, and sales-return gate entry / GRN.",
-                        "Review incentive/sales-target cutoffs and credit-note GST reporting (GSTR-1 Table 9B / GSTR-2B ITC reversal).",
+                        "Inspect dispatch, transport and goods-return records.",
+                        "Review incentive and sales cutoffs, credit-note approval and the applicable sales tax reporting.",
                     ],
                 }
             )
@@ -834,7 +845,7 @@ def check_invoice_payment_matching(
                         "matched_rate": net_match["matched_rate"],
                         "base_used": net_match["base_used"],
                         "currency": first_inv["currency"],
-                        "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
+                        "reason": "Payment matches gross invoice minus a deduction. Verify it against the remittance, withholding record or processor fee invoice.",
                         "citations": [make_citation(active_invs[i]["row"]) for i in i_idxs]
                         + [make_citation(parsed_pays[p]["row"]) for p in p_idxs],
                     }
@@ -1016,7 +1027,7 @@ def check_invoice_payment_matching(
                     "matched_rate": nm["matched_rate"],
                     "base_used": nm["base_used"],
                     "currency": inv["currency"],
-                    "reason": "Payment matches gross invoice minus TDS/fee deduction; verify TDS certificate / Form 26AS or PG fee invoice.",
+                    "reason": "Payment matches gross invoice minus a deduction. Verify it against the remittance, withholding record or processor fee invoice.",
                     "citations": [make_citation(inv["row"]), make_citation(pay["row"])],
                 }
             )
@@ -1121,7 +1132,7 @@ def check_invoice_payment_matching(
                                 "matched_rate": nm["matched_rate"],
                                 "base_used": nm["base_used"],
                                 "currency": pay["currency"],
-                                "reason": "Batch payment equals multiple open invoices minus TDS/fee deduction.",
+                                "reason": "Batch payment equals multiple open invoices less a deduction. Verify the deduction breakdown.",
                                 "citations": [make_citation(active_invs[i]["row"]) for i in chosen_invs]
                                 + [make_citation(pay["row"])],
                             }
@@ -1234,7 +1245,7 @@ def check_invoice_payment_matching(
                     ],
                     "recommended_corroboration": [
                         "Obtain direct signed vendor balance confirmation, underlying PO/contract milestone schedule, and bank guarantee (if any).",
-                        "Confirm why advance has not converted to invoice/GRN within 90 days (note CGST/income-tax recoverability & write-off controls).",
+                        "Confirm why the advance is still open and check delivery, recoverability, and any applicable tax treatment.",
                     ],
                 }
             )

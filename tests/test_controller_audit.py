@@ -56,7 +56,7 @@ class TestControllerAudit(unittest.TestCase):
         # Assets = 600000 + 1000000 - 200000 - 50000 = 1350000
         # Liabilities + Equity = (220000 - 20000) + 1150000 = 1350000
         current_tb = [
-            _row("Cash at Bank - HDFC", "asset", debit="600000", row_no=2),
+            {**_row("Cash at Bank - HDFC", "asset", debit="600000", row_no=2), "account_role": "cash_bank"},
             _row("Plant & Machinery", "asset", debit="1000000", row_no=3),
             _row("Accumulated Depreciation", "asset", credit="200000", row_no=4),
             _row("Bank Overdraft - ICICI", "asset", credit="50000", row_no=5),

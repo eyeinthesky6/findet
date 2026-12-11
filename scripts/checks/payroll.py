@@ -21,6 +21,7 @@ from finmath import (
     require_single_currency,
     resolve_currency,
 )
+from jurisdictions import review_jurisdiction_match
 
 _EXITED_TOKENS = frozenset({"resigned", "terminated", "exited", "fnf", "full_and_final", "separated", "relieved"})
 _STATUTORY_HEAD_MAP = {
@@ -79,7 +80,8 @@ def check_payroll_reconciliation(
     fnf_settlements: list[dict[str, Any]] | None = None,
     tolerance: Decimal = Decimal("1.00"),
     mom_spike_pct: Decimal = Decimal("25"),
-    mom_min_amount: Decimal = Decimal("5000"),
+    mom_min_amount: Decimal | None = None,
+    mom_min_currency: str | None = None,
     default_currency: str | None = None,
     jurisdiction: str = "",
 ) -> dict[str, Any]:
@@ -87,13 +89,20 @@ def check_payroll_reconciliation(
     if not payroll_register and not bank_payments and not fnf_settlements:
         raise FinDataError("Supply --payroll-register (and optional --bank-payments / --prior-payroll / --challans / --fnf) for payroll check.")
 
-    all_rows = payroll_register + (bank_payments or []) + (prior_payroll or []) + (statutory_challans or []) + (fnf_settlements or [])
-    warnings = detect_prompt_injection_markers(all_rows)
+    statutory_rows_to_check = payroll_register + (statutory_challans or [])
+    statutory_scopes = {review_jurisdiction_match(row, "IN", declared=jurisdiction) for row in statutory_rows_to_check}
+    indian_statutory_scope = bool(payroll_register) and statutory_scopes == {"included"}
+    all_rows = payroll_register + (bank_payments or []) + (prior_payroll or []) + (fnf_settlements or [])
+    warnings = detect_prompt_injection_markers(all_rows + (statutory_challans or []))
     findings: list[dict[str, Any]] = []
     lookalikes: list[dict[str, Any]] = []
     coverage: list[dict[str, Any]] = []
 
-    currency = require_single_currency(all_rows, default_currency)
+    currency = require_single_currency(all_rows + ((statutory_challans or []) if indian_statutory_scope else []), default_currency)
+    if mom_min_currency and mom_min_currency.upper() != currency:
+        mom_min_amount = None
+    if mom_min_amount is None and currency == "INR":
+        mom_min_amount = Decimal("5000")
 
     # Index current payroll register
     reg_by_id: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -123,11 +132,12 @@ def check_payroll_reconciliation(
             reg_by_name[nname].append(row)
         reg_by_key[ekey].append(row)
 
-        for head, fields in statutory_fields.items():
-            amount = parse_optional_decimal(first_supplied(row, *fields), head)
-            if amount:
-                statutory_deducted[head] += amount
-                statutory_rows[head].append(row)
+        if indian_statutory_scope and statutory_challans is not None:
+            for head, fields in statutory_fields.items():
+                amount = parse_optional_decimal(first_supplied(row, *fields), head)
+                if amount:
+                    statutory_deducted[head] += amount
+                    statutory_rows[head].append(row)
 
     # 1. Repeated entries for the same payroll component.
     for ekey, erows in sorted(reg_by_key.items()):
@@ -223,7 +233,7 @@ def check_payroll_reconciliation(
         coverage.append({"kind": "bank_payments_missing", "detail": "No --bank-payments provided; payroll-to-bank tie-out skipped."})
 
     # 3. Month-over-Month Payroll Variance
-    if prior_payroll is not None:
+    if prior_payroll is not None and mom_min_amount is not None:
         prior_by_key: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
         for prow in prior_payroll:
             prior_by_key[_emp_key(prow)] += _gross_pay(prow)
@@ -248,11 +258,16 @@ def check_payroll_reconciliation(
                         "innocent_alternatives": ["Annual appraisal increment, sales commission, or approved joining/retention bonus."],
                         "citations": [make_citation(reg_rows[0], f"+{quantize_money(pct)}% MoM pay jump")],
                     })
-    else:
+    elif prior_payroll is None:
         coverage.append({"kind": "prior_payroll_missing", "detail": "No --prior-payroll provided; MoM employee salary variance skipped."})
+    else:
+        coverage.append({
+            "kind": "payroll_variance_threshold_missing",
+            "detail": f"Supply an approved salary variance amount in {currency} with --mom-min-amount.",
+        })
 
     # 4. Statutory Payroll Tie-Out (EPF / ESIC / PT / TDS)
-    if statutory_challans is not None:
+    if statutory_challans is not None and indian_statutory_scope:
         challan_paid: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
         challan_cites: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for crow in statutory_challans:
@@ -275,12 +290,17 @@ def check_payroll_reconciliation(
                     "currency": currency,
                     "excess_amount": fmt_report_amount(shortfall, currency),
                     "calculation": f"Payroll deducted {head.upper()} {fmt_report_amount(ded, currency)} vs. challan paid {fmt_report_amount(paid, currency)}; unpaid shortfall = {fmt_report_amount(shortfall, currency)}.",
-                    "innocent_alternatives": ["Challan payment scheduled before statutory due date (15th for EPF/ESIC, 7th for TDS) not yet exported."],
+                    "innocent_alternatives": ["A timely remittance may be missing from the export. Check the filing period and original payment receipt."],
                     "citations": [make_citation(row, f"{head.upper()} deduction") for row in statutory_rows[head]]
                     + challan_cites[head],
                 })
-    elif jurisdiction in {"", "IN"}:
+    elif indian_statutory_scope:
         coverage.append({"kind": "statutory_challans_missing", "detail": "No --challans provided; EPF/ESIC/PT/TDS challan tie-out skipped."})
+    elif statutory_challans is not None or "scope_unverified" in statutory_scopes:
+        coverage.append({
+            "kind": "payroll_statutory_jurisdiction_unverified",
+            "detail": "The India challan tie-out requires a payroll register and remittance records confirmed for India. Use the applicable country screen for other jurisdictions.",
+        })
 
     # 5. F&F Recovery Leakage
     fnf_rows = list(fnf_settlements or []) + [
@@ -318,7 +338,7 @@ def check_payroll_reconciliation(
         parameters={
             "tolerance": str(tolerance),
             "mom_spike_pct": str(mom_spike_pct),
-            "mom_min_amount": str(mom_min_amount),
+            "mom_min_amount": str(mom_min_amount) if mom_min_amount is not None else None,
             "default_currency": currency,
         },
         input_summary={

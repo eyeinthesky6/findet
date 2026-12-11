@@ -83,6 +83,7 @@ class TestV16PayrollTaxArClose(unittest.TestCase):
             statutory_challans=challans,
             fnf_settlements=fnf,
             default_currency="INR",
+            jurisdiction="IN",
         )
         kinds = {f["kind"] for f in res["findings"]}
         self.assertIn("duplicate_payroll_overtime_or_allowance", kinds)

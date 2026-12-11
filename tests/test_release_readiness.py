@@ -28,6 +28,20 @@ LIFECYCLE_ARCHIVE = os.environ.get("FINDET_LIFECYCLE_ARCHIVE", "")
 
 
 class TestReleaseReadiness(unittest.TestCase):
+    def test_archive_bytes_ignore_windows_checkout_line_endings(self) -> None:
+        script = """\
+from build_skill_release import git, release_files
+files = release_files('HEAD', '1.6.0-rc.1')
+assert b'\\r\\n' not in files['SKILL.md']
+assert files['README.md'] == git('show', 'HEAD:docs/INSTALL-SKILL-PACKAGE.md')
+"""
+        env = {**os.environ, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.autocrlf", "GIT_CONFIG_VALUE_0": "true"}
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script], cwd=TOOLS_DIR, env=env,
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_release_git_keeps_an_empty_config_value_after_environment_restore(self) -> None:
         script = """\
 import os

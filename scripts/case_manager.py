@@ -2771,7 +2771,10 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "1MB-25MB" if size_bytes < 25_000_000 else ">25MB"
         )
         sanitized_evidence.append({
-            "extension": fext if fext in {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".pdf"} else "other",
+            "extension": fext if fext in {
+                ".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".pdf",
+                ".docx", ".docm", ".doc", ".txt", ".md", ".eml", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
+            } else "other",
             "size_bucket": size_bucket,
             "source_category": ev.get("independence", "unknown"),
             "has_coverage_gaps": bool(ev.get("coverage_gaps")),

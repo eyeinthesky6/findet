@@ -212,6 +212,35 @@ def test_statement_totals_cannot_hide_an_opening_balance_break(tmp_path: Path) -
     assert [gap["kind"] for gap in result["coverage_limitations"]] == ["cash_register_opening_mismatch"]
 
 
+@pytest.mark.parametrize("posting_count", [0, "0", None])
+def test_inactive_statement_requires_explicit_zero_postings(tmp_path: Path, posting_count: int | str | None) -> None:
+    active = _csv(tmp_path / "active.csv", [_posted("A", "M", "2026-04-10", "20")])
+    inactive = tmp_path / "inactive.json"
+    inactive.write_text("[]", encoding="utf-8")
+    accounts = _csv(tmp_path / "owner.csv", [
+        {"entity_id": "CO", "bank_account_id": account, "account_type": "bank"} for account in ("A", "B")
+    ])
+    controls = tmp_path / "controls.json"
+    period = {"entity_id": "CO", "currency": "INR", "period_from": "2026-04-01", "period_through": "2026-04-30"}
+    controls.write_text(json.dumps([
+        {**period, "bank_account_id": "A", "statement_file": active.name,
+         "opening_balance": "100", "closing_balance": "120", "posting_count": 1},
+        {**period, "bank_account_id": "B", "statement_file": inactive.name,
+         "opening_balance": "0.44", "closing_balance": "0.44", "posting_count": posting_count},
+    ]), encoding="utf-8")
+    result = _run("verify_checks.py", "bank-register", "--bank-statements", active, "--bank-statements", inactive,
+                  "--owned-accounts", accounts, "--statement-controls", controls, "--as-of-date", "2026-04-30",
+                  "--positive-means", "inflow")
+    summary = result["cash_register_review"]
+    if posting_count is None:
+        assert summary["bank_closing_by_currency"] == {}
+        assert summary["verified_statements"] == 1
+        assert any(gap["kind"] == "cash_register_statement_control_unusable" for gap in result["coverage_limitations"])
+    else:
+        assert summary["bank_closing_by_currency"] == {"INR": "120.44"}
+        assert summary["verified_statements"] == 2 and not result["coverage_limitations"]
+
+
 def test_invoice_only_review_tracks_provider_credit_and_excludes_historical_late_cost(tmp_path: Path) -> None:
     scope = {"entity_id": "DEMO", "service_account_id": "PHONE", "currency": "INR", "credits": "0"}
     bills = _csv(tmp_path / "invoices.csv", [

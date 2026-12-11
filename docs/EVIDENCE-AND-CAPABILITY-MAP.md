@@ -25,6 +25,8 @@ Close each claim at the level the evidence can support. Public regulator exhibit
 
 The [Indian company exhibits](REAL-WORLD-PILOT-AND-LESSONS.md#actual-indian-company-bank-exhibits) cover source-linked balance and total checks, a real published amount discrepancy, and a duplicate across two statement extracts. They are recorded separately from the controlled refund, recurring-debit and internal-transfer tests.
 
+**Public US example.** For OME 2001 Mark Center, LLC in February 2025, FinDet tied all three bank statements using 30 posted movements and paired two transfers between the company's accounts. The exact closing balance of USD 1,561,709.55 rounds to the filing's USD 1,561,710. The filing reports about USD 31,263 more in both receipts and disbursements than the posted bank activity after removing those transfers. Obtain the cash receipts and disbursements journal for the same entity and month to explain the gross differences. The public replay covers one month. [Monthly operating report and bank statements, PDF pp. 2, 13–24](https://cases.stretto.com/public/x327/12734/PLEADINGS/1273404112580000000025.pdf#page=2)
+
 Measure row, date, sign, amount, currency, balance and reference agreement against the originals. Require exact agreement for material posted totals. Track flagged cases independently confirmed, expected cases missed, duplicate issue count, time to an actionable decision and whether funds were recovered or a control was repaired. Keep public replays, controlled tests and verified company outcomes visible in the evaluation record.
 
 ## Supplier payment review

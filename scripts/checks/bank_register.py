@@ -9,7 +9,7 @@ from typing import Any
 
 from checks.bank_balance import StatementMovement, check_statement_balances, parse_bank_amount
 from checks.bank_patterns import Scope, _gap, _load_movements, _money, _own_transfers, _scope, _text
-from finmath import FinDataError, detect_prompt_injection_markers, make_check_result, make_citation, parse_date, parse_decimal, quantize_money, split_export_copies
+from finmath import FinDataError, detect_prompt_injection_markers, first_supplied, make_check_result, make_citation, parse_date, parse_decimal, quantize_money, split_export_copies
 from jurisdictions import independent_record_sources
 
 _GROUP_TRANSFER_KINDS = frozenset({"cross_border_transfer", "intercompany_transfer", "fx_transfer"})
@@ -38,13 +38,14 @@ def _statement_checks(
             seen.add(source)
             source_rows = by_file.get(source, [])
             movements, _, errors = _load_movements(source_rows, end, date_format, positive_means, None)
-            count = _text(control, "posting_count")
-            valid_count = not count or count == str(len(movements))
+            count = first_supplied(control, "posting_count")
+            count_text = str(count).strip()
+            valid_count = count is None or count_text == str(len(movements))
             ordered = sorted(movements.values(), key=lambda item: item.row.get("_source_row", 0))
             if not valid_count or errors or any(parse_date(row.get("date"), fmt=date_format) > end for row in source_rows):
                 raise FinDataError("The statement export does not match the control period and count.")
             if (any(item.scope != scope or item.posted < start for item in ordered)
-                    or (not ordered and (count != "0" or source not in supplied_files))):
+                    or (not ordered and (count_text != "0" or source not in supplied_files))):
                 raise FinDataError("The posted rows must match the statement scope and period.")
         except (FinDataError, TypeError, ValueError):
             gaps.append(_gap("cash_register_statement_control_unusable", f"Verify account, period, posted rows and printed balances for {source}.", [control]))

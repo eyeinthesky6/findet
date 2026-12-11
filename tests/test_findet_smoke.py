@@ -1212,7 +1212,7 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
             )
             self.assertEqual(_detect_input_format(html_xls), "xls_html")
             insp_html = json.loads(self._run_script("map_table.py", "inspect", "--input", str(html_xls)).stdout)
-            self.assertIn("HTML table disguised as Excel (.xls)", insp_html["conversion_notice"])
+            self.assertIn("HTML table exported with an Excel (.xls) extension", insp_html["conversion_notice"])
             self.assertEqual(insp_html["suggested_currency_hint"], "INR")
 
             xml_xls = auth / "legacy_xml.xls"

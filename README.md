@@ -1,111 +1,67 @@
-<div align="center">
-
 # FinDet — Virtual Finance Department
 
-An India-first, local-first AI skill for founders, finance teams and Chartered Accountants. Use it to run a month-end close, ask a CFO question, check one finance process, or investigate leakage. FinDet keeps financial calculations and evidence on the local case, with exact `Decimal` arithmetic and source-row citations.
+Ask a finance question and start with one record you already have. FinDet helps founders and finance teams understand cash, reconcile payments, review payroll and taxes, and work through the monthly close. It shows what the records support, proposes the next action, and saves the work so the next session can pick it up.
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
-[![Synthetic Eval](https://img.shields.io/badge/synthetic%20eval-scripted%20baseline-blue.svg)](docs/EVALUATION-RESULTS.md)
-[![Agent Skills](https://img.shields.io/badge/Agent%20Skills-Claude%20%26%20Codex-blueviolet.svg)](SKILL.md)
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
+[![Agent Skills for Claude Code and Codex](https://img.shields.io/badge/agent%20skills-Claude%20Code%20%26%20Codex-blueviolet.svg)](SKILL.md)
+[![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-</div>
+## Start with one question
 
----
+Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.
+
+> How is my business doing? Start with the finance records I've authorized and tell me what I should do next.
+
+You can also ask a narrower question, such as “Which customer receipts reached the bank?” FinDet starts with the available evidence and asks for the next record or decision only when it would change the answer. [Finance roles and workstreams](playbooks/finance-department.md)
+
+| Start with | A useful first question |
+| --- | --- |
+| Bank statement | Which large or recurring payments should I review? |
+| Supplier bills and payments | Which bills look duplicated, unpaid, or unmatched? |
+| Customer invoices and bank receipts | Which amounts have cleared, and which need follow-up? |
+| Trial balance, P&L, or balance sheet | What moved this month, and which balances need reconciliation? |
+| Payroll and bank payments | Which payroll payments need a closer look? |
+| Indian purchase register and GSTR-2B | Which credits need reconciliation or supplier follow-up? |
+| Open receivables and payables | What could change my cash position over the next 13 weeks? |
+
+FinDet is built India-first. For the UK, UAE, and US, the jurisdiction guides show available checks and where local practitioner validation is still needed. [Country guides](references/jurisdiction-packs.md) · [Evaluation results](docs/EVALUATION-RESULTS.md)
 
 ## Install FinDet
 
-Use Python 3.11–3.13 and a local Codex or Claude Code client. Follow the [package install guide](docs/INSTALL-SKILL-PACKAGE.md) for a versioned archive, the included sample and rollback. While the first stable package awaits publication, use a development installation.
+Use Python 3.11–3.13 and the local Codex or Claude Code client. To try the current development version, choose either method below.
 
-### Development install with `npx skills`
+**With Node.js**
 
-Requires Node.js and installs from the current development branch.
 ```bash
 npx skills add eyeinthesky6/findet --skill findet --agent codex claude-code --copy
 ```
 
-### Development install with Git and Python
+**With Git and Python**
+
 ```bash
 git clone https://github.com/eyeinthesky6/findet.git
 cd findet
-python scripts/install_skill.py --with-doc-libs    # adds binary .xls, digital .pdf, .xlsb
-# Optional for 25k–500k+ row exports:
-# python scripts/install_skill.py --with-scale-libs  # adds DuckDB + RapidFuzz
-# Optional OCR for scanned PDFs and printed images (asks for your permission first):
-# python scripts/install_skill.py --with-ocr-trial  # adds local OCR; results stay flagged as unverified
+python scripts/install_skill.py
 ```
-*(Core CSV, TSV, XLSX/XLSM, ODS, HTML/XML `.xls`, JSON, Word `.docx`/`.docm`/`.doc`, and other built-in formats work with **zero external dependencies** on Python 3.11+ stdlib. Scanned PDFs and images read on demand after opt-in `--ocr-trial`. Plain-text, Markdown, `.eml`, PDF and Word documents can be read as evidence with source citations.)*
 
----
+CSV, XLSX, JSON, and other built-in formats are ready with the core install. If a later file needs a PDF reader, legacy spreadsheet support, large-file tools, or OCR, use the optional setup for that file. [Package and optional setup guide](docs/INSTALL-SKILL-PACKAGE.md)
 
-## Paste This Starter Prompt Into Claude Code or Codex
+## How your work is handled
 
-Just open Claude Code (`/findet`) or Codex (`$findet`) and paste:
-
-> "Tell me how my business is doing and what I should do next. Start with the finance records I’ve authorized for this review."
-
-Start with one file or a specific question, such as “Are these receipts in the bank?” FinDet can call one specialist role or coordinate the close, then tell you what it found and which missing record would change the answer. [Finance roles and workstreams](playbooks/finance-department.md)
-
----
-
-## Start With Whatever File You Have
-
-US, UK and UAE businesses can start with one authorized bank export, invoice register, ledger or balance sheet. FinDet uses the records in hand to choose a check and looks for supporting evidence within the sources you've authorized. When a gap affects the result, FinDet asks for the one record or clarification that can resolve it. [Country evidence discovery](references/jurisdiction-packs.md#evidence-first-intake)
-
-| What You Have Today | What FinDet Checks Immediately |
-| --- | --- |
-| **1 Bank Statement** *(CSV, XLS, XLSX, or digital/password PDF)* | Monthly cash burn, sudden recurring SaaS/vendor hikes, failed/returned payments, own-account transfers, cash limits. |
-| **Vendor Bills / Invoice PDFs** *(CSV, XLSX, PDFs, images)* | Exact/near-duplicate bills (`INV-1001` vs `INV 1001`), GST slab math errors, sequence inversions, cloned templates, Photoshop/AI-edited PDFs. |
-| **Bank Statement + Vendor Bills** | Double-paid bills, unbacked payments, TDS (`1%`/`2%`/`10%`) & Razorpay/PG fee (`2.36%`) shortfalls, stale unadjusted advances. |
-| **Purchase Register + GSTR-2B** *(GSTN JSON or multi-sheet XLSX)* | Missing credits, Sec 17(5) blocked credits, Rule 37 180-day unpaid ITC, Rule 37A unfiled 3B, Mod-36 GSTIN/PAN checks + vendor follow-up workbook. |
-| **Tally / Zoho Trial Balance, P&L & Balance Sheet** | `Dr = Cr` & `Assets = Liabilities + Equity`, Retained Earnings roll-forward, stuck suspense/intercompany accounts, negative inventory, contra-natural balances, CapEx jumps, MoM/YoY flux outliers. |
-| **Payroll + Bank / Challans / Exit List** | Unapproved bank payouts, duplicate overtime, post-resignation salary leaks (leaving genuine delayed F&F/gratuity alone), F&F recovery leakage, unpaid EPF/ESIC/PT/TDS challans. |
-| **Sales Register + GSTR-1 / 3B + Form 26AS** | Unreported sales, missing e-Invoice IRNs, RCM Table 3.1(d) vs 4(A) mismatches, short TDS deductions, late deposit interest (Sec 201(1A)), unbooked 26AS credits. |
-| **Open AR/AP + Contracts + Inventory/BRS** | 13-week rolling cash crunch & runway, MSME 45-day Sec 43B(h) & Sec 16 interest, CC/OD Drawing Power gaps, AR receipt lapping, write-off SoD, SaaS deferred revenue cutoff, BRS stale items, FX revaluation. |
-
----
-
-## Financial checks and discovery
+- **Records and continuity.** FinDet reads authorized records and keeps working copies, citations, and case history in your private workspace. Original records stay intact. A cloud model may receive inspected excerpts through your configured client.
+- **Evidence and review.** Financial checks use precise arithmetic and retain source references. Reports distinguish findings supported by the evidence from observations that need another check. A document's software tags or scanner metadata can guide a follow-up with the supplier or another independent source.
+- **Approval.** FinDet can prepare the next step and ask for the specific permission it needs before a consequential external action. [Product charter](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md)
 
 <details>
-<summary><strong>View core checks by domain</strong></summary>
+<summary>Check catalog and developer verification</summary>
 
-- **Banking & POS:** `bank-activity`, `bank-close`, `bank-patterns`, `bank-register`, `bank-review`, `register`
-- **AP, Procurement & Assets:** `duplicates`, `match`, `vendors`, `completeness`, `discrepancies`, `procurement`, `operational-review`, `asset-continuity`, `invoice-forensics`
-- **Financial Controller & Close (V1.6):** `controller`, `payroll`, `tax-crossfile`, `ar-close`, `fpa-audit`, `statutory-audit`, `treasury-audit`, `check-delta`
-- **Tax, Cash & Forensics:** `gst-itc`, `spend-summary`, `cfo-cashflow`, `custom-rules`, `forensics`
+- [Founder capabilities guide](references/capabilities.md)
+- [Command reference](references/cli-routing.md)
+- [Roadmap](docs/ROADMAP.md)
+- [Public record replays and pilot results](docs/EVALUATION-RESULTS.md)
 
-</details>
-
----
-
-## Architecture & Guarantees
-
-1. **Read-Only & Private:** Original files are never modified; cases and company profiles live in your private local folder outside Git and cloud sync (`OneDrive`/`Google Drive`/`Dropbox`), with zero telemetry. *(When using cloud-hosted Claude/Codex, inspected excerpts are sent to your configured model provider.)*
-2. **Agent + Deterministic Code Split:** The agent handles messy Chart-of-Accounts classification (`profile_manager.py save-coa-map`), company-calibrated materiality & bank DP margins (`set-thresholds`), contextual `lookalikes_filtered` judgment, and ID-less cross-module correlation; Python handles all `Decimal` arithmetic, statutory rules, and SHA-256 tamper protection.
-3. **Mandatory Number-Parity Gate:** Every case report (`.md` + Excel 2007+ `.xlsx`) must pass `review_report.py` (`"passed": true`) verifying exact `Decimal` parity and `file:row` citations before numbers are presented.
-
----
-
-## Verification & Quality Gates
-
-```powershell
-# Run stdlib unit & property suite (zero external dependencies)
-python -m unittest discover -s tests -v
-
-# Run full pytest + benchmark/workflow suite (requires requirements-dev.txt)
-python -m pytest -q --benchmark-disable
-
-# Run deterministic synthetic benchmark evaluation (scripted paths; see docs/EVALUATION-RESULTS.md for scope & limits)
-python eval/run_blind_eval.py --seed 20261123
+```bash
+python -m unittest discover -s tests -p test_invoice_forensics.py -q
 ```
 
----
-
-## Documentation
-- [Skill Entrypoint](SKILL.md) · [Founder Capabilities Guide](references/capabilities.md) · [CLI Routing Guide](references/cli-routing.md) · [Jurisdiction Packs (IN/UK/UAE/US)](references/jurisdiction-packs.md)
-- [Product Charter](docs/PRODUCT.md) · [Architecture](docs/ARCHITECTURE.md) · [V1.6 Modules Roadmap](docs/V1.6-OPTIONAL-MODULES-ROADMAP.md) · [License (MIT)](LICENSE)
-- [Blind Evaluation Results](docs/EVALUATION-RESULTS.md) · [Real-World Format Pilots](docs/REAL-WORLD-PILOT-AND-LESSONS.md) · [Install From Package](docs/INSTALL-SKILL-PACKAGE.md)
-- Playbooks: [Controller Audit](playbooks/controller-audit.md) · [Vendor Payments](playbooks/vendor-payments.md) · [Revenue & Receivables](playbooks/revenue-receivables.md) · [GSTR-2B ITC](playbooks/gst-itc-reconciliation.md) · [CFO 13-Week Cash Flow](playbooks/cfo-cashflow-runway.md) · [General Triage](playbooks/general-leakage-triage.md)
-
-*No financial records, customer data, credentials, or case files belong in this repository.*
+</details>

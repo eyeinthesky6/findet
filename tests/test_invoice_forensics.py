@@ -29,7 +29,7 @@ class TestInvoiceForensics(unittest.TestCase):
                 b"/ModDate (D:20260501100000) >>\nendobj\n2 0 obj\n<< /Font << /F1 3 0 R >> >>\nBT /F1 12 Tf (Tax Invoice) Tj ET\n%%EOF"
             )
 
-            # 2. Tampered / AI-edited PDF (Photoshop + ModDate 20d after CreationDate + flattened image without font)
+            # 2. PDF with editor metadata, a later modification date, and a scanned page
             forged_pdf = tdir / "edited_invoice.pdf"
             forged_pdf.write_bytes(
                 b"%PDF-1.4\n1 0 obj\n<< /Producer (Adobe Photoshop 25.0) /Creator (Canva) "
@@ -48,6 +48,10 @@ class TestInvoiceForensics(unittest.TestCase):
             self.assertIn(("edited_invoice.pdf", "invoice_flattened_image_pdf"), kinds_by_doc)
             self.assertIn(("ai_receipt.png", "invoice_document_editor_or_ai_metadata"), kinds_by_doc)
             self.assertFalse(any(f["document"] == "tally_clean.pdf" for f in res["findings"]))
+            for finding in res["findings"]:
+                if finding["kind"] == "invoice_document_editor_or_ai_metadata":
+                    self.assertEqual(finding["status"], "unexplained_anomaly")
+                    self.assertIn("Compare", finding["calculation"])
 
     def test_detects_tabular_tax_slab_inversion_and_cross_vendor_template(self) -> None:
         invoices = [

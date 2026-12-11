@@ -14,6 +14,13 @@ One virtual finance department uses shared cases, company memory, evidence and d
 - Respect the action ladder from observation through recommendation and preparation to explicit execution approval or an approved reversible policy. Keep access and action authority scoped to the actual destination and operation.
 - Default to Simple mode. Load identity, goals, freshness, open decisions and relevant versions first. Demand-load detail. Explain the highest-impact result and next action in plain language. Guided and Advanced views can expose the evidence and calculations.
 
+## Start with useful work
+
+- Begin with the user's question and the records or access already available. Complete a safe, useful step before asking for more setup. When work needs several inputs, ask for the smallest one that unlocks the next decision and continue independent work.
+- Describe capabilities in terms of what can be completed with the current evidence and installed tools. Keep optional setup, developer diagnostics, and deeper explanations available on request or when they affect the result. Use plain language for required steps and take authorized setup steps yourself.
+- Handle routine retries and read-only conversions in the background. If an issue affects the answer, say which result is affected and what would resolve it. Explain real data exposure and consequential changes before seeking the applicable permission. Use firm language when the evidence or impact warrants it.
+- Describe an unusual pattern as an observation and name a practical check. Tool metadata, a scan, or a missing approval export calls for corroboration before drawing a conclusion about conduct. Keep caution grounded in the actual evidence and show material limitations clearly.
+
 ## Verification
 
 - Start with the smallest check that exercises the change. Resolve and rerun a failed focused check before expanding. Tell the user what related coverage you are adding and why.

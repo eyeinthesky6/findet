@@ -1,4 +1,4 @@
-"""Invoice Fraud & AI/Document Tampering Forensics (PDF/Image metadata + tabular invoice integrity)."""
+"""Screen invoice records and document metadata for leads that warrant a closer look."""
 
 from __future__ import annotations
 
@@ -164,7 +164,7 @@ def check_invoice_forensics(
 
     currency = resolve_currency(inv_rows[0], default_currency, allow_unspecified=True) if inv_rows else (default_currency or "UNSPECIFIED")
 
-    # 1. Document metadata & flattened-image PDF checks
+    # Metadata reflects file processing. Confirm invoice content against independent records before attributing a change.
     docs_scanned = 0
     for fpath in sorted(paths, key=lambda p: str(p)):
         if not fpath.exists() or not fpath.is_file():
@@ -186,16 +186,16 @@ def check_invoice_forensics(
                 if high_hits:
                     findings.append({
                         "kind": "invoice_document_editor_or_ai_metadata",
-                        "status": "corroborated_suspicion",
-                        "severity": "high",
+                        "status": "unexplained_anomaly",
+                        "severity": "medium",
                         "document": fpath.name,
                         "currency": currency,
                         "tools_detected": high_hits,
                         "producer": info.get("Producer", ""),
                         "creator": info.get("Creator", ""),
                         "calculation": (
-                            f"PDF '{fpath.name}' metadata contains image-manipulation or AI-tool signature(s): "
-                            f"{', '.join(high_hits)}."
+                            f"PDF '{fpath.name}' has these software tags: {', '.join(high_hits)}. "
+                            "Compare its invoice details with the original from the supplier."
                         ),
                         "innocent_alternatives": [
                             "Legitimate vendor scanned or re-exported receipt using an image tool.",
@@ -259,13 +259,14 @@ def check_invoice_forensics(
                 if high_img:
                     findings.append({
                         "kind": "invoice_document_editor_or_ai_metadata",
-                        "status": "corroborated_suspicion",
-                        "severity": "high",
+                        "status": "unexplained_anomaly",
+                        "severity": "medium",
                         "document": fpath.name,
                         "currency": currency,
                         "tools_detected": high_img,
                         "calculation": (
-                            f"Image '{fpath.name}' metadata contains editing/AI software tag(s): {', '.join(high_img)}."
+                            f"Image '{fpath.name}' has these software tags: {', '.join(high_img)}. "
+                            "Compare the receipt details with the original or a posted transaction."
                         ),
                         "innocent_alternatives": [
                             "Receipt photo cropped or annotated in an image editor before reimbursement upload.",

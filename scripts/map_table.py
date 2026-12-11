@@ -940,7 +940,7 @@ def _read_raw_table(
         elif detected_fmt == "xls_html":
             text, encoding_detected = read_text_auto(path)
             raw_non_empty = _read_html_table_rows(text, path.name)
-            conversion_notice = "Converted HTML table disguised as Excel (.xls) read-only in memory (original file untouched)."
+            conversion_notice = "Read an HTML table exported with an Excel (.xls) extension. The original file is intact."
         elif detected_fmt in {"word_docx", "word_doc"}:
             blocks, word_warnings = read_word_blocks(path)
             security_warnings.extend(word_warnings)

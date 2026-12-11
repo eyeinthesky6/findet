@@ -12,6 +12,8 @@ For a finance-department request or a specific role, use the [finance roles play
 
 ## Workspace and saved files
 
+Start with the user's question and the authorized records already available. Lead with one supported observation or completed step, then ask for the smallest input that would change the next decision. Keep optional setup and routine technical details behind that result. If a limitation affects the result, name the affected part and explain how to move it forward. Explain real sharing or external actions before seeking permission. Treat document metadata and unusual patterns as leads to verify against independent records.
+
 Use one private local workspace where the host grants write access. Use the user's chosen workspace or case folder when it fits that grant. Otherwise, use the host's private writable workspace and default the case to `<workspace>/findet-cases/<case-id>`. The workspace must meet the case's privacy requirements. If the only available workspace is a code repository or synced folder, ask for a private workspace before saving case data.
 
 - Keep the case ledger, hypotheses, manifest, and journal in the case folder. Save downloaded evidence snapshots, mapping output, drafts, and check output to `working/`. Keep optional scratch files there as well. Save reviewed Markdown, Excel and requested diagnostics to `reports/`.

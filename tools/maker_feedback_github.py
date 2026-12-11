@@ -16,7 +16,7 @@ from finmath import FinDataError
 from feedback_transport import POLICY_VERSION, PUBLIC_ISSUE_REPOSITORY, PUBLIC_ISSUES_URL, _NoRedirect, validate_report
 
 API_URL = f"https://api.github.com/repos/{PUBLIC_ISSUE_REPOSITORY}/issues"
-TOKEN_ENV = "FINDET_FEEDBACK_GITHUB_TOKEN"
+CREDENTIAL_VARIABLE = "FINDET_FEEDBACK_GITHUB_TOKEN"
 
 
 class DeliveryError(Exception):
@@ -48,12 +48,12 @@ def issue_contents(marker: str, fields: dict[str, str]) -> dict[str, str]:
 class GitHubIssues:
     def __init__(self, token: str) -> None:
         if not token or any(character.isspace() for character in token):
-            raise DeliveryError(f"Set {TOKEN_ENV} on the maintainer service to enable issue delivery.")
+            raise DeliveryError(f"Set {CREDENTIAL_VARIABLE} on the maintainer service to enable issue delivery.")
         self._token = token
 
     @classmethod
     def configured(cls) -> GitHubIssues:
-        return cls(os.environ.get(TOKEN_ENV, "").strip())
+        return cls(os.environ.get(CREDENTIAL_VARIABLE, "").strip())
 
     def _request(self, query: str = "", payload: dict[str, str] | None = None) -> Any:
         request = Request(API_URL + query, method="POST" if payload is not None else "GET",

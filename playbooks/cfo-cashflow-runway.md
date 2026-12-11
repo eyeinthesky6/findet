@@ -1,6 +1,6 @@
 # Virtual CFO 13-Week Cash Flow & Runway Playbook
 
-When preparing a CFO brief, pass the JSON saved by the cash forecast with `--cashflow-json`. FinDet uses the forecast for the brief's entity, currency and reporting period. Supply the opening balance for that date. Provide receivables and payables independently. An absent side stays unknown, and an explicitly supplied zero remains a valid balance.
+When preparing a CFO brief, pass the JSON saved by the cash forecast with `--cashflow-json`. FinDet uses the forecast for the brief's entity, currency and reporting period. Supply the opening balance for that date. Provide receivables and payables independently. An absent side stays unknown, and an explicitly supplied zero remains a valid balance. Scenario balances also stay unknown when opening cash or a required cost assumption is missing. A scenario can show a calculated change when that change is supported by the supplied assumptions.
 
 ## Trigger
 Use when a founder, controller, or Virtual CFO asks for:

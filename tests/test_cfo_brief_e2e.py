@@ -15,12 +15,39 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from cfo_brief import build_cfo_brief  # noqa: E402
+from cfo_brief import build_cfo_brief, simulate_scenario  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
+
+
+    def test_scenario_deltas_stay_reproducible_without_inventing_missing_baselines(self) -> None:
+        baseline = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": "900.00",
+                             "operating_profit": "700.00", "cash_balance": "1000.00"}}
+        scenarios = [
+            ("collections", {"collect_ar_amount": "200"}, "200.00"),
+            ("operating cost reduction", {"cut_opex_pct": "10"}, "20.00"),
+            ("revenue shock", {"revenue_delta_pct": "-10"}, "-90.00"),
+            ("hiring", {"new_hire_monthly_cost": "150"}, "-150.00"),
+            ("deferred supplier payment", {"defer_ap_amount": "50"}, "50.00"),
+        ]
+        for name, assumptions, expected in scenarios:
+            with self.subTest(name=name):
+                result = simulate_scenario(baseline=baseline, scenario_name=name, **assumptions)
+                self.assertEqual(result["deltas"]["cash_balance_delta"], expected)
+
+        incomplete = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": None,
+                               "operating_profit": None, "cash_balance": None}}
+        collect = simulate_scenario(baseline=incomplete, scenario_name="collect", collect_ar_amount="200")
+        self.assertIsNone(collect["baseline"]["cash_balance"])
+        self.assertIsNone(collect["projected"]["cash_balance"])
+        self.assertEqual(collect["deltas"]["cash_balance_delta"], "200.00")
+        shock = simulate_scenario(baseline=incomplete, scenario_name="shock", revenue_delta_pct="-10")
+        self.assertEqual(shock["projected"]["revenue"], "900.00")
+        self.assertIsNone(shock["projected"]["operating_profit"])
+        self.assertIsNone(shock["deltas"]["cash_balance_delta"])
 
     def test_native_forecast_and_partial_working_capital_preserve_source_scope(self) -> None:
         pnl = [{"revenue": "1000", "cogs": "100", "opex": "200", "currency": "USD"}]

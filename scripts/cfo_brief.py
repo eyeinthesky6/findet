@@ -543,11 +543,11 @@ def simulate_scenario(
     """Deterministic counterfactual simulator (#32 §55); never modifies baseline snapshot."""
     kpis = baseline["kpis"]
     cur = str(kpis["currency"])
-    rev = parse_optional_decimal(kpis.get("revenue"), "revenue", default=Decimal("0")) or Decimal("0")
-    gp = parse_optional_decimal(kpis.get("gross_profit"), "gross_profit", default=Decimal("0")) or Decimal("0")
-    op_prof = parse_optional_decimal(kpis.get("operating_profit"), "operating_profit", default=Decimal("0")) or Decimal("0")
-    cash = parse_optional_decimal(kpis.get("cash_balance"), "cash_balance", default=Decimal("0")) or Decimal("0")
-    opex = gp - op_prof
+    rev = _known_decimal(kpis.get("revenue"), "revenue")
+    gp = _known_decimal(kpis.get("gross_profit"), "gross_profit")
+    op_prof = _known_decimal(kpis.get("operating_profit"), "operating_profit")
+    cash = _known_decimal(kpis.get("cash_balance"), "cash_balance")
+    opex = gp - op_prof if gp is not None and op_prof is not None else None
 
     ar_in = parse_optional_decimal(collect_ar_amount, "collect_ar_amount", default=Decimal("0")) or Decimal("0")
     opex_cut_p = parse_optional_decimal(cut_opex_pct, "cut_opex_pct", default=Decimal("0")) or Decimal("0")
@@ -556,14 +556,19 @@ def simulate_scenario(
     ap_defer = parse_optional_decimal(defer_ap_amount, "defer_ap_amount", default=Decimal("0")) or Decimal("0")
 
     rev_factor = Decimal("1") + (rev_delta_p / Decimal("100"))
-    scen_rev = _q2(rev * rev_factor)
-    # Assume proportional variable COGS when revenue moves
-    scen_gp = _q2(gp * rev_factor)
-    scen_opex = _q2((opex * (Decimal("1") - (opex_cut_p / Decimal("100")))) + hire_cost)
-    scen_op_profit = _q2(scen_gp - scen_opex)
-    profit_delta = _q2(scen_op_profit - op_prof)
-    scen_cash = _q2(cash + ar_in + ap_defer + profit_delta)
-    cash_delta = _q2(scen_cash - cash)
+    scen_rev = _q2(rev * rev_factor) if rev is not None else None
+    # Assume proportional variable COGS when revenue moves.
+    scen_gp = _q2(gp * rev_factor) if gp is not None else None
+    scen_opex = _q2(opex * (Decimal("1") - opex_cut_p / Decimal("100")) + hire_cost) if opex is not None else None
+    gross_effect = scen_gp - gp if scen_gp is not None and gp is not None else (None if rev_delta_p else Decimal("0"))
+    expense_effect = scen_opex - opex if scen_opex is not None and opex is not None else (None if opex_cut_p else _q2(hire_cost))
+    profit_delta = _q2(gross_effect - expense_effect) if gross_effect is not None and expense_effect is not None else None
+    scen_op_profit = _q2(op_prof + profit_delta) if op_prof is not None and profit_delta is not None else None
+    cash_delta = _q2(ar_in + ap_defer + profit_delta) if profit_delta is not None else None
+    scen_cash = _q2(cash + cash_delta) if cash is not None and cash_delta is not None else None
+
+    def money(value: Decimal | None) -> str | None:
+        return str(_q2(value)) if value is not None else None
 
     return {
         "scenario_name": scenario_name,
@@ -576,19 +581,19 @@ def simulate_scenario(
             "defer_ap_amount": str(ap_defer),
         },
         "baseline": {
-            "revenue": str(_q2(rev)),
-            "operating_profit": str(_q2(op_prof)),
-            "cash_balance": str(_q2(cash)),
+            "revenue": money(rev),
+            "operating_profit": money(op_prof),
+            "cash_balance": money(cash),
         },
         "projected": {
-            "revenue": str(scen_rev),
-            "gross_profit": str(scen_gp),
-            "operating_profit": str(scen_op_profit),
-            "cash_balance": str(scen_cash),
+            "revenue": money(scen_rev),
+            "gross_profit": money(scen_gp),
+            "operating_profit": money(scen_op_profit),
+            "cash_balance": money(scen_cash),
         },
         "deltas": {
-            "operating_profit_delta": str(profit_delta),
-            "cash_balance_delta": str(cash_delta),
+            "operating_profit_delta": money(profit_delta),
+            "cash_balance_delta": money(cash_delta),
         },
     }
 

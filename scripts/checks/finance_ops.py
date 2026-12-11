@@ -1595,6 +1595,8 @@ def check_cfo_cashflow_forecast(
             "min_runway_weeks": str(min_runway),
             "min_cash_buffer": fmt_report_amount(cash_buffer, primary_cur),
             "opening_cash": fmt_report_amount(opening_cash, primary_cur) if opening_cash is not None else None,
+            "opening_cash_currency": primary_cur if opening_cash is not None else None,
+            "entity_id": next(iter(entities), None),
             "default_currency": default_currency,
             "date_format": date_format,
         },

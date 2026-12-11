@@ -78,6 +78,44 @@ def _known_decimal(value: Any, field: str) -> Decimal | None:
     return parse_optional_decimal(value, field)
 
 
+def _forecast_summary(
+    cashflow: dict[str, Any], entity: str, period: str, currency: str, limits: list[str],
+) -> dict[str, Any]:
+    if cashflow.get("check") != "cfo_cashflow":
+        return cashflow.get("summary") or cashflow
+    scope = cashflow.get("review_scope") or {}
+    params = cashflow.get("parameters") or {}
+    source_entity = str(scope.get("entity_id") or params.get("entity_id") or "").strip()
+    source_period = str(scope.get("period") or str(params.get("as_of_date") or "")[:7])
+    if ((source_entity and source_entity.casefold() != entity.strip().casefold())
+            or (source_period and source_period != period)
+            or (scope.get("currency") and scope["currency"] != currency)):
+        limits.append("Cash forecast covers a different entity, period or currency. Run it for this brief.")
+        return {}
+    inputs = cashflow.get("input_summary") or {}
+    currencies = inputs.get("currency_summary") or {}
+    if currency not in currencies:
+        limits.append(f"Cash forecast does not include {currency} movements.")
+        return {}
+    opening_currency = params.get("opening_cash_currency") or params.get("default_currency")
+    if not opening_currency and len(currencies) == 1:
+        opening_currency = currency
+    if opening_currency != currency or params.get("opening_cash") is None:
+        return {}
+    weekly = (inputs.get("rolling_13_week_forecast") or {}).get(currency) or []
+    balances = [
+        (value, row["week"]) for row in weekly
+        if row.get("week") is not None and (value := _known_decimal(row.get("closing_cash"), "closing_cash")) is not None
+    ]
+    trough = min(balances, default=None)
+    return {
+        "opening_cash": params["opening_cash"],
+        "runway_weeks": currencies[currency].get("runway_weeks"),
+        "trough_cash": trough[0] if trough else None,
+        "trough_week": trough[1] if trough else None,
+    }
+
+
 def _pnl_totals(
     rows: list[dict[str, Any]], columns: dict[str, str], coa: dict[str, str],
 ) -> dict[str, Decimal | None]:
@@ -197,18 +235,24 @@ def build_cfo_brief(
     trough_cash: Decimal | None = None
     trough_week: int | None = None
     cash_trust = "unknown"
+    cash_source = "cash_input"
     if cashflow_json:
-        summ = cashflow_json.get("summary") or cashflow_json
-        if cash_bal is None:
-            cash_bal = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
+        summ = _forecast_summary(cashflow_json, entity, period, cur, limitations)
+        opening = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
+        if cash_bal is not None and opening is not None and cash_bal != opening:
+            limitations.append("The forecast used a different opening balance. Rerun it with the current cash balance.")
+            summ = {}
+        elif cash_bal is None:
+            cash_bal = opening
+            cash_source = "cash_forecast"
         runway_weeks = _known_decimal(summ.get("runway_weeks"), "runway_weeks")
         trough_cash = _known_decimal(first_supplied(summ, "trough_cash", "minimum_projected_cash"), "trough_cash")
         if summ.get("trough_week") is not None:
             trough_week = int(summ["trough_week"])
-        if cash_bal is not None or runway_weeks is not None or trough_cash is not None:
-            cash_trust = "stale" if has_stale else "derived"
-        else:
-            limitations.append("The supplied forecast contains no usable cash or runway values.")
+        if cash_bal is not None:
+            cash_trust = "stale" if has_stale else ("derived" if cash_source == "cash_forecast" else "verified")
+        if not summ:
+            limitations.append("The supplied forecast has no usable cash and runway values for this brief.")
     elif cash_bal is not None:
         cash_trust = "stale" if has_stale else "verified"
         limitations.append("13-week cash forecast not supplied; runway weeks not modeled.")
@@ -220,49 +264,63 @@ def build_cfo_brief(
     ar_overdue = Decimal("0")
     ap_total = Decimal("0")
     ap_overdue = Decimal("0")
-    has_ar_ap = bool(ar_ap_rows)
+    seen_sides: set[str] = set()
+    incomplete_sides: set[str] = set()
     ar_age_known = True
     ap_age_known = True
-    ar_ap_loc = ""
+    side_locations: dict[str, str] = {}
     if ar_ap_rows:
-        ar_ap_loc = f"{ar_ap_rows[0].get('file', 'ar_ap')}:row {ar_ap_rows[0].get('row', '?')}"
         for row in ar_ap_rows:
             raw_side = str(_mapped_value(row, eff_col_map, "ledger_side", "ledger_side", "side", "type") or "").strip()
             norm_side = " ".join(raw_side.lower().split())
             side = eff_sides.get(norm_side, raw_side.upper())
+            if side in {"AR", "RECEIVABLE", "CUSTOMER"}:
+                side = "AR"
+            elif side in {"AP", "PAYABLE", "VENDOR"}:
+                side = "AP"
+            else:
+                incomplete_sides.update(("AR", "AP"))
+                continue
+            seen_sides.add(side)
             raw_amt = _mapped_value(row, eff_col_map, "open_amount", "open_amount", "amount", "balance")
             if raw_amt is None:
-                has_ar_ap = False
+                incomplete_sides.add(side)
                 continue
             amt = parse_optional_decimal(raw_amt, "amount")
+            file = first_supplied(row, "_source_file", "source_file", "file") or "ar_ap"
+            line = first_supplied(row, "_source_row", "source_row", "row")
+            side_locations.setdefault(side, f"{file}:row {line if line is not None else '?'}")
             raw_days = _mapped_value(row, eff_col_map, "days_overdue", "days_overdue", "past_due_days")
             days_past = parse_optional_decimal(raw_days, "days_overdue")
-            if side in {"AR", "RECEIVABLE", "CUSTOMER"}:
+            if side == "AR":
                 ar_total += amt
                 ar_age_known = ar_age_known and raw_days is not None
                 if days_past > 0:
                     ar_overdue += amt
-            elif side in {"AP", "PAYABLE", "VENDOR"}:
+            else:
                 ap_total += amt
                 ap_age_known = ap_age_known and raw_days is not None
                 if days_past > 0:
                     ap_overdue += amt
-            else:
-                has_ar_ap = False
-        if not has_ar_ap:
-            limitations.append("Open receivables/payables contain an unmapped side or missing amount; balances are unknown.")
-        elif not ar_age_known or not ap_age_known:
-            limitations.append("Some open items have no ageing value; the affected overdue total is unknown.")
-    else:
-        limitations.append("Open receivables/payables not supplied; collections and near-term payables are unknown.")
+    known_sides = seen_sides - incomplete_sides
+    has_ar = "AR" in known_sides
+    has_ap = "AP" in known_sides
+    if not has_ar:
+        limitations.append("Open receivables balance is unknown. Supply complete mapped receivables.")
+    if not has_ap:
+        limitations.append("Open payables balance is unknown. Supply complete mapped payables.")
+    if (has_ar and not ar_age_known) or (has_ap and not ap_age_known):
+        limitations.append("Some open items have no ageing value; the affected overdue total is unknown.")
 
     days_dec = Decimal(str(max(1, int(period_days))))
-    dso_days = _q2((ar_total / rev) * days_dec) if has_ar_ap and rev is not None and rev > 0 else None
-    dpo_days = _q2((ap_total / cogs) * days_dec) if has_ar_ap and cogs is not None and cogs > 0 else None
+    dso_days = _q2((ar_total / rev) * days_dec) if has_ar and rev is not None and rev > 0 else None
+    dpo_days = _q2((ap_total / cogs) * days_dec) if has_ap and cogs is not None and cogs > 0 else None
 
     # 4. Record semantic facts with lineage in SQLite if store provided
     pnl_trust = "unknown" if missing_pnl else ("stale" if has_stale else "verified")
-    ar_trust = "unknown" if not has_ar_ap else ("stale" if has_stale else ("derived" if missing_pnl else "verified"))
+    ar_trust = ("stale" if has_stale else "verified") if has_ar else "unknown"
+    ap_trust = ("stale" if has_stale else "verified") if has_ap else "unknown"
+    working_capital_trust = ar_trust if has_ar and has_ap else "unknown"
     metrics_to_record: list[tuple[str, str, str, str, str]] = []
     pnl_loc = ""
     if pnl_rows:
@@ -277,14 +335,13 @@ def build_cfo_brief(
         if value is not None:
             metrics_to_record.append((key, str(_q2(value)), definition, "stale" if has_stale else "verified", pnl_loc))
     if cash_bal is not None:
-        metrics_to_record.append(("cash_balance", str(_q2(cash_bal)), "Closing/current cash balance", cash_trust, "cash_input"))
-    if has_ar_ap:
-        metrics_to_record.extend([
-            ("ar_total", str(_q2(ar_total)), "Total open accounts receivable", ar_trust, ar_ap_loc),
-            ("ap_total", str(_q2(ap_total)), "Total open accounts payable", ar_trust, ar_ap_loc),
-        ])
+        metrics_to_record.append(("cash_balance", str(_q2(cash_bal)), "Closing/current cash balance", cash_trust, cash_source))
+    if has_ar:
+        metrics_to_record.append(("ar_total", str(_q2(ar_total)), "Total open accounts receivable", ar_trust, side_locations["AR"]))
         if ar_age_known:
-            metrics_to_record.append(("ar_overdue", str(_q2(ar_overdue)), "Overdue accounts receivable (>0 days past due)", ar_trust, ar_ap_loc))
+            metrics_to_record.append(("ar_overdue", str(_q2(ar_overdue)), "Overdue accounts receivable (>0 days past due)", ar_trust, side_locations["AR"]))
+    if has_ap:
+        metrics_to_record.append(("ap_total", str(_q2(ap_total)), "Total open accounts payable", ap_trust, side_locations["AP"]))
 
     prior_facts: dict[str, Decimal] = {}
     if store is not None:
@@ -323,7 +380,7 @@ def build_cfo_brief(
             "confidence": cash_trust,
             "action": "Accelerate overdue collections and defer discretionary payables before the trough week.",
         })
-    if has_ar_ap and ar_age_known and ar_overdue > 0:
+    if has_ar and ar_age_known and ar_overdue > 0:
         actions.append({
             "priority": 2,
             "title": "Collect overdue customer receivables",
@@ -357,8 +414,8 @@ def build_cfo_brief(
         next_input = open_needs[0]["smallest_input"]
     elif missing_pnl and pnl_rows:
         next_input = "Confirm the missing P&L amounts for this entity and period."
-    elif not has_ar_ap:
-        next_input = "Supply a 13-week cash forecast or open AR/AP ageing export."
+    elif not has_ar or not has_ap:
+        next_input = "Supply the open receivables and payables needed to finish the working-capital review."
     elif missing_pnl:
         next_input = "Supply the P&L for this entity and period."
     else:
@@ -374,13 +431,13 @@ def build_cfo_brief(
         "operating_profit": str(_q2(operating_profit)) if operating_profit is not None else None,
         "cash_balance": str(_q2(cash_bal)) if cash_bal is not None else None,
         "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
-        "ar_total": str(_q2(ar_total)) if has_ar_ap else None,
-        "ar_overdue": str(_q2(ar_overdue)) if has_ar_ap and ar_age_known else None,
-        "ap_total": str(_q2(ap_total)) if has_ar_ap else None,
-        "ap_overdue": str(_q2(ap_overdue)) if has_ar_ap and ap_age_known else None,
+        "ar_total": str(_q2(ar_total)) if has_ar else None,
+        "ar_overdue": str(_q2(ar_overdue)) if has_ar and ar_age_known else None,
+        "ap_total": str(_q2(ap_total)) if has_ap else None,
+        "ap_overdue": str(_q2(ap_overdue)) if has_ap and ap_age_known else None,
         "dso_days": str(dso_days) if dso_days is not None else None,
         "dpo_days": str(dpo_days) if dpo_days is not None else None,
-        "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": ar_trust},
+        "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": working_capital_trust, "receivables": ar_trust, "payables": ap_trust},
     }
 
     rendered = _render_brief(
@@ -440,11 +497,9 @@ def _render_brief(
     if kpis["ar_total"] is not None:
         overdue = kpis["ar_overdue"]
         ageing = f"{fmt_report_amount(Decimal(overdue), cur)} overdue" if overdue is not None else "overdue amount unknown"
-        lines.append(
-            f"- Open receivables: **{fmt_report_amount(Decimal(kpis['ar_total']), cur)}** "
-            f"(**{ageing}**) | "
-            f"Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}**"
-        )
+        lines.append(f"- Open receivables: **{fmt_report_amount(Decimal(kpis['ar_total']), cur)}** (**{ageing}**)")
+    if kpis["ap_total"] is not None:
+        lines.append(f"- Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}**")
     lines.extend(["", "### Recommended Actions"])
     if actions:
         for idx, act in enumerate(actions[:5], 1):

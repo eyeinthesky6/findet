@@ -907,7 +907,7 @@ class FinDetStateStore:
     def finance_followups(self, company_id: str, scope: dict[str, str], as_of: str) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                """SELECT d.decision_id, d.case_id, d.title, d.recommended_action, d.followup_owner, d.followup_due,
+                """SELECT d.decision_id, d.case_id, d.title, d.recommended_action, d.followup_owner, d.followup_due, d.followup_key,
                           d.citations_json, d.review_scope_json, d.confidence_tier, o.user_decision, o.observed_outcome,
                           o.followup_review_json AS outcome_review
                    FROM decisions AS d LEFT JOIN decision_outcomes AS o ON o.rowid = (
@@ -928,7 +928,7 @@ class FinDetStateStore:
             review = json.loads(row["outcome_review"] or "{}")
             open_item = status in {"proposed", "accepted"}
             if open_item or review["period"] == scope["period"]:
-                items.append({"decision_id": row["decision_id"], "title": row["title"],
+                items.append({"decision_id": row["decision_id"], "title": row["title"], "key": row["followup_key"],
                               "action": row["recommended_action"], "owner_role": row["followup_owner"],
                               "source_case": row["case_id"], "source_period": json.loads(row["review_scope_json"])["period"],
                               "confidence": row["confidence_tier"], "due_date": row["followup_due"], "status": status,

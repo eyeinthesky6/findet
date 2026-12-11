@@ -86,6 +86,7 @@ from checks.treasury_inventory import check_treasury_and_inventory
 from checks.uae_statutory import check_uae_statutory_audit
 from checks.uk_statutory import check_uk_statutory_audit
 from checks.us_statutory import check_us_statutory_audit
+from checks.working_capital import check_working_capital
 from checks.vendors import check_vendor_beneficiaries
 from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
@@ -422,6 +423,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_dashboard.add_argument("--reported-metrics", required=True)
     p_dashboard.add_argument("--metric-controls", required=True)
     _add_common_flags(p_dashboard)
+
+    p_working = sub.add_parser("working-capital", help="Compare receivables, inventory, payables and evidence for collections follow-up.")
+    p_working.add_argument("--working-capital", required=True)
+    p_working.add_argument("--prior-working-capital", default="")
+    p_working.add_argument("--ar-ageing", default="")
+    _add_common_flags(p_working)
 
     p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
     p_fpa.add_argument("--budget", default="")
@@ -1078,6 +1085,16 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             load_records(args.receipt_allocations, include_input_identity=True), load_records(args.bank_credits, include_input_identity=True),
             default_currency=str(default_cur or ""),
         )
+    if args.command == "working-capital":
+        if not args.scope_json:
+            raise FinDataError("Confirm the entity, currency, jurisdiction and month for working-capital review using --scope-json.")
+        config = load_json_object(args.scope_json)
+        _require_distinct_inputs(args.working_capital, args.prior_working_capital, args.ar_ageing)
+        return check_working_capital(
+            load_records(args.working_capital), load_records(args.prior_working_capital) if args.prior_working_capital else [],
+            load_records(args.ar_ageing) if args.ar_ageing else [], period=config["period"], prior_period=config.get("prior_period"),
+            currency=str(default_cur or ""),
+        )
     if args.command == "dashboard-review":
         if not args.scope_json:
             raise FinDataError("Confirm the review scope for dashboard metrics using --scope-json.")
@@ -1201,13 +1218,14 @@ _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
     "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
-    "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "dashboard-review",
+    "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "dashboard-review", "working-capital",
     "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
     "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
 }
-_PRIOR_SCOPE_INPUTS = {"controller": "prior_trial_balance", "payroll": "prior_payroll", "check-delta": "prior"}
+_PRIOR_SCOPE_INPUTS = {"controller": "prior_trial_balance", "payroll": "prior_payroll", "check-delta": "prior",
+                       "working-capital": "prior_working_capital"}
 _HISTORY_SCOPE_CHECKS = frozenset({"spend-summary", "cfo-cashflow"})
 
 
@@ -1315,6 +1333,9 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
         state = "blocked"
     result["parameters"]["review_scope"] = scope
+    if limitations and (working := result.get("working_capital")):
+        result["working_capital"] = {"status": "evidence_needed", "currency": working["currency"], "basis": working["basis"],
+                                     "rank_collections_review": False}
     if limitations and (profitability := result.get("profitability")):
         profitability["status"] = "evidence_needed"
         for line in profitability["lines"]:
@@ -1491,6 +1512,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
         "receipts", "approvals", "approval_evidence", "compensating_controls",
         "profitability_entries", "profitability_controls", "shared_allocations", "reported_metrics", "metric_controls",
+        "working_capital", "prior_working_capital", "ar_ageing",
     )
     resolved: list[str] = []
     for attr in path_attrs:

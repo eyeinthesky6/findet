@@ -41,6 +41,33 @@ At useful checkpoints, tell the user what closed, what remains open, what would 
 The Markdown report and optional workbook include the same ledger, and report review checks both against the current case. An interim report can pass review with disclosed open work using `review_report.py --allow-open-tasks`. Keep each open task and its blocker visible until the evidence arrives or the review reaches a recorded conclusion.
 
 ## Workflow
+
+### Run the monthly close
+
+Use `finance_close.py --case-dir <case> --plan <plan.json>` for an Indian calendar-month close with a confirmed review scope and the company's shared local store. Prepare the plan after inspecting and mapping authorized evidence. The founder can ask for a month-end review in ordinary language. Use `--module` for a specific workstream. A run saves the management pack, check receipts, report review, CFO brief and next evidence requests in the case.
+
+Group sources by workstream in `modules`. The `inputs` keys use the check's evidence names with underscores. A plan can start with the records available today.
+
+```json
+{
+  "modules": {
+    "collections": {
+      "inputs": {
+        "ar_invoices": "working/invoices.csv",
+        "ar_receipts": "working/receipts.csv",
+        "receipt_allocations": "working/allocations.csv",
+        "bank_credits": "working/posted-credits.csv"
+      }
+    },
+    "payroll": {"not_applicable": "The business had no employees in this month."}
+  },
+  "brief": {"pnl": "working/pnl.csv", "ar_ap": "working/open-items.csv"}
+}
+```
+
+The runner covers bank-to-books, bank cash, supplier payments and controls, collections and customer controls, payroll, inventory, Controller, purchase GST, sales GST, TDS, budget, and forecasts. Supply `bank_to_books` as a list for multiple accounts. Use `cash.options.positive_means` to confirm the bank sign convention. For GST and TDS use the confirmed filing registration in the mapped exports. Supply separate `registration_id` values for registrations that differ from the case scope. Use `prior_period` with each previous-period Controller or payroll input. Unknown evidence stays visible as open work. An explicit inapplicability reason is required for an optional module with no applicable activity.
+
+Open `management-pack.md` first. The linked case report carries reviewed findings and tasks. The JSON pack retains each run's module receipts, outcome, limitations and CFO snapshot. Rerun after receiving evidence in the same case and open a new scoped case with the same company store for the next month. In each `bank_to_books` entry, supply `previous_case_dir` and the earlier account receipt as `inputs.previous_close` to verify carry-forward across cases.
 1. **Reuse company context:** If a profile exists (`"<SKILL_DIR>/scripts/profile_manager.py" show --profile-dir "<dir>" --json`), use its recorded currency, FY start, mapping presets, verified exceptions and approved rules. Select checks based on the case. The command examples below illustrate supported options.
 2. **Map messy bank/Tally/PG exports deterministically.** Run `map_table.py inspect` (defaults to `--preview-rows 15` and returns advisory `suggested_skip_rows` to clear 10-line HDFC/ICICI/SBI or Tally preambles) then `map_table.py map` (or saved `--profile-dir` + `--preset`) into `<case-dir>/working/`. Handles `Rs.`/`INR` prefixes, trailing `/-` (`Rs. 1,25,000/-`), `"-"` empty debit/credit tokens, mixed Excel serial + text dates (`01 Apr 2026`, `01/04/24`, `01.04.2026`), `--amount-col` + `--dr-cr-col` (including `Type=DR/CR`), and `--require-cols` / `--drop-row-regex` to drop `Opening Balance`, `Closing Balance`, `Grand Total`, or `****` footer rows. For `[PASSWORD_PROTECTED_PDF]`, use [the hidden-entry workflow](general-leakage-triage.md#open-password-protected-statements).
 3. **Run targeted deterministic checks (`"<SKILL_DIR>/scripts/verify_checks.py"`):**

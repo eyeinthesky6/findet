@@ -26,6 +26,8 @@ FinDet serves Indian small businesses and startups, including founders, small fi
 
 Track controlled fixtures, public replays and practitioner-accepted original-record trials separately. Keep the experimental software factory and optional detection-engine trials outside these gates. See the [capability map](EVIDENCE-AND-CAPABILITY-MAP.md) for evidence still needed per workflow.
 
+The [monthly India close](../playbooks/monthly-founder-review.md#run-the-monthly-close) runs the evidence plan in one company workspace and saves a management pack and open work. Its controlled tests cover two monthly cases, including bank opening balances carried from the earlier case and invoice allocations tied to posted customer credits. The India pilot still requires original company records and finance-owner review.
+
 ## Evidence discovery and follow-up
 
 The mixed-company and mixed-period checks cover bank activity, payment matching, payroll to bank, Controller cash, collections, budget variance, inventory valuation, process evidence, and cash forecasting in INR, GBP, AED and USD. The vendor, procurement, forensics and spend regressions check that shared behavior stays available and Indian rules require Indian scope. The forecast takes explicitly selected historical months and keeps open items in the current scope. Country statutory practitioner trials and finance-owner signoff remain open. [Jurisdiction routing](../references/jurisdiction-packs.md#multi-country-investigations)

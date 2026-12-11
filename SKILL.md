@@ -29,7 +29,7 @@ Use the [connected evidence workflow](playbooks/connected-evidence-and-public-re
 For a broad review, start with the decision the user can make now. Look for money to collect or recover, a payment worth stopping before release, or a control that needs repair. Choose from the available evidence when the priority is clear. Lead with the outcome and one next action in ordinary language. State the amount confirmed, the amount still under review, or the exact step that failed. Let the user open the calculations and source rows when they need them.
 
 - **Quick Finance Check** *(duplicate bills, bank/TDS/Razorpay matching, vendor bank mismatch, GSTR-2B quick diff)*: Minimal intake, map files, run only relevant checks, answer in plain language with `file:row` citations.
-- **Monthly / Pre-Audit Review** *(runway, spending, receivables, payables, asset use, control gaps)*: Use the company profile and available records to surface the decisions that matter now. Consolidate material results and evidence gaps in the review queue.
+- **Monthly / Pre-Audit Review** *(runway, spending, receivables, payables, asset use, control gaps)*: Use the company profile and available records to surface the decisions that matter now. For a scoped Indian month-end close, build the confirmed evidence plan and run [the monthly close](playbooks/monthly-founder-review.md#run-the-monthly-close). Use the management pack and case taskboard to follow up on open work.
 - **Deep Forensic Investigation** *(suspected leakage, phantom deliveries, ghost vendors)*: Full hypothesis register with innocent alternatives, independent operational proof ladder, multi-session resume, formal report, and local feedback.
 
 ## 2. Anti-Gap Memory & Context Protocol

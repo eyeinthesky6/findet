@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+
+
+def _run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SCRIPTS / script), *map(str, args)],
+                            capture_output=True, encoding="utf-8", check=False)
+    assert result.returncode == expected, result.stderr or result.stdout
+    return json.loads(result.stdout or result.stderr)
+
+
+def _write(path: Path, value: dict | list[dict]) -> str:
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return str(path)
+
+
+def _scope(period: str) -> dict[str, str]:
+    return {"entity_id": "IN-MAKER", "currency": "INR", "jurisdiction": "IN", "period": period}
+
+
+def _case(root: Path, period: str) -> Path:
+    case = root / period
+    _run("case_manager.py", "init", "--case-dir", case, "--case-id", f"close-{period}", "--title", "Monthly close",
+         "--concern", "Review the month", "--period", period, "--business", "Test maker", "--objective", "Review collections and liquidity",
+         "--authorized-root", root, "--scope-json", json.dumps(_scope(period)), "--company-id", "IN-MAKER", "--store-dir", root / "state")
+    return case
+
+
+def _collection_inputs(root: Path, period: str, *, mismatch: bool = False) -> dict[str, str]:
+    scope = _scope(period)
+    link = {"bank_account_id": "A", "bank_reference": "BATCH-2"}
+    return {
+        "ar_invoices": _write(root / f"{period}-invoices.json", [
+            {**scope, "invoice_id": "INV-1", "available_to_allocate": "150.00"},
+            {**scope, "invoice_id": "INV-2", "available_to_allocate": "100.00"},
+        ]),
+        "ar_receipts": _write(root / f"{period}-receipts.json", [
+            {**scope, **link, "receipt_id": "R1", "gross_receipt": "120.00", "expected_bank_amount": "120.00"},
+            {**scope, **link, "receipt_id": "R2", "gross_receipt": "130.00", "expected_bank_amount": "130.00"},
+        ]),
+        "receipt_allocations": _write(root / f"{period}-allocations.json", [
+            {**scope, "allocation_id": "L1", "receipt_id": "R1", "invoice_id": "INV-1", "allocated_amount": "120.00"},
+            {**scope, "allocation_id": "L2", "receipt_id": "R2", "invoice_id": "INV-1", "allocated_amount": "30.00"},
+            {**scope, "allocation_id": "L3", "receipt_id": "R2", "invoice_id": "INV-2", "allocated_amount": "100.00"},
+        ]),
+        "bank_credits": _write(root / f"{period}-credits.json", [
+            {**scope, **link, "movement_id": "M2", "entry_id": "M2", "bank_ref": "BATCH-2", "date": f"{period}-18",
+             "amount": "248.00" if mismatch else "250.00"},
+        ]),
+    }
+
+
+def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    first_receipt = ""
+    prior_close_path = ""
+    prior_case = ""
+    for period, previous_revenue, revenue, last_day in (("2026-04", "", "1000", "30"), ("2026-05", "1000", "1300", "31")):
+        case = _case(tmp_path, period)
+        inputs = _collection_inputs(tmp_path, period)
+        opening, closing = ("1250.00", "1500.00") if previous_revenue else ("1000.00", "1250.00")
+        book = _write(tmp_path / f"{period}-book.json", [{**_scope(period), "bank_account_id": "A", "entry_id": "BOOK-1",
+                       "bank_ref": "BATCH-2", "date": f"{period}-18", "amount": "250"}])
+        bank = inputs["bank_credits"]
+        for path, owner, independence in ((bank, "Bank", "independent_financial"), (book, "Finance", "internal_accounting")):
+            _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", owner,
+                 "--period", period, "--independence", independence)
+        bank_close_inputs = {"bank_statement": bank, "cash_book": book,
+                             "close_balances": _write(tmp_path / f"{period}-close-balances.json", [{
+                                 **_scope(period), "bank_account_id": "A", "bank_source_file": Path(bank).name,
+                                 "book_source_file": Path(book).name, "period_from": f"{period}-01", "period_through": f"{period}-{last_day}",
+                                 "bank_opening": opening, "bank_closing": closing, "book_opening": opening, "book_closing": closing,
+                                 "bank_balance_row": "totals", "book_balance_row": "totals",
+                             }])}
+        if previous_revenue:
+            bank_close_inputs["previous_close"] = prior_close_path
+        plan = _write(tmp_path / f"{period}-plan.json", {"modules": {
+            "bank_to_books": {"inputs": bank_close_inputs, **({"previous_case_dir": prior_case} if previous_revenue else {})},
+            "cash": {"inputs": {
+                "bank_statements": [inputs["bank_credits"]],
+                "owned_accounts": _write(tmp_path / f"{period}-owners.json", [
+                    {"entity_id": "IN-MAKER", "bank_account_id": "A", "account_type": "bank"},
+                ]),
+                "statement_controls": _write(tmp_path / f"{period}-controls.json", [{
+                    **_scope(period), "bank_account_id": "A", "statement_file": Path(inputs["bank_credits"]).name,
+                    "period_from": f"{period}-01", "period_through": f"{period}-{last_day}",
+                    "opening_balance": opening, "closing_balance": closing,
+                }]),
+            }, "options": {"positive_means": "inflow"}},
+            "collections": {"inputs": inputs},
+            "inventory": {"not_applicable": "No stock is held."},
+        }, "brief": {"pnl": _write(tmp_path / f"{period}-pnl.json", [
+            {**_scope(period), "revenue": revenue, "cogs": "350", "opex": "200"},
+        ])}})
+        result = _run("finance_close.py", "--case-dir", case, "--plan", plan)
+        assert result["status"] == "open", result
+        assert result["task_errors"] == {}, result
+        assert result["modules"]["inventory"]["status"] == "not_applicable"
+        assert result["modules"]["controller"]["status"] == "waiting_for_evidence"
+        assert result["modules"]["collections"]["status"] == "checked", result
+        receipt = result["modules"]["collections"]["receipt"]["path"]
+        assert receipt != first_receipt
+        first_receipt = receipt
+        settlements = json.loads(Path(receipt).read_text(encoding="utf-8"))["customer_settlements"]
+        assert settlements[0]["receipt_ids"] == ["R1", "R2"] and settlements[0]["amount"] == "250.00"
+        assert result["modules"]["cash"]["status"] == "checked", result
+        prior_close_path = result["modules"]["bank_to_books"]["receipt"]["path"]
+        prior_case = str(case)
+        bank_result = json.loads(Path(prior_close_path).read_text(encoding="utf-8"))
+        bank_close = bank_result["bank_close_review"]
+        assert bank_close["state"] == "reconciled", bank_result["coverage_limitations"]
+        assert bank_close["previous_close_verified"] == bool(previous_revenue)
+        assert result["modules"]["forecast"]["status"] in {"checked", "needs_review"}, result
+        assert result["report"]["status"] == "reviewed", result["report"]
+        brief = json.loads(Path(result["cfo_brief"]["file"]).read_text(encoding="utf-8"))
+        assert brief["snapshot_version"] and brief["kpis"]["cash_balance"] == closing
+        if previous_revenue:
+            assert brief["prior_period_deltas"]["revenue"] == "300.00"
+        assert "Waiting for evidence" in Path(result["management_pack"]).read_text(encoding="utf-8")
+        assert Path(result["file"]).is_file()
+
+
+def test_module_retries_keep_the_old_pack_and_route_exceptions_into_the_case(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    period = "2026-04"
+    case = _case(tmp_path, period)
+    inputs = _collection_inputs(tmp_path, period, mismatch=True)
+    plan = _write(tmp_path / "plan.json", {"modules": {"collections": {"inputs": inputs}}})
+    first = _run("finance_close.py", "--case-dir", case, "--plan", plan, "--module", "collections")
+    first_pack = Path(first["file"]).read_bytes()
+    findings = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
+    assert any(row["check_kind"] == "collections_bank_credit_difference" and row["financial_impact"] == "2.00" for row in findings)
+    tasks = json.loads((case / "tasks.json").read_text(encoding="utf-8"))["tasks"]
+    assert any(task["id"] == "finance-close-collections" and task["status"] == "blocked" for task in tasks)
+    alien = _write(tmp_path / "other-credits.json", [
+        {**_scope("2026-05"), "bank_account_id": "A", "bank_reference": "BATCH-2", "movement_id": "M3", "amount": "250"},
+    ])
+    next_plan = _write(tmp_path / "plan-b.json", {"modules": {"collections": {"inputs": {**inputs, "bank_credits": alien}}}})
+    next_run = _run("finance_close.py", "--case-dir", case, "--plan", next_plan, "--module", "collections")
+    assert next_run["modules"]["collections"]["status"] == "waiting_for_evidence", next_run
+    assert Path(first["file"]).read_bytes() == first_pack
+
+
+def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    period = "2026-04"
+    scope = _scope(period)
+    case = _case(tmp_path, period)
+
+    def table(name: str, *rows: dict, filing: str = "") -> str:
+        registration = {"registration_id": filing} if filing else {}
+        return _write(tmp_path / f"{name}.json", [{**scope, **registration, **row} for row in rows])
+
+    supplier_invoice = table("ap", {"invoice_id": "I1", "vendor_id": "V1", "date": "2026-04-01", "amount": "100"})
+    supplier_payment = table("payments", {"payment_id": "P1", "invoice_ref": "I1", "vendor_id": "V1", "date": "2026-04-02", "amount": "100"})
+    modules = {
+        "supplier_payments": {"inputs": {"invoices": supplier_invoice, "payments": supplier_payment}},
+        "supplier_controls": {"inputs": {"invoices": supplier_invoice, "payments": supplier_payment,
+                             "approvals": table("approval", {"payment_id": "P1", "approved_by": "reviewer", "approved_date": "2026-04-01"})}},
+        "customer_controls": {"inputs": {"ar_invoices": table("ar", {"invoice_id": "C1", "customer_id": "A"}),
+                             "ar_receipts": table("received", {"invoice_id": "C1", "customer_id": "A", "amount": "15"})}},
+        "payroll": {"inputs": {"payroll_register": table("payroll", {"employee_id": "E1", "gross_pay": "120", "net_pay": "110"}),
+                     "bank_payments": table("payouts", {"employee_id": "E1", "amount": "110"})}},
+        "inventory": {"inputs": {"inventory": table("stock", {"sku": "S1", "carrying_cost": "120", "nrv": "115"})}},
+        "controller": {"inputs": {"trial_balance": table("tb", {"account_name": "Bank", "account_role": "cash_bank", "account_type": "asset", "debit": "100"},
+                                                           {"account_name": "Capital", "account_type": "equity", "credit": "100"}),
+                        "pnl": table("pl", {"account_name": "Sales", "account_type": "revenue", "credit": "100"}),
+                        "balance_sheet": table("bs", {"account_name": "Cash", "account_type": "asset", "amount": "100"},
+                                               {"account_name": "Capital", "account_type": "equity", "amount": "100"})}},
+        "purchase_gst": {"registration_id": "GST-IN-MAKER", "inputs": {
+            "books": table("purchase-gst", {"invoice_no": "G1", "supplier_gstin": "29AABCS1234E1ZP", "igst": "18"}, filing="GST-IN-MAKER"),
+            "gstr2b": table("portal-2b", {"invoice_no": "G1", "supplier_gstin": "29AABCS1234E1ZP", "igst": "18"}, filing="GST-IN-MAKER")}},
+        "sales_gst": {"registration_id": "GST-IN-MAKER", "inputs": {
+            "sales_register": table("sales-gst", {"invoice_id": "S1", "taxable_value": "100", "igst": "18"}, filing="GST-IN-MAKER"),
+            "gstr1": table("portal-1", {"invoice_id": "S1", "taxable_value": "100", "igst": "18"}, filing="GST-IN-MAKER"),
+            "gstr3b": table("portal-3b", {"taxable_value": "100", "igst": "18"}, filing="GST-IN-MAKER")}},
+        "tds": {"registration_id": "BLRA12345B", "inputs": {
+            "books_tds": table("books-tds", {"deductor_tan": "BLRA12345B", "tds_receivable": "100"}, filing="BLRA12345B"),
+            "portal_26as": table("portal-26as", {"deductor_tan": "BLRA12345B", "tds_deposited": "100"}, filing="BLRA12345B")}},
+        "budget": {"inputs": {"budget": table("budget", {"account_name": "Stock", "amount": "100"}),
+                    "actual": table("actual", {"account_name": "Stock", "amount": "101"})}},
+    }
+    plan = _write(tmp_path / "operations.json", {"modules": modules})
+    output = _run("finance_close.py", "--case-dir", case, "--plan", plan)
+    assert not output["task_errors"], output
+    for name in modules:
+        result = output["modules"][name]
+        assert result["status"] in {"checked", "needs_review"} and Path(result["receipt"]["path"]).is_file(), (name, result)
+    assert output["modules"]["inventory"]["findings"] == 1
+
+
+def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unknown_cash(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    may = _case(tmp_path, "2026-05")
+    missing = _run("finance_plan.py", "--case-dir", may)
+    assert missing["status"] == "waiting_for_evidence" and "2026-04" in missing["next_evidence"]
+    april_pnl = _write(tmp_path / "actual-pnl.json", [{**_scope("2026-04"), "revenue": "1000", "cogs": "400", "opex": "100"}])
+    actual = _run("cfo_brief.py", "--company-id", "IN-MAKER", "--entity", "IN-MAKER", "--period", "2026-04",
+                  "--currency", "INR", "--pnl", april_pnl, "--store-dir", tmp_path / "state")
+    assumptions = _write(tmp_path / "assumptions.json", {
+        "base": {"name": "Expected orders", "revenue_delta_pct": "10"},
+        "alternatives": [{"name": "Hire and buy equipment", "new_hire_monthly_cost": "50", "capital_cash_outlay": "80"}],
+    })
+    draft = _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)
+    assert draft["status"] == "draft" and draft["source_snapshot"]["version_id"] == actual["snapshot_version"]
+    assert draft["budget"]["projected"]["revenue"] == "1100.00"
+    assert draft["budget"]["projected"]["direct_costs"] == "440.00"
+    assert draft["budget"]["projected"]["operating_profit"] == "560.00"
+    alternative = draft["scenarios"][0]
+    assert alternative["projected"]["operating_profit"] == "510.00"
+    assert alternative["projected"]["cash_balance"] is None
+    assert alternative["deltas"]["cash_balance_delta"] == "-70.00"
+    assert _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)["file"] == draft["file"]
+    assert "Unknown" in Path(draft["markdown"]).read_text(encoding="utf-8")
+    june = _case(tmp_path, "2026-06")
+    assert _run("finance_plan.py", "--case-dir", june)["status"] == "waiting_for_evidence"

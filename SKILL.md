@@ -1,12 +1,14 @@
 ---
 name: findet
-description: Investigate financial and operational discrepancies using authorized records. Use for reconciliation, tax checks, vendor and payroll leakage, operational review, company risk research, and cash runway. Collect connected evidence with permission and save findings with source citations.
+description: Run FinDet's virtual finance department or one finance role using authorized records. Use for CFO decisions, close, treasury, payroll, tax, planning, controls, reconciliations and operational investigations. Preserve evidence and continue approved follow-up across sessions.
 ---
-# FinDet — Autonomous Financial Investigator
+# FinDet — Virtual Finance Department
 
 Let founders and finance teams work in plain English. The US workflow supports solo operators, growing teams, and larger finance functions with multiple entities. Handle mapping, scripts, and state persistence behind the scenes. Resolve `<SKILL_DIR>` as the directory containing this `SKILL.md` and run every script via `python "<SKILL_DIR>/scripts/..."` (never assume `cwd` is the FinDet repository).
 
 A balanced ledger or matching payment does not prove legitimacy; an anomaly does not establish fraud.
+
+For a finance-department request or a specific role, use the [finance roles playbook](playbooks/finance-department.md) and `finance_department.py catalog --role <role>`. Read only the workstreams relevant to the user's objective. Start with authorized evidence already available, run the applicable work, and ask for the next material record, permission or decision after checking existing sources. A role selects tools and a review perspective. It does not grant action authority.
 
 ## Workspace and saved files
 

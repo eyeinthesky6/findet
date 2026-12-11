@@ -1,7 +1,9 @@
-# Architecture — V1.5 implemented
+# Architecture
 
 ## Principle
-Use the user's existing Claude Code/Codex agent for reasoning and tools. FinDet owns **investigation methodology and case state**. Specialist OSS engines are optional stateless analytical tools, not alternate orchestrators.
+Use the user's existing Claude Code/Codex agent for reasoning, research and authorized tools. FinDet owns the finance methodology, deterministic workstreams and local case state. Specialist OSS engines are optional stateless analytical tools.
+
+The [finance role catalog and runner](../playbooks/finance-department.md) provides demand-loaded role entry points inside one installed skill. A role describes responsibilities, supported workstreams and native tools. The agent chooses which role and workstream fit the objective and confirmed evidence. A prepared run reuses the same monthly close, report review, evidence references and SQLite decision register. A bounded check can still run on demand, and evidence gaps stay visible between sessions. This follows the [Agent Skills progressive-disclosure format](https://agentskills.io/specification#progressive-disclosure). The modular accounting, treasury, payables, receivables and reporting workflows in [Odoo's accounting documentation](https://www.odoo.com/documentation/master/applications/finance/accounting.html) provide a reference for handoffs across existing company tools.
 
 The [evidence and capability map](EVIDENCE-AND-CAPABILITY-MAP.md) ties bank statements, books, payroll and operating records to the checks they support. It also sets the evidence required to close Bank Statement Review and the criteria for adopting an external engine.
 

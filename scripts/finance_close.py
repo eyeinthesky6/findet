@@ -31,30 +31,50 @@ class Module:
     optional: tuple[str, ...] = ()
     options: tuple[str, ...] = ()
     scoped: bool = True
+    min_one_input: bool = False
+    use_month_end: bool = False
 
 
 MODULES = {
     "bank_to_books": Module("bank-close", ("bank_statement", "cash_book", "close_balances"),
                             ("vouchers", "timing_items", "previous_close"), scoped=False),
     "cash": Module("bank-register", ("bank_statements", "owned_accounts", "statement_controls"),
-                   options=("positive_means",), scoped=False),
+                   options=("positive_means",), scoped=False, use_month_end=True),
     "supplier_payments": Module("match", ("invoices", "payments")),
     "supplier_controls": Module("process-gaps", ("payments", "invoices", "approvals"),
                                ("purchase_orders", "receipts", "approval_evidence", "compensating_controls")),
     "collections": Module("collections-close", ("ar_invoices", "ar_receipts", "receipt_allocations", "bank_credits")),
     "customer_controls": Module("ar-close", ("ar_invoices", "ar_receipts"), ("ar_credit_notes",)),
     "payroll": Module("payroll", ("payroll_register", "bank_payments"), ("prior_payroll", "challans", "fnf")),
-    "inventory": Module("treasury-audit", ("inventory",)),
+    "inventory": Module("treasury-audit", ("inventory",), use_month_end=True),
     "controller": Module("controller", ("trial_balance", "pnl", "balance_sheet"), ("prior_trial_balance",)),
-    "purchase_gst": Module("gst-itc", ("books", "gstr2b"), ("receipt_evidence",), scoped=False),
+    "purchase_gst": Module("gst-itc", ("books", "gstr2b"), ("receipt_evidence",), scoped=False, use_month_end=True),
     "sales_gst": Module("tax-crossfile", ("sales_register", "gstr1", "gstr3b")),
     "tds": Module("tax-crossfile", ("books_tds", "portal_26as"), ("tds_challans",)),
     "budget": Module("fpa-audit", ("budget", "actual"), options=("variance_pct", "min_variance_amount")),
     "profitability": Module("profitability", ("profitability_entries", "profitability_controls"), ("shared_allocations",)),
-    "forecast": Module("cfo-cashflow", (), ("input", "open_invoices"), options=("min_cash_buffer",)),
+    "forecast": Module("cfo-cashflow", (), ("input", "open_invoices"), options=("min_cash_buffer",), use_month_end=True),
 }
+ON_DEMAND = {
+    "duplicate_payments": Module("duplicates", ("input",), options=("date_window", "tolerance")),
+    "vendor_controls": Module("vendors", ("vendors",), ("payments",)),
+    "procurement": Module("procurement", ("bids",), ("awards",)),
+    "expense_channels": Module("treasury-audit", (), ("card_txns", "reimbursements", "petty_cash", "bank_charges"),
+                               min_one_input=True, use_month_end=True),
+    "operational_controls": Module("operational-review", ("reviews",), ("operational_proof",), use_month_end=True),
+    "asset_continuity": Module("asset-continuity", (), ("asset_purchases", "asset_register", "asset_usage", "open_payables", "operating_dependencies"),
+                               options=("idle_days", "horizon_days"), min_one_input=True, use_month_end=True),
+    "forensics": Module("forensics", (), ("payments", "vendors", "employees", "inflows", "journals"), min_one_input=True),
+    "dashboard_review": Module("dashboard-review", ("reported_metrics", "metric_controls")),
+}
+WORKSTREAMS = {**MODULES, **ON_DEMAND}
 _INAPPLICABLE = {"payroll", "inventory", "purchase_gst", "sales_gst", "tds", "budget", "supplier_controls", "profitability"}
 _BRIEF_INPUTS = ("pnl", "ar_ap")
+_REPEATED_WORKSTREAMS = {"bank_to_books", "purchase_gst", "sales_gst", "tds"}
+
+
+class CaseInputMissing(FinDataError):
+    """The declared path is authorized but currently unavailable."""
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:
@@ -66,6 +86,16 @@ def _object(value: Any, label: str) -> dict[str, Any]:
 def _only_keys(value: dict[str, Any], keys: tuple[str, ...], label: str) -> None:
     if extra := value.keys() - set(keys):
         raise FinDataError(f"Unknown {label} field(s): {', '.join(sorted(extra))}.")
+
+
+def authorized_case_file(case: Path, roots: list[Path], raw: str | Path) -> Path:
+    path = Path(raw).expanduser()
+    path = (path if path.is_absolute() else case / path).resolve()
+    if not any(path.is_relative_to(root) for root in roots):
+        raise FinDataError(f"Use a file in the authorized source roots or case working directory: {path.name}.")
+    if not path.is_file():
+        raise CaseInputMissing(f"Get the declared source or update the plan with its current path: {path.name}.")
+    return path
 
 
 def _period_bounds(period: str) -> tuple[date, date]:
@@ -92,7 +122,7 @@ def _run(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
 
 
 class FinanceClose:
-    def __init__(self, case: Path, plan_path: Path) -> None:
+    def __init__(self, case: Path, plan_path: Path | None = None) -> None:
         self.case = workspace_output_path(case)
         manifest = read_json(self.case / "evidence-manifest.json")
         meta = manifest.get("case_meta") or {}
@@ -106,25 +136,26 @@ class FinanceClose:
         self.roots = [Path(root).expanduser().resolve() for root in manifest.get("authorized_roots", [])]
         self.working = workspace_output_path("working", self.case)
         self.roots.append(self.working)
-        self.plan_path = self._input(plan_path)
-        self.plan = _object(read_json(self.plan_path), "Close plan")
+        self.plan = _object(read_json(self._input(plan_path)), "Close plan") if plan_path is not None else {}
         _only_keys(self.plan, ("modules", "brief"), "close plan")
         self.modules = _object(self.plan.get("modules", {}), "Close modules")
-        _only_keys(self.modules, tuple(MODULES), "module")
-        self.brief_inputs = self._files(_object(self.plan.get("brief", {}), "Brief inputs"), _BRIEF_INPUTS)
+        _only_keys(self.modules, tuple(WORKSTREAMS), "module")
         self.directory = workspace_output_path(f"working/finance-close/{uuid4().hex}", self.case)
-        check_safe_private_dir(self.directory, allow_non_private=bool(meta.get("allow_non_private_dir")))
+        self.allow_non_private = bool(meta.get("allow_non_private_dir"))
         self.case_args = ["--case-dir", str(self.case)]
         self.write_args = ["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []
         self.receipts: dict[str, Path] = {}
         self.completed: dict[str, Path] = {}
 
+    def brief_files(self) -> dict[str, list[Path]]:
+        return self._files(_object(self.plan.get("brief", {}), "Brief inputs"), _BRIEF_INPUTS)
+
+    def workstreams(self, selected: list[str]) -> list[str]:
+        requested = set(selected) if selected else MODULES.keys() | self.modules.keys()
+        return [name for name in WORKSTREAMS if name in requested]
+
     def _input(self, raw: str | Path) -> Path:
-        path = Path(raw).expanduser()
-        path = (path if path.is_absolute() else self.case / path).resolve()
-        if not any(path.is_relative_to(root) for root in self.roots) or not path.is_file():
-            raise FinDataError(f"Use an existing file in the authorized source roots or case working directory: {path.name}.")
-        return path
+        return authorized_case_file(self.case, self.roots, raw)
 
     def _files(self, files: dict[str, Any], keys: tuple[str, ...]) -> dict[str, list[Path]]:
         _only_keys(files, keys, "input")
@@ -170,15 +201,18 @@ class FinanceClose:
             return None
         return result["cash_register_review"]["bank_closing_by_currency"].get(self.scope["currency"])
 
-    def run_module(self, name: str, spec: Module, raw: Any, index: int = 0) -> dict[str, Any]:
+    def run_module(self, name: str, spec: Module, raw: Any, index: int = 0, *, preview: bool = False,
+                   planned_cash: bool = False) -> dict[str, Any]:
         config = _object(raw, name)
         _only_keys(config, ("inputs", "options", "prior_period", "history_periods", "not_applicable", "registration_id", "previous_case_dir"), name)
         if "not_applicable" in config:
             reason = config["not_applicable"]
-            if name not in _INAPPLICABLE or len(config) != 1 or not isinstance(reason, str) or not reason.strip():
+            if name not in _INAPPLICABLE | ON_DEMAND.keys() or len(config) != 1 or not isinstance(reason, str) or not reason.strip():
                 raise FinDataError(f"Supply a reason for inapplicability for an optional module ({name}).")
             return {"status": "not_applicable", "reason": reason.strip()}
         raw_files = _object(config.get("inputs", {}), f"{name} inputs")
+        if spec.min_one_input and not raw_files:
+            return {"status": "waiting_for_evidence", "any_of": list(spec.optional)}
         if missing := [key for key in spec.required if key not in raw_files]:
             return {"status": "waiting_for_evidence", "missing": missing}
         files = self._files(raw_files, spec.required + spec.optional)
@@ -189,11 +223,11 @@ class FinanceClose:
             if not isinstance(value, str) or not value or value.startswith("--"):
                 raise FinDataError(f"Supply a string value for {key}.")
             flags.append(f"--{key.replace('_', '-')}={value}")
-        if name in {"cash", "inventory", "purchase_gst", "forecast"}:
+        if spec.use_month_end:
             flags.extend(("--as-of-date", self.ending.isoformat()))
         if name == "cash" and "positive_means" not in options:
             return {"status": "waiting_for_evidence", "missing": ["positive_means"]}
-        if name == "controller" and (cash := self.checked_cash()) is not None:
+        if not preview and name == "controller" and (cash := self.checked_cash()) is not None:
             flags.extend(("--bank-closing-cash", cash))
         if "previous_case_dir" in config:
             previous_case = config["previous_case_dir"]
@@ -217,7 +251,11 @@ class FinanceClose:
             flags.extend(("--cash-register", str(self.completed["cash"])))
             use_scoped_command = False
         if name == "forecast" and not using_register and not files:
-            return {"status": "waiting_for_evidence", "missing": ["bank register or scoped cash history / open items"]}
+            if preview and planned_cash:
+                return {"status": "depends_on", "workstream": "cash"}
+            return {"status": "waiting_for_evidence", "any_of": ["cash", "input", "open_invoices"]}
+        if preview:
+            return {"status": "inputs_present"}
         if use_scoped_command:
             flags.extend(("--scope-json", json.dumps({**scope, **periods})))
         else:
@@ -241,15 +279,37 @@ class FinanceClose:
                   "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
         if "profitability" in result:
             module["profitability"] = result["profitability"]
+        if "dashboard_metrics" in result:
+            module["dashboard_metrics"] = result["dashboard_metrics"]
         return module
+
+    def assess_workstream(self, name: str, *, preview: bool = False, planned_cash: bool = False) -> dict[str, Any]:
+        raw = self.modules.get(name, {})
+
+        def assess(config: Any, index: int = 0) -> dict[str, Any]:
+            try:
+                return self.run_module(name, WORKSTREAMS[name], config, index, preview=preview, planned_cash=planned_cash)
+            except CaseInputMissing as exc:
+                return {"status": "waiting_for_evidence", "reason": str(exc)}
+            except (CaseError, FinDataError, OSError, ValueError) as exc:
+                return {"status": "error", "reason": str(exc)}
+
+        if name in _REPEATED_WORKSTREAMS and isinstance(raw, list) and raw:
+            accounts = [assess(control, index) for index, control in enumerate(raw, 1)]
+            state = next((status for status in ("error", "waiting_for_evidence", "needs_review")
+                          if any(account["status"] == status for account in accounts)), "inputs_present" if preview else "checked")
+            return {"status": state, "accounts": accounts}
+        return assess(raw)
 
     def record_module_task(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
         title = f"Review {name.replace('_', ' ')} for {self.scope['period']}"
         runs = result.get("accounts", [result])
         needs_review = result["status"] not in {"checked", "not_applicable"} or any(item.get("findings") for item in runs)
-        detail = "Review the findings and evidence in the monthly finance pack."
+        detail = result.get("reason") or "Review the findings and evidence in the monthly finance pack."
         if missing := next((item.get("missing") for item in runs if item.get("missing")), None):
             detail = "Get " + ", ".join(missing) + "."
+        elif alternatives := next((item.get("any_of") for item in runs if item.get("any_of")), None):
+            detail = "Start with one of " + ", ".join(alternatives) + "."
         elif coverage := next((item.get("coverage") for item in runs if item.get("coverage")), None):
             detail = coverage[0].get("detail") or detail
         flags = ("--status", "blocked", "--blocker", detail) if needs_review else ("--status", "done", "--outcome", "Check completed for the supplied scope.")
@@ -257,8 +317,9 @@ class FinanceClose:
         return {"status": "error", "reason": data.get("error", "Could not save close task.")} if code else {}
 
     def build_brief(self) -> dict[str, Any]:
+        brief_inputs = self.brief_files()
         flags: list[str] = []
-        for name, paths in self.brief_inputs.items():
+        for name, paths in brief_inputs.items():
             self._require_rows(paths[0])
             flags.extend(("--" + name.replace("_", "-"), str(paths[0])))
         if self.checked_cash() is not None:
@@ -276,42 +337,28 @@ class FinanceClose:
         brief = self.directory / "cfo-brief.md"
         atomic_write_text(brief, result["markdown"])
         append_journal_entry(self.case, {"action": "analysis", "tool": "cfo_brief.py",
-                                        "inputs": [str(path) for paths in self.brief_inputs.values() for path in paths],
+                                        "inputs": [str(path) for paths in brief_inputs.values() for path in paths],
                                         "outputs": {"out_file": str(output), "snapshot_version": result["snapshot_version"]}})
         return {"status": "needs_review" if result["limitations"] else "checked", "file": str(output), "markdown": str(brief),
                 "snapshot_version": result["snapshot_version"], "next_input": result["next_smallest_input"]}
 
-    def run(self, selected: list[str]) -> dict[str, Any]:
+    def run(self, selected: list[str], *, include_brief: bool = True) -> dict[str, Any]:
+        check_safe_private_dir(self.directory, allow_non_private=self.allow_non_private)
         output = self.directory / "close.json"
+        requested = self.workstreams(selected)
         pack: dict[str, Any] = {"status": "running", "scope": self.scope, "company_id": self.company,
-                               "file": str(output), "modules": {}, "task_errors": {}}
+                               "file": str(output), "modules": {}, "task_errors": {}, "pending_workstreams": requested.copy()}
 
         def checkpoint() -> None:
             atomic_write_text(output, json.dumps(pack, ensure_ascii=False, indent=2) + "\n")
 
         checkpoint()
-        for name, spec in MODULES.items():
-            if selected and name not in selected:
-                continue
-            try:
-                raw = self.modules.get(name, {})
-                if name in {"bank_to_books", "purchase_gst", "sales_gst", "tds"} and isinstance(raw, list) and raw:
-                    accounts = []
-                    for index, control in enumerate(raw, 1):
-                        try:
-                            accounts.append(self.run_module(name, spec, control, index))
-                        except (CaseError, FinDataError, OSError, ValueError) as exc:
-                            accounts.append({"status": "error", "reason": str(exc)})
-                    state = next((s for s in ("error", "waiting_for_evidence", "needs_review")
-                                  if any(account["status"] == s for account in accounts)), "checked")
-                    module = {"status": state, "accounts": accounts}
-                else:
-                    module = self.run_module(name, spec, raw)
-            except (CaseError, FinDataError, OSError, ValueError) as exc:
-                module = {"status": "error", "reason": str(exc)}
+        for name in requested:
+            module = self.assess_workstream(name)
             pack["modules"][name] = module
             if task_error := self.record_module_task(name, module):
                 pack["task_errors"][name] = task_error
+            pack["pending_workstreams"].remove(name)
             checkpoint()
 
         try:
@@ -319,6 +366,10 @@ class FinanceClose:
             business_lines = pack["modules"].get("profitability", {})
             if business_lines.get("status") == "checked":
                 followthrough.propose_profitability_reviews(business_lines["profitability"], business_lines["receipt"])
+            dashboard = pack["modules"].get("dashboard_review", {})
+            if (dashboard.get("status") == "needs_review" and dashboard.get("dashboard_metrics")
+                    and not any(gap["kind"] == "check_input_scope_unverified" for gap in dashboard["coverage"])):
+                followthrough.propose_dashboard_reviews(dashboard["dashboard_metrics"], dashboard["receipt"])
             pack["decision_followthrough"] = {"status": "checked", "items": followthrough.snapshot()}
         except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
             pack["task_errors"]["decision_followthrough"] = {"status": "error", "reason": str(exc)}
@@ -334,7 +385,9 @@ class FinanceClose:
         if code:
             pack["task_errors"]["resume"] = resume.get("error", "Could not synchronize the close with company memory.")
         try:
-            pack["cfo_brief"] = self.build_brief()
+            pack["cfo_brief"] = self.build_brief() if include_brief else {"status": "not_requested"}
+        except CaseInputMissing as exc:
+            pack["cfo_brief"] = {"status": "waiting_for_evidence", "reason": str(exc)}
         except (CaseError, FinDataError, OSError, ValueError) as exc:
             pack["cfo_brief"] = {"status": "error", "reason": str(exc)}
         if triage_failure is not None:
@@ -411,7 +464,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-dir", required=True, type=Path)
     parser.add_argument("--plan", required=True, type=Path, help="Confirmed close evidence plan, relative to the case or absolute.")
-    parser.add_argument("--module", action="append", choices=tuple(MODULES), default=[], help="Run selected modules for an interim close.")
+    parser.add_argument("--module", action="append", choices=tuple(WORKSTREAMS), default=[], help="Run selected modules for an interim close.")
     args = parser.parse_args(argv)
     try:
         result = FinanceClose(args.case_dir, args.plan).run(args.module)

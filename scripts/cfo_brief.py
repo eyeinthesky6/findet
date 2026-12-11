@@ -22,6 +22,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from finmath import (  # noqa: E402
+    FINDET_VERSION,
     FinDataError,
     atomic_write_text,
     first_supplied,
@@ -76,6 +77,16 @@ def _known_decimal(value: Any, field: str) -> Decimal | None:
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
     return parse_optional_decimal(value, field)
+
+
+def _snapshot_sources(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
+    sources: dict[str, set[str]] = {}
+    for row in rows:
+        filename = first_supplied(row, "_source_file", "file")
+        locator = first_supplied(row, "_source_row", "row")
+        if filename is not None and locator is not None:
+            sources.setdefault(str(filename), set()).add(str(locator))
+    return {filename: sorted(locators) for filename, locators in sorted(sources.items())}
 
 
 def _forecast_summary(
@@ -169,7 +180,8 @@ def build_cfo_brief(
     if m not in _MODES:
         raise FinDataError(f"Unsupported mode '{mode}'. Choose from: {', '.join(_MODES)}.")
 
-    if not entity.strip() or not period.strip():
+    entity, period = entity.strip(), period.strip()
+    if not entity or not period:
         raise FinDataError("Supply the entity and reporting period for the CFO brief.")
     limitations: list[str] = []
     pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations)
@@ -236,6 +248,7 @@ def build_cfo_brief(
     trough_week: int | None = None
     cash_trust = "unknown"
     cash_source = "cash_input"
+    forecast_for_snapshot: dict[str, Any] | None = None
     if cashflow_json:
         summ = _forecast_summary(cashflow_json, entity, period, cur, limitations)
         opening = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
@@ -253,6 +266,15 @@ def build_cfo_brief(
             cash_trust = "stale" if has_stale else ("derived" if cash_source == "cash_forecast" else "assumption")
         if not summ:
             limitations.append("The supplied forecast has no usable cash and runway values for this brief.")
+        elif cashflow_json.get("check") == "cfo_cashflow":
+            inputs = cashflow_json.get("input_summary") or {}
+            forecast_for_snapshot = {
+                "scope": cashflow_json.get("review_scope"),
+                "parameters": cashflow_json.get("parameters"),
+                "weekly": (inputs.get("rolling_13_week_forecast") or {}).get(cur),
+                "historical_periods": (inputs.get("historical_monthly_cashflow") or {}).get(cur),
+                "coverage_limitations": cashflow_json.get("coverage_limitations"),
+            }
     elif cash_bal is not None:
         cash_trust = "stale" if has_stale else "assumption"
         limitations.append("13-week cash forecast not supplied; runway weeks not modeled.")
@@ -344,6 +366,7 @@ def build_cfo_brief(
         metrics_to_record.append(("ap_total", str(_q2(ap_total)), "Total open accounts payable", ap_trust, side_locations["AP"]))
 
     prior_facts: dict[str, Decimal] = {}
+    latest_prev_period: str | None = None
     if store is not None:
         for key, val_s, defn, ts, loc in metrics_to_record:
             store.record_financial_fact(
@@ -358,17 +381,30 @@ def build_cfo_brief(
                 trust_status=ts,
                 source_locator=loc,
             )
-        # Fetch most recent earlier period facts for delta explanation
-        with store._connect() as conn:
-            rows = conn.execute(
-                "SELECT metric_key, value_decimal, period FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
-                (company_id, entity, cur, period),
-            ).fetchall()
-            latest_prev_period = rows[0]["period"] if rows else None
-            if latest_prev_period:
-                for r in rows:
-                    if r["period"] == latest_prev_period:
-                        prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
+        prior = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur)
+        if prior is not None:
+            prior_days = prior["payload"]["period_days"]
+            if prior_days == period_days or (28 <= prior_days <= 31 and 28 <= period_days <= 31):
+                latest_prev_period = prior["period"]
+                prior_facts = {
+                    str(key): Decimal(str(value)) for key, value, _, trust, _ in prior["payload"]["facts"]
+                    if trust in {"verified", "derived"}
+                }
+            else:
+                limitations.append("The prior close covers a different reporting duration. Period changes are omitted.")
+        else:
+            # Cases written before snapshot versioning retain their scoped period comparisons.
+            with store._connect() as conn:
+                rows = conn.execute(
+                    "SELECT metric_key, value_decimal, period, trust_status FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
+                    (company_id, entity, cur, period),
+                ).fetchall()
+                latest_prev_period = rows[0]["period"] if rows else None
+                if latest_prev_period:
+                    for r in rows:
+                        if r["period"] == latest_prev_period and r["trust_status"] in {"verified", "derived"}:
+                            prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
+
 
     # 5. Build prioritized CFO actions (combining liquidity, collections, margin & forensic decisions)
     actions: list[dict[str, Any]] = []
@@ -440,6 +476,22 @@ def build_cfo_brief(
         "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": working_capital_trust, "receivables": ar_trust, "payables": ap_trust},
     }
 
+    snapshot_version = None
+    if store is not None and (metrics_to_record or forecast_for_snapshot):
+        snapshot_payload = {
+            "findet_version": FINDET_VERSION,
+            "period_days": period_days,
+            "kpis": kpis,
+            "facts": metrics_to_record,
+            "source_rows": {"pnl": _snapshot_sources(pnl_rows), "ar_ap": _snapshot_sources(ar_ap_rows)},
+            "mappings": {"columns": eff_col_map, "coa_roles": eff_coa, "side_labels": eff_sides},
+            "forecast": forecast_for_snapshot,
+        }
+        snapshot_version = store.record_cfo_snapshot(
+            company_id, entity=entity, period=period, currency=cur,
+            payload=json.loads(json.dumps(snapshot_payload, default=str)),
+        )
+
     rendered = _render_brief(
         mode=m,
         entity=entity,
@@ -454,6 +506,7 @@ def build_cfo_brief(
     )
     return {
         "company_id": company_id,
+        "snapshot_version": snapshot_version,
         "mode": m,
         "kpis": kpis,
         "prior_period_deltas": {

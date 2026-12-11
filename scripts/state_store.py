@@ -29,7 +29,7 @@ from checks.process_gaps import CONTROL_GAP_TYPES
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 4
+CURRENT_SCHEMA_VERSION = 5
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
@@ -113,15 +113,30 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (3, _utc_now()),
                 )
-            if current < 4:
-                # Serialize the additive migration for concurrent workspace opens.
+            if current < 5:
+                # Serialize additive migrations for concurrent workspace opens.
                 conn.commit()
                 conn.execute("BEGIN IMMEDIATE;")
-                if conn.execute("SELECT MAX(version) FROM schema_migrations;").fetchone()[0] < 4:
+                current = conn.execute("SELECT MAX(version) FROM schema_migrations;").fetchone()[0]
+                if current < 4:
                     conn.execute("ALTER TABLE cases ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("ALTER TABLE decisions ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("ALTER TABLE control_gaps ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
                     conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (4, _utc_now()))
+                if current < 5:
+                    conn.execute("""
+                        CREATE TABLE cfo_snapshot_versions (
+                            company_id TEXT NOT NULL REFERENCES companies(company_id) ON DELETE CASCADE,
+                            entity TEXT NOT NULL,
+                            period TEXT NOT NULL,
+                            currency TEXT NOT NULL,
+                            version_id TEXT NOT NULL,
+                            payload_json TEXT NOT NULL,
+                            recorded_at TEXT NOT NULL,
+                            PRIMARY KEY (company_id, entity, period, currency, version_id)
+                        );
+                    """)
+                    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (5, _utc_now()))
 
     def _apply_v3(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -827,6 +842,29 @@ class FinDetStateStore:
                 (fact_id, company_id, entity, period, metric_key, value_decimal, unit_currency, definition, ts, source_locator, now),
             )
         return {"fact_id": fact_id, "metric_key": metric_key, "trust_status": ts}
+
+    def record_cfo_snapshot(
+        self, company_id: str, *, entity: str, period: str, currency: str, payload: dict[str, Any],
+    ) -> str:
+        """Keep existing close and forecast versions while avoiding duplicate records on replay."""
+        version = stable_hash({"company_id": company_id, "entity": entity, "period": period, "currency": currency, "payload": payload})
+        with self._connect() as conn:
+            conn.execute("""
+                INSERT INTO cfo_snapshot_versions (company_id, entity, period, currency, version_id, payload_json, recorded_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(company_id, entity, period, currency, version_id) DO NOTHING;
+            """, (company_id, entity, period, currency, version, json.dumps(payload, ensure_ascii=False), _utc_now()))
+        return version
+
+    def prior_cfo_snapshot(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, Any] | None:
+        """Load the most recent version from the newest earlier close in the exact same scope."""
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT period, version_id, payload_json FROM cfo_snapshot_versions
+                WHERE company_id = ? AND entity = ? AND period < ? AND currency = ?
+                ORDER BY period DESC, rowid DESC LIMIT 1;
+            """, (company_id, entity, period, currency)).fetchone()
+        return {"period": row["period"], "version_id": row["version_id"], "payload": json.loads(row["payload_json"])} if row else None
 
     def load_cfo_context(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, list[dict[str, Any]]]:
         """Read the support records for one CFO scope, including explicitly scoped findings in a group case."""

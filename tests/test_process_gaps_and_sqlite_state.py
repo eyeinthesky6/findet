@@ -113,7 +113,7 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
                     FinDetStateStore(outside)
 
                 store = FinDetStateStore(root / "state")
-                self.assertEqual(store.schema_version(), 4)
+                self.assertEqual(store.schema_version(), 5)
                 store.upsert_company(company_id="CO-A", name="Alpha Pvt Ltd", default_currency="INR", jurisdictions=["IN"])
                 store.upsert_company(company_id="CO-B", name="Beta LLC", default_currency="USD", jurisdictions=["US"])
                 store.register_case(company_id="CO-A", case_id="CASE-A1", case_dir=root / "case_a1", period="2026-03")

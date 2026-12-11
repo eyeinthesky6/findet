@@ -184,6 +184,9 @@ def check_bank_register(
                "verified_statements": sum(statement["state"] == "matched" for statement in statements),
                "coverage_checks": len(issues),
                "bank_closing_by_currency": {currency: _money(amount, currency) for currency, amount in sorted(bank_totals.items())},
+               "bank_accounts_by_currency": {
+                   currency: sorted(account for account, unit in ending if unit == currency) for currency in sorted(bank_totals)
+               },
                "by_currency": {currency: {field: _money(amounts[field], currency) for field in fields} for currency, amounts in sorted(totals.items())}}
     return make_check_result(check_name="bank_register", parameters={"transfer_days": transfer_days},
                              input_summary={field: summary[field] for field in ("posted_movements", "paired_transfers", "paired_card_payments")},

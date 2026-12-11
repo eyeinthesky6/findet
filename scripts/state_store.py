@@ -856,15 +856,25 @@ class FinDetStateStore:
             """, (company_id, entity, period, currency, version, json.dumps(payload, ensure_ascii=False), _utc_now()))
         return version
 
-    def prior_cfo_snapshot(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, Any] | None:
-        """Load the most recent version from the newest earlier close in the exact same scope."""
+    def prior_cfo_snapshot(
+        self, company_id: str, *, entity: str, period: str, currency: str, bank_forecast_before: str = "",
+    ) -> dict[str, Any] | None:
+        """Load the latest earlier close or the last saved bank-backed forecast before a cutoff."""
         with self._connect() as conn:
             row = conn.execute("""
-                SELECT period, version_id, payload_json FROM cfo_snapshot_versions
+                SELECT period, version_id, recorded_at, payload_json FROM cfo_snapshot_versions
                 WHERE company_id = ? AND entity = ? AND period < ? AND currency = ?
+                AND (? = '' OR (
+                    recorded_at < ?
+                    AND json_extract(payload_json, '$.forecast.opening_cash_basis') = 'case_bank_register'
+                    AND json_extract(payload_json, '$.forecast.forecast_receipt') IS NOT NULL
+                ))
                 ORDER BY period DESC, rowid DESC LIMIT 1;
-            """, (company_id, entity, period, currency)).fetchone()
-        return {"period": row["period"], "version_id": row["version_id"], "payload": json.loads(row["payload_json"])} if row else None
+            """, (company_id, entity, period, currency, bank_forecast_before, bank_forecast_before)).fetchone()
+        return {
+            "period": row["period"], "version_id": row["version_id"],
+            "recorded_at": row["recorded_at"], "payload": json.loads(row["payload_json"]),
+        } if row else None
 
     def load_cfo_context(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, list[dict[str, Any]]]:
         """Read the support records for one CFO scope, including explicitly scoped findings in a group case."""

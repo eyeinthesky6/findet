@@ -479,6 +479,29 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
         _append_jsonl(case_dir / "investigation-log.jsonl", record)
 
 
+def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
+    """Read a saved check result and, for a case, check its recorded output hash."""
+    receipt = Path(path).expanduser().resolve()
+    raw = receipt.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
+    if case_dir:
+        case = Path(case_dir).expanduser()
+        journal = _read_jsonl(case / "investigation-log.jsonl")
+        latest: dict[str, Any] = next((entry for entry in reversed(journal) if entry.get("action") == f"verify_{check}"), {})
+        outputs = latest.get("outputs") or {}
+        if outputs.get("out_file") != str(receipt) or outputs.get("out_sha256") != digest:
+            raise FinDataError(f"Use the case's latest saved {check} result, or rerun {check}.")
+        inputs = set(latest.get("inputs") or [])
+        manifest = _read_json(case / "evidence-manifest.json")
+        registered = [row for row in manifest.get("evidence", []) if row.get("resolved_path") in inputs]
+        if any(row["integrity"] != "ok" for row in _verify_evidence_integrity({"evidence": registered})):
+            raise FinDataError(f"A registered source used by {check} changed or is missing. Refresh the source and rerun the check.")
+    doc = json.loads(raw)
+    if not isinstance(doc, dict):
+        raise FinDataError(f"Supply the JSON output from {check}.")
+    return doc, {"path": str(receipt), "sha256": digest}
+
+
 def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     case_id = _validate_case_id(args.case_id)
     workspace = configured_workspace() or Path.cwd().resolve()

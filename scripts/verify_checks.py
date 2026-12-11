@@ -52,7 +52,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_json, require_case_task, resolve_case_store_settings
+from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, require_case_task, resolve_case_store_settings
 from checks.ar_close import check_ar_close_controls
 from checks.bank_activity import check_bank_activity
 from checks.bank_close import check_bank_close
@@ -887,12 +887,14 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             history = [{**row, "date": parse_date(row["date"]).strftime(date_fmt)} for row in history]
         raw_cash_bal = args.cash_balance
         raw_cash_bal_date = args.cash_balance_date
+        opening_cash_from_register = False
         if register is not None and not raw_cash_bal and not raw_cash_bal_date:
             register_summary = register["cash_register_review"]
             balances = register_summary["bank_closing_by_currency"]
             chosen_currency = default_cur or (next(iter(balances)) if len(balances) == 1 else None)
             if chosen_currency in balances and forecast_cutoff == register_cutoff:
                 raw_cash_bal, raw_cash_bal_date = f"{chosen_currency} {balances[chosen_currency]}", register_summary["as_of"]
+                opening_cash_from_register = True
         if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
             raw_cash_bal = str(profile["cash_balance"])
         raw_buf = args.min_cash_buffer
@@ -917,6 +919,11 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
                                                        "detail": "Get the posted bank movements through the forecast as-of date."})
             result["input_summary"]["cash_history_basis"] = "Bank-account postings after removing proved internal bank transfers. Bank payments to cards remain cash outflows."
             result["input_summary"]["cash_history_status"] = "provisional" if result["coverage_limitations"] else "checked"
+            if opening_cash_from_register and args.case_dir:
+                result["input_summary"]["opening_cash_basis"] = "case_bank_register"
+                opening_unit = result["parameters"]["opening_cash_currency"]
+                accounts = register["cash_register_review"].get("bank_accounts_by_currency") or {}
+                result["input_summary"]["opening_cash_bank_accounts"] = accounts.get(opening_unit, [])
             result["cash_register_source"] = forecast_receipt
         return result
     if args.command == "custom-rules":
@@ -1320,18 +1327,7 @@ def _invoice_doc_paths(args: argparse.Namespace) -> list[str | Path]:
 
 
 def _read_cash_register(path: str, case_dir: str) -> tuple[dict[str, Any], dict[str, str]]:
-    receipt = Path(path).expanduser().resolve()
-    raw = receipt.read_bytes()
-    digest = hashlib.sha256(raw).hexdigest()
-    if case_dir:
-        journal = _read_jsonl(Path(case_dir).expanduser() / "investigation-log.jsonl")
-        latest = next((entry.get("outputs") or {} for entry in reversed(journal) if entry.get("action") == "verify_bank-register"), {})
-        if latest.get("out_file") != str(receipt) or latest.get("out_sha256") != digest:
-            raise FinDataError("Use the case's latest saved bank-register result, or rerun bank-register.")
-    doc = json.loads(raw)
-    if not isinstance(doc, dict):
-        raise FinDataError("Supply the JSON output from bank-register.")
-    return doc, {"path": str(receipt), "sha256": digest}
+    return read_check_receipt(path, case_dir, "bank-register")
 
 
 def _previous_bank_close(path: str, case_dir: str) -> tuple[dict[str, Any] | None, str]:
@@ -1435,7 +1431,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "current", "prior", "reviews", "operational_proof",
         "evidence_packet",
         "asset_purchases", "asset_register", "asset_usage", "open_payables", "operating_dependencies",
-        "return_expectations", "bank_coverage", "owned_accounts",
+        "return_expectations", "bank_coverage", "owned_accounts", "bank_statements",
         "bank_statement", "cash_book", "close_balances", "timing_items", "previous_close", "vouchers",
         "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
         "receipts", "approvals", "approval_evidence", "compensating_controls",

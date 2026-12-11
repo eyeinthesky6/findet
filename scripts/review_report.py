@@ -46,6 +46,7 @@ from case_manager import (  # noqa: E402
     payout_evidence_scope,
     read_case_correlations,
     read_json,
+    resolve_prior_finance_case,
     render_case_feedback_log,
     render_case_taskboard,
     render_finding_review_note,
@@ -710,8 +711,14 @@ def review_case_deliverables(
             previous = bank_outputs["bank_close_review"].get("previous_close_receipt", {})
             prior = Path(previous.get("path", "")).resolve()
             prior_valid = False
-            if (prior, previous.get("sha256")) in current_close_receipts and prior.is_relative_to(resolved_case_dir) and prior.is_file():
-                with suppress(OSError):
+            with suppress(OSError, ValueError, CaseError):
+                receipts = current_close_receipts
+                source_case = resolved_case_dir
+                if previous.get("case_dir"):
+                    source_case = resolve_prior_finance_case(resolved_case_dir, previous["case_dir"], prior)
+                    prior_runs = latest_bank_close_runs(_read_jsonl(source_case / "investigation-log.jsonl"))
+                    receipts = {(Path(run["out_file"]).resolve(), run["out_sha256"]) for run in prior_runs}
+                if (prior, previous.get("sha256")) in receipts and prior.is_relative_to(source_case) and prior.is_file():
                     prior_valid = sha256_file(prior) == previous.get("sha256")
             if not prior_valid:
                 _add_issue(errors, "bank_close_previous_receipt_invalid",

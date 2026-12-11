@@ -52,13 +52,14 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, require_case_task, resolve_case_store_settings
+from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, require_case_task, resolve_case_store_settings, resolve_prior_finance_case
 from checks.ar_close import check_ar_close_controls
 from checks.bank_activity import check_bank_activity
 from checks.bank_close import check_bank_close
 from checks.bank_patterns import check_bank_patterns
 from checks.bank_register import check_bank_register, check_cross_border_transfers, forecast_movements
 from checks.bank_review import check_bank_review
+from checks.collections import check_customer_collections
 from checks.completeness import check_completeness_and_controls
 from checks.controller import check_controller_audit
 from checks.delta_watch import check_delta_watchlist
@@ -141,6 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_close.add_argument("--close-balances", required=True, help="One scope row with source opening and closing balances.")
     p_close.add_argument("--timing-items", default="", help="Supported deposits in transit and outstanding cheques.")
     p_close.add_argument("--previous-close", default="", help="Saved bank-close receipt for the preceding period.")
+    p_close.add_argument("--previous-case-dir", default="", help="Company case that recorded the preceding close.")
     _add_common_flags(p_close)
 
     p_patterns = sub.add_parser("bank-patterns", help="Review posted bank returns, recurring debits and transfers between company accounts.")
@@ -403,6 +405,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_arc.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account/narration names to journal roles (depreciation/accrual/reversal).")
     _add_common_flags(p_arc)
 
+    p_col = sub.add_parser("collections-close", help="Tie customer invoice allocations and receipts to posted bank credits.")
+    for name in ("ar-invoices", "ar-receipts", "receipt-allocations", "bank-credits"):
+        p_col.add_argument("--" + name, required=True)
+    _add_common_flags(p_col)
+
     p_fpa = sub.add_parser("fpa-audit", help="Run a budget price/volume bridge, deferred revenue cutoff, and marketplace tie-out.")
     p_fpa.add_argument("--budget", default="")
     p_fpa.add_argument("--actual", default="")
@@ -631,7 +638,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         timing = load_records(args.timing_items) if args.timing_items else []
         vouchers = load_records(args.vouchers) if args.vouchers else None
         originals, source_problems = _bank_close_evidence(args.case_dir, balances, timing, vouchers, args.vouchers)
-        previous, previous_sha256 = _previous_bank_close(args.previous_close, args.case_dir)
+        previous, previous_sha256 = _previous_bank_close(args.previous_close, args.case_dir, args.previous_case_dir)
         result = check_bank_close(
             load_records(args.bank_statement), load_records(args.cash_book), balances,
             timing_rows=timing, date_format=date_fmt, source_problems=source_problems,
@@ -640,6 +647,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         if result["bank_close_review"]["previous_close_verified"]:
             result["bank_close_review"]["previous_close_receipt"] = {
                 "path": str(Path(args.previous_close).expanduser().resolve()), "sha256": previous_sha256,
+                **({"case_dir": str(Path(args.previous_case_dir).expanduser().resolve())} if args.previous_case_dir else {}),
             }
         return {**result, "original_evidence_files": originals}
     if args.command == "bank-register":
@@ -1048,6 +1056,15 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
         )
+    if args.command == "collections-close":
+        if not args.scope_json:
+            raise FinDataError("Confirm the entity, period, jurisdiction and currency for customer collections using --scope-json.")
+        _require_distinct_inputs(args.ar_invoices, args.ar_receipts, args.receipt_allocations, args.bank_credits)
+        return check_customer_collections(
+            load_records(args.ar_invoices, include_input_identity=True), load_records(args.ar_receipts, include_input_identity=True),
+            load_records(args.receipt_allocations, include_input_identity=True), load_records(args.bank_credits, include_input_identity=True),
+            default_currency=str(default_cur or ""),
+        )
     if args.command == "statutory-audit":
         _require_distinct_inputs(args.transactions, args.relationship_register, args.rpt_approvals)
         return check_statutory_caro_audit(
@@ -1156,7 +1173,7 @@ _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
     "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
-    "treasury-audit", "check-delta", "process-gaps", "uk-audit", "uae-audit", "us-audit",
+    "treasury-audit", "check-delta", "process-gaps", "collections-close", "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
     "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
@@ -1330,16 +1347,19 @@ def _read_cash_register(path: str, case_dir: str) -> tuple[dict[str, Any], dict[
     return read_check_receipt(path, case_dir, "bank-register")
 
 
-def _previous_bank_close(path: str, case_dir: str) -> tuple[dict[str, Any] | None, str]:
+def _previous_bank_close(path: str, case_dir: str, previous_case_dir: str = "") -> tuple[dict[str, Any] | None, str]:
+    if previous_case_dir and not (path and case_dir):
+        raise FinDataError("Supply the preceding receipt and the current case when using --previous-case-dir.")
     if not path:
         return None, ""
     receipt = Path(path).expanduser().resolve()
+    source_case = resolve_prior_finance_case(case_dir, previous_case_dir, receipt) if previous_case_dir else Path(case_dir).expanduser()
     if not receipt.is_file():
         return {}, ""
     raw = receipt.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     if case_dir:
-        journal = _read_jsonl(Path(case_dir).expanduser() / "investigation-log.jsonl")
+        journal = _read_jsonl(source_case / "investigation-log.jsonl")
         if not any(run.get("out_file") == str(receipt) and run.get("out_sha256") == digest
                    for run in latest_bank_close_runs(journal)):
             return {}, ""
@@ -1424,7 +1444,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "sales_register", "gstr1", "gstr3b", "books_tds", "portal_26as", "tds_challans",
         "vendor_payments", "sales_tax_books", "sales_tax_returns", "form_941_payments",
         "vat_books", "vat_return", "rti_remittances", "dormant_entities", "tax_summary", "wps_transfers",
-        "ar_receipts", "ar_credit_notes", "ar_invoices", "fixed_assets",
+        "ar_receipts", "ar_credit_notes", "ar_invoices", "receipt_allocations", "bank_credits", "fixed_assets",
         "budget", "actual", "contracts", "orders", "settlements",
         "transactions", "relationship_register", "rpt_approvals", "msme_payables", "dp_inputs",
         "brs_items", "fx_open_items", "inventory", "card_txns", "reimbursements", "petty_cash", "bank_charges", "expense_heads",

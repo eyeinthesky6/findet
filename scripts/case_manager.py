@@ -3118,6 +3118,19 @@ def resolve_case_store_settings(
     return resolved_store, resolved_company
 
 
+def resolve_prior_finance_case(current: str | Path, previous: str | Path, receipt: Path) -> Path:
+    """Authorize a prior-case receipt only inside the same company's workspace."""
+    current_case = workspace_output_path(current)
+    prior_case = workspace_output_path(previous)
+    workspace_output_path(receipt, prior_case)
+    current_store, company = resolve_case_store_settings(read_json(current_case / "evidence-manifest.json"))
+    prior_store, prior_company = resolve_case_store_settings(read_json(prior_case / "evidence-manifest.json"))
+    if (not current_store or not prior_store or company != prior_company
+            or Path(current_store).resolve() != Path(prior_store).resolve()):
+        raise FinDataError("The earlier close must belong to the same company and finance workspace.")
+    return prior_case
+
+
 def sync_case_to_state_store(
     case_dir: Path,
     *,

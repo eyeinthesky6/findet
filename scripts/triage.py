@@ -536,6 +536,12 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Same actor approved and released payment ({raw.get('id', fid)})"
     if kind == "process_gap_post_payment_approval":
         return f"Approval recorded after payment date ({raw.get('id', fid)})"
+    if kind == "collections_invoice_overallocated":
+        return "Receipt allocations exceed the available invoice balance"
+    if kind == "collections_receipt_overallocated":
+        return "Invoice allocations exceed the recorded customer receipt"
+    if kind == "collections_bank_credit_difference":
+        return "Posted bank credit differs from the customer settlement"
     return f"{kind} ({raw.get('id', fid)})"
 
 

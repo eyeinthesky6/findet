@@ -1,10 +1,8 @@
 <div align="center">
 
-# FinDet — Financial Detective & Controller
+# FinDet — Virtual Finance Department
 
-**Follow the money. Find what doesn't add up.**
-
-An **India-first, local-first** AI skill for founders, finance teams, controllers, and Chartered Accountants to run month-end close checks, GST/TDS/payroll reconciliations, 13-week CFO cash forecasts, and deep forensic audits directly on local files—with **exact `Decimal` math**, **`file:row` citations**, and **zero telemetry**.
+An India-first, local-first AI skill for founders, finance teams and Chartered Accountants. Use it to run a month-end close, ask a CFO question, check one finance process, or investigate leakage. FinDet keeps financial calculations and evidence on the local case, with exact `Decimal` arithmetic and source-row citations.
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -44,9 +42,9 @@ python scripts/install_skill.py --with-doc-libs    # adds binary .xls, digital .
 
 Just open Claude Code (`/findet`) or Codex (`$findet`) and paste:
 
-> *"Hi! Check my finances — ask me for my private local workspace folder, show me what you can check from whatever files I already have (bank statement, vendor bills/PDFs, Tally Trial Balance, GSTR-2B, or payroll), and guide me one file at a time."*
+> "Tell me how my business is doing and what I should do next. Start with the finance records I’ve authorized for this review."
 
-FinDet will greet you in plain English, load [capabilities.md](references/capabilities.md), start immediately on **whatever single file you have**, and ask for only one next file at a time.
+Start with one file or a specific question, such as “Are these receipts in the bank?” FinDet can call one specialist role or coordinate the close, then tell you what it found and which missing record would change the answer. [Finance roles and workstreams](playbooks/finance-department.md)
 
 ---
 

@@ -1,174 +1,21 @@
 # FinDet project instructions
 
-## Local verification
+## Product direction
 
-- Start with the smallest check that exercises the change. Select one test or one test file and run it on its own. For example, for a Controller change, run `python -m unittest discover -s tests -p test_controller_audit.py -q`.
-- If a focused check fails, investigate it and rerun it before adding another batch. Expand coverage only to workflows the change can affect. Before expanding, tell the user which checks you are adding and why.
-- Run the full suite locally only when the user explicitly asks for it. This also applies to wrapper commands and parallel batches that together run the whole suite. Leave required CI checks in place.
-- Use quiet output where available. Report the scope, pass or fail counts, and the first actionable failure. Show the relevant excerpt when needed and keep long logs out of chat.
+Use [GitHub #32](https://github.com/eyeinthesky6/findet/issues/32) and the [roadmap](docs/ROADMAP.md) as the product and execution baseline. Read the relevant issue history, runtime, tests, playbooks and state before substantial changes. Record a concise integration plan, including what to reuse, extend, migrate or defer, then deliver a meaningful end-to-end increment. Check established implementations and credible user problems before inventing new finance behavior.
 
-## Product upgrade program — execute holistically, not as disconnected features
+One virtual finance department uses shared cases, company memory, evidence and decisions. Keep roles and checks callable independently and composable across the loop from goal and discovery through analysis, action, outcome and refresh. Preserve proven checks, forensic capabilities, state formats, reports and history. When replacing capabilities, migrate callers, retain provenance and provide evidence and rollback.
 
-The durable product direction is tracked in GitHub issue #32. Treat it as the product blueprint and preserve its history. Do not replace it with a simplified interpretation or delete existing useful capabilities merely because a newer architecture is being introduced.
+## Finance and authority
 
-### Start with discovery before code
+- Use exact arithmetic, scoped entity, currency and period, and reproducible provenance. Preserve the distinction between verified, derived, forecast, assumption, stale and unknown. Use the case review and parity gates and the five claim dimensions (period, source, units, accounting and formula) for material financial assertions. State limitations and use non-accusatory language.
+- The agent discovers the business meaning and chooses checks. Use confirmed mappings for material conclusions. Repair safe working copies, handle duplicates and drift, keep originals intact, and record repairs. Ask for business meaning, access or authority only when the next consequential step needs it.
+- Use one local skill, bounded deterministic tools, SQLite and existing source systems. Maintain private state and evidence locators. Reuse host access and automation where authorized. Keep the agent responsible for choosing the next step.
+- Respect the action ladder from observation through recommendation and preparation to explicit execution approval or an approved reversible policy. Keep access and action authority scoped to the actual destination and operation.
+- Default to Simple mode. Load identity, goals, freshness, open decisions and relevant versions first. Demand-load detail. Explain the highest-impact result and next action in plain language. Guided and Advanced views can expose the evidence and calculations.
 
-For substantial work under #32:
+## Verification
 
-1. Read the current product blueprint and relevant existing issues/decisions.
-2. Inspect the current repository implementation, tests, playbooks, reports, state formats and user journey.
-3. Identify which requested capabilities already exist fully, partially or under another name.
-4. Map the desired end-to-end product experience against the current architecture.
-5. Record a concise implementation plan: what will be reused, extended, migrated, newly added, deferred and why.
-6. Consider all major phases and integration points before beginning implementation. Do not optimize Phase 1 in a way that makes later phases awkward or creates a throwaway architecture.
-7. Then implement in coherent increments sized for useful product outcomes. The coding agent may choose file/module boundaries and implementation mechanics.
-
-Discovery is not permission to stall indefinitely. Once the current state and integration path are sufficiently understood, begin execution.
-
-### Preserve and extend before replacing
-
-- Prefer extending proven FinDet primitives—case/profile state, mapping, deterministic checks, triage, money-map, reports, playbooks, evidence/review gates—over building parallel replacements.
-- Do not delete working checks, playbooks, reports, tests, documentation, country logic, forensic capability or historical state merely because they are not part of the immediate phase.
-- When migration is necessary, keep compatibility or provide an explicit migration path and rollback. Preserve source provenance and historical reproducibility.
-- Remove or deprecate something only when its replacement is demonstrably complete, references are migrated, tests/evidence support the change, and removal materially reduces harmful duplication.
-- Avoid broad cleanup/refactoring unrelated to the product outcome.
-
-### Build one cohesive product with composable capabilities
-
-FinDet should behave as one AI Finance & Business Performance function, not a collection of unrelated commands or visible mini-agents.
-
-Individual capabilities must remain independently callable when:
-- a user explicitly requests that task;
-- another FinDet workflow needs the capability;
-- a test/evaluation needs isolated execution.
-
-But every capability should also integrate into the shared product loop where applicable:
-
-`goal -> discover -> acquire -> repair/map -> understand/model -> prioritize -> analyze/investigate -> simulate -> recommend/prepare/act -> record outcome -> learn/refresh`
-
-New features should consume and update shared company/business/financial state rather than creating isolated state silos.
-
-### Progressive loading and progressive execution
-
-Do not load every FinDet playbook, historical finding, metric, schema or capability into agent context.
-
-At the beginning of a normal run, load only the minimum control context:
-- company identity/business summary;
-- active user goals;
-- current role/interaction mode;
-- source freshness/availability;
-- highest-priority open decisions/information needs;
-- relevant version/schema state.
-
-Demand-load detailed capabilities, evidence, history and professional references only when the active decision requires them.
-
-Likewise, do not expose the full internal finance-maturity/gap map to the user by default. Resolve the most urgent/high-impact problem first and progressively introduce missing infrastructure when it becomes useful.
-
-### Default UX: simplest useful explanation
-
-Assume Simple mode unless the user requests or demonstrates a need for deeper finance detail.
-
-- Lead with what happened, why it matters, expected impact, recommended action and what FinDet can do next.
-- Avoid unexplained jargon, internal command names and implementation details.
-- Ask for only the next material input/access/decision.
-- Guided and Advanced modes may expose more concepts, formulas, reconciliations and professional detail without changing underlying truth.
-- A sophisticated internal workflow should still produce a simple external answer.
-
-### Data quality is an active responsibility
-
-Do not merely report that data is messy.
-
-Where safe and reversible:
-- normalize and repair working representations;
-- reconcile duplicates and schema drift;
-- reuse known mappings;
-- preserve originals and provenance;
-- record data-health issues and repairs.
-
-Ask the user/source owner only when business meaning, authorization or consequential source-system correction is genuinely ambiguous.
-
-Bad data should reduce confidence/precision downstream rather than silently producing precise-looking results.
-
-### Evidence and trust remain non-negotiable
-
-New CFO/MIS/business-performance capabilities must preserve FinDet's existing financial correctness contracts:
-- exact/reproducible arithmetic where deterministic calculation is appropriate;
-- entity/currency/period isolation;
-- source provenance;
-- explicit distinction between verified, derived, forecast, assumption, stale and unknown;
-- 5-dimension claim verification (`period`, `source`, `units`, `accounting`, `formula`) via optional `evidence_verification` in `findings.json` / `review_report.py` when asserting material monetary/rate/variance claims;
-- evidence limitations;
-- non-accusatory forensic language;
-- review/parity gates where applicable.
-
-Agent flexibility applies to discovery, schema interpretation, and disposable read-only `Decimal` scan scripts in `working/` (never hardcode brittle filename/column regexes to guess business meaning), not to inventing financial facts or silently changing definitions.
-
-### Local-first architecture
-
-The target architecture is Skill + deterministic local tools + local SQLite persistent state + existing local/source files/apps + native machine automation when useful.
-
-- Use Python standard-library SQLite where practical; no database server/Docker merely for persistence.
-- Keep raw source documents in their authorized existing locations by default; store references, hashes, structured facts and derived state locally.
-- Prefer host connectors, exports and native machine capabilities before building proprietary connector/runtime infrastructure.
-- Scheduling/reminders/refresh can use the user's OS or host automation where appropriate and authorized.
-- A hosted FinDet runtime is not the default solution to persistence or scheduling.
-
-### User involvement and autonomy
-
-Attempt safe authorized work before asking the user to perform manual steps.
-
-When human involvement is required, explain:
-- exactly what is needed;
-- why it matters to the current decision;
-- the smallest acceptable input/action;
-- how the user can provide it.
-
-Respect graduated authority: observe -> recommend -> prepare -> execute with approval -> auto-execute only within an explicit approved policy. Do not infer consequential authority from unrelated prior approvals.
-
-### Research before reinventing substantial product behavior
-
-For significant new product behavior, inspect relevant existing implementations/products/patterns and credible user complaints before designing from scratch. Record only actionable lessons.
-
-This is especially important for:
-- finance semantic models;
-- data quality/entity resolution;
-- FP&A/forecasting/scenarios;
-- CFO/management reporting;
-- decision/action queues;
-- accounting/close automation;
-- local-first state/backup/migrations;
-- source acquisition/integration.
-
-Do not copy proprietary implementations. Reuse proven interaction and architecture patterns where they reduce unnecessary iteration.
-
-### Implementation increments should be meaningful, not microscopic
-
-Do not mechanically create one issue/PR per file, table or tiny helper.
-
-A good increment should deliver or materially enable a coherent product outcome—for example:
-- persistent company/business state with migration and recovery;
-- autonomous discovery + source freshness + information acquisition;
-- data repair + semantic mapping + lineage;
-- unified decision/action experience;
-- CFO/MIS model and progressive reporting.
-
-The executing agent may split work further when risk, reviewability or dependencies justify it, but should keep the end-to-end objective visible.
-
-### Validate the integrated experience
-
-Module tests are necessary but insufficient.
-
-At meaningful milestones, test an end-to-end user journey using realistic messy/incomplete records and minimal instructions, including:
-- fresh user;
-- resumed user;
-- non-finance/simple mode;
-- finance/advanced mode;
-- stale/missing data;
-- safe data repair;
-- evidence acquisition;
-- restart/update/migration where relevant.
-
-A key release question is:
-
-> Can a user say “Tell me how my business is doing and what I should do,” and receive a correct, understandable, prioritized answer without understanding FinDet's internal architecture?
-
+- Start with the smallest check that exercises the change. Resolve and rerun a failed focused check before expanding. Tell the user what related coverage you are adding and why.
+- Run the full local suite only when explicitly requested, including wrappers and parallel batches. Leave required CI checks in place. Prefer quiet output and report test scope, counts and the first actionable failure.
+- At milestones test a realistic first use and resume, incomplete or stale evidence, safe repair and evidence acquisition. Exercise Simple and Advanced results and restart, update or migration when affected. Verify that a founder can ask how the business is doing and receive a sourced, prioritized answer without learning the internal tooling.

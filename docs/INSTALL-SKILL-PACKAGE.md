@@ -50,3 +50,5 @@ Open Codex or Claude Code with a private local workspace and invoke FinDet. Past
 > Try FinDet on the bundled sample. Copy `references/sample-invoices.json` from the installed skill into my authorized local workspace, check it for duplicate invoices, and show me the evidence and where you saved the case.
 
 Expect one duplicate-invoice finding citing records 1 and 2, with an excess invoice entry of INR 1,000. Payment status requires separate evidence. The local checks run on your machine. A cloud model can receive excerpts the agent inspects.
+
+After the sample, ask for a specialist task, such as “Have the collections role check which receipts reached the bank,” or ask FinDet to coordinate your monthly finance review. The installed skill includes the [role catalog and runner](../playbooks/finance-department.md), the individual tools and the instructions to report missing evidence to the agent.

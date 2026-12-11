@@ -1,4 +1,4 @@
 interface:
-  display_name: "FinDet — Financial Detective"
-  short_description: "Investigate financial and operational discrepancies"
-  default_prompt: "Use $findet for finance checks or an operational investigation. Work from authorized exports, request scoped access to relevant connected systems when needed, and use approved public research to guide case hypotheses."
+  display_name: "FinDet — Virtual Finance Department"
+  short_description: "Run a finance review, specialist role, or investigation"
+  default_prompt: "Use $findet to review my company's finances or handle one finance task. Start with the authorized records available, run the checks you can, and show the next decision or evidence that matters."

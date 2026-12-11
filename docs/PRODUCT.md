@@ -5,12 +5,11 @@
 - CAs, finance teams and internal auditors investigating client or company records
 
 ## Problem
-Ordinary accounting reconciliations may balance while transactions are fictitious, inflated, unauthorized or unsupported by actual goods/services. Users often lack complete financial records or specialist forensic expertise.
+Founders need to know whether the business can meet its commitments, what changed, and who should act. Finance teams need to trace those answers to their existing systems and hand work between specialists. A balanced reconciliation can still contain fictitious, inflated, unauthorized or unsupported transactions.
 
 ## Scope
 
-FinDet is a local-first finance department for small businesses. Start with a question and the records available. Use one case and company workspace to investigate leakage, review books and controls, plan cash, explain performance, and follow through on decisions over subsequent closes. Start in India and validate each additional country with a local practitioner before claiming support for its statutory workflows.
-A guided but largely autonomous **investigative screening assistant**, not a certified audit, legal conclusion, employee surveillance product or definitive fraud adjudicator.
+FinDet is a local-first virtual finance department. A founder can start from one question and one authorized record. A finance team can invoke a specialist or coordinate the close through shared evidence, case state and decisions. Keep the existing systems of record and approval chains. Start India validation with small businesses, then prove permissions, handoffs, performance and group reporting in larger organizations. Validate each additional country's statutory workflows with a local practitioner. [Roles and workstreams](../playbooks/finance-department.md) · [Execution order](ROADMAP.md)
 
 FinDet is India-first and supports Indian small-business founders, finance teams and Chartered Accountants. Indian public-format replays and controlled tests cover bank exports, books, payments, payroll and GST inputs. The scoped verification commands and CFO brief can isolate mapped records by entity, currency and reporting period. Inputs without those fields must already be scoped to the requested review. The [capability map](EVIDENCE-AND-CAPABILITY-MAP.md) records where independent finance-owner trials remain open. The [jurisdiction packs](../references/jurisdiction-packs.md) document the UK, UAE and US screens and their practitioner acceptance requirements.
 
@@ -41,7 +40,7 @@ Read-only source access; no sending emails, moving money, changing ledgers, acce
 When an investigation needs additional evidence, the agent may request scoped access and read or export authorized records through the host's available connectors, APIs or normal application screens. Public company research can guide case hypotheses. Treat anonymous or uncorroborated reports as leads, capture what could resolve them, and retain them in the same case. See the [connected evidence and public research playbook](../playbooks/connected-evidence-and-public-research.md).
 
 ## Success criteria
-At least one previously unknown, defensible investigative lead; independently reproducible calculations; low false-positive burden; explicit coverage limits; useful evidence requests; autonomous progress to first checkpoint; resumable cases. Benchmark thresholds are hypotheses until tested.
+A founder can make an informed decision after a sourced, prioritized explanation. A finance owner can reproduce the numbers, review each workstream independently, and verify what happened to an approved action at the next close. An investigation surfaces defensible leads with explicit evidence limits and a low false-positive burden. Use independent pilot results to set operational and benchmark thresholds.
 
 ## Feedback
 Store local finding outcomes: confirmed, dismissed, unresolved, unknown; include explanation, verification basis and engine/version. Separate user opinion from independently established truth. No telemetry by default. Sharing requires a user-reviewed, minimized payload and explicit consent.

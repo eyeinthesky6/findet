@@ -34,6 +34,26 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
         self.assertEqual(res["control_coverage"]["receipt_verified"], "not_assessable")
         self.assertEqual(res["control_coverage"]["approval_verified"], "not_assessable")
 
+    def test_approval_bypass_requires_applicable_policy_and_complete_evidence(self) -> None:
+        payment = {"payment_id": "P-1", "amount": "1000", "date": "2026-03-10", "currency": "INR"}
+        other_approval = {"payment_id": "P-2", "currency": "INR"}
+        late_approval = {"payment_id": "P-1", "approved_date": "2026-03-11", "currency": "INR"}
+        policy = {
+            "payment_id": "P-1", "policy_status": "pre_payment_required", "approval_records_complete": "true",
+            "_source_file": "approval-evidence.csv", "_source_row": 2, "currency": "INR",
+        }
+        for approvals in ([], [other_approval], [late_approval]):
+            for evidence in (None, [{**policy, "approval_records_complete": "false"}]):
+                with self.subTest(approvals=approvals, evidence=evidence):
+                    finding = check_process_gaps(payments=[payment], approvals=approvals, approval_evidence=evidence)["findings"][0]
+                    self.assertNotIn(finding["gap_type"], {"policy_not_followed", "control_never_existed"})
+                    self.assertNotEqual(finding["status"], "verified_discrepancy")
+                    self.assertIsNone(finding["excess_amount"])
+            verified = check_process_gaps(payments=[payment], approvals=approvals, approval_evidence=[policy])["findings"][0]
+            self.assertEqual(verified["gap_type"], "policy_not_followed")
+            self.assertEqual(verified["status"], "verified_discrepancy")
+            self.assertEqual(verified["citations"][-1]["file"], "approval-evidence.csv")
+
     def test_process_gaps_deduplicates_exposure_and_respects_compensating_control(self) -> None:
         # INV-1 triggers BOTH missing receipt AND same-actor approval/release,
         # but exposure must only be counted once (exposure_deduplicated=True on second finding).
@@ -93,7 +113,7 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
                     FinDetStateStore(outside)
 
                 store = FinDetStateStore(root / "state")
-                self.assertEqual(store.schema_version(), 3)
+                self.assertEqual(store.schema_version(), 4)
                 store.upsert_company(company_id="CO-A", name="Alpha Pvt Ltd", default_currency="INR", jurisdictions=["IN"])
                 store.upsert_company(company_id="CO-B", name="Beta LLC", default_currency="USD", jurisdictions=["US"])
                 store.register_case(company_id="CO-A", case_id="CASE-A1", case_dir=root / "case_a1", period="2026-03")

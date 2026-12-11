@@ -499,6 +499,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pg.add_argument("--purchase-orders", default="")
     p_pg.add_argument("--receipts", default="")
     p_pg.add_argument("--approvals", default="")
+    p_pg.add_argument("--approval-evidence", default="", help="Mapped, sourced approval-policy and coverage evidence by payment ID.")
     p_pg.add_argument("--compensating-controls", default="")
     p_pg.add_argument("--approval-threshold", default="")
     _add_common_flags(p_pg)
@@ -1136,6 +1137,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             purchase_orders=load_records(args.purchase_orders) if args.purchase_orders else None,
             receipts=load_records(args.receipts) if args.receipts else None,
             approvals=load_records(args.approvals) if args.approvals else None,
+            approval_evidence=load_records(args.approval_evidence) if args.approval_evidence else None,
             compensating_controls=load_records(args.compensating_controls) if args.compensating_controls else None,
             approval_threshold=args.approval_threshold or None,
             default_currency=str(default_cur or ""),

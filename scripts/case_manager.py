@@ -497,6 +497,11 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         "cloud_disclosure_acked": bool(args.cloud_disclosure_acked),
         "allow_non_private_dir": bool(args.allow_non_private_dir),
     }
+    if scope_path := str(getattr(args, "scope_json", "") or "").strip():
+        scope = normalize_review_scope(read_json(Path(scope_path).expanduser()))
+        if scope["period"] != str(args.period).strip():
+            raise CaseError("The case period must match the review scope period.")
+        meta["review_scope"] = scope
     request_hash = hashlib.sha256(json.dumps(meta, sort_keys=True).encode("utf-8")).hexdigest()
     store_dir_raw = str(getattr(args, "store_dir", "") or "").strip()
     store_dir_resolved = str(Path(store_dir_raw).expanduser().resolve()) if store_dir_raw else ""
@@ -2873,6 +2878,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--allow-non-private-dir", action="store_true")
     p_init.add_argument("--store-dir", default="", help="Optional FinDet local SQLite state directory for cross-case continuity.")
     p_init.add_argument("--company-id", default="", help="Optional company identifier in the FinDet SQLite state store.")
+    p_init.add_argument("--scope-json", default="", help="Confirmed entity, period, currency and jurisdiction for a single-scope case.")
 
     p_ev = sub.add_parser("add-evidence", help="Register an authorized read-only evidence file.")
     p_ev.add_argument("--case-dir", required=True)
@@ -3111,6 +3117,7 @@ def sync_case_to_state_store(
         case_dir=resolved_case_dir,
         period=str(manifest.get("period") or case_meta.get("period") or ""),
         objective=str(manifest.get("objective") or case_meta.get("objective") or ""),
+        review_scope=case_meta.get("review_scope"),
     )
 
     integrity_map = {r["evidence_id"]: r["integrity"] for r in integrity_rows}
@@ -3169,6 +3176,7 @@ def sync_case_to_state_store(
                 process_name=str(f.get("process_name") or "finance_ops"),
                 gap_type=str(f["gap_type"]),
                 applicable_control=str(f.get("recommended_control") or f.get("title") or fid),
+                review_scope=f.get("review_scope"),
             )
         if cont_status in {"confirmed", "inferred", "observed"}:
             conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
@@ -3182,6 +3190,7 @@ def sync_case_to_state_store(
                 confidence_tier=conf_tier,
                 recommended_action=str(f.get("recommended_control") or "Review evidence and confirm disposition."),
                 citations=list(f.get("citations") or []),
+                review_scope=f.get("review_scope"),
             )
         elif fb_outcome == "dismissed":
             conf_tier = "verified" if st_raw == "verified_discrepancy" else "derived"
@@ -3196,6 +3205,7 @@ def sync_case_to_state_store(
                 recommended_action=str(f.get("recommended_control") or "Review evidence and confirm disposition."),
                 status="dismissed",
                 citations=list(f.get("citations") or []),
+                review_scope=f.get("review_scope"),
             )
 
     with dir_lock(resolved_case_dir):

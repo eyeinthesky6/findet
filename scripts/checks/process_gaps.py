@@ -43,6 +43,7 @@ def check_process_gaps(
     purchase_orders: list[dict[str, Any]] | None = None,
     receipts: list[dict[str, Any]] | None = None,
     approvals: list[dict[str, Any]] | None = None,
+    approval_evidence: list[dict[str, Any]] | None = None,
     compensating_controls: list[dict[str, Any]] | None = None,
     approval_threshold: Decimal | str | None = None,
     default_currency: str = "",
@@ -55,6 +56,7 @@ def check_process_gaps(
         *(purchase_orders or []),
         *(receipts or []),
         *(approvals or []),
+        *(approval_evidence or []),
     ]
     cur = require_single_currency(all_rows, default_currency=default_currency) if all_rows else (default_currency or "UNKNOWN")
 
@@ -83,6 +85,7 @@ def check_process_gaps(
     po_by_id = _index_by_key(purchase_orders, "po_id", "po_number")
     rcpt_by_po = _index_by_key(receipts, "po_id", "invoice_id", "grn_id")
     appr_by_ref = _index_by_key(approvals, "invoice_id", "payment_id", "po_id")
+    policy_by_payment = _index_by_key(approval_evidence, "payment_id")
 
     comp_map: dict[str, dict[str, Any]] = {}
     for cc in compensating_controls or []:
@@ -183,7 +186,14 @@ def check_process_gaps(
         elif linked_rcpts:
             chains_with_independent_receipt += 1
 
-        # 2. Approval / SoD / compensating control conformance when approvals table was provided
+        # 2. Approval evidence describes the applicable policy and the supplied log's coverage.
+        policy_rows = policy_by_payment.get(pay_id, []) if payments and pay_id else []
+        policy = policy_rows[0] if len(policy_rows) == 1 else {}
+        if not policy.get("_source_file") or not policy.get("_source_row"):
+            policy = {}
+        approval_required = policy.get("policy_status") == "pre_payment_required"
+        approval_complete = has_appr_table and str(policy.get("approval_records_complete")).lower() == "true"
+        # Match exceptions against the actual approval evidence when it has been supplied.
         if has_appr_table:
             if not linked_apprs:
                 # Check if a documented small-team compensating control covers this process
@@ -197,25 +207,36 @@ def check_process_gaps(
                     })
                 elif thresh is None or abs(amt) >= thresh:
                     seq += 1
-                    include_exposure = exposure_key not in counted_exposure_keys
-                    counted_exposure_keys.add(exposure_key)
-                    gap_kind = "control_never_existed" if not approvals else "policy_not_followed"
+                    confirmed_bypass = approval_required and approval_complete
+                    gap_kind = "evidence_incomplete"
+                    if confirmed_bypass:
+                        gap_kind = "policy_not_followed"
+                    elif policy.get("policy_status") == "no_policy_confirmed":
+                        gap_kind = "control_never_existed"
+                    include_exposure = confirmed_bypass and exposure_key not in counted_exposure_keys
+                    if include_exposure:
+                        counted_exposure_keys.add(exposure_key)
+                    citations = [make_citation(row, f"payment={pay_id}, amount={amt}")]
+                    if policy:
+                        citations.append(make_citation(policy, "Applicable approval policy and evidence coverage"))
                     findings.append({
                         "id": f"PG-{seq:03d}",
                         "kind": "process_gap_unapproved_disbursement",
                         "gap_type": gap_kind,
                         "process_name": "purchase_to_pay",
-                        "severity": "high" if gap_kind == "policy_not_followed" else "medium",
-                        "status": "verified_discrepancy" if gap_kind == "policy_not_followed" else "unexplained_anomaly",
-                        "evidence_confidence": "high" if gap_kind == "policy_not_followed" else "medium",
+                        "severity": "high" if confirmed_bypass else "medium",
+                        "status": "verified_discrepancy" if confirmed_bypass else (
+                            "insufficient_evidence" if gap_kind == "evidence_incomplete" else "unexplained_anomaly"
+                        ),
+                        "evidence_confidence": "high" if confirmed_bypass else "medium",
                         "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
                         "currency": cur if include_exposure else None,
-                        "exposure_deduplicated": not include_exposure,
+                        "exposure_deduplicated": confirmed_bypass and not include_exposure,
                         "calculation": (
-                            f"Disbursement '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}) lacks a recorded approval"
-                            + (f" above threshold {fmt_report_amount(thresh, cur)}." if thresh is not None else ".")
+                            f"No approval for disbursement '{pay_id or inv_ref}' was located in the supplied records."
+                            + (" Confirm the applicable policy and the approval export's coverage." if gap_kind == "evidence_incomplete" else "")
                         ),
-                        "citations": [make_citation(row, f"payment={pay_id}, amount={amt}")],
+                        "citations": citations,
                         "alternative_explanations": ["Founder verbal/email approval or pre-approved standing contract."],
                         "recommended_control": "Record owner/approver sign-off or periodic independent bank review.",
                     })
@@ -254,21 +275,26 @@ def check_process_gaps(
                         })
                 elif pay_date and appr_date and appr_date > pay_date:
                     seq += 1
-                    include_exposure = exposure_key not in counted_exposure_keys
-                    counted_exposure_keys.add(exposure_key)
+                    confirmed_bypass = approval_required and approval_complete and len(linked_apprs) == 1
+                    include_exposure = confirmed_bypass and exposure_key not in counted_exposure_keys
+                    if include_exposure:
+                        counted_exposure_keys.add(exposure_key)
+                    citations = [make_citation(row, f"pay_date={pay_date}"), make_citation(appr, f"approved_date={appr_date}")]
+                    if policy:
+                        citations.append(make_citation(policy, "Applicable approval policy and evidence coverage"))
                     findings.append({
                         "id": f"PG-{seq:03d}",
                         "kind": "process_gap_post_payment_approval",
-                        "gap_type": "policy_not_followed",
+                        "gap_type": "policy_not_followed" if confirmed_bypass else "no_independent_evidence_of_operation",
                         "process_name": "purchase_to_pay",
                         "severity": "medium",
-                        "status": "verified_discrepancy",
+                        "status": "verified_discrepancy" if confirmed_bypass else "unexplained_anomaly",
                         "evidence_confidence": "high",
                         "excess_amount": fmt_report_amount(abs(amt), cur) if include_exposure else None,
                         "currency": cur if include_exposure else None,
-                        "exposure_deduplicated": not include_exposure,
+                        "exposure_deduplicated": confirmed_bypass and not include_exposure,
                         "calculation": f"Approval date {appr_date.isoformat()} occurred after payment date {pay_date.isoformat()} for '{pay_id or inv_ref}'.",
-                        "citations": [make_citation(row, f"pay_date={pay_date}"), make_citation(appr, f"approved_date={appr_date}")],
+                        "citations": citations,
                         "alternative_explanations": ["Emergency payment ratified after release or delayed log timestamp."],
                         "recommended_control": "Require pre-payment approval capture in accounting/bank workflow.",
                     })

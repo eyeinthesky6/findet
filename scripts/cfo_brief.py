@@ -190,7 +190,7 @@ def build_cfo_brief(
     learned_sides: dict[str, str] = {}
     if store is not None:
         try:
-            ctx = store.load_control_context(company_id)
+            ctx = store.load_cfo_context(company_id, entity=entity, period=period, currency=cur)
             stale_sources = ctx.get("stale_sources", [])
             open_decisions = ctx.get("open_decisions", [])
             open_needs = ctx.get("open_information_needs", [])
@@ -250,11 +250,11 @@ def build_cfo_brief(
         if summ.get("trough_week") is not None:
             trough_week = int(summ["trough_week"])
         if cash_bal is not None:
-            cash_trust = "stale" if has_stale else ("derived" if cash_source == "cash_forecast" else "verified")
+            cash_trust = "stale" if has_stale else ("derived" if cash_source == "cash_forecast" else "assumption")
         if not summ:
             limitations.append("The supplied forecast has no usable cash and runway values for this brief.")
     elif cash_bal is not None:
-        cash_trust = "stale" if has_stale else "verified"
+        cash_trust = "stale" if has_stale else "assumption"
         limitations.append("13-week cash forecast not supplied; runway weeks not modeled.")
     else:
         limitations.append("Cash balance and 13-week forecast not supplied; liquidity position is unknown.")

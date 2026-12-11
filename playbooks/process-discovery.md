@@ -32,11 +32,12 @@ Load this playbook on broad reviews (*"Tell me how my business is doing and what
 
 1. **Reconstruct observed chains:** Run `verify_checks.py process-gaps` on whatever subset of `--payments`, `--invoices`, `--purchase-orders`, `--receipts`, `--approvals`, and `--compensating-controls` is available:
    ```powershell
-   python -B "<SKILL_DIR>/scripts/verify_checks.py" process-gaps --payments "<working/payments.csv>" [--invoices ...] [--purchase-orders ...] [--receipts ...] [--approvals ...] [--compensating-controls ...] --case-dir "<dir>" --out "<dir>/working/process-gaps.json"
+   python -B "<SKILL_DIR>/scripts/verify_checks.py" process-gaps --payments "<working/payments.csv>" [--invoices ...] [--purchase-orders ...] [--receipts ...] [--approvals ...] [--approval-evidence ...] [--compensating-controls ...] --case-dir "<dir>" --out "<dir>/working/process-gaps.json"
    ```
+   Supply `--approval-evidence` only after confirming the policy and the log's coverage from authorized records. Map each assessment to the exact `payment_id` with original evidence locators. Use `policy_status=pre_payment_required` for a confirmed applicable rule, or `no_policy_confirmed` when an authoritative source confirms no policy applied. Set `approval_records_complete=true` only when the evidence covers the relevant source, transaction and dates.
 2. **Classify gaps honestly (never treat a missing file as a policy violation):**
-   - `control_never_existed`: no approval/receipt policy configured and no compensating control.
-   - `policy_not_followed`: recorded limit/date/approval rule violated (e.g., post-payment approval).
+   - `control_never_existed`: an applicable source confirms the business had no such policy for the transaction.
+   - `policy_not_followed`: a confirmed applicable rule and sufficient independent evidence establish a violation. An empty, unrelated or partial approval export leaves an evidence gap. A dated approval after payment is an observation until the applicable rule and full approval history support a breach.
    - `no_independent_evidence_of_operation`: same actor approved and released payment, or missing independent delivery/service acceptance when receipts exist.
    - `evidence_incomplete`: supporting file not provided (`not_assessable`).
    - `compensating_control_recorded`: e.g., 5-person team with founder weekly bank review — record and respect rather than demanding multi-department SoD.

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -121,6 +122,47 @@ class TestCfoBriefE2E(unittest.TestCase):
                 facts = conn.execute("SELECT entity, period, value_decimal FROM financial_facts WHERE metric_key = 'revenue'").fetchall()
                 self.assertEqual([tuple(row) for row in facts], [("A", "2026-03", "100.00")])
 
+    def test_cfo_scope_isolates_stored_support_records_and_keeps_legacy_in_inbox(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"FINDET_WORKSPACE": tmp}):
+            store = FinDetStateStore(tmp)
+            store.upsert_company(company_id="GROUP", name="Group", default_currency="INR")
+            scope = {"entity_id": "INDIA", "period": "2026-03", "currency": "INR", "jurisdiction": "IN"}
+            for case_id, case_scope in (
+                ("current", scope),
+                ("other-entity", {**scope, "entity_id": "OTHER"}),
+                ("prior-month", {**scope, "period": "2026-02"}),
+                ("other-currency", {**scope, "currency": "GBP"}),
+                ("legacy", None),
+            ):
+                store.register_case(company_id="GROUP", case_id=case_id, case_dir=tmp, review_scope=case_scope)
+                store.upsert_decision(
+                    company_id="GROUP", case_id=case_id, decision_id=case_id, title=f"Decision {case_id}",
+                    impact_amount="25", currency="INR", confidence_tier="derived", recommended_action="Check source",
+                )
+                store.upsert_information_need(
+                    company_id="GROUP", case_id=case_id, need_id=case_id, question="What changed?",
+                    why_it_matters="Close review", smallest_input=f"Evidence for {case_id}",
+                )
+                store.upsert_control_gap(
+                    company_id="GROUP", case_id=case_id, gap_id=case_id, process_name=f"Process {case_id}",
+                    gap_type="evidence_incomplete", applicable_control="Approval",
+                )
+                if case_id != "current":
+                    store.register_source(company_id="GROUP", case_id=case_id, source_id=case_id,
+                                          file_path=f"{case_id}.csv", sha256="test", freshness_status="stale")
+            store.upsert_decision(
+                company_id="GROUP", case_id="legacy", decision_id="scoped-finding", title="Scoped finding",
+                impact_amount="25", currency="INR", confidence_tier="derived", recommended_action="Check source", review_scope=scope,
+            )
+            brief = build_cfo_brief(company_id="GROUP", entity="INDIA", period="2026-03", currency="INR",
+                                    store_dir=tmp, mode="advanced", cash_balance="1000")
+            self.assertEqual({item["title"] for item in brief["actions"]}, {"Decision current", "Scoped finding"})
+            self.assertEqual(brief["next_smallest_input"], "Evidence for current")
+            self.assertIn("Process current", brief["markdown"])
+            self.assertNotIn("Process other", brief["markdown"])
+            self.assertEqual(brief["kpis"]["trust"]["cash"], "assumption")
+            self.assertIn("legacy", {item["need_id"] for item in store.load_control_context("GROUP")["open_information_needs"]})
+
     def test_fresh_vs_resumed_user_degradation_and_progressive_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
@@ -152,12 +194,13 @@ class TestCfoBriefE2E(unittest.TestCase):
                 store.upsert_decision(
                     company_id="ACME",
                     decision_id="DEC-F1",
-                    case_id="CASE-FEB",
+                    case_id="CASE-MAR",
                     title="Verify duplicate vendor payout",
                     impact_amount="45000.00",
                     currency="INR",
                     confidence_tier="verified",
                     recommended_action="Confirm UTR with bank before next payout.",
+                    review_scope={"entity_id": "Acme India Pvt Ltd", "period": "2026-03", "currency": "INR", "jurisdiction": "IN"},
                 )
                 m2_adv = build_cfo_brief(
                     company_id="ACME",
@@ -187,10 +230,13 @@ class TestCfoBriefE2E(unittest.TestCase):
                 self.assertIn("DSO:", m2_adv["markdown"])
 
                 # 3. Stale source degrades trust automatically
-                store.register_case(company_id="ACME", case_id="CASE-MAR", case_dir=root / "case_mar", period="2026-03")
+                store.register_case(
+                    company_id="ACME", case_id="CASE-APR", case_dir=root / "case_apr", period="2026-04",
+                    review_scope={"entity_id": "Acme India Pvt Ltd", "period": "2026-04", "currency": "INR", "jurisdiction": "IN"},
+                )
                 store.register_source(
-                    company_id="ACME", case_id="CASE-MAR", source_id="EV-1",
-                    file_path=root / "pnl_mar.csv", sha256="abc", freshness_status="stale_modified",
+                    company_id="ACME", case_id="CASE-APR", source_id="EV-1",
+                    file_path=root / "pnl_apr.csv", sha256="abc", freshness_status="stale_modified",
                 )
                 m2_stale = build_cfo_brief(
                     company_id="ACME",
@@ -198,7 +244,7 @@ class TestCfoBriefE2E(unittest.TestCase):
                     period="2026-04",
                     currency="INR",
                     pnl_rows=[
-                        {"file": "pnl_mar.csv", "row": 2, "revenue": "500000.00", "cogs": "330000.00", "opex": "120000.00", "currency": "INR"},
+                        {"file": "pnl_apr.csv", "row": 2, "revenue": "500000.00", "cogs": "330000.00", "opex": "120000.00", "currency": "INR"},
                     ],
                     store_dir=store_dir,
                     mode="guided",

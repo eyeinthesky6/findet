@@ -28,7 +28,7 @@ from typing import Any
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
@@ -119,6 +119,15 @@ class FinDetStateStore:
                     "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (3, _utc_now()),
                 )
+            if current < 4:
+                # Serialize the additive migration for concurrent workspace opens.
+                conn.commit()
+                conn.execute("BEGIN IMMEDIATE;")
+                if conn.execute("SELECT MAX(version) FROM schema_migrations;").fetchone()[0] < 4:
+                    conn.execute("ALTER TABLE cases ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
+                    conn.execute("ALTER TABLE decisions ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
+                    conn.execute("ALTER TABLE control_gaps ADD COLUMN review_scope_json TEXT NOT NULL DEFAULT '{}';")
+                    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (4, _utc_now()))
 
     def _apply_v3(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -406,6 +415,7 @@ class FinDetStateStore:
         period: str = "",
         objective: str = "",
         status: str = "active",
+        review_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         now = _utc_now()
         resolved_dir = str(Path(case_dir).expanduser().resolve())
@@ -414,17 +424,18 @@ class FinDetStateStore:
             created_at = str(existing["created_at"]) if existing else now
             conn.execute(
                 """
-                INSERT INTO cases (case_id, company_id, case_dir, period, objective, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO cases (case_id, company_id, case_dir, period, objective, status, created_at, updated_at, review_scope_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(case_id) DO UPDATE SET
                     company_id = excluded.company_id,
                     case_dir = excluded.case_dir,
                     period = excluded.period,
                     objective = excluded.objective,
                     status = excluded.status,
-                    updated_at = excluded.updated_at;
+                    updated_at = excluded.updated_at,
+                    review_scope_json = excluded.review_scope_json;
                 """,
-                (case_id, company_id, resolved_dir, period, objective, status, created_at, now),
+                (case_id, company_id, resolved_dir, period, objective, status, created_at, now, json.dumps(review_scope or {})),
             )
         return {"case_id": case_id, "company_id": company_id, "case_dir": resolved_dir, "status": status}
 
@@ -645,6 +656,7 @@ class FinDetStateStore:
         compensating_control: str = "",
         remediation_status: str = "open",
         sop_notes: str = "",
+        review_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         gt = str(gap_type or "").strip()
         if gt not in _VALID_GAP_TYPES:
@@ -655,8 +667,8 @@ class FinDetStateStore:
                 """
                 INSERT INTO control_gaps (
                     gap_id, company_id, case_id, process_name, gap_type,
-                    applicable_control, compensating_control, remediation_status, sop_notes, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    applicable_control, compensating_control, remediation_status, sop_notes, updated_at, review_scope_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(company_id, gap_id) DO UPDATE SET
                     case_id = excluded.case_id,
                     process_name = excluded.process_name,
@@ -665,11 +677,12 @@ class FinDetStateStore:
                     compensating_control = excluded.compensating_control,
                     remediation_status = excluded.remediation_status,
                     sop_notes = excluded.sop_notes,
-                    updated_at = excluded.updated_at;
+                    updated_at = excluded.updated_at,
+                    review_scope_json = excluded.review_scope_json;
                 """,
                 (
                     gap_id, company_id, case_id, process_name, gt,
-                    applicable_control, compensating_control, remediation_status, sop_notes, now,
+                    applicable_control, compensating_control, remediation_status, sop_notes, now, json.dumps(review_scope or {}),
                 ),
             )
         return {"gap_id": gap_id, "process_name": process_name, "gap_type": gt, "remediation_status": remediation_status}
@@ -748,6 +761,7 @@ class FinDetStateStore:
         authority_level: str = "recommend",
         status: str = "open",
         citations: list[dict[str, Any]] | None = None,
+        review_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         tier = str(confidence_tier or "").strip().lower()
         auth = str(authority_level or "recommend").strip().lower()
@@ -761,8 +775,8 @@ class FinDetStateStore:
                 """
                 INSERT INTO decisions (
                     decision_id, company_id, case_id, title, impact_amount, currency,
-                    confidence_tier, recommended_action, authority_level, status, citations_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    confidence_tier, recommended_action, authority_level, status, citations_json, updated_at, review_scope_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(company_id, decision_id) DO UPDATE SET
                     case_id = excluded.case_id,
                     title = excluded.title,
@@ -773,11 +787,12 @@ class FinDetStateStore:
                     authority_level = excluded.authority_level,
                     status = excluded.status,
                     citations_json = excluded.citations_json,
-                    updated_at = excluded.updated_at;
+                    updated_at = excluded.updated_at,
+                    review_scope_json = excluded.review_scope_json;
                 """,
                 (
                     decision_id, company_id, case_id, title, impact_amount, currency,
-                    tier, recommended_action, auth, status, json.dumps(citations or []), now,
+                    tier, recommended_action, auth, status, json.dumps(citations or []), now, json.dumps(review_scope or {}),
                 ),
             )
         return {"decision_id": decision_id, "title": title, "confidence_tier": tier, "authority_level": auth}
@@ -818,6 +833,61 @@ class FinDetStateStore:
                 (fact_id, company_id, entity, period, metric_key, value_decimal, unit_currency, definition, ts, source_locator, now),
             )
         return {"fact_id": fact_id, "metric_key": metric_key, "trust_status": ts}
+
+    def load_cfo_context(self, company_id: str, *, entity: str, period: str, currency: str) -> dict[str, list[dict[str, Any]]]:
+        """Read the support records for one CFO scope, including explicitly scoped findings in a group case."""
+        context = {}
+        with self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM companies WHERE company_id = ?;", (company_id,)).fetchone():
+                raise FinDataError(f"Unknown company_id '{company_id}'.")
+            for key, query in (
+                ("stale_sources", """
+                    SELECT r.* FROM sources AS r
+                    JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
+                    WHERE r.company_id = :company_id AND r.freshness_status != 'fresh' AND r.period IN ('', :period)
+                    AND json_extract(c.review_scope_json, '$.entity_id') = :entity
+                    AND json_extract(c.review_scope_json, '$.period') = :period
+                    AND UPPER(json_extract(c.review_scope_json, '$.currency')) = :currency
+                    ORDER BY r.last_verified_at DESC
+                """),
+                ("open_decisions", """
+                    WITH records AS (
+                        SELECT r.*, COALESCE(NULLIF(r.review_scope_json, '{}'), c.review_scope_json) AS scope
+                        FROM decisions AS r LEFT JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
+                        WHERE r.company_id = :company_id AND r.status = 'open' AND UPPER(r.currency) IN ('', :currency)
+                    ) SELECT * FROM records
+                    WHERE json_extract(scope, '$.entity_id') = :entity
+                    AND json_extract(scope, '$.period') = :period
+                    AND UPPER(json_extract(scope, '$.currency')) = :currency
+                    ORDER BY updated_at DESC, decision_id LIMIT 5
+                """),
+                ("open_information_needs", """
+                    SELECT r.* FROM information_needs AS r
+                    JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
+                    WHERE r.company_id = :company_id AND r.status = 'open'
+                    AND json_extract(c.review_scope_json, '$.entity_id') = :entity
+                    AND json_extract(c.review_scope_json, '$.period') = :period
+                    AND UPPER(json_extract(c.review_scope_json, '$.currency')) = :currency
+                    ORDER BY r.priority ASC, r.updated_at DESC, r.need_id LIMIT 5
+                """),
+                ("open_control_gaps", """
+                    WITH records AS (
+                        SELECT r.*, COALESCE(NULLIF(r.review_scope_json, '{}'), c.review_scope_json) AS scope
+                        FROM control_gaps AS r LEFT JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
+                        WHERE r.company_id = :company_id AND r.remediation_status = 'open'
+                    ) SELECT * FROM records
+                    WHERE json_extract(scope, '$.entity_id') = :entity
+                    AND json_extract(scope, '$.period') = :period
+                    AND UPPER(json_extract(scope, '$.currency')) = :currency
+                    ORDER BY updated_at DESC, gap_id LIMIT 10
+                """),
+            ):
+                rows = conn.execute(
+                    query,
+                    {"company_id": company_id, "entity": entity.strip(), "period": period.strip(), "currency": currency.strip().upper()},
+                )
+                context[key] = [dict(row) for row in rows]
+        return context
 
     def load_control_context(self, company_id: str) -> dict[str, Any]:
         """Progressive minimum control context (#32 / AGENTS.md) for fast session startup."""

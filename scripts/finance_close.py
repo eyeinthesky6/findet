@@ -45,6 +45,7 @@ MODULES = {
                                ("purchase_orders", "receipts", "approval_evidence", "compensating_controls")),
     "collections": Module("collections-close", ("ar_invoices", "ar_receipts", "receipt_allocations", "bank_credits")),
     "customer_controls": Module("ar-close", ("ar_invoices", "ar_receipts"), ("ar_credit_notes",)),
+    "working_capital": Module("working-capital", ("working_capital",), ("prior_working_capital", "ar_ageing")),
     "payroll": Module("payroll", ("payroll_register", "bank_payments"), ("prior_payroll", "challans", "fnf")),
     "inventory": Module("treasury-audit", ("inventory",), use_month_end=True),
     "controller": Module("controller", ("trial_balance", "pnl", "balance_sheet"), ("prior_trial_balance",)),
@@ -281,6 +282,8 @@ class FinanceClose:
             module["profitability"] = result["profitability"]
         if "dashboard_metrics" in result:
             module["dashboard_metrics"] = result["dashboard_metrics"]
+        if "working_capital" in result:
+            module["working_capital"] = result["working_capital"]
         return module
 
     def assess_workstream(self, name: str, *, preview: bool = False, planned_cash: bool = False) -> dict[str, Any]:
@@ -370,7 +373,17 @@ class FinanceClose:
             if (dashboard.get("status") == "needs_review" and dashboard.get("dashboard_metrics")
                     and not any(gap["kind"] == "check_input_scope_unverified" for gap in dashboard["coverage"])):
                 followthrough.propose_dashboard_reviews(dashboard["dashboard_metrics"], dashboard["receipt"])
-            pack["decision_followthrough"] = {"status": "checked", "items": followthrough.snapshot()}
+            capital = pack["modules"].get("working_capital", {})
+            if (capital.get("working_capital") and capital["working_capital"]["rank_collections_review"]
+                    and not any(gap["kind"] == "check_input_scope_unverified" for gap in capital["coverage"])):
+                capital["collections_decision_id"] = followthrough.propose_collections_review(capital["working_capital"], capital["receipt"])
+            decisions = followthrough.snapshot()
+            if capital.get("working_capital", {}).get("status") == "reviewed" and not capital.get("collections_decision_id"):
+                key = "working-capital/receivables/" + capital["working_capital"]["basis"]
+                continuing = next((item for item in decisions if item["key"] == key and item["status"] in {"proposed", "accepted"}), None)
+                if continuing:
+                    capital["collections_decision_id"] = continuing["decision_id"]
+            pack["decision_followthrough"] = {"status": "checked", "items": decisions}
         except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
             pack["task_errors"]["decision_followthrough"] = {"status": "error", "reason": str(exc)}
             pack["decision_followthrough"] = {"status": "error", "items": []}
@@ -439,6 +452,25 @@ def render_management_pack(pack: dict[str, Any]) -> str:
                 lines.append("| " + " | ".join(cell(value) for value in values) + " |")
         else:
             lines.append("Confirm the company totals, line assignments and approved shared expenses before using line margins.")
+    capital = pack["modules"].get("working_capital", {}).get("working_capital", {})
+    if capital.get("status") == "reviewed":
+        lines.extend(("", "## Working capital", "",
+                      "| Balance | Current | Earlier | Change |", "| --- | ---: | ---: | ---: |"))
+        for key, amount in capital["balances"].items():
+            values = [key.replace("_", " ").capitalize(), amount["current"], amount["prior"], amount["change"]]
+            lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+        older = capital["ageing"].get("aged_12_months_or_more")
+        if older is not None:
+            lines.extend(("", f"Reported receivables aged 12 months or more total {capital['currency']} {older}."))
+        for key, label in (("dso", "Receivables days"), ("dio", "Inventory days"), ("dpo", "Payables days"),
+                           ("cash_conversion_cycle", "Cash conversion cycle")):
+            metric = capital[key]
+            lines.append(f"- {label} {metric['days']} days ({metric['status']})" if "days" in metric else f"- {label} unknown")
+        if capital["receivables_cashflow_bridge"]["status"] in {"exact", "within_display_rounding"}:
+            lines.extend(("", "The receivables movement agrees with the reported cash-flow adjustment at the source precision. Invoice collection still requires allocations and posted bank credits."))
+        trade_cashflow = capital["reported_trade_cashflow_adjustments"]
+        if trade_cashflow is not None:
+            lines.extend(("", f"Reported receivables, inventory and payables cash-flow adjustments total {capital['currency']} {trade_cashflow}."))
     followthrough = pack["decision_followthrough"]
     lines.extend(("", "## Decision follow-through", ""))
     if followthrough["status"] == "error":

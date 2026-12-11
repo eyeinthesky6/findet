@@ -26,6 +26,8 @@ Use the [monthly close plan](monthly-founder-review.md#run-the-monthly-close) to
 
 Use CFO for trade-offs, priorities and management decisions. The controller owns the close and financial statement checks. Treasury owns cash and bank work. Payables, receivables, payroll and tax handle their respective evidence and obligations. Planning connects budgets, forecasts and margins. Controls investigates patterns and failures, and finance systems traces and assesses reports and tools. In a small business the same person may own several decisions. For a larger group run the work within each entity, period and currency and use existing approval chains for handoffs.
 
+For cash tied up in operations, run `--module working_capital` or use the receivables, treasury, planning or CFO role. Start with the [working-capital evidence plan](monthly-founder-review.md#working-capital-and-collections-follow-up). Use `collections-close` when original invoices, receipts, allocations and posted bank credits become available.
+
 ## Review an existing dashboard or operating report
 
 Use `dashboard_review` when the existing report influences a decision. Confirm the operator, coverage and definition of each material metric. Supply `reported_metrics` and `metric_controls` from separate authorized sources. Both use `metric_key`, explicit `basis`, `unit`, `value`, `data_through` and review scope. Controls also give `required_through`, the confirmed freshness requirement for that metric. Percentages use the same basis and scale on both sides. A difference compares the two exports on the agreed basis and date. Independent source evidence and the approved calculation support any correction.

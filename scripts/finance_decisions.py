@@ -91,6 +91,16 @@ class FinanceDecisions:
                     confidence="derived", carry_open=True,
                 )
 
+    def propose_collections_review(self, working: dict[str, Any], receipt: dict[str, str]) -> str:
+        due = max(self.month_end, date.fromisoformat(working["evidence_available_on"])) + timedelta(days=7)
+        return self.propose(
+            key="working-capital/receivables/" + working["basis"], title="Trace outstanding receivables through collection",
+            action=working["next_receivables_evidence"], owner="Receivables owner", due=due,
+            citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]},
+                       *working["balances"]["trade_receivables"]["citations"], *working["ageing"].get("citations", [])[:5]],
+            confidence="derived", carry_open=True,
+        )
+
     def record(self, approval_ref: str) -> dict[str, str]:
         user_input = next((item for item in _read_jsonl(self.case / "user-inputs.jsonl")
                            if item["id"] == approval_ref and item.get("kind") == "approval" and item.get("source") == "user"), None)

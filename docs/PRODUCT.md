@@ -8,6 +8,8 @@
 Ordinary accounting reconciliations may balance while transactions are fictitious, inflated, unauthorized or unsupported by actual goods/services. Users often lack complete financial records or specialist forensic expertise.
 
 ## Scope
+
+FinDet is a local-first finance department for small businesses. Start with a question and the records available. Use one case and company workspace to investigate leakage, review books and controls, plan cash, explain performance, and follow through on decisions over subsequent closes. Start in India and validate each additional country with a local practitioner before claiming support for its statutory workflows.
 A guided but largely autonomous **investigative screening assistant**, not a certified audit, legal conclusion, employee surveillance product or definitive fraud adjudicator.
 
 FinDet is India-first and supports Indian small-business founders, finance teams and Chartered Accountants. Indian public-format replays and controlled tests cover bank exports, books, payments, payroll and GST inputs. The scoped verification commands and CFO brief can isolate mapped records by entity, currency and reporting period. Inputs without those fields must already be scoped to the requested review. The [capability map](EVIDENCE-AND-CAPABILITY-MAP.md) records where independent finance-owner trials remain open. The [jurisdiction packs](../references/jurisdiction-packs.md) document the UK, UAE and US screens and their practitioner acceptance requirements.

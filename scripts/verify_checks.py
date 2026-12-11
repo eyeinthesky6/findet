@@ -1438,6 +1438,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "return_expectations", "bank_coverage", "owned_accounts",
         "bank_statement", "cash_book", "close_balances", "timing_items", "previous_close", "vouchers",
         "cash_register", "statement_controls", "bill_lines", "rates", "renewals", "invoice_summaries",
+        "receipts", "approvals", "approval_evidence", "compensating_controls",
     )
     resolved: list[str] = []
     for attr in path_attrs:

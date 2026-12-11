@@ -20,7 +20,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, largest_active_impact_by_currency, read_case_correlations, require_case_task, save_triage_findings
+from case_manager import CaseError, append_journal_entry, check_safe_private_dir, dir_lock, largest_active_impact_by_currency, read_case_correlations, require_case_task, save_triage_findings, sync_case_to_state_store
 from checks.asset_continuity import ACTIONS as ASSET_ACTIONS
 from checks.expense_claims import EXPENSE_TITLES
 from checks.operational_review import RULES as OPERATIONAL_REVIEW_RULES
@@ -544,6 +544,7 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
     impact = raw.get("excess_amount")
     cur = raw.get("currency") if impact is not None else None
     summary = raw.get("calculation") or f"Detected {kind}."
+    process_gap = bool(kind.startswith("process_gap_") and raw.get("gap_type"))
     return {
         "id": fid,
         "check_kind": kind,
@@ -551,8 +552,8 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
         "title": _build_title(raw, fid),
         "status": str(raw.get("status") or "unexplained_anomaly"),
         "evidence_confidence": str(raw.get("evidence_confidence") or "low"),
-        "financial_impact": str(impact) if impact is not None else None,
-        "currency": cur,
+        "financial_impact": str(impact) if impact is not None and not process_gap else None,
+        "currency": None if process_gap else cur,
         "summary": summary,
         "citations": list(raw.get("citations", [])),
         "calculations": [summary],
@@ -560,6 +561,12 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
         "missing_evidence": list(raw.get("missing_evidence") or raw.get("recommended_corroboration") or []),
         "hypothesis_ids": [],
         "playbook": playbook,
+        **({
+            "gap_type": raw["gap_type"],
+            "process_name": raw["process_name"],
+            "recommended_control": raw["recommended_control"],
+            **({"process_exposure": {"amount": str(impact), "currency": cur}} if impact is not None else {}),
+        } if process_gap else {}),
         **({"review_scope": normalize_review_scope(raw["review_scope"])} if "review_scope" in raw else {}),
         **({"review_status": raw["review_status"]} if raw.get("review_status") == "unvalidated_pending_practitioner_review" else {}),
         **({"incident": incident_reference(raw["incident"])} if raw.get("incident") else {}),
@@ -1385,6 +1392,8 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                 },
             )
+            if any(finding.get("gap_type") for finding in triaged["findings"]):
+                sync_case_to_state_store(case_dir, preserve_existing_company=True)
 
         serialized = json.dumps(triaged, indent=2, ensure_ascii=False, default=str) + "\n"
         if out_p is not None:

@@ -30,6 +30,8 @@ Load this playbook on broad reviews (*"Tell me how my business is doing and what
 
 ## 2. Adaptive Process Discovery & Control Conformance Loop
 
+For a confirmed single-entity close, give `case_manager.py init` the entity, period, currency and jurisdiction as `--scope-json`. Findings from scoped checks retain their own scope. The CFO brief uses matching control gaps and evidence requests from the same company workspace.
+
 1. **Reconstruct observed chains:** Run `verify_checks.py process-gaps` on whatever subset of `--payments`, `--invoices`, `--purchase-orders`, `--receipts`, `--approvals`, and `--compensating-controls` is available:
    ```powershell
    python -B "<SKILL_DIR>/scripts/verify_checks.py" process-gaps --payments "<working/payments.csv>" [--invoices ...] [--purchase-orders ...] [--receipts ...] [--approvals ...] [--approval-evidence ...] [--compensating-controls ...] --case-dir "<dir>" --out "<dir>/working/process-gaps.json"

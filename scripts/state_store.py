@@ -25,6 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from checks.process_gaps import CONTROL_GAP_TYPES
 from finmath import FinDataError, parse_optional_decimal, sha256_file, workspace_write_path
 
 DB_FILENAME = "findet_state.sqlite3"
@@ -33,13 +34,6 @@ CURRENT_SCHEMA_VERSION = 4
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ISSUE_STATUS = frozenset({
     "observed", "reported", "inferred", "confirmed", "dismissed", "unresolved", "remediated", "not_assessable",
-})
-_VALID_GAP_TYPES = frozenset({
-    "control_never_existed",
-    "policy_not_followed",
-    "no_independent_evidence_of_operation",
-    "evidence_incomplete",
-    "compensating_control_recorded",
 })
 _VALID_AUTHORITY = frozenset({"observe", "recommend", "prepare", "execute_with_approval", "auto_policy"})
 _VALID_INTERACTION_MODES = frozenset({"simple", "guided", "advanced"})
@@ -659,7 +653,7 @@ class FinDetStateStore:
         review_scope: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         gt = str(gap_type or "").strip()
-        if gt not in _VALID_GAP_TYPES:
+        if gt not in CONTROL_GAP_TYPES:
             raise FinDataError(f"Invalid gap_type '{gap_type}'.")
         now = _utc_now()
         with self._connect() as conn:

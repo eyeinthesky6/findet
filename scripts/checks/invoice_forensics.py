@@ -26,6 +26,8 @@ from finmath import (
     vendor_key,
 )
 
+from jurisdictions import review_scope_match
+
 _HIGH_RISK_EDITOR_OR_AI_RE = re.compile(
     r"(?:adobe\s*photoshop|photoshop|gimp|"
     r"chatgpt|openai|dall[\s_-]*e|midjourney|stable\s*diffusion|gemini|imagen|ai[\s_-]*generated|remove\.bg)",
@@ -287,6 +289,8 @@ def check_invoice_forensics(
         by_vendor_seq: dict[str, list[tuple[int, Any, str, dict[str, Any]]]] = defaultdict(list)
         template_map: dict[tuple[str, str, Decimal], list[tuple[str, dict[str, Any]]]] = defaultdict(list)
         template_currency_missing = 0
+        gst_scope_unverified = 0
+        gst_scope_examples: list[dict[str, Any]] = []
 
         for row in inv_rows:
             cur = resolve_currency(row, default_currency, allow_unspecified=True)
@@ -299,62 +303,70 @@ def check_invoice_forensics(
             if vkey and m_num and dt is not None:
                 by_vendor_seq[vkey].append((int(m_num.group(1)), dt, inv_id, row))
 
-            # Tax / GST slab & CGST==SGST math check
-            taxable = parse_optional_decimal(
-                first_supplied(row, "taxable_amount", "subtotal", "base_amount"),
-                field_name="taxable_amount",
-                default=Decimal("0"),
-            )
-            cgst = parse_optional_decimal(row.get("cgst"), field_name="cgst", default=Decimal("0"))
-            sgst = parse_optional_decimal(row.get("sgst"), field_name="sgst", default=Decimal("0"))
-            igst = parse_optional_decimal(row.get("igst"), field_name="igst", default=Decimal("0"))
-            tax_amt = parse_optional_decimal(first_supplied(row, "tax_amount", "gst_amount"), field_name="tax_amount", default=Decimal("0"))
+            gst_scope = review_scope_match(row, {"jurisdiction": "IN"})
+            if gst_scope == "included":
+                # Tax / GST slab & CGST==SGST math check
+                taxable = parse_optional_decimal(
+                    first_supplied(row, "taxable_amount", "subtotal", "base_amount"),
+                    field_name="taxable_amount",
+                    default=Decimal("0"),
+                )
+                cgst = parse_optional_decimal(row.get("cgst"), field_name="cgst", default=Decimal("0"))
+                sgst = parse_optional_decimal(row.get("sgst"), field_name="sgst", default=Decimal("0"))
+                igst = parse_optional_decimal(row.get("igst"), field_name="igst", default=Decimal("0"))
+                tax_amt = parse_optional_decimal(first_supplied(row, "tax_amount", "gst_amount"), field_name="tax_amount", default=Decimal("0"))
 
-            if cgst > Decimal("0") and sgst > Decimal("0") and abs(cgst - sgst) > tolerance:
-                findings.append({
-                    "kind": "invoice_tax_slab_or_math_anomaly",
-                    "status": "verified_discrepancy",
-                    "severity": "high",
-                    "invoice_id": inv_id,
-                    "currency": cur,
-                    "excess_amount": fmt_report_amount(abs(cgst - sgst), cur),
-                    "calculation": f"Invoice '{inv_id}' has CGST ({fmt_report_amount(cgst, cur)}) != SGST ({fmt_report_amount(sgst, cur)}).",
-                    "innocent_alternatives": ["Rounding variance on multi-rate line export."],
-                    "citations": [make_citation(row, "CGST != SGST")],
-                })
-            elif igst > Decimal("0") and (cgst > Decimal("0") or sgst > Decimal("0")):
-                findings.append({
-                    "kind": "invoice_tax_slab_or_math_anomaly",
-                    "status": "verified_discrepancy",
-                    "severity": "high",
-                    "invoice_id": inv_id,
-                    "currency": cur,
-                    "excess_amount": fmt_report_amount(min(igst, cgst + sgst), cur),
-                    "calculation": f"Invoice '{inv_id}' mixes IGST ({fmt_report_amount(igst, cur)}) with CGST/SGST ({fmt_report_amount(cgst + sgst, cur)}).",
-                    "innocent_alternatives": ["Combined summary row across interstate and intrastate supplies."],
-                    "citations": [make_citation(row, "IGST + CGST/SGST mix")],
-                })
-            else:
-                eff_tax = (cgst + sgst + igst) if (cgst + sgst + igst) > Decimal("0") else tax_amt
-                if taxable > Decimal("0") and eff_tax > Decimal("0"):
-                    rate_pct = (eff_tax / taxable) * Decimal("100")
-                    if all(abs(rate_pct - slab) > Decimal("0.5") for slab in _STANDARD_GST_SLABS):
-                        findings.append({
-                            "kind": "invoice_tax_slab_or_math_anomaly",
-                            "status": "unexplained_anomaly",
-                            "severity": "medium",
-                            "invoice_id": inv_id,
-                            "currency": cur,
-                            "excess_amount": fmt_report_amount(eff_tax, cur),
-                            "calculation": (
-                                f"Invoice '{inv_id}' effective tax rate {quantize_money(rate_pct)}% "
-                                f"({fmt_report_amount(eff_tax, cur)} on {fmt_report_amount(taxable, cur)}) does not match standard GST slabs."
-                            ),
-                            "innocent_alternatives": [
-                                "Mixed-rate invoice (e.g., 5% + 18% items summed on one header) or cess/TDS included in tax column.",
-                            ],
-                            "citations": [make_citation(row, f"non-standard tax rate {quantize_money(rate_pct)}%")],
-                        })
+                if cgst > Decimal("0") and sgst > Decimal("0") and abs(cgst - sgst) > tolerance:
+                    findings.append({
+                        "kind": "invoice_tax_slab_or_math_anomaly",
+                        "status": "verified_discrepancy",
+                        "severity": "high",
+                        "invoice_id": inv_id,
+                        "currency": cur,
+                        "excess_amount": fmt_report_amount(abs(cgst - sgst), cur),
+                        "calculation": f"Invoice '{inv_id}' has CGST ({fmt_report_amount(cgst, cur)}) != SGST ({fmt_report_amount(sgst, cur)}).",
+                        "innocent_alternatives": ["Rounding variance on multi-rate line export."],
+                        "citations": [make_citation(row, "CGST != SGST")],
+                    })
+                elif igst > Decimal("0") and (cgst > Decimal("0") or sgst > Decimal("0")):
+                    findings.append({
+                        "kind": "invoice_tax_slab_or_math_anomaly",
+                        "status": "verified_discrepancy",
+                        "severity": "high",
+                        "invoice_id": inv_id,
+                        "currency": cur,
+                        "excess_amount": fmt_report_amount(min(igst, cgst + sgst), cur),
+                        "calculation": f"Invoice '{inv_id}' mixes IGST ({fmt_report_amount(igst, cur)}) with CGST/SGST ({fmt_report_amount(cgst + sgst, cur)}).",
+                        "innocent_alternatives": ["Combined summary row across interstate and intrastate supplies."],
+                        "citations": [make_citation(row, "IGST + CGST/SGST mix")],
+                    })
+                else:
+                    eff_tax = (cgst + sgst + igst) if (cgst + sgst + igst) > Decimal("0") else tax_amt
+                    if taxable > Decimal("0") and eff_tax > Decimal("0"):
+                        rate_pct = (eff_tax / taxable) * Decimal("100")
+                        if all(abs(rate_pct - slab) > Decimal("0.5") for slab in _STANDARD_GST_SLABS):
+                            findings.append({
+                                "kind": "invoice_tax_slab_or_math_anomaly",
+                                "status": "unexplained_anomaly",
+                                "severity": "medium",
+                                "invoice_id": inv_id,
+                                "currency": cur,
+                                "excess_amount": fmt_report_amount(eff_tax, cur),
+                                "calculation": (
+                                    f"Invoice '{inv_id}' effective tax rate {quantize_money(rate_pct)}% "
+                                    f"({fmt_report_amount(eff_tax, cur)} on {fmt_report_amount(taxable, cur)}) does not match standard GST slabs."
+                                ),
+                                "innocent_alternatives": [
+                                    "Mixed-rate invoice (e.g., 5% + 18% items summed on one header) or cess/TDS included in tax column.",
+                                ],
+                                "citations": [make_citation(row, f"non-standard tax rate {quantize_money(rate_pct)}%")],
+                            })
+            elif gst_scope == "scope_unverified" and first_supplied(
+                row, "cgst", "sgst", "igst", "tax_amount", "gst_amount",
+            ) is not None:
+                gst_scope_unverified += 1
+                if len(gst_scope_examples) < 5:
+                    gst_scope_examples.append(make_citation(row))
 
             # Cross-vendor identical line-item template check
             desc = normalize_name(str(row.get("description") or row.get("item_description") or row.get("memo") or ""))
@@ -364,6 +376,14 @@ def check_invoice_forensics(
                     template_currency_missing += 1
                 else:
                     template_map[(desc, cur, amt)].append((vkey, row))
+
+        if gst_scope_unverified:
+            coverage.append({
+                "kind": "invoice_gst_jurisdiction_unverified",
+                "count": gst_scope_unverified,
+                "detail": "Confirm the invoice tax jurisdiction before running the India GST checks.",
+                "citations": gst_scope_examples,
+            })
 
         if template_currency_missing:
             coverage.append({

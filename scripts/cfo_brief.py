@@ -35,10 +35,77 @@ from finmath import (  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 _MODES = ("simple", "guided", "advanced")
+_PNL_COLUMNS = ("revenue", "cogs", "opex")
 
 
 def _q2(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _scope_brief_rows(
+    rows: list[dict[str, Any]] | None, *, entity: str, period: str, source: str, limitations: list[str],
+) -> list[dict[str, Any]]:
+    if not rows:
+        return []
+    requested = {"entity": entity.strip(), "period": period.strip()}
+    scopes = []
+    for row in rows:
+        entity_ids = {str(row[key]).strip() for key in ("entity_id", "legal_entity_id") if first_supplied(row, key) is not None}
+        entity_name = first_supplied(row, "entity")
+        periods = {str(row[key]).strip() for key in ("period", "reporting_period") if first_supplied(row, key) is not None}
+        scopes.append({"entity": entity_ids or ({str(entity_name).strip()} if entity_name else set()), "period": periods})
+    recorded_fields = {field for field in requested if any(scope[field] for scope in scopes)}
+    selected = [
+        row for row, scope in zip(rows, scopes, strict=True)
+        if all(scope[field] == {requested[field]} for field in recorded_fields)
+    ]
+    if len(selected) != len(rows):
+        limitations.append(f"{source}: excluded {len(rows) - len(selected)} row(s) outside or missing the selected entity or period.")
+    if selected and recorded_fields != requested.keys():
+        missing = ", ".join(sorted(requested.keys() - recorded_fields))
+        limitations.append(f"{source}: the requested {missing} applies to this pre-scoped input because those fields are absent.")
+    return selected
+
+
+def _mapped_value(row: dict[str, Any], columns: dict[str, str], field: str, *aliases: str) -> Any:
+    column = columns.get(field)
+    return first_supplied(row, column) if column else first_supplied(row, *aliases)
+
+
+def _known_decimal(value: Any, field: str) -> Decimal | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    return parse_optional_decimal(value, field)
+
+
+def _pnl_totals(
+    rows: list[dict[str, Any]], columns: dict[str, str], coa: dict[str, str],
+) -> dict[str, Decimal | None]:
+    totals = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
+    seen: set[str] = set()
+    incomplete: set[str] = set()
+    wide_map = any(columns.get(key) for key in _PNL_COLUMNS)
+    for row in rows:
+        account = _mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category")
+        role = ""
+        if not wide_map:
+            role = str(row.get("account_role") or coa.get(" ".join(str(account or "").lower().split())) or "").strip().lower()
+        if role in totals:
+            values = {role: _mapped_value(row, columns, "amount", "amount", "net_amount", "value", "balance")}
+        elif not wide_map and account and not role:
+            incomplete.update(totals)
+            continue
+        elif role:
+            continue
+        else:
+            values = {key: _mapped_value(row, columns, key, key) for key in _PNL_COLUMNS}
+        for key, value in values.items():
+            if value is None:
+                incomplete.add(key)
+            else:
+                seen.add(key)
+                totals[key] += parse_optional_decimal(value, key)
+    return {key: total if key in seen and key not in incomplete else None for key, total in totals.items()}
 
 
 def build_cfo_brief(
@@ -64,8 +131,15 @@ def build_cfo_brief(
     if m not in _MODES:
         raise FinDataError(f"Unsupported mode '{mode}'. Choose from: {', '.join(_MODES)}.")
 
-    combined = [*(pnl_rows or []), *(ar_ap_rows or [])]
+    if not entity.strip() or not period.strip():
+        raise FinDataError("Supply the entity and reporting period for the CFO brief.")
+    limitations: list[str] = []
+    pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations)
+    ar_ap_rows = _scope_brief_rows(ar_ap_rows, entity=entity, period=period, source="AR/AP", limitations=limitations)
+    combined = [*pnl_rows, *ar_ap_rows]
     cur = require_single_currency(combined, default_currency=currency) if combined else (currency.strip().upper() or "INR")
+    if currency.strip() and cur != currency.strip().upper():
+        raise FinDataError("The CFO inputs must match the requested currency.")
 
     store = FinDetStateStore(store_dir) if store_dir else None
     stale_sources: list[dict[str, Any]] = []
@@ -103,61 +177,21 @@ def build_cfo_brief(
     eff_sides = {**learned_sides, **{" ".join(str(k).strip().lower().split()): str(v).strip().upper() for k, v in (side_map or {}).items()}}
 
     has_stale = len(stale_sources) > 0
-    limitations: list[str] = []
     if has_stale:
         limitations.append(f"{len(stale_sources)} registered source file(s) changed or missing since intake; refresh before relying on affected metrics.")
 
     # 1. P&L / Margin facts
-    rev = Decimal("0")
-    cogs = Decimal("0")
-    opex = Decimal("0")
-    has_pnl = bool(pnl_rows)
-    pnl_loc = ""
-    if pnl_rows:
-        pnl_loc = f"{pnl_rows[0].get('file', 'pnl')}:row {pnl_rows[0].get('row', '?')}"
-        rev_col = eff_col_map.get("revenue", "")
-        cogs_col = eff_col_map.get("cogs", "")
-        opex_col = eff_col_map.get("opex", "")
-        acct_col = eff_col_map.get("account", "")
-        amt_col = eff_col_map.get("amount", "")
-        for row in pnl_rows:
-            if rev_col or cogs_col or opex_col:
-                if rev_col and rev_col in row:
-                    rev += parse_optional_decimal(row.get(rev_col), "revenue", default=Decimal("0")) or Decimal("0")
-                if cogs_col and cogs_col in row:
-                    cogs += parse_optional_decimal(row.get(cogs_col), "cogs", default=Decimal("0")) or Decimal("0")
-                if opex_col and opex_col in row:
-                    opex += parse_optional_decimal(row.get(opex_col), "opex", default=Decimal("0")) or Decimal("0")
-                continue
-            acct_label = str(
-                (row.get(acct_col) if acct_col else None)
-                or first_supplied(row, "account_name", "account", "ledger_name", "ledger", "head", "category")
-                or ""
-            )
-            norm_acct = " ".join(acct_label.strip().lower().split())
-            row_role = str(row.get("account_role") or eff_coa.get(norm_acct) or "").strip().lower()
-            if row_role in {"revenue", "cogs", "opex"}:
-                raw_amt = row.get(amt_col) if amt_col else first_supplied(row, "amount", "net_amount", "value", "balance")
-                amt_val = parse_optional_decimal(raw_amt, row_role, default=Decimal("0")) or Decimal("0")
-                if row_role == "revenue":
-                    rev += amt_val
-                elif row_role == "cogs":
-                    cogs += amt_val
-                else:
-                    opex += amt_val
-                continue
-            rev += parse_optional_decimal(first_supplied(row, "revenue", "sales", "income"), "revenue", default=Decimal("0")) or Decimal("0")
-            cogs += parse_optional_decimal(first_supplied(row, "cogs", "direct_cost", "cost_of_goods"), "cogs", default=Decimal("0")) or Decimal("0")
-            opex += parse_optional_decimal(first_supplied(row, "opex", "operating_expenses", "indirect_cost"), "opex", default=Decimal("0")) or Decimal("0")
-    else:
-        limitations.append("P&L / revenue and cost summary not supplied; profitability metrics are unknown.")
-
-    gross_profit = rev - cogs
-    operating_profit = gross_profit - opex
-    gross_margin_pct = _q2((gross_profit / rev) * Decimal("100")) if (has_pnl and rev > 0) else None
+    pnl = _pnl_totals(pnl_rows, eff_col_map, eff_coa)
+    rev, cogs, opex = (pnl[key] for key in _PNL_COLUMNS)
+    missing_pnl = [key for key, value in pnl.items() if value is None]
+    if missing_pnl:
+        limitations.append(f"P&L amounts are missing or unmapped for {', '.join(missing_pnl)}.")
+    gross_profit = rev - cogs if rev is not None and cogs is not None else None
+    operating_profit = gross_profit - opex if gross_profit is not None and opex is not None else None
+    gross_margin_pct = _q2((gross_profit / rev) * Decimal("100")) if gross_profit is not None and rev is not None and rev > 0 else None
 
     # 2. Cash & Runway (reusing cfo-cashflow output if supplied, or direct cash balance)
-    cash_bal = parse_optional_decimal(cash_balance, "cash_balance")
+    cash_bal = _known_decimal(cash_balance, "cash_balance")
     buf = parse_optional_decimal(min_cash_buffer, "min_cash_buffer", default=Decimal("0")) or Decimal("0")
     runway_weeks: Decimal | None = None
     trough_cash: Decimal | None = None
@@ -166,12 +200,15 @@ def build_cfo_brief(
     if cashflow_json:
         summ = cashflow_json.get("summary") or cashflow_json
         if cash_bal is None:
-            cash_bal = parse_optional_decimal(summ.get("opening_cash") or summ.get("cash_balance"), "cash_balance")
-        runway_weeks = parse_optional_decimal(summ.get("runway_weeks"), "runway_weeks")
-        trough_cash = parse_optional_decimal(summ.get("trough_cash") or summ.get("minimum_projected_cash"), "trough_cash")
+            cash_bal = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
+        runway_weeks = _known_decimal(summ.get("runway_weeks"), "runway_weeks")
+        trough_cash = _known_decimal(first_supplied(summ, "trough_cash", "minimum_projected_cash"), "trough_cash")
         if summ.get("trough_week") is not None:
             trough_week = int(summ["trough_week"])
-        cash_trust = "stale" if has_stale else "derived"
+        if cash_bal is not None or runway_weeks is not None or trough_cash is not None:
+            cash_trust = "stale" if has_stale else "derived"
+        else:
+            limitations.append("The supplied forecast contains no usable cash or runway values.")
     elif cash_bal is not None:
         cash_trust = "stale" if has_stale else "verified"
         limitations.append("13-week cash forecast not supplied; runway weeks not modeled.")
@@ -184,66 +221,77 @@ def build_cfo_brief(
     ap_total = Decimal("0")
     ap_overdue = Decimal("0")
     has_ar_ap = bool(ar_ap_rows)
+    ar_age_known = True
+    ap_age_known = True
     ar_ap_loc = ""
     if ar_ap_rows:
         ar_ap_loc = f"{ar_ap_rows[0].get('file', 'ar_ap')}:row {ar_ap_rows[0].get('row', '?')}"
-        side_col = eff_col_map.get("ledger_side", "")
-        open_amt_col = eff_col_map.get("open_amount", "")
-        overdue_col = eff_col_map.get("days_overdue", "")
         for row in ar_ap_rows:
-            raw_side = str(
-                (row.get(side_col) if side_col else None)
-                or first_supplied(row, "ledger_side", "side", "type")
-                or ""
-            ).strip()
+            raw_side = str(_mapped_value(row, eff_col_map, "ledger_side", "ledger_side", "side", "type") or "").strip()
             norm_side = " ".join(raw_side.lower().split())
             side = eff_sides.get(norm_side, raw_side.upper())
-            raw_amt = row.get(open_amt_col) if open_amt_col else first_supplied(row, "open_amount", "amount", "balance")
-            amt = parse_optional_decimal(raw_amt, "amount", default=Decimal("0")) or Decimal("0")
-            raw_days = row.get(overdue_col) if overdue_col else first_supplied(row, "days_overdue", "past_due_days")
-            days_past = parse_optional_decimal(raw_days, "days_overdue", default=Decimal("0")) or Decimal("0")
+            raw_amt = _mapped_value(row, eff_col_map, "open_amount", "open_amount", "amount", "balance")
+            if raw_amt is None:
+                has_ar_ap = False
+                continue
+            amt = parse_optional_decimal(raw_amt, "amount")
+            raw_days = _mapped_value(row, eff_col_map, "days_overdue", "days_overdue", "past_due_days")
+            days_past = parse_optional_decimal(raw_days, "days_overdue")
             if side in {"AR", "RECEIVABLE", "CUSTOMER"}:
                 ar_total += amt
+                ar_age_known = ar_age_known and raw_days is not None
                 if days_past > 0:
                     ar_overdue += amt
             elif side in {"AP", "PAYABLE", "VENDOR"}:
                 ap_total += amt
+                ap_age_known = ap_age_known and raw_days is not None
                 if days_past > 0:
                     ap_overdue += amt
+            else:
+                has_ar_ap = False
+        if not has_ar_ap:
+            limitations.append("Open receivables/payables contain an unmapped side or missing amount; balances are unknown.")
+        elif not ar_age_known or not ap_age_known:
+            limitations.append("Some open items have no ageing value; the affected overdue total is unknown.")
     else:
         limitations.append("Open receivables/payables not supplied; collections and near-term payables are unknown.")
 
     days_dec = Decimal(str(max(1, int(period_days))))
-    dso_days = _q2((ar_total / rev) * days_dec) if (has_pnl and has_ar_ap and rev > 0) else None
-    dpo_days = _q2((ap_total / cogs) * days_dec) if (has_pnl and has_ar_ap and cogs > 0) else None
+    dso_days = _q2((ar_total / rev) * days_dec) if has_ar_ap and rev is not None and rev > 0 else None
+    dpo_days = _q2((ap_total / cogs) * days_dec) if has_ar_ap and cogs is not None and cogs > 0 else None
 
     # 4. Record semantic facts with lineage in SQLite if store provided
-    pnl_trust = "unknown" if not has_pnl else ("stale" if has_stale else "verified")
-    ar_trust = "unknown" if not has_ar_ap else ("stale" if has_stale else ("derived" if not has_pnl else "verified"))
+    pnl_trust = "unknown" if missing_pnl else ("stale" if has_stale else "verified")
+    ar_trust = "unknown" if not has_ar_ap else ("stale" if has_stale else ("derived" if missing_pnl else "verified"))
     metrics_to_record: list[tuple[str, str, str, str, str]] = []
-    if has_pnl:
-        metrics_to_record.extend([
-            ("revenue", str(_q2(rev)), "Total recognized revenue for period", pnl_trust, pnl_loc),
-            ("gross_profit", str(_q2(gross_profit)), "Revenue minus COGS/direct costs", pnl_trust, pnl_loc),
-            ("operating_profit", str(_q2(operating_profit)), "Gross profit minus operating expenses", pnl_trust, pnl_loc),
-        ])
-        if gross_margin_pct is not None:
-            metrics_to_record.append(("gross_margin_pct", str(gross_margin_pct), "(Revenue - COGS) / Revenue * 100", pnl_trust, pnl_loc))
+    pnl_loc = ""
+    if pnl_rows:
+        first_row = pnl_rows[0]
+        pnl_loc = f"{first_row.get('_source_file', first_row.get('file', 'pnl'))}:row {first_row.get('_source_row', first_row.get('row', '?'))}"
+    for key, value, definition in (
+        ("revenue", rev, "Total recognized revenue for period"),
+        ("gross_profit", gross_profit, "Revenue minus COGS/direct costs"),
+        ("operating_profit", operating_profit, "Gross profit minus operating expenses"),
+        ("gross_margin_pct", gross_margin_pct, "(Revenue - COGS) / Revenue * 100"),
+    ):
+        if value is not None:
+            metrics_to_record.append((key, str(_q2(value)), definition, "stale" if has_stale else "verified", pnl_loc))
     if cash_bal is not None:
         metrics_to_record.append(("cash_balance", str(_q2(cash_bal)), "Closing/current cash balance", cash_trust, "cash_input"))
     if has_ar_ap:
         metrics_to_record.extend([
             ("ar_total", str(_q2(ar_total)), "Total open accounts receivable", ar_trust, ar_ap_loc),
-            ("ar_overdue", str(_q2(ar_overdue)), "Overdue accounts receivable (>0 days past due)", ar_trust, ar_ap_loc),
             ("ap_total", str(_q2(ap_total)), "Total open accounts payable", ar_trust, ar_ap_loc),
         ])
+        if ar_age_known:
+            metrics_to_record.append(("ar_overdue", str(_q2(ar_overdue)), "Overdue accounts receivable (>0 days past due)", ar_trust, ar_ap_loc))
 
     prior_facts: dict[str, Decimal] = {}
     if store is not None:
         for key, val_s, defn, ts, loc in metrics_to_record:
             store.record_financial_fact(
                 company_id=company_id,
-                fact_id=f"{entity}:{period}:{key}",
+                fact_id=f"{entity}:{period}:{cur}:{key}",
                 entity=entity,
                 period=period,
                 metric_key=key,
@@ -256,14 +304,14 @@ def build_cfo_brief(
         # Fetch most recent earlier period facts for delta explanation
         with store._connect() as conn:
             rows = conn.execute(
-                "SELECT metric_key, value_decimal, period FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC;",
+                "SELECT metric_key, value_decimal, period FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
                 (company_id, entity, cur, period),
             ).fetchall()
             latest_prev_period = rows[0]["period"] if rows else None
             if latest_prev_period:
                 for r in rows:
                     if r["period"] == latest_prev_period:
-                        prior_facts[str(r["metric_key"])] = Decimal(str(r["value_decimal"]))
+                        prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
 
     # 5. Build prioritized CFO actions (combining liquidity, collections, margin & forensic decisions)
     actions: list[dict[str, Any]] = []
@@ -275,7 +323,7 @@ def build_cfo_brief(
             "confidence": cash_trust,
             "action": "Accelerate overdue collections and defer discretionary payables before the trough week.",
         })
-    if ar_overdue > 0:
+    if has_ar_ap and ar_age_known and ar_overdue > 0:
         actions.append({
             "priority": 2,
             "title": "Collect overdue customer receivables",
@@ -291,7 +339,7 @@ def build_cfo_brief(
             "confidence": str(dec.get("confidence_tier") or "derived"),
             "action": str(dec.get("recommended_action") or "Review evidence and confirm disposition."),
         })
-    if has_pnl and gross_margin_pct is not None and "gross_margin_pct" in prior_facts:
+    if rev is not None and gross_profit is not None and gross_margin_pct is not None and "gross_margin_pct" in prior_facts:
         delta_gm = gross_margin_pct - prior_facts["gross_margin_pct"]
         if delta_gm <= Decimal("-2.00"):
             actions.append({
@@ -305,26 +353,31 @@ def build_cfo_brief(
     actions.sort(key=lambda item: int(item["priority"]))
 
     # 6. Minimum Viable Truth / Next highest-value input
-    next_input = (
-        open_needs[0]["smallest_input"]
-        if open_needs
-        else ("Supply a 13-week cash forecast or open AR/AP ageing export." if not has_ar_ap else ("Supply current-period P&L summary." if not has_pnl else "None required for current decision."))
-    )
+    if open_needs:
+        next_input = open_needs[0]["smallest_input"]
+    elif missing_pnl and pnl_rows:
+        next_input = "Confirm the missing P&L amounts for this entity and period."
+    elif not has_ar_ap:
+        next_input = "Supply a 13-week cash forecast or open AR/AP ageing export."
+    elif missing_pnl:
+        next_input = "Supply the P&L for this entity and period."
+    else:
+        next_input = "None required for current decision."
 
     kpis = {
         "entity": entity,
         "period": period,
         "currency": cur,
-        "revenue": str(_q2(rev)) if has_pnl else None,
-        "gross_profit": str(_q2(gross_profit)) if has_pnl else None,
+        "revenue": str(_q2(rev)) if rev is not None else None,
+        "gross_profit": str(_q2(gross_profit)) if gross_profit is not None else None,
         "gross_margin_pct": str(gross_margin_pct) if gross_margin_pct is not None else None,
-        "operating_profit": str(_q2(operating_profit)) if has_pnl else None,
+        "operating_profit": str(_q2(operating_profit)) if operating_profit is not None else None,
         "cash_balance": str(_q2(cash_bal)) if cash_bal is not None else None,
         "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
         "ar_total": str(_q2(ar_total)) if has_ar_ap else None,
-        "ar_overdue": str(_q2(ar_overdue)) if has_ar_ap else None,
+        "ar_overdue": str(_q2(ar_overdue)) if has_ar_ap and ar_age_known else None,
         "ap_total": str(_q2(ap_total)) if has_ar_ap else None,
-        "ap_overdue": str(_q2(ap_overdue)) if has_ar_ap else None,
+        "ap_overdue": str(_q2(ap_overdue)) if has_ar_ap and ap_age_known else None,
         "dso_days": str(dso_days) if dso_days is not None else None,
         "dpo_days": str(dpo_days) if dpo_days is not None else None,
         "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": ar_trust},
@@ -374,18 +427,22 @@ def _render_brief(
     lines = [f"## Business Health Brief — {entity} ({period})", ""]
     lines.append("### What Happened")
     if kpis["revenue"] is not None:
+        margin = f"{kpis['gross_margin_pct']}%" if kpis["gross_margin_pct"] is not None else "unknown"
+        profit = kpis["operating_profit"]
         lines.append(
             f"- Revenue: **{fmt_report_amount(Decimal(kpis['revenue']), cur)}** | "
-            f"Gross margin: **{kpis['gross_margin_pct'] or '?'}%** | "
-            f"Operating profit: **{fmt_report_amount(Decimal(kpis['operating_profit']), cur)}**"
+            f"Gross margin: **{margin}** | "
+            f"Operating profit: **{fmt_report_amount(Decimal(profit), cur) if profit is not None else 'unknown'}**"
         )
     if kpis["cash_balance"] is not None:
         runway_part = f" | Estimated runway: **{kpis['runway_weeks']} weeks**" if kpis["runway_weeks"] else ""
         lines.append(f"- Cash on hand: **{fmt_report_amount(Decimal(kpis['cash_balance']), cur)}**{runway_part}")
-    if kpis["ar_overdue"] is not None:
+    if kpis["ar_total"] is not None:
+        overdue = kpis["ar_overdue"]
+        ageing = f"{fmt_report_amount(Decimal(overdue), cur)} overdue" if overdue is not None else "overdue amount unknown"
         lines.append(
             f"- Open receivables: **{fmt_report_amount(Decimal(kpis['ar_total']), cur)}** "
-            f"(**{fmt_report_amount(Decimal(kpis['ar_overdue']), cur)}** overdue) | "
+            f"(**{ageing}**) | "
             f"Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}**"
         )
     lines.extend(["", "### Recommended Actions"])

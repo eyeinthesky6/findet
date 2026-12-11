@@ -20,6 +20,48 @@ from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
+    def test_unmapped_pnl_abstains_and_explicit_zero_survives_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pnl_rows = [{"Turnover": "1000", "Direct Spend": "0", "Overheads": "75"}]
+            unmapped = build_cfo_brief(
+                company_id="A", entity="A", period="2026-03", currency="GBP", pnl_rows=pnl_rows, store_dir=Path(tmp),
+            )
+            self.assertIsNone(unmapped["kpis"]["revenue"])
+            self.assertEqual(unmapped["kpis"]["trust"]["pnl"], "unknown")
+            store = FinDetStateStore(Path(tmp))
+            with store._connect() as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM financial_facts").fetchone()[0], 0)
+
+            mapped = build_cfo_brief(
+                company_id="A", entity="A", period="2026-03", currency="GBP", pnl_rows=pnl_rows, store_dir=Path(tmp),
+                column_map={"revenue": "Turnover", "cogs": "Direct Spend", "opex": "Overheads"},
+            )
+            self.assertEqual(mapped["kpis"]["revenue"], "1000.00")
+            self.assertEqual(mapped["kpis"]["gross_margin_pct"], "100.00")
+            self.assertEqual(mapped["kpis"]["operating_profit"], "925.00")
+
+    def test_cfo_keeps_entity_and_period_separate_in_report_and_store(self) -> None:
+        def pnl(entity: str, period: str, revenue: str) -> dict[str, str]:
+            return {"entity": entity, "period": period, "revenue": revenue, "cogs": "10", "opex": "10", "currency": "GBP"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = build_cfo_brief(
+                company_id="group", entity="A", period="2026-03", currency="GBP", store_dir=Path(tmp),
+                pnl_rows=[pnl("A", "2026-03", "100"), pnl("B", "2026-03", "200"), pnl("A", "2026-02", "300"), pnl("", "2026-03", "400")],
+                ar_ap_rows=[
+                    {"entity_id": "A", "reporting_period": "2026-03", "ledger_side": "AR", "amount": "25", "currency": "GBP"},
+                    {"entity_id": "B", "reporting_period": "2026-03", "ledger_side": "AR", "amount": "999", "days_overdue": "3", "currency": "GBP"},
+                ],
+            )
+            self.assertEqual(report["kpis"]["revenue"], "100.00")
+            self.assertEqual(report["kpis"]["ar_total"], "25.00")
+            self.assertIsNone(report["kpis"]["ar_overdue"])
+            self.assertIn("excluded 3 row(s)", " ".join(report["limitations"]))
+            self.assertNotIn("Collect overdue customer receivables", [item["title"] for item in report["actions"]])
+            with FinDetStateStore(Path(tmp))._connect() as conn:
+                facts = conn.execute("SELECT entity, period, value_decimal FROM financial_facts WHERE metric_key = 'revenue'").fetchall()
+                self.assertEqual([tuple(row) for row in facts], [("A", "2026-03", "100.00")])
+
     def test_fresh_vs_resumed_user_degradation_and_progressive_modes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

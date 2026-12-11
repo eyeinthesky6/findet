@@ -95,11 +95,40 @@ class TestInvoiceForensics(unittest.TestCase):
                 "_source_row": 4,
             },
         ]
-        res = check_invoice_forensics(invoices=invoices, default_currency="INR")
+        res = check_invoice_forensics(invoices=[{**row, "jurisdiction": "IN"} for row in invoices], default_currency="INR")
         kinds = {f["kind"] for f in res["findings"]}
         self.assertIn("invoice_tax_slab_or_math_anomaly", kinds)
         self.assertIn("invoice_number_date_inversion", kinds)
         self.assertIn("cross_vendor_identical_invoice_template", kinds)
+
+    def test_cli_gst_requires_explicit_indian_jurisdiction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            invoices = root / "invoices.csv"
+            invoices.write_text(
+                "invoice_id,vendor_id,entity_id,period,jurisdiction,tax_jurisdiction,currency,subtotal,tax_amount\n"
+                "GB-1,V1,UK-CO,2026-03,GB,,GBP,100,20\n"
+                "AE-1,V2,UAE-CO,2026-03,AE,,AED,100,20\n"
+                "US-1,V3,US-CO,2026-03,US,,USD,100,20\n"
+                "UNK-1,V4,IN-CO,2026-03,,,INR,100,20\n"
+                "BAD-1,V5,IN-CO,2026-03,IN,GB,INR,100,20\n"
+                "IN-1,V6,IN-CO,2026-03,India,,INR,100,20\n",
+                encoding="utf-8",
+            )
+            scope = root / "scope.json"
+            scope.write_text(json.dumps({"entity_id": "IN-CO", "jurisdiction": "IN", "currency": "INR", "period": "2026-03"}), encoding="utf-8")
+            for flags in ([], ["--scope-json", str(scope)]):
+                out = root / "out.json"
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPTS_DIR / "verify_checks.py"), "invoice-forensics",
+                     "--invoices", str(invoices), "--allow-non-private-dir", "--out", str(out), *flags],
+                    capture_output=True, text=True, encoding="utf-8",
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                payload = json.loads(out.read_text(encoding="utf-8"))
+                self.assertEqual([f["invoice_id"] for f in payload["findings"] if f["kind"] == "invoice_tax_slab_or_math_anomaly"], ["IN-1"])
+                gap_kind = "check_input_scope_unverified" if flags else "invoice_gst_jurisdiction_unverified"
+                self.assertIn(gap_kind, {gap["kind"] for gap in payload["coverage_limitations"]})
 
     def test_cli_invoice_forensics(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

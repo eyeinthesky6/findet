@@ -1112,7 +1112,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
 _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
-    "forensics", "controller", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
+    "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
     "treasury-audit", "check-delta", "process-gaps", "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {

@@ -210,6 +210,71 @@ def _parse_prior_net(row: dict[str, Any]) -> Decimal | None:
     return parsed[2] if parsed is not None else None
 
 
+def _check_reported_pnl(
+    rows: list[dict[str, Any]], currency: str, tolerance: Decimal, coa_roles: dict[str, str] | None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    grouped: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        entity, book = ledger_scope(row)
+        period = str(first_supplied(row, "period", "reporting_period") or "").strip()
+        grouped.setdefault((entity, book, period), []).append(row)
+    comparisons: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+    for (entity, book, period), scoped in grouped.items():
+        totals = []
+        detail = []
+        unmapped = []
+        detail_types: set[str] = set()
+        for row in scoped:
+            role = _resolve_account_role(row, _account_name(row), coa_roles)
+            if role == "reported_net_profit":
+                totals.append(row)
+            elif role != "subtotal":
+                account_type = _normalize_account_type(row)
+                if account_type in {"revenue", "expense"}:
+                    detail.append(row)
+                    detail_types.add(account_type)
+                else:
+                    unmapped.append(row)
+        if not totals:
+            continue
+        if len(totals) != 1 or detail_types != {"revenue", "expense"} or unmapped:
+            coverage.append({
+                "kind": "reported_pnl_footing_inputs_incomplete",
+                "detail": "Supply one reported net profit total and all mapped income and expense lines for the same entity, book and period. Mark other subtotals separately.",
+                "citations": [make_citation(row) for row in (totals + unmapped)[:5]],
+            })
+            continue
+        reported_amount = first_supplied(totals[0], "amount")
+        if reported_amount is None:
+            coverage.append({"kind": "reported_pnl_amount_missing", "detail": "Map the signed reported net profit in the amount field.",
+                             "citations": [make_citation(totals[0])]})
+            continue
+        reported = parse_decimal(reported_amount, field_name="reported_net_profit.amount")
+        recomputed = -sum((_parse_current_dr_cr(row)[2] for row in detail), Decimal("0"))
+        difference = abs(recomputed - reported)
+        comparison = {
+            "entity": entity, "book": book, "period": period, "currency": currency,
+            "reported_net_profit": fmt_report_amount(reported, currency),
+            "recomputed_net_profit": fmt_report_amount(recomputed, currency),
+            "difference": fmt_report_amount(difference, currency),
+            "state": "difference" if difference > tolerance else "matched",
+            "citations": [make_citation(totals[0], "Reported net profit")]
+            + [make_citation(row, "Income or expense line") for row in detail],
+        }
+        comparisons.append(comparison)
+        if difference > tolerance:
+            findings.append({
+                **comparison, "kind": "reported_pnl_profit_footing_mismatch", "status": "verified_discrepancy",
+                "severity": "high", "excess_amount": comparison["difference"],
+                "calculation": f"The mapped income and expense lines give {comparison['recomputed_net_profit']}. "
+                               f"The printed net profit is {comparison['reported_net_profit']}.",
+                "innocent_alternatives": ["An adjustment may be missing from the printed detail or an amount may be presented in different units."],
+            })
+    return comparisons, findings, coverage
+
+
 def _resolve_account_role(
     row: dict[str, Any],
     acct_name: str,
@@ -526,8 +591,13 @@ def check_controller_audit(
 
     # Optional separate P&L rows if provided
     pnl_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+    pnl_footing, pnl_findings, pnl_coverage = _check_reported_pnl(pnl_rows or [], currency, tolerance, coa_roles)
+    findings.extend(pnl_findings)
+    coverage_limitations.extend(pnl_coverage)
     if pnl_rows and not has_pnl_types:
         for row in pnl_rows:
+            if _resolve_account_role(row, _account_name(row), coa_roles) in {"reported_net_profit", "subtotal"}:
+                continue
             _, _, net_dr = _parse_current_dr_cr(row)
             atype = _normalize_account_type(row)
             if atype == "revenue":
@@ -803,4 +873,5 @@ def check_controller_audit(
         lookalikes_filtered=lookalikes,
         coverage_limitations=coverage_limitations,
         untrusted_text_warnings=warnings,
+        extra={"pnl_footing": pnl_footing} if pnl_footing else None,
     )

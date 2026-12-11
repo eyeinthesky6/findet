@@ -1509,6 +1509,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
             invoices=rows,
             approval_threshold=Decimal("50000.00"),
             default_currency="INR",
+            jurisdiction="IN",
         )
         split_findings = [f for f in res["findings"] if f["kind"] == "possible_approval_threshold_splitting"]
         self.assertEqual(len(split_findings), 1)

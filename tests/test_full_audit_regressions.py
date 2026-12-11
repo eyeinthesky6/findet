@@ -338,6 +338,13 @@ def test_four_country_finance_workflows_keep_records_and_claims_in_scope(tmp_pat
                          ])
         assert impact(controller, "cash_balance_tieout_mismatch") == "5.25"
 
+        pnl = run("controller", pnl=[
+            {"account_name": "Sales", "account_type": "revenue", "credit": "200"},
+            {"account_name": "Costs", "account_type": "expense", "debit": "100"},
+            {"account_name": "Printed profit", "account_role": "reported_net_profit", "amount": "94.75"},
+        ])
+        assert impact(pnl, "reported_pnl_profit_footing_mismatch") == "5.25"
+
         collections = run("ar-close", ar_invoices=[{"invoice_id": "I1", "customer_id": "A"}],
                           ar_receipts=[{"invoice_id": "I1", "customer_id": "B", "amount": "125.50", "posted_by": "Operator"}])
         assert impact(collections, "customer_receipt_lapping") == "125.50"

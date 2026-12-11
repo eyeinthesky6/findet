@@ -214,6 +214,98 @@ def test_overseas_scope_in_rupees_does_not_activate_india_cash_receipt_rules(tmp
         assert ("sec_269st_cash_receipt_limit_exceeded" in {finding["kind"] for finding in run["findings"]}) is expected
 
 
+def test_shared_payment_and_payroll_checks_gate_india_rules_on_source_scope(tmp_path: Path) -> None:
+    countries = ("IN", "GB", "AE", "US", "")
+    cases = [{"entity_id": f"E{i}", "jurisdiction": country, "currency": "INR", "period": "2026-02"}
+             for i, country in enumerate(countries)]
+    invoice = {"invoice_id": "I1", "vendor_id": "V1", "date": "2026-02-01",
+               "amount": "10000.00", "pan": "AAACA1234A", "tds_section": "194C"}
+    payment = {"payment_id": "P1", "vendor_id": "V1", "invoice_ref": "I1", "date": "2026-02-10", "amount": "9900.00"}
+    invoices = [{**invoice, **scope} for scope in cases]
+    payments = [{**payment, **scope} for scope in cases]
+    invoices += [{**invoice, **cases[0], "period": "2026-01", "amount": "50000.00"}]
+    for i, scope in enumerate(cases):
+        extra: tuple[str, ...] = ("--deduction-rates", "0.01")
+        if scope["jurisdiction"]:
+            extra += ("--scope-json", json.dumps(scope))
+            result = _check(tmp_path, "match", extra=extra, invoices=invoices, payments=payments)
+            assert result["scope_state"] == "checked"
+            assert result["scope_inputs"][0]["included"] == 1
+        else:
+            result = _check(tmp_path, "match", extra=extra, invoices=[invoices[i]], payments=[payments[i]])
+            assert any(gap["kind"] == "tds_jurisdiction_unverified" for gap in result["coverage_limitations"])
+        assert result["input_summary"]["matched_net_of_deduction"] == 1
+        hits = [row for row in result["findings"] if row["kind"] == "tds_pan_rate_class_mismatch"]
+        assert [hit["excess_amount"] for hit in hits] == (["100.00"] if i == 0 else [])
+        if hits:
+            assert {Path(c["file"]).name for c in hits[0]["citations"]} == {"invoices.json", "payments.json"}
+            assert {c["row"] for c in hits[0]["citations"]} == {1}
+
+        payroll = _check(tmp_path, "payroll",
+                         payroll_register=[{**scope, "employee_id": "E1", "gross_pay": "1000", "net_pay": "900", "tds": "100"}],
+                         bank_payments=[{**scope, "employee_id": "E1", "amount": "850"}],
+                         challans=[{**scope, "statutory_head": "tds", "amount": "10"}])
+        payroll_hits = [row for row in payroll["findings"] if row["kind"] == "payroll_statutory_deduction_challan_mismatch"]
+        assert [hit["excess_amount"] for hit in payroll_hits] == (["90.00"] if i == 0 else [])
+        assert any(row["kind"] == "payroll_bank_net_pay_mismatch" and row["excess_amount"] == "50.00"
+                   for row in payroll["findings"])
+
+    conflicting = _check(tmp_path, "match", extra=("--deduction-rates", "0.01"),
+                         invoices=[invoices[0]], payments=[{**payments[0], "tax_jurisdiction": "GB"}])
+    assert not conflicting["findings"]
+    assert any(gap["kind"] == "tds_jurisdiction_unverified" for gap in conflicting["coverage_limitations"])
+
+
+def test_cross_currency_payroll_and_controller_require_local_materiality_and_cash_roles(tmp_path: Path) -> None:
+    row = {"currency": "GBP", "jurisdiction": "UK", "entity_id": "UK-1", "period": "2026-04"}
+    account = {"account_name": "Axis project deposit", "account_type": "asset", "debit": "1500", "credit": "0"}
+    equity = {"account_name": "Capital", "account_type": "equity", "debit": "0", "credit": "1500"}
+    trial = [{**row, **account}, {**row, **equity}]
+    prior = [{**row, **account, "debit": "500"}, {**row, **equity, "credit": "500"}]
+    base = ("--bank-closing-cash", "1000")
+    limited = _check(tmp_path, "controller", extra=base, trial_balance=trial, prior_trial_balance=prior)
+    assert not limited["findings"]
+    assert {"cash_bank_accounts_not_identified", "controller_flux_threshold_missing"} <= {
+        gap["kind"] for gap in limited["coverage_limitations"]
+    }
+    mapped = _check(tmp_path, "controller", extra=(*base, "--flux-min-amount", "100"),
+                    trial_balance=[{**trial[0], "account_role": "cash_bank"}, trial[1]], prior_trial_balance=prior)
+    cash = next(row for row in mapped["findings"] if row["kind"] == "cash_balance_tieout_mismatch")
+    assert cash["excess_amount"] == "500.00" and cash["citations"][0]["row"] == 1
+    assert any(row["kind"] == "account_flux_variance_outlier" for row in mapped["findings"])
+
+    mapped_trial = [{**trial[0], "account_role": "cash_bank"}, trial[1]]
+    for other_scope in ({"entity_id": "UK-2"}, {"period": "2026-05"}):
+        mixed = [*mapped_trial, *[{**account, **other_scope} for account in mapped_trial]]
+        result = _check(tmp_path, "controller", extra=base, trial_balance=mixed)
+        assert all(finding["kind"] != "cash_balance_tieout_mismatch" for finding in result["findings"])
+        assert any(gap["kind"] == "cash_bank_scope_ambiguous" for gap in result["coverage_limitations"])
+
+    employee = {**row, "employee_id": "PAY-1", "gross_pay": "1500", "net_pay": "1400"}
+    prior_employee = {**employee, "gross_pay": "1000", "net_pay": "950"}
+    payroll = _check(tmp_path, "payroll", payroll_register=[employee], prior_payroll=[prior_employee])
+    assert any(gap["kind"] == "payroll_variance_threshold_missing" for gap in payroll["coverage_limitations"])
+    payroll = _check(tmp_path, "payroll", extra=("--mom-min-amount", "100"),
+                     payroll_register=[employee], prior_payroll=[prior_employee])
+    assert any(row["kind"] == "payroll_mom_variance_outlier" and row["excess_amount"] == "500.00"
+               for row in payroll["findings"])
+
+    thresholds = json.dumps({"flux_min_amount": "100", "mom_min_amount": "100"})
+    for profile_currency in ("GBP", "INR"):
+        profile = ("--profile-dir", str(tmp_path / profile_currency))
+        for args in (
+            ("init", *profile, "--company", "Example", "--currency", profile_currency, "--allow-non-private-dir"),
+            ("set-thresholds", *profile, "--thresholds-json", thresholds),
+        ):
+            cmd = subprocess.run([sys.executable, "-B", str(SCRIPTS / "profile_manager.py"), *args],
+                                 capture_output=True, text=True, encoding="utf-8")
+            assert cmd.returncode == 0, cmd.stderr
+        controller = _check(tmp_path, "controller", extra=profile, trial_balance=mapped_trial, prior_trial_balance=prior)
+        payroll = _check(tmp_path, "payroll", extra=profile, payroll_register=[employee], prior_payroll=[prior_employee])
+        assert any(f["kind"] == "account_flux_variance_outlier" for f in controller["findings"]) == (profile_currency == "GBP")
+        assert any(f["kind"] == "payroll_mom_variance_outlier" for f in payroll["findings"]) == (profile_currency == "GBP")
+
+
 def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_terms(tmp_path: Path) -> None:
     debit = {"entity_id": "US-1", "bank_account_id": "US-USD", "currency": "USD", "date": "2026-04-04",
              "movement_id": "D-1", "amount": "-105.00", "movement_kind": "intercompany_transfer"}
@@ -835,9 +927,9 @@ def test_invalid_bank_reconciliation_date_leaves_other_treasury_rows_running(tmp
 
 def test_zero_primary_fields_are_preserved_in_tax_payroll_and_credit(tmp_path: Path) -> None:
     payroll = _check(tmp_path, "payroll",
-                     payroll_register=[{"employee_id": "E1", "net_pay": "900", "epf": "100", "overtime": "40"},
-                                       {"employee_id": "E1", "net_pay": "50", "allowance": "50"}],
-                     challans=[{"head": "epf", "amount": 0, "paid_amount": 100}])
+                     payroll_register=[{"employee_id": "E1", "net_pay": "900", "epf": "100", "overtime": "40", "jurisdiction": "IN"},
+                                       {"employee_id": "E1", "net_pay": "50", "allowance": "50", "jurisdiction": "IN"}],
+                     challans=[{"head": "epf", "amount": 0, "paid_amount": 100, "jurisdiction": "IN"}])
     assert [(row["kind"], row.get("excess_amount")) for row in payroll["findings"]] == [
         ("payroll_statutory_deduction_challan_mismatch", "100.00"),
     ]

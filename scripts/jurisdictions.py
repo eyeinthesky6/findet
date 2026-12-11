@@ -152,6 +152,15 @@ def review_scope_match(row: dict[str, Any], wanted: dict[str, str]) -> str:
     return "scope_unverified" if incomplete else "included"
 
 
+def review_jurisdiction_match(row: dict[str, Any], wanted: str, *, declared: str = "") -> str:
+    """Apply an explicitly declared review country to unlabelled rows only."""
+    if declared and _scope_value("jurisdiction", declared) != wanted:
+        return "outside_scope"
+    if declared and not any(str(row.get(key) or "").strip() for key in _SCOPE_FIELDS["jurisdiction"]):
+        return "included"
+    return review_scope_match(row, {"jurisdiction": wanted})
+
+
 def normalize_jurisdiction_list(values: list[str] | tuple[str, ...] | str | None) -> list[str]:
     """Parse and deduplicate a list or comma-separated string of jurisdictions."""
     if values is None:

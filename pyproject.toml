@@ -35,8 +35,8 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-docs = ["xlrd>=2.0.1", "pdfplumber>=0.11.0", "python-calamine>=0.3.0"]
-scale = ["duckdb>=1.1.0", "rapidfuzz>=3.9.0"]
+docs = ["xlrd>=2.0.2", "pdfplumber>=0.11.11", "python-calamine>=0.10.0", "pillow>=13.0.0"]
+scale = ["duckdb>=2.0.1", "rapidfuzz>=3.14.7"]
 
 [project.urls]
 Homepage = "https://github.com/eyeinthesky6/findet"

@@ -1,6 +1,8 @@
 const ROUTE = "/v1/reports";
 const ADMIN = "/v1/maintainer/";
+const SHEET = "/v1/sheet/sync";
 const MAX_BYTES = 1024;
+const MAX_SHEET_BYTES = 64 * 1024;
 const ISSUE = /^https:\/\/github\.com\/eyeinthesky6\/findet\/issues\/[1-9][0-9]*(?![\s\S])/;
 const HEX_32 = /^[a-f0-9]{32}(?![\s\S])/;
 const HEX_64 = /^[a-f0-9]{64}(?![\s\S])/;
@@ -31,19 +33,19 @@ function normalizedReport(value) {
   return Object.fromEntries(keys.map((key) => [key, value[key]]));
 }
 
-async function readSmallJson(request) {
+async function readSmallJson(request, limit = MAX_BYTES) {
   if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json" || !request.body) {
     return { status: 400 };
   }
-  if (Number(request.headers.get("Content-Length")) > MAX_BYTES) return { status: 413 };
+  if (Number(request.headers.get("Content-Length")) > limit) return { status: 413 };
   const reader = request.body.getReader();
-  const bytes = new Uint8Array(MAX_BYTES);
+  const bytes = new Uint8Array(limit);
   let length = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (length + value.byteLength > MAX_BYTES) {
+      if (length + value.byteLength > limit) {
         await reader.cancel();
         return { status: 413 };
       }
@@ -72,6 +74,18 @@ async function maintainerAuthorized(request, key) {
   return difference === 0;
 }
 
+async function sheetAuthorized(request, expected) {
+  if (typeof expected !== "string" || !HEX_64.test(expected)) return false;
+  const auth = request.headers.get("Authorization");
+  if (!auth?.startsWith("Bearer ") || auth.length > 256) return false;
+  const result = await sha256(auth.slice(7));
+  let difference = 0;
+  for (let i = 0; i < result.length; i++) {
+    difference |= result[i] ^ Number.parseInt(expected.slice(i * 2, i * 2 + 2), 16);
+  }
+  return difference === 0;
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
@@ -80,16 +94,18 @@ export default {
     const maintainerRoute = path.startsWith(ADMIN) && routes.get(path.slice(ADMIN.length)) === request.method;
     if (maintainerRoute && !(await maintainerAuthorized(request, env.MAINTAINER_KEY))) return reply({ error: "Not found" }, 404);
     const intake = path === ROUTE && request.method === "POST";
-    if (!intake && !maintainerRoute) return reply({ error: "Not found" }, 404);
+    const sheet = path === SHEET && request.method === "POST";
+    if (sheet && !(await sheetAuthorized(request, env.SHEET_SYNC_DIGEST))) return reply({ error: "Not found" }, 404);
+    if (!intake && !maintainerRoute && !sheet) return reply({ error: "Not found" }, 404);
     let body;
-    if (intake || path === ADMIN + "result") {
-      const parsed = await readSmallJson(request);
+    if (intake || sheet || path === ADMIN + "result") {
+      const parsed = await readSmallJson(request, sheet ? MAX_SHEET_BYTES : MAX_BYTES);
       if (parsed.status) return reply({ accepted: false }, parsed.status);
       const value = intake ? normalizedReport(parsed.value) : parsed.value;
       if (!value) return reply({ accepted: false }, 400);
       body = JSON.stringify(value);
     }
-    // Only normalized reports or authenticated maintainer requests can reach the storage object.
+    // Only normalized reports or authenticated operator requests reach the storage object.
     const target = env.INBOX.get(env.INBOX.idFromName("feedback-v1"));
     return target.fetch(new Request(request.url, { method: request.method, body }));
   },
@@ -106,7 +122,9 @@ export class FeedbackInbox {
       CREATE TABLE IF NOT EXISTS issue_groups (
         group_key TEXT PRIMARY KEY, fields TEXT NOT NULL, state TEXT NOT NULL, marker TEXT,
         attempted_at TEXT, issue_url TEXT);
-      CREATE INDEX IF NOT EXISTS by_state ON issue_groups(state, attempted_at);`);
+      CREATE INDEX IF NOT EXISTS by_state ON issue_groups(state, attempted_at);
+      CREATE TABLE IF NOT EXISTS sheet_reviews (id TEXT PRIMARY KEY, reviewed_at TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS sheet_review_time ON sheet_reviews(reviewed_at);`);
   }
 
   async receive(report) {
@@ -139,17 +157,46 @@ export class FeedbackInbox {
   claim() {
     const now = new Date().toISOString();
     const cutoff = new Date(Date.now() - 86_400_000).toISOString();
+    const reviewCutoff = new Date(Date.now() - 3_600_000).toISOString();
     return this.state.storage.transactionSync(() => {
       const count = this.sql.exec(`SELECT COUNT(*) AS total FROM issue_groups
         WHERE attempted_at > ? AND state IN ('confirming', 'linked')`, cutoff).one().total;
       if (count >= LIMITS.dailyIssues) return reply({ group: null });
-      const next = this.sql.exec(`SELECT group_key, fields FROM issue_groups
-        WHERE state IN ('pending', 'retry') ORDER BY rowid LIMIT 1`).toArray()[0];
+      const next = this.sql.exec(`SELECT g.group_key, g.fields FROM issue_groups g
+        WHERE g.state IN ('pending', 'retry') AND EXISTS (
+          SELECT 1 FROM sheet_reviews a JOIN reports r ON r.id = a.id
+          WHERE r.group_key = g.group_key AND a.reviewed_at >= ?
+        ) ORDER BY g.rowid LIMIT 1`, reviewCutoff).toArray()[0];
       if (!next) return reply({ group: null });
       const marker = crypto.randomUUID().replaceAll("-", "");
       this.sql.exec(`UPDATE issue_groups SET state = 'confirming', marker = ?, attempted_at = ?
         WHERE group_key = ?`, marker, now, next.group_key);
       return reply({ group: { ...next, fields: JSON.parse(next.fields), marker, attempted_at: now } });
+    });
+  }
+
+  syncReviews(request) {
+    if (!exact(request, ["after", "ready"]) || !Number.isSafeInteger(request.after)
+        || request.after < 0 || !Array.isArray(request.ready) || request.ready.length > 500
+        || request.ready.some((id) => typeof id !== "string" || !HEX_32.test(id))) {
+      return reply({ accepted: false }, 400);
+    }
+    const now = new Date().toISOString();
+    return this.state.storage.transactionSync(() => {
+      this.sql.exec("DELETE FROM sheet_reviews");
+      for (const id of new Set(request.ready)) {
+        // Only the original, public-eligible report identifies which group can be published.
+        this.sql.exec(`INSERT INTO sheet_reviews SELECT id, ? FROM reports WHERE id = ?
+          AND rowid <= ? AND group_key IS NOT NULL`, now, id, request.after);
+      }
+      const rows = this.sql.exec(`SELECT r.rowid AS cursor, r.id AS report_id, r.received_at,
+        g.fields, g.issue_url FROM reports r JOIN issue_groups g ON g.group_key = r.group_key
+        WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?`, request.after, LIMITS.receiptLimit).toArray();
+      const linked = this.sql.exec(`SELECT r.id AS report_id, g.issue_url FROM sheet_reviews a
+        JOIN reports r ON r.id = a.id JOIN issue_groups g ON g.group_key = r.group_key
+        WHERE g.issue_url IS NOT NULL`).toArray();
+      const reports = rows.map(({ fields, ...row }) => ({ ...row, ...JSON.parse(fields) }));
+      return reply({ reports, linked, cursor: rows.at(-1)?.cursor ?? request.after });
     });
   }
 
@@ -172,6 +219,7 @@ export class FeedbackInbox {
   async fetch(request) {
     const path = new URL(request.url).pathname;
     if (path === ROUTE) return this.receive(await request.json());
+    if (path === SHEET) return this.syncReviews(await request.json());
     if (path === ADMIN + "claim") return this.claim();
     if (path === ADMIN + "result") return this.saveResult(await request.json());
     if (path === ADMIN + "confirming") return reply({ groups: this.sql.exec(

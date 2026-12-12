@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
@@ -17,13 +18,28 @@ SCRIPTS_DIR = REPO_ROOT / "scripts"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from cfo_brief import build_cfo_brief, simulate_scenario  # noqa: E402
+from cfo_brief import _compute_segment_breakdown, build_cfo_brief, simulate_scenario  # noqa: E402
 from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
 
+
+    def test_segment_margin_withholds_unassigned_costs_and_distinguishes_known_zero(self) -> None:
+        revenue = {"segment": "Services", "account_role": "revenue", "amount": "100"}
+        unknown, = _compute_segment_breakdown([revenue], {}, {}, Decimal("100"))
+        self.assertIsNone(unknown["gross_margin_pct"])
+        partially_mapped, = _compute_segment_breakdown(
+            [revenue, {"segment": "Services", "account_role": "cogs", "amount": "10"}, {"account_role": "cogs", "amount": "60"}],
+            {}, {}, Decimal("100"),
+        )
+        self.assertIsNone(partially_mapped["cogs"])
+        self.assertIsNone(partially_mapped["gross_margin_pct"])
+        confirmed_zero, = _compute_segment_breakdown(
+            [revenue, {"segment": "Services", "account_role": "cogs", "amount": "0"}], {}, {}, Decimal("100"),
+        )
+        self.assertEqual(confirmed_zero["gross_margin_pct"], "100.00")
 
     def test_scenario_deltas_stay_reproducible_without_inventing_missing_baselines(self) -> None:
         baseline = {"kpis": {"currency": "USD", "revenue": "1000.00", "gross_profit": "900.00",
@@ -355,6 +371,135 @@ class TestCfoBriefE2E(unittest.TestCase):
             out = json.loads(proc.stdout)
             self.assertEqual(out["kpis"]["currency"], "USD")
             self.assertEqual(out["kpis"]["gross_margin_pct"], "60.00")
+
+    def test_budget_vs_actual_segment_margin_and_driver_bridge_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            store_dir = root / "store"
+            env = {**os.environ, "FINDET_WORKSPACE": str(root)}
+
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "DRV-CO", "--currency", "INR",
+                    "--kind", "coa_role", "--scope-key", "pnl_accounts",
+                    "--mapping-json", json.dumps({
+                        "Retainer Income": "revenue",
+                        "Contractor Delivery": "cogs",
+                        "Paid Ads": "opex",
+                    }),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "DRV-CO", "--currency", "INR",
+                    "--kind", "driver_rule", "--scope-key", "contractor_margin",
+                    "--mapping-json", json.dumps({
+                        "driver": "Contractor utilization & billing rate",
+                        "target": "gross_margin_pct",
+                        "mechanism": "Unbilled contractor hours compress gross margin directly.",
+                    }),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "state_store.py"),
+                    "save-mapping", "--store-dir", str(store_dir),
+                    "--company-id", "DRV-CO", "--currency", "INR",
+                    "--kind", "driver_rule", "--scope-key", "unconfirmed_guess",
+                    "--source-status", "agent_inferred",
+                    "--mapping-json", json.dumps({
+                        "driver": "Guessed unconfirmed link",
+                        "target": "opex",
+                    }),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            # Period 1 baseline for prior-period driver bridge
+            p1_pnl = root / "p1_pnl.csv"
+            p1_pnl.write_text(
+                "Stream,Actual_Val,Currency\n"
+                "Retainer Income,500000.00,INR\n"
+                "Contractor Delivery,200000.00,INR\n"
+                "Paid Ads,100000.00,INR\n",
+                encoding="utf-8",
+            )
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "cfo_brief.py"),
+                    "--company-id", "DRV-CO", "--entity", "Driver Co", "--period", "2026-04",
+                    "--currency", "INR", "--pnl", str(p1_pnl), "--store-dir", str(store_dir),
+                    "--columns-json", json.dumps({"account": "Stream", "amount": "Actual_Val"}),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+
+            # Period 2 with Budget vs Actual (qty for price/volume bridge) and Segments
+            p2_pnl = root / "p2_pnl.csv"
+            p2_pnl.write_text(
+                "Stream,Segment,Actual_Val,Units,Currency\n"
+                "Retainer Income,Enterprise,400000.00,40,INR\n"
+                "Retainer Income,SMB,200000.00,25,INR\n"
+                "Contractor Delivery,Enterprise,160000.00,40,INR\n"
+                "Contractor Delivery,SMB,110000.00,25,INR\n"
+                "Paid Ads,SMB,150000.00,1,INR\n",
+                encoding="utf-8",
+            )
+            p2_budget = root / "p2_budget.csv"
+            p2_budget.write_text(
+                "Stream,Plan_Val,Units,Currency\n"
+                "Retainer Income,600000.00,60,INR\n"
+                "Contractor Delivery,210000.00,60,INR\n"
+                "Paid Ads,100000.00,1,INR\n",
+                encoding="utf-8",
+            )
+            p2 = subprocess.run(
+                [
+                    sys.executable, "-B", str(SCRIPTS_DIR / "cfo_brief.py"),
+                    "--company-id", "DRV-CO", "--entity", "Driver Co", "--period", "2026-05",
+                    "--currency", "INR", "--pnl", str(p2_pnl), "--budget", str(p2_budget),
+                    "--store-dir", str(store_dir), "--mode", "guided",
+                    "--columns-json", json.dumps({
+                        "account": "Stream",
+                        "segment": "Segment",
+                        "amount": "Actual_Val",
+                        "budget_amount": "Plan_Val",
+                        "qty": "Units",
+                    }),
+                ],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            out = json.loads(p2.stdout)
+            bva = out["budget_variance"]
+            self.assertIsNotNone(bva)
+            self.assertEqual(bva["total_budget"], "910000.00")
+            self.assertEqual(bva["total_actual"], "1020000.00")
+            by_acct = {o["account"]: o for o in bva["outliers"]}
+            self.assertEqual(by_acct["Contractor Delivery"]["direction"], "unfavorable")
+            self.assertEqual(by_acct["Contractor Delivery"]["variance"], "60000.00")
+            self.assertIn("Volume var:", by_acct["Contractor Delivery"]["fpa_calculation"])
+            self.assertEqual(by_acct["Paid Ads"]["direction"], "unfavorable")
+
+            segs = {s["segment"]: s for s in out["segment_breakdown"]}
+            self.assertEqual(segs["Enterprise"]["gross_margin_pct"], "60.00")
+            self.assertEqual(segs["SMB"]["gross_margin_pct"], "45.00")
+
+            drv = out["driver_bridge"]
+            self.assertIsNotNone(drv)
+            self.assertEqual(drv["revenue_delta"], "100000.00")
+            self.assertEqual(drv["gross_profit_delta"], "30000.00")
+            self.assertEqual(drv["opex_delta"], "50000.00")
+            self.assertEqual(drv["operating_profit_delta"], "-20000.00")
+            self.assertEqual(len(drv["learned_driver_links"]), 1)
+
+            self.assertIn("Budget vs Actual Drivers", out["markdown"])
+            self.assertIn("Segment Margin Breakdown", out["markdown"])
 
 
 if __name__ == "__main__":

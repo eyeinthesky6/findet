@@ -52,7 +52,7 @@ When guiding a founder or finance owner, offer concrete scenarios like these:
 
 - **Accepted formats:** `.csv`, `.tsv`, `.xlsx`, `.xlsm`, `.xlsb` (with optional doc libs), `.ods`, legacy/HTML/XML `.xls`, official GSTR-2B `.json`/`.xlsx`, digital or password-locked `.pdf` statements/invoices, and Word evidence including Word 97–2003 `.doc` files.
 - **Read-only & private:** Never modifies original files, never posts entries to Tally/Zoho/QuickBooks/Xero, never auto-sends emails, and keeps case files in your private local workspace outside Git and cloud sync.
-- **Honest boundaries:** Always cites exact `file:row` sources, separates confirmed contradictions from anomalies needing context, and tells you clearly if a scanned PDF needs opt-in OCR or a date format is ambiguous.
+- **Honest boundaries:** Always cites exact `file:row` sources, separates confirmed contradictions from anomalies needing context, and tells you clearly if a scanned PDF or a photo of a bill needs opt-in OCR or a date format is ambiguous.
 
 ---
 

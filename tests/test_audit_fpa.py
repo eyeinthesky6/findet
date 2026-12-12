@@ -33,6 +33,22 @@ def test_marketplace_keeps_explicit_zero_and_reports_legacy_scope(tmp_path: Path
     assert result["coverage_limitations"][0]["kind"] == "marketplace_settlement_scope_unverified"
 
 
+def test_paired_budget_handles_explicit_zero_and_unverified_scope(tmp_path: Path) -> None:
+    scope = {"entity_id": "ACME", "period": "2026-04", "currency": "INR", "jurisdiction": "IN"}
+    mapped = {**scope, "category": "freight"}
+    budget = [{**mapped, "amount": 0}]
+    actual = [{**mapped, "amount": "30000"}, {**mapped, "entity_id": "OTHER", "amount": "999999"}]
+    flags = ("--scope-json", json.dumps(scope), "--require-paired-budget", "--variance-pct", "120")
+    result = _fpa(tmp_path, *flags, budget=budget, actual=actual)
+    variance, = result["findings"]
+    assert variance["variance_amount"] == "30000.00"
+    assert "percentage unavailable" in variance["calculation"]
+    actual.append({"category": "freight", "amount": "1"})
+    incomplete = _fpa(tmp_path, *flags, budget=budget, actual=actual)
+    assert incomplete["findings"] == []
+    assert any(gap["kind"] == "check_input_scope_unverified" for gap in incomplete["coverage_limitations"])
+
+
 def test_marketplace_reports_unresolved_or_unmatched_ids_without_pooling(tmp_path: Path) -> None:
     result = _fpa(
         tmp_path,

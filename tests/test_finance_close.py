@@ -316,5 +316,80 @@ def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unkno
     assert alternative["deltas"]["cash_balance_delta"] == "-70.00"
     assert _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)["file"] == draft["file"]
     assert "Unknown" in Path(draft["markdown"]).read_text(encoding="utf-8")
+    changed = _run("finance_plan.py", "--case-dir", may, "--source-snapshot-version", "superseded")
+    assert changed["status"] == "waiting_for_evidence" and "snapshot changed" in changed["next_evidence"]
     june = _case(tmp_path, "2026-06")
     assert _run("finance_plan.py", "--case-dir", june)["status"] == "waiting_for_evidence"
+
+
+def test_india_budget_discovery_through_evidence_backed_followup(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    def mapped(case: Path, ref: str, rows: str, heading: str) -> str:
+        source = tmp_path / f"{case.name}-{ref}.csv"
+        source.write_text(f"Line,{heading}\n{rows}", encoding="utf-8")
+        inspected = _run("discover.py", "inspect", "--input", source)
+        assert heading in json.dumps(inspected)
+        _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", source,
+             "--source-owner", "Planning" if heading == "Approved Rs" else "Accounting",
+             "--period", case.name, "--independence", "internal_accounting")
+        target = case / "working" / f"{ref}.csv"
+        _run("map_table.py", "map", "--input", source, "--out", target, "--case-dir", case,
+             "--columns-json", json.dumps({"category": "Line", "amount": heading}),
+             "--static-json", json.dumps(_scope(case.name)))
+        return str(target)
+
+    def approval(case: Path, status: str, evidence_ids: list[str]) -> dict:
+        user = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
+                    json.dumps({"decision_id": decision_id, "status": status,
+                                "note": "Finance checked the source and approved the review update.", "evidence_ids": evidence_ids}))
+        return _run("finance_decisions.py", "record", "--case-dir", case, "--approval-ref", user["id"],
+                    expected=2 if status == "completed" and not evidence_ids else 0)
+
+    def run(case: Path, budget: str, actual: str, *, with_outlook: bool) -> dict:
+        plan = {"modules": {"budget": {"inputs": {"budget": budget, "actual": actual}}}}
+        if with_outlook:
+            plan["draft_outlook"] = {"assumptions": _write(tmp_path / "outlook-drivers.json", {
+                "base": {"name": "Confirmed demand assumption", "revenue_delta_pct": "10"},
+            })}
+            plan["brief"] = {"pnl": _write(tmp_path / "april-close-pnl.json", [
+                {**_scope(case.name), "revenue": "500000", "cogs": "100000", "opex": "130000"},
+            ])}
+        path = _write(tmp_path / f"{case.name}-fpna-plan.json", plan)
+        return _run("finance_department.py", "run", "--case-dir", case, "--plan", path,
+                    "--role", "planning", "--module", "budget")
+
+    april = _case(tmp_path, "2026-04")
+    budget = mapped(april, "x7", "Logistics,100000\nPremises,80000\nLicences,70000\n", "Approved Rs")
+    actual = mapped(april, "p2", "Logistics,130000\nLicences,\n", "Booked Rs")
+    original = Path(budget).read_bytes()
+    first = run(april, budget, actual, with_outlook=True)
+    module = first["workstreams"]["budget"]
+    assert first["report"]["status"] == "reviewed", json.dumps(first["report"]["review"].get("errors"))
+    assert module["status"] == "needs_review"
+    assert [gap["kind"] for gap in module["coverage"]].count("bva_budget_pair_incomplete") == 2
+    variance, = module["material_variances"]
+    assert (variance["category"], variance["variance_amount"], len(variance["citations"])) == ("logistics", "30000.00", 2)
+    decision_id = variance["decision_id"]
+    assert first["decision_followthrough"]["items"][0]["decision_id"] == decision_id
+    assert first["draft_outlook"]["scope"]["period"] == "2026-05"
+    assert first["draft_outlook"]["budget"]["projected"]["revenue"] == "550000.00"
+    assert first["draft_outlook"]["budget"]["projected"]["cash_balance"] is None
+    assert Path(budget).read_bytes() == original
+    assert approval(april, "accepted", [])["status"] == "accepted"
+
+    may = _case(tmp_path, "2026-05")
+    next_budget = mapped(may, "x7", "Logistics,100000\n", "Approved Rs")
+    next_actual = mapped(may, "p2", "Logistics,102000\n", "Booked Rs")
+    followup = run(may, next_budget, next_actual, with_outlook=False)
+    assert followup["workstreams"]["budget"]["material_variances"] == []
+    carried, = followup["decision_followthrough"]["items"]
+    assert (carried["decision_id"], carried["status"]) == (decision_id, "accepted")
+    assert approval(may, "completed", []).get("error")
+    note = _write(tmp_path / "freight-support.json", {"review": "April expedited freight invoice and May standard rates checked"})
+    evidence = _run("case_manager.py", "add-evidence", "--case-dir", may, "--file", note, "--source-owner", "Finance",
+                    "--period", "2026-05", "--independence", "internal_accounting")["evidence_id"]
+    assert approval(may, "completed", [evidence])["status"] == "completed"
+    result, = _run("finance_decisions.py", "list", "--case-dir", may)["items"]
+    assert result["decision_id"] == decision_id and result["status"] == "completed"
+    assert result["outcome_review"]["evidence"][0]["evidence_id"] == evidence

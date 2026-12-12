@@ -101,6 +101,16 @@ class FinanceDecisions:
             confidence="derived", carry_open=True,
         )
 
+    def propose_budget_review(self, variance: dict[str, Any], series: str, receipt: dict[str, str]) -> str:
+        category = variance["category"]
+        return self.propose(
+            key=f"budget/{series}/{category}", title=f"Explain the budget difference for {category}",
+            action="Compare the approved budget version with the actual ledger and supporting commitments. "
+                   "Confirm the cause and update the outlook if it affects future months.",
+            owner="Planning owner", due=self.month_end + timedelta(days=7), confidence="derived", carry_open=True,
+            citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]}, *variance["citations"]],
+        )
+
     def record(self, approval_ref: str) -> dict[str, str]:
         user_input = next((item for item in _read_jsonl(self.case / "user-inputs.jsonl")
                            if item["id"] == approval_ref and item.get("kind") == "approval" and item.get("source") == "user"), None)

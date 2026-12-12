@@ -58,6 +58,7 @@ def _project(kpis: dict[str, Any], name: str, drivers: dict[str, Decimal]) -> di
 
 def draft_finance_plan(
     store: FinDetStateStore, company: str, scope: dict[str, str], assumptions: dict[str, Any],
+    *, expected_snapshot: str | None = None,
 ) -> dict[str, Any]:
     """Use only the immediately preceding comparable monthly snapshot for the plan."""
     if assumptions.keys() - {"base", "alternatives"}:
@@ -76,6 +77,9 @@ def draft_finance_plan(
     result: dict[str, Any] = {"scope": scope, "company_id": company, "status": "waiting_for_evidence", "source_snapshot": None}
     if not prior or prior["period"] != previous_month or not 28 <= prior["payload"].get("period_days", 0) <= 31:
         result["next_evidence"] = f"Build the scoped monthly CFO brief for {previous_month}."
+        return result
+    if expected_snapshot is not None and prior["version_id"] != expected_snapshot:
+        result["next_evidence"] = f"The CFO snapshot changed. Refresh the close for {previous_month} before drafting its outlook."
         return result
     result["source_snapshot"] = {"period": prior["period"], "version_id": prior["version_id"]}
     baseline = {"currency": scope["currency"]}
@@ -122,6 +126,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case-dir", required=True, type=Path, help="Scoped case for the planned month.")
     parser.add_argument("--assumptions", type=Path, help="Local JSON assumptions inside an authorized case source root.")
+    parser.add_argument("--next-month", action="store_true", help="Draft an outlook for the month after the case close.")
+    parser.add_argument("--source-snapshot-version", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         case = workspace_output_path(args.case_dir)
@@ -141,7 +147,13 @@ def main(argv: list[str] | None = None) -> int:
             assumptions = read_json(source)
             if not isinstance(assumptions, dict):
                 raise FinDataError("Budget assumptions must be a JSON object.")
-        result = draft_finance_plan(FinDetStateStore(store_dir), company, scope, assumptions)
+        if args.next_month:
+            if len(scope["period"]) != 7:
+                raise FinDataError("Use a calendar-month close to draft the next month's outlook.")
+            next_month = (date.fromisoformat(scope["period"] + "-01") + timedelta(days=32)).isoformat()[:7]
+            scope = {**scope, "period": next_month}
+        result = draft_finance_plan(FinDetStateStore(store_dir), company, scope, assumptions,
+                                    expected_snapshot=args.source_snapshot_version)
         directory = workspace_output_path(f"working/finance-plans/{stable_hash(result)}", case)
         check_safe_private_dir(directory, allow_non_private=bool(meta.get("allow_non_private_dir")))
         atomic_write_text(directory / "plan.json", json.dumps(result, ensure_ascii=False, indent=2) + "\n")

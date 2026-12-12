@@ -120,7 +120,9 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     chosen = selected or list(role_workstreams)
     if roles and set(selected) - role_workstreams:
         raise FinDataError("Select a workstream belonging to one of the requested roles.")
-    with_brief = "cfo" in roles or (not selected and not roles)
+    with_brief = "cfo" in roles or (not selected and not roles) or (
+        "draft_outlook" in close.plan and "budget" in close.workstreams(chosen)
+    )
     if preview:
         workstreams: dict[str, Any] = {}
         for name in close.workstreams(chosen):
@@ -143,6 +145,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         ready = (chosen and all(item["status"] in {"checked", "not_applicable"} and not item.get("findings")
                                 for item in workstreams.values()) and not pack["task_errors"] and not pack["open_findings"]
                  and pack.get("report", {}).get("status") == "reviewed" and not pack["report"]["review"].get("warnings")
+                 and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
                  and pack["cfo_brief"]["status"] in {"checked", "not_requested"})
         result = {"status": "ready_for_role_review" if ready else pack["status"], "close_status": pack["status"],
                   "scope": pack["scope"], "company_id": pack["company_id"],
@@ -150,6 +153,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                   "pending_workstreams": pack["pending_workstreams"],
                   "report": pack.get("report"), "task_errors": pack["task_errors"],
                   "cfo_brief": pack["cfo_brief"], "decision_followthrough": pack["decision_followthrough"]}
+        if "draft_outlook" in pack:
+            result["draft_outlook"] = pack["draft_outlook"]
     result["roles"] = {key: {"title": ROLES[key].title,
                              "workstreams": [name for name in ROLES[key].workstreams if name in workstreams],
                              "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams]}

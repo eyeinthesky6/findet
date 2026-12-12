@@ -19,7 +19,7 @@ from uuid import uuid4
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, resolve_case_store_settings
 from checks.gst_reconcile import load_gstr2b_records
 from finance_decisions import FinanceDecisions
-from finmath import FinDataError, atomic_write_text, load_records, workspace_output_path
+from finmath import FinDataError, atomic_write_text, load_records, parse_decimal, workspace_output_path
 from incidents import active_finding
 from jurisdictions import normalize_review_scope, review_scope_match
 
@@ -138,7 +138,7 @@ class FinanceClose:
         self.working = workspace_output_path("working", self.case)
         self.roots.append(self.working)
         self.plan = _object(read_json(self._input(plan_path)), "Close plan") if plan_path is not None else {}
-        _only_keys(self.plan, ("modules", "brief"), "close plan")
+        _only_keys(self.plan, ("modules", "brief", "draft_outlook"), "close plan")
         self.modules = _object(self.plan.get("modules", {}), "Close modules")
         _only_keys(self.modules, tuple(WORKSTREAMS), "module")
         self.directory = workspace_output_path(f"working/finance-close/{uuid4().hex}", self.case)
@@ -147,6 +147,19 @@ class FinanceClose:
         self.write_args = ["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []
         self.receipts: dict[str, Path] = {}
         self.completed: dict[str, Path] = {}
+
+    def draft_outlook(self, snapshot: str | None) -> dict[str, Any]:
+        if not snapshot:
+            return {"status": "waiting_for_evidence", "next_evidence": "Confirm this month's revenue and operating costs to draft the next outlook."}
+        config = _object(self.plan["draft_outlook"], "Draft outlook")
+        _only_keys(config, ("assumptions",), "draft outlook")
+        flags: list[str | Path] = []
+        if "assumptions" in config:
+            flags.extend(("--assumptions", self._input(config["assumptions"])))
+        result, code = _run("finance_plan.py", *self.case_args, "--next-month", "--source-snapshot-version", snapshot, *flags)
+        if code:
+            return {"status": "error", "reason": result.get("error", "Could not draft the next-month outlook.")}
+        return result
 
     def brief_files(self) -> dict[str, list[Path]]:
         return self._files(_object(self.plan.get("brief", {}), "Brief inputs"), _BRIEF_INPUTS)
@@ -205,7 +218,8 @@ class FinanceClose:
     def run_module(self, name: str, spec: Module, raw: Any, index: int = 0, *, preview: bool = False,
                    planned_cash: bool = False) -> dict[str, Any]:
         config = _object(raw, name)
-        _only_keys(config, ("inputs", "options", "prior_period", "history_periods", "not_applicable", "registration_id", "previous_case_dir"), name)
+        metadata = ("budget_series",) if name == "budget" else ()
+        _only_keys(config, ("inputs", "options", "prior_period", "history_periods", "not_applicable", "registration_id", "previous_case_dir", *metadata), name)
         if "not_applicable" in config:
             reason = config["not_applicable"]
             if name not in _INAPPLICABLE | ON_DEMAND.keys() or len(config) != 1 or not isinstance(reason, str) or not reason.strip():
@@ -220,6 +234,13 @@ class FinanceClose:
         options = _object(config.get("options", {}), f"{name} options")
         _only_keys(options, spec.options, "option")
         flags = [flag for key, paths in files.items() for path in paths for flag in ("--" + key.replace("_", "-"), str(path))]
+        budget_series = ""
+        if name == "budget":
+            budget_series = config.get("budget_series", "monthly-operating-budget")
+            if (not isinstance(budget_series, str) or not budget_series.strip()
+                    or len(budget_series) > 100 or "/" in budget_series):
+                raise FinDataError("Supply a stable budget series name without a slash.")
+            flags.append("--require-paired-budget")
         for key, value in options.items():
             if not isinstance(value, str) or not value or value.startswith("--"):
                 raise FinDataError(f"Supply a string value for {key}.")
@@ -284,6 +305,13 @@ class FinanceClose:
             module["dashboard_metrics"] = result["dashboard_metrics"]
         if "working_capital" in result:
             module["working_capital"] = result["working_capital"]
+        if name == "budget":
+            module["budget_series"] = budget_series.strip()
+            module["material_variances"] = [
+                {field: finding[field] for field in ("category", "currency", "budget_amount", "actual_amount",
+                                                      "variance_amount", "citations")}
+                for finding in result["findings"] if finding["kind"] == "bva_variance_outlier"
+            ]
         return module
 
     def assess_workstream(self, name: str, *, preview: bool = False, planned_cash: bool = False) -> dict[str, Any]:
@@ -373,6 +401,9 @@ class FinanceClose:
             if (dashboard.get("status") == "needs_review" and dashboard.get("dashboard_metrics")
                     and not any(gap["kind"] == "check_input_scope_unverified" for gap in dashboard["coverage"])):
                 followthrough.propose_dashboard_reviews(dashboard["dashboard_metrics"], dashboard["receipt"])
+            budget = pack["modules"].get("budget", {})
+            for variance in budget.get("material_variances", []):
+                variance["decision_id"] = followthrough.propose_budget_review(variance, budget["budget_series"], budget["receipt"])
             capital = pack["modules"].get("working_capital", {})
             if (capital.get("working_capital") and capital["working_capital"]["rank_collections_review"]
                     and not any(gap["kind"] == "check_input_scope_unverified" for gap in capital["coverage"])):
@@ -403,6 +434,13 @@ class FinanceClose:
             pack["cfo_brief"] = {"status": "waiting_for_evidence", "reason": str(exc)}
         except (CaseError, FinDataError, OSError, ValueError) as exc:
             pack["cfo_brief"] = {"status": "error", "reason": str(exc)}
+        if "draft_outlook" in self.plan and (not selected or "budget" in requested):
+            try:
+                pack["draft_outlook"] = self.draft_outlook(pack["cfo_brief"].get("snapshot_version"))
+            except (CaseError, FinDataError, TypeError, OSError, ValueError) as exc:
+                pack["draft_outlook"] = {"status": "error", "reason": str(exc)}
+            if pack["draft_outlook"]["status"] == "error":
+                pack["task_errors"]["draft_outlook"] = pack["draft_outlook"]
         if triage_failure is not None:
             pack["report"] = {"status": "failed", "review": triage_failure}
         elif self.receipts:
@@ -418,6 +456,7 @@ class FinanceClose:
         pack["open_findings"] = sum(1 for finding in findings if active_finding(finding))
         pack["status"] = "ready_for_finance_review" if (
             report_passed and not pack["report"]["review"].get("warnings") and not pack["task_errors"]
+            and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
             and all_modules_checked and not pack["open_findings"] and pack["cfo_brief"]["status"] == "checked"
         ) else "open"
         management = self.directory / "management-pack.md"
@@ -441,6 +480,25 @@ def render_management_pack(pack: dict[str, Any]) -> str:
         label = labels[module["status"]]
         lines.append(f"| {name.replace('_', ' ').capitalize()} | {label} | {count if 'receipt' in module or 'accounts' in module else '—'} |")
     profitability = pack["modules"].get("profitability", {}).get("profitability")
+    budget = pack["modules"].get("budget", {})
+    if variances := budget.get("material_variances"):
+        lines.extend(("", f"## Budget differences ({cell(budget['budget_series'])})", "",
+                      "| Category | Currency | Budget | Actual | Difference |",
+                      "| --- | --- | ---: | ---: | ---: |"))
+        ranked = sorted(variances, key=lambda row: abs(parse_decimal(row["variance_amount"], "budget variance")), reverse=True)
+        for row in ranked[:5]:
+            keys = ("category", "currency", "budget_amount", "actual_amount", "variance_amount")
+            lines.append("| " + " | ".join(cell(row[key]) for key in keys) + " |")
+        if len(ranked) > 5:
+            lines.append(f"See the module evidence for the other {len(ranked) - 5} differences.")
+    if outlook := pack.get("draft_outlook"):
+        lines.extend(("", "## Next-month outlook", ""))
+        if outlook["status"] == "draft":
+            link = Path(outlook["markdown"]).relative_to(Path(pack["file"]).parent.parent.parent)
+            lines.append(f"Draft for {outlook['scope']['period']} using the latest comparable close. "
+                         f"See the [assumptions and scenarios](../../{link.as_posix()}). The approved budget remains the comparison baseline.")
+        else:
+            lines.append(cell(outlook.get("next_evidence") or outlook.get("reason")))
     if profitability:
         lines.extend(("", f"## Business-line profit ({profitability['currency']})", ""))
         if profitability["status"] == "reconciled":

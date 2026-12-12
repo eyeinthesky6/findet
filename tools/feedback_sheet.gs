@@ -43,7 +43,7 @@ function requireFinDetHeaders_(sheet) {
 
 function syncFinDetReview() {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10_000)) return;
+  if (!lock.tryLock(10000)) return;
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(FINDET_TAB);
     requireFinDetHeaders_(sheet);

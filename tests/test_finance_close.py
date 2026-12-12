@@ -347,7 +347,7 @@ def test_india_budget_discovery_through_evidence_backed_followup(tmp_path, monke
                     expected=2 if status == "completed" and not evidence_ids else 0)
 
     def run(case: Path, budget: str, actual: str, *, with_outlook: bool) -> dict:
-        plan = {"modules": {"budget": {"inputs": {"budget": budget, "actual": actual}}}}
+        plan: dict[str, dict[str, object]] = {"modules": {"budget": {"inputs": {"budget": budget, "actual": actual}}}}
         if with_outlook:
             plan["draft_outlook"] = {"assumptions": _write(tmp_path / "outlook-drivers.json", {
                 "base": {"name": "Confirmed demand assumption", "revenue_delta_pct": "10"},

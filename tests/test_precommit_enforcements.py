@@ -121,6 +121,14 @@ class TestPrecommitEnforcements(unittest.TestCase):
         self.assertEqual(res["finding_count"], 0)
         self.assertGreaterEqual(res["scripts_scanned"], 20)
 
+    def test_hygiene_git_keeps_empty_config_overrides(self) -> None:
+        overrides = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "credential.helper", "GIT_CONFIG_VALUE_0": ""}
+        with patch.dict(os.environ, overrides):
+            with patch.dict(os.environ):
+                pass
+            lines = check_code_safety._git_lines(REPO_ROOT, ["ls-files", "--", "SKILL.md"])
+        self.assertEqual(lines, ["SKILL.md"])
+
     def test_precommit_autostash_guard_and_committed_security_guard(self) -> None:
         with patch.object(run_precommit_hook, "_unstaged_tracked_changes", return_value=["scripts/finmath.py"]):
             with patch.dict(os.environ, {}, clear=False):

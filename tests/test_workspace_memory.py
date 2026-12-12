@@ -1,0 +1,121 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from test_finance_close import SCRIPTS, _case, _run, _scope, _write
+
+sys.path.insert(0, str(SCRIPTS))
+
+from case_manager import append_journal_entry
+from state_store import FinDetStateStore
+
+
+def test_new_host_finds_the_department_pack_and_company_state(tmp_path, monkeypatch):
+    workspace = tmp_path / "company-files"
+    workspace.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(workspace))
+    case = _case(workspace, "2026-04")
+    common = {**_scope("2026-04"), "basis": "Posted receipts", "unit": "INR", "metric_key": "cash_collected"}
+    shown = _write(workspace / "dashboard.json", [{**common, "data_through": "2026-04-20", "value": "90"}])
+    controls = _write(workspace / "ledger.json", [
+        {**common, "data_through": "2026-04-30", "required_through": "2026-04-30", "value": "100"},
+    ])
+    plan = _write(workspace / "approved-plan.json", {"modules": {"dashboard_review": {
+        "inputs": {"reported_metrics": shown, "metric_controls": controls},
+    }}})
+    department = _run("finance_department.py", "run", "--case-dir", case, "--plan", plan, "--role", "finance-systems")
+    store = FinDetStateStore(workspace / "state")
+    for period, amount in (("2026-04", "50.00"), ("2026-03", "11.00")):
+        store.record_financial_fact(company_id="IN-MAKER", fact_id=period, entity="IN-MAKER", period=period,
+                                    metric_key="receivables", value_decimal=amount, unit_currency="INR",
+                                    definition="Verified case total", trust_status="verified", source_locator="E-1")
+    _run("case_manager.py", "upsert-task", "--case-dir", case, "--id", "T-REQUEST", "--title", "Confirm the invoice balance",
+         "--status", "blocked", "--blocker", "Waiting for the April subledger")
+
+    other_host = tmp_path / "new-agent-cwd"
+    other_host.mkdir()
+    env = {key: value for key, value in os.environ.items() if not key.startswith(("CODEX_", "CLAUDE_"))}
+    result = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(SCRIPTS / "workspace_memory.py"), "recent", "--limit", "10"],
+        cwd=other_host, env=env, check=True, capture_output=True, encoding="utf-8",
+    )
+    snapshot = json.loads(result.stdout)
+    assert snapshot["cases"][0]["company_id"] == "IN-MAKER"
+    assert snapshot["cases"][0]["taskboard"] == str(case / "tasks.json")
+    assert snapshot["runs"][0]["tool"] == "finance_department.py"
+    assert "need attention" in snapshot["runs"][0]["summary"]
+    assert {"kind": "management_pack", "path": department["management_pack"], "status": "located"} in snapshot["runs"][0]["artifacts"]
+    assert any(row["action"] == "review_report" and row["status"] == "passed" for row in snapshot["runs"]), snapshot["runs"]
+    assert any(row["action"] == "verify_dashboard-review" for row in snapshot["runs"])
+    memory = _run("workspace_memory.py", "recent", "--company-id", "IN-MAKER", "--case-id", "close-2026-04")
+    assert memory["company_context"]["company"]["name"] == "Test maker"
+    assert [(f["value_decimal"], f["trust_status"]) for f in memory["saved_facts"]] == [("50.00", "verified")]
+    assert any(task["id"] == "T-REQUEST" and task["blocker"] == "Waiting for the April subledger"
+               for task in memory["task_overview"]["active"])
+    reports = _run("workspace_memory.py", "recent", "--artifact", "report")
+    assert len(reports["runs"]) == 2
+    assert _run("workspace_memory.py", "recent", "--company-id", "another-business")["runs"] == []
+    assert plan not in json.dumps(snapshot)
+
+
+def test_restores_legacy_runs_and_marks_changed_and_missing_artifacts(tmp_path, monkeypatch):
+    monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
+    case = _case(tmp_path, "2026-04")
+    report = _run("case_manager.py", "report", "--case-dir", case)
+    journal = case / "investigation-log.jsonl"
+    entries = [json.loads(line) for line in journal.read_text(encoding="utf-8").splitlines()]
+    for entry in entries:
+        entry.pop("memory_run_id", None)
+    journal.write_text("".join(json.dumps(entry) + "\n" for entry in entries), encoding="utf-8")
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    assert _run("workspace_memory.py", "recent")["status"] == "empty"
+    assert _run("case_manager.py", "resume", "--case-dir", case, "--json")["workspace_memory"] == "indexed"
+    assert _run("workspace_memory.py", "reindex", "--case-dir", case)["status"] == "indexed"
+    run, = _run("workspace_memory.py", "recent")["runs"]
+    assert run["artifacts"] == [{"kind": "report", "path": report["report_path"], "status": "located"}]
+    path = Path(report["report_path"])
+    path.write_text("manually updated report", encoding="utf-8")
+    assert _run("workspace_memory.py", "recent")["runs"][0]["artifacts"][0]["status"] == "changed"
+    path.unlink()
+    assert _run("workspace_memory.py", "recent")["runs"][0]["artifacts"][0]["status"] == "missing"
+
+
+def test_journal_survives_an_unavailable_index(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    obstruction = tmp_path / ".findet-memory"
+    obstruction.write_text("index directory unavailable", encoding="utf-8")
+    case = _case(tmp_path, "2026-04")
+    outside_case = _write(tmp_path / "user-input.json", {"input": "keep in original location"})
+    append_journal_entry(case, {"action": "analysis", "tool": "notes", "summary": "Review customer concentration.",
+                                "outputs": {"out_file": outside_case}})
+    assert "Review customer concentration." in (case / "investigation-log.jsonl").read_text(encoding="utf-8")
+    obstruction.unlink()
+    _run("workspace_memory.py", "reindex", "--case-dir", case)
+    run, = _run("workspace_memory.py", "recent")["runs"]
+    assert run["summary"] == "Review customer concentration."
+    assert run["artifacts"] == []
+
+
+def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path, monkeypatch):
+    workspace = tmp_path / "before"
+    workspace.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(workspace))
+    (workspace / ".findet-memory").write_text("index unavailable during initial run", encoding="utf-8")
+    init = _run("case_manager.py", "init", "--case-id", "example-company", "--title", "Evidence review",
+                "--concern", "Review monthly records", "--period", "2026-04", "--business", "Example company",
+                "--objective", "Find the next needed statement", "--authorized-root", workspace)
+    case = Path(init["case_dir"])
+    assert init["workspace_memory"] == "pending_reindex"
+    _run("case_manager.py", "report", "--case-dir", case)
+    (workspace / ".findet-memory").unlink()
+    assert _run("workspace_memory.py", "reindex")["status"] == "indexed"
+    moved = tmp_path / "after"
+    workspace.rename(moved)
+    monkeypatch.setenv("FINDET_WORKSPACE", str(moved))
+    link = _run("workspace_memory.py", "recent", "--artifact", "report")["runs"][0]["artifacts"][0]
+    assert Path(link["path"]).is_relative_to(moved)
+    assert link["status"] == "located"

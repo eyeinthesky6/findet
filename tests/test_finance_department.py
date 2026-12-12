@@ -97,3 +97,9 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, mo
     )
     plan = json.loads(completed.stdout)
     assert plan["attention"] == [{"workstream": "payroll", "status": "waiting_for_evidence", "missing": ["payroll_register", "bank_payments"]}]
+    memory = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script.with_name("workspace_memory.py")), "recent"],
+                            cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
+    assert json.loads(memory.stdout)["cases"][0]["case_dir"] == str(case)
+    operations = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script.with_name("finance_operations.py")), "next"],
+                                cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
+    assert json.loads(operations.stdout)["workspace_memory"]["active_case"]["case_dir"] == str(case)

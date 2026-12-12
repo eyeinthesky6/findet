@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from case_manager import CaseError, _read_jsonl, _verify_evidence_integrity, read_json, resolve_case_store_settings
+from case_manager import CaseError, _read_jsonl, _verify_evidence_integrity, append_journal_entry, read_json, resolve_case_store_settings
 from finmath import FinDataError, workspace_output_path
 from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore
@@ -161,6 +161,15 @@ def main(argv: list[str] | None = None) -> int:
             result = {"decision_id": decision_id, "status": "registered"}
         else:
             result = {"items": decisions.snapshot()}
+        if args.command in {"record", "propose"}:
+            append_journal_entry(decisions.case, {
+                "action": "analysis", "tool": f"finance_decisions.py {args.command}",
+                "status": result["status"],
+                "summary": (
+                    "Recorded a user-approved decision update." if args.command == "record"
+                    else "Prepared an evidence-linked decision for review."
+                ),
+            })
     except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2

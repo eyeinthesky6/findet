@@ -1,0 +1,717 @@
+#!/usr/bin/env python3
+"""Resume company work and run approved India close workstreams from a local inbox."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from case_manager import (
+    CaseError,
+    _dir_lock,
+    _load_evidence_retrieval,
+    _read_jsonl,
+    append_journal_entry,
+    check_safe_private_dir,
+    read_json,
+)
+from finance_close import WORKSTREAMS, _object, _only_keys, _period_bounds, _run
+from finance_decisions import FinanceDecisions
+from finance_department import ROLES
+from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
+from jurisdictions import normalize_review_scope
+from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
+from state_store import stable_hash
+from workspace_memory import case_paths_for_period, recent
+
+PURPOSE = "indian-finance-operations"
+MAX_PLAN = 1024 * 1024
+MAX_ATTEMPTS = 3
+SCHEMA_VERSION = 1
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS workflows (
+    id TEXT PRIMARY KEY, policy TEXT NOT NULL, approval TEXT NOT NULL, decision_at TEXT NOT NULL,
+    enabled INTEGER NOT NULL, next_check REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+    workflow TEXT NOT NULL, period TEXT NOT NULL, fingerprint TEXT NOT NULL,
+    status TEXT NOT NULL, attempts INTEGER NOT NULL, checked_at REAL NOT NULL, result TEXT NOT NULL,
+    PRIMARY KEY (workflow, period, fingerprint)
+);
+CREATE INDEX IF NOT EXISTS recent_operations ON runs(workflow, checked_at DESC);
+CREATE TABLE IF NOT EXISTS inbox_cache (
+    workflow TEXT NOT NULL, period TEXT NOT NULL, files TEXT NOT NULL,
+    PRIMARY KEY (workflow, period)
+);
+CREATE TABLE IF NOT EXISTS approval_actions (
+    workflow TEXT NOT NULL, case_path TEXT NOT NULL, approval TEXT NOT NULL,
+    PRIMARY KEY (workflow, case_path, approval)
+);
+PRAGMA user_version = 1;
+"""
+
+
+def _local(path: Path, root: Path) -> Path:
+    target = workspace_write_path(path, within=root)
+    if target != path or (target.exists() and target.is_file() and target.stat().st_nlink != 1):
+        raise FinDataError("Use a regular path inside the authorized workspace without redirected links.")
+    return target
+
+
+def _case_manifest(case: Path) -> tuple[dict[str, Any], dict[str, str]]:
+    manifest = read_json(_local(case / "evidence-manifest.json", case))
+    scope = normalize_review_scope(manifest.get("case_meta", {}).get("review_scope"))
+    if scope["jurisdiction"] != "IN" or scope["period"] != manifest["case_meta"].get("period"):
+        raise FinDataError("Recurring close requires an exact India review scope and case period.")
+    _period_bounds(scope["period"])
+    return manifest, scope
+
+
+def _owned_id(policy: dict[str, Any]) -> str:
+    scope = {key: value for key, value in policy["scope"].items() if key != "period"}
+    return stable_hash({"company": policy["company_id"], "scope": scope})[:20]
+
+
+def _selected(roles: list[str], modules: list[str]) -> set[str]:
+    workstreams = {module for role in roles for module in ROLES[role].workstreams}
+    if roles and set(modules) - workstreams:
+        raise FinDataError("Choose workstreams belonging to the approved roles.")
+    return set(modules) or workstreams or set(WORKSTREAMS)
+
+
+def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: list[str], minutes: int) -> dict[str, Any]:
+    case = workspace_write_path(case, within=root)
+    inbox = workspace_write_path(inbox, within=root)
+    if inbox == root or not inbox.is_dir() or inbox.is_relative_to(case) or case.is_relative_to(inbox):
+        raise FinDataError("Choose an existing, separate private inbox directory inside the FinDet workspace.")
+    if inbox.relative_to(root).parts[0] in {".findet-operations", ".findet-memory", "findet-cases"}:
+        raise FinDataError("Choose a dedicated inbox outside FinDet state and generated cases.")
+    manifest, scope = _case_manifest(case)
+    metadata = manifest["case_meta"]
+    check_safe_private_dir(inbox, allow_non_private=bool(metadata.get("allow_non_private_dir")))
+    if not manifest.get("company_id") or not manifest.get("store_dir"):
+        raise FinDataError("Initialize the case with the company ID and shared local SQLite store.")
+    store = workspace_write_path(manifest["store_dir"], within=root)
+    if not store.is_dir() or inbox.is_relative_to(store) or store.is_relative_to(inbox):
+        raise FinDataError("Keep the company store and approved inbox in separate folders.")
+    if type(minutes) is not int or not 1 <= minutes <= 1440:
+        raise FinDataError("Choose a refresh interval from 1 to 1440 minutes.")
+    if (not isinstance(roles, list) or not isinstance(modules, list)
+            or any(not isinstance(role, str) or role not in ROLES for role in roles)
+            or any(not isinstance(module, str) or module not in WORKSTREAMS for module in modules)):
+        raise FinDataError("Choose roles and workstreams from the FinDet catalog.")
+    _selected(roles, modules)
+    return {
+        "purpose": PURPOSE, "version": 1, "action": "enable",
+        "authority": "local_input_analysis_and_case_updates",
+        "case": case.relative_to(root).as_posix(), "case_id": manifest["case_id"], "scope": scope,
+        "company_id": manifest["company_id"], "inbox": inbox.relative_to(root).as_posix(),
+        "store": store.relative_to(root).as_posix(), "roles": sorted(set(roles)), "modules": sorted(set(modules)),
+        "interval_minutes": minutes,
+    }
+
+
+def _user_approval(case: Path, approval_ref: str) -> dict[str, Any]:
+    for entry in _read_jsonl(_local(case / "user-inputs.jsonl", case)):
+        if entry.get("id") == approval_ref and entry.get("kind") == "approval" and entry.get("source") == "user":
+            return entry
+    raise FinDataError("Use a recorded user approval for this case and recurring workflow.")
+
+
+def _plain_relative(value: Any) -> str:
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        raise FinDataError("Use a relative file path inside the approved period folder.")
+    path = PurePosixPath(value)
+    if path.is_absolute() or ".." in path.parts or path.as_posix() != value or value == ".":
+        raise FinDataError("Use a relative file path inside the approved period folder.")
+    return value
+
+
+def _input_plan(folder: Path, policy: dict[str, Any], cached: dict[str, Any],
+                ) -> tuple[dict[str, Any], dict[str, str | None], dict[str, Any]]:
+    """Read a bounded declarative manifest. File roles come from the approved intake mapping."""
+    plan_path = validate_safe_input_file(_local(folder / "plan.json", folder), max_bytes=MAX_PLAN, error_cls=FinDataError)
+    pack = _object(json.loads(plan_path.read_text(encoding="utf-8-sig")), "Inbox plan")
+    _only_keys(pack, ("modules", "brief", "draft_outlook", "retrieval_receipts"), "inbox plan")
+    fingerprints: dict[str, str | None] = {}
+    observations = {}
+
+    def files(raw: Any) -> None:
+        inputs = _object(raw, "Inbox inputs")
+        for value in inputs.values():
+            for item in value if isinstance(value, list) else [value]:
+                relative = _plain_relative(item)
+                if relative == "plan.json":
+                    raise FinDataError("The plan cannot be used as an evidence file.")
+                if relative not in fingerprints:
+                    path = _local(folder / relative, folder)
+                    if path.exists():
+                        validate_safe_input_file(path, max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=FinDataError)
+                        stat = path.stat()
+                        stamp = [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino]
+                        old = cached.get(relative, {})
+                        digest = old["sha256"] if old.get("stamp") == stamp else sha256_file(path)
+                        observations[relative] = {"stamp": stamp, "sha256": digest}
+                        fingerprints[relative] = digest
+                    else:
+                        fingerprints[relative] = None
+
+    modules = _object(pack.get("modules", {}), "Inbox modules")
+    roles, selected = policy["roles"], policy["modules"]
+    approved = _selected(roles, selected)
+    _only_keys(modules, tuple(approved), "approved inbox workstream")
+    for name, configs in modules.items():
+        for raw in configs if isinstance(configs, list) else [configs]:
+            config = _object(raw, name)
+            metadata = ("budget_series",) if name == "budget" else ()
+            _only_keys(config, ("inputs", "options", "prior_period", "history_periods", "registration_id", *metadata), name)
+            if "registration_id" in config and config["registration_id"] != policy["scope"].get("registration_id"):
+                raise FinDataError("Filing registration requires the exact scope already approved for this workflow.")
+            spec = WORKSTREAMS[name]
+            _only_keys(_object(config.get("inputs", {}), f"{name} inputs"), spec.required + spec.optional, "inbox input")
+            files(config.get("inputs", {}))
+    brief = _object(pack.get("brief", {}), "Inbox CFO inputs")
+    _only_keys(brief, ("pnl", "ar_ap"), "inbox CFO input")
+    if "draft_outlook" in pack:
+        if "budget" not in approved:
+            raise FinDataError("Preparing a draft outlook requires an approved budget workstream.")
+        outlook = _object(pack["draft_outlook"], "Inbox draft outlook")
+        _only_keys(outlook, ("assumptions",), "inbox draft outlook")
+        if "assumptions" in outlook:
+            _plain_relative(outlook["assumptions"])
+        files(outlook)
+    outlook_pnl = "draft_outlook" in pack and set(brief) == {"pnl"}
+    if brief and "cfo" not in roles and (roles or selected) and not outlook_pnl:
+        raise FinDataError("CFO inputs require the CFO role or the full department workflow.")
+    files(brief)
+    retrievals = _object(pack.get("retrieval_receipts", {}), "Inbox retrieval receipts")
+    for source, path in retrievals.items():
+        if source not in fingerprints:
+            raise FinDataError("An inbox retrieval receipt must belong to a declared evidence input.")
+        if _plain_relative(path) == "plan.json" or path in fingerprints:
+            raise FinDataError("Use a separate retrieval receipt file for the inbox input.")
+        _local(folder / path, folder)
+    return pack, fingerprints, observations
+
+
+def _intake_retrievals(case: Path, folder: Path, declared: dict[str, str],
+                       ) -> tuple[dict[str, dict[str, str]], dict[str, str]]:
+    """Validate retrieval receipts in the exact case before handing off their evidence."""
+    receipts, gaps = {}, {}
+    for source, relative in declared.items():
+        try:
+            receipt = _load_evidence_retrieval(_local(folder / relative, folder), case)
+            if approval_ref := receipt.get("approval_ref"):
+                entry = _user_approval(case, approval_ref)
+                try:
+                    approval = json.loads(entry["text"])
+                except ValueError:
+                    approval = None
+                if isinstance(approval, dict) and approval.get("purpose") in {PURPOSE, "findet-product-feedback"}:
+                    raise FinDataError("Use the case approval for the connected source. This approval is for a different operation.")
+        except (CaseError, FinDataError, OSError, ValueError) as exc:
+            gaps[source] = str(exc)[:300]
+        else:
+            receipts[source] = receipt
+            if receipt["coverage"] != "complete":
+                gaps[source] = (f"Retrieval coverage is {receipt['coverage']}. "
+                                "Confirm coverage for the monthly check before it uses this export.")
+    return receipts, gaps
+
+
+def _snapshot(source: Path, destination: Path, digest: str) -> None:
+    destination = workspace_write_path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if destination.is_file():
+        if sha256_file(destination) != digest:
+            raise FinDataError("A saved finance intake snapshot has changed. Keep the original for review.")
+        return
+    fd, temporary = tempfile.mkstemp(prefix=".intake-", suffix=".tmp", dir=destination.parent)
+    scratch = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as writer, source.open("rb") as reader:
+            shutil.copyfileobj(reader, writer, 1024 * 1024)
+            writer.flush()
+            os.fsync(writer.fileno())
+        if sha256_file(scratch) != digest:
+            raise FinDataError("An inbox export changed while FinDet was receiving it. The next check will retry.")
+        os.replace(scratch, destination)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
+def _call(script: str, *args: str | Path) -> dict[str, Any]:
+    result, code = _run(script, *args)
+    if code:
+        raise FinDataError(str(result.get("error") or f"{script} failed with status {code}."))
+    return result
+
+
+def _followups(result: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
+    open_items = [item for item in decisions if item.get("status") in {"proposed", "accepted"}]
+    result["open_followups"] = len(open_items)
+    result["decisions_due"] = [
+        {key: item[key] for key in ("decision_id", "title", "action", "owner_role", "due_date", "status")}
+        for item in open_items[:3]
+    ]
+
+
+class FinanceOperations:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.directory = _local(root / ".findet-operations", root)
+        self.database = _local(self.directory / "operations.sqlite3", root)
+
+    def connect(self, *, create: bool = False) -> sqlite3.Connection:
+        if create:
+            self.directory.mkdir(mode=0o700, exist_ok=True)
+        path = _local(self.database, self.root)
+        location = str(path) if create else f"{path.as_uri()}?mode=rw"
+        conn = sqlite3.connect(location, uri=not create, timeout=5)
+        conn.row_factory = sqlite3.Row
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise FinDataError("Use a FinDet installation that supports this operations database version.")
+            if version < SCHEMA_VERSION:
+                conn.executescript(SCHEMA)
+        except (FinDataError, sqlite3.Error):
+            conn.close()
+            raise
+        return conn
+
+    def enroll(self, anchor: Path, approval_ref: str) -> dict[str, Any]:
+        anchor = workspace_write_path(anchor, within=self.root)
+        entry = _user_approval(anchor, approval_ref)
+        raw = _object(json.loads(entry["text"]), "User approval")
+        try:
+            policy = _get_policy(self.root, anchor, self.root / _plain_relative(raw["inbox"]),
+                                 raw["roles"], raw["modules"], raw["interval_minutes"])
+        except KeyError as exc:
+            raise FinDataError("Record the exact proposed recurring workflow in the user approval.") from exc
+        if raw != policy:
+            raise FinDataError("The approval must match the exact proposed company, scope, inbox, roles and cadence.")
+        workflow = _owned_id(policy)
+        journal = _read_jsonl(_local(anchor / "investigation-log.jsonl", anchor))
+        revoke_at = max((row.get("decision_at", "") for row in journal
+                         if row.get("action") == "pause_finance_operations" and row.get("workflow_id") == workflow), default="")
+        if entry["timestamp"] <= revoke_at:
+            raise FinDataError("Record a new user approval after pausing this workflow.")
+        with closing(self.connect(create=True)) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            old = conn.execute("SELECT * FROM workflows WHERE id=?", (workflow,)).fetchone()
+            approval = f"{policy['case']}:{approval_ref}"
+            if old and old["enabled"] and old["approval"] == approval:
+                return {"status": "enabled", "workflow_id": workflow}
+            if old and entry["timestamp"] <= old["decision_at"]:
+                raise FinDataError("Record a new user approval after the previous workflow decision.")
+            conn.execute("""INSERT INTO workflows VALUES (?, ?, ?, ?, 1, 0)
+                ON CONFLICT(id) DO UPDATE SET policy=excluded.policy, approval=excluded.approval,
+                decision_at=excluded.decision_at, enabled=1, next_check=0""",
+                         (workflow, json.dumps(policy), approval, entry["timestamp"]))
+        return {"status": "enabled", "workflow_id": workflow}
+
+    def pause(self, workflow: str) -> dict[str, Any]:
+        if self.database.is_file():
+            now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            with closing(self.connect()) as conn, conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT policy FROM workflows WHERE id=? AND enabled=1", (workflow,)).fetchone()
+                if row is None:
+                    return {"status": "paused", "workflow_id": workflow}
+                conn.execute("UPDATE workflows SET enabled=0, decision_at=? WHERE id=?", (now, workflow))
+            anchor = _local(self.root / json.loads(row["policy"])["case"], self.root)
+            try:
+                append_journal_entry(anchor, {"action": "pause_finance_operations", "workflow_id": workflow,
+                                              "decision_at": now, "summary": "Paused future runs of the approved finance workflow."})
+            except (CaseError, FinDataError, OSError):
+                return {"status": "paused", "workflow_id": workflow, "audit": "case_journal_unavailable"}
+        return {"status": "paused", "workflow_id": workflow}
+
+    def _policies(self, company_id: str | None = None) -> list[dict[str, Any]]:
+        if not self.database.is_file():
+            return []
+        with closing(self.connect()) as conn:
+            rows = conn.execute("""SELECT * FROM workflows
+                WHERE ? IS NULL OR json_extract(policy, '$.company_id') = ? ORDER BY id""", (company_id, company_id))
+            return [{**row, "policy": json.loads(row["policy"])} for row in rows]
+
+    def schedule_spec(self, workflow: str) -> dict[str, Any]:
+        item = next((item for item in self._policies() if item["id"] == workflow and item["enabled"]), None)
+        if item is None:
+            raise FinDataError("Enable the exact workflow with recorded user approval before scheduling it.")
+        return {
+            "workflow_id": workflow, "interval_minutes": item["policy"]["interval_minutes"], "overlap": "skip",
+            "working_directory": str(self.root),
+            "argv": [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--workspace", str(self.root),
+                     "tick", "--workflow-id", workflow],
+        }
+
+    def context(self, company_id: str | None = None, workflow: str | None = None) -> dict[str, Any]:
+        owners = [item for item in self._policies(company_id) if workflow is None or item["id"] == workflow]
+        if workflow and not owners:
+            raise FinDataError("The requested workflow does not belong to the selected company or workspace.")
+        if workflow:
+            company_id = owners[0]["policy"]["company_id"]
+        memory = recent(self.root, company_id=company_id, case_id=None, limit=5)
+        workflows = []
+        anchor = None
+        for item in owners:
+            with closing(self.connect()) as conn:
+                latest = conn.execute("""SELECT period, result FROM runs WHERE workflow=?
+                    ORDER BY period DESC, checked_at DESC LIMIT 1""", (item["id"],)).fetchone()
+                last_case = conn.execute("""SELECT json_extract(result, '$.case_dir') FROM runs
+                    WHERE workflow=? AND json_extract(result, '$.case_dir') IS NOT NULL
+                    ORDER BY period DESC, checked_at DESC LIMIT 1""", (item["id"],)).fetchone()
+            policy = item["policy"]
+            work = {"period": latest["period"], **json.loads(latest["result"])} if latest else None
+            workflows.append({
+                "workflow_id": item["id"], "enabled": bool(item["enabled"]), "company_id": policy["company_id"],
+                "roles": policy["roles"], "modules": policy["modules"], "interval_minutes": policy["interval_minutes"],
+                "inbox": str(self.root / policy["inbox"]), "next_due_unix": item["next_check"] or None,
+                "last_work": work,
+            })
+            if len(owners) == 1 and (company_id or len({case["company_id"] for case in memory["cases"]}) <= 1):
+                anchor = self.root / (last_case[0] if last_case else policy["case"])
+        selected_case = None
+        if anchor is not None and (anchor / "evidence-manifest.json").is_file():
+            selected_case = next((case for case in memory["cases"] if Path(case["case_dir"]) == anchor), None)
+            if selected_case is None:
+                saved, _ = _case_manifest(_local(anchor, self.root))
+                just_case = recent(self.root, company_id=saved["company_id"], case_id=saved["case_id"], limit=1)
+                if just_case["cases"] and Path(just_case["cases"][0]["case_dir"]) == anchor:
+                    selected_case = just_case["cases"][0]
+        elif not owners and memory["cases"] and len({
+            (case["company_id"], case["scope"].get("entity_id"), case["scope"].get("currency"), case["scope"].get("jurisdiction"))
+            for case in memory["cases"]
+        }) == 1:
+            selected_case = memory["cases"][0]
+        if selected_case:
+            scoped = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
+            memory.update({key: scoped[key] for key in ("task_overview", "company_context", "saved_facts") if key in scoped})
+            memory["active_case"] = selected_case
+        return {"status": "ready" if workflows or memory["cases"] else "waiting_for_first_source",
+                "workflows": workflows, "workspace_memory": memory}
+
+    def _case_for_period(self, workflow: str, policy: dict[str, Any], period: str) -> Path:
+        anchor = _local(self.root / policy["case"], self.root)
+        manifest, scope = _case_manifest(anchor)
+        if (scope != policy["scope"] or manifest.get("company_id") != policy["company_id"]
+                or manifest["case_id"] != policy["case_id"]
+                or workspace_write_path(manifest["store_dir"], within=self.root) != self.root / policy["store"]):
+            raise FinDataError("The seed case has changed since this recurring workflow was approved.")
+        if period == scope["period"]:
+            return anchor
+        target_scope = {**scope, "period": period}
+        candidates = []
+        for path in case_paths_for_period(self.root, policy["company_id"], period):
+            if not (path / "evidence-manifest.json").is_file():
+                continue
+            saved = read_json(_local(path / "evidence-manifest.json", path))
+            if (saved.get("company_id") == policy["company_id"]
+                    and saved.get("case_meta", {}).get("review_scope") == target_scope
+                    and saved.get("store_dir") == manifest["store_dir"]):
+                candidates.append(path)
+        if len(candidates) > 1:
+            raise FinDataError("Use one existing company case for this exact period and entity before continuing.")
+        if candidates:
+            return candidates[0]
+
+        case_id = f"ops-{workflow}-{period}"
+        case = workspace_write_path(self.root / "findet-cases" / case_id, within=self.root)
+        if (case / "evidence-manifest.json").exists():
+            saved, saved_scope = _case_manifest(case)
+            if (saved_scope != target_scope or saved.get("company_id") != policy["company_id"]
+                    or saved.get("store_dir") != manifest["store_dir"]):
+                raise FinDataError("The expected period case conflicts with the approved workflow.")
+            return case
+        meta = manifest["case_meta"]
+        _call("case_manager.py", "init", "--case-dir", case, "--case-id", case_id, "--title", f"{meta['business']} monthly finance review",
+              "--concern", meta["concern"], "--objective", meta["objective"], "--business", meta["business"], "--period", period,
+              "--authorized-root", case / "working", "--company-id", policy["company_id"], "--store-dir", self.root / policy["store"],
+              "--scope-json", json.dumps(target_scope), *(["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []))
+        return case
+
+    def _finish_approvals(self, conn: sqlite3.Connection, workflow: str, case: Path,
+                          result: dict[str, Any]) -> list[dict[str, Any]]:
+        """Apply explicit case approvals through the existing decision/evidence gate."""
+        case_path = case.relative_to(self.root).as_posix()
+        done = {row[0] for row in conn.execute("SELECT approval FROM approval_actions WHERE workflow=? AND case_path=?",
+                                              (workflow, case_path))}
+        decisions = None
+        changes = []
+        for entry in _read_jsonl(_local(case / "user-inputs.jsonl", case)):
+            ref = entry["id"]
+            if entry.get("kind") != "approval" or entry.get("source") != "user" or ref in done:
+                continue
+            try:
+                approved = json.loads(entry["text"])
+            except ValueError:
+                continue
+            if (not isinstance(approved, dict) or not isinstance(approved.get("decision_id"), str)
+                    or not approved["decision_id"].startswith("FUP-") or "status" not in approved or "note" not in approved):
+                continue
+            if decisions is None:
+                decisions = FinanceDecisions(case)
+            try:
+                changes.append({"approval_ref": ref, **decisions.record(ref)})
+                with conn:
+                    conn.execute("INSERT OR IGNORE INTO approval_actions VALUES (?, ?, ?)", (workflow, case_path, ref))
+            except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+                changes.append({"approval_ref": ref, "status": "blocked", "reason": str(exc)[:240]})
+        if changes and decisions is not None:
+            _followups(result, decisions.snapshot())
+            result["approval_updates"] = changes[-5:]
+            applied = sum(item["status"] != "blocked" for item in changes)
+            if applied:
+                append_journal_entry(case, {"action": "analysis", "tool": "finance_operations.py",
+                                           "summary": f"Applied {applied} recorded user decision approvals to the company register."})
+        return changes
+
+    def _execute(self, case: Path, folder: Path, plan: dict[str, Any], files: dict[str, str | None], key: str,
+                 policy: dict[str, Any], *, receipts: dict[str, dict[str, str]], intake_gaps: dict[str, str]) -> dict[str, Any]:
+        revision = workspace_write_path(case / "working" / "operations-intake" / key, within=case)
+        paths = {}
+        for relative, digest in files.items():
+            source = _local(folder / relative, folder)
+            receipt = receipts.get(relative)
+            if digest is not None and (relative not in intake_gaps or receipt is not None):
+                version = stable_hash({"content": digest, "retrieval": receipt}) if receipt else digest
+                snapshot = case / "working" / "operations-intake" / "evidence" / version / relative
+                destination = _local(snapshot, case)
+                _snapshot(source, destination, digest)
+                retrieval_args: list[str | Path] = []
+                if receipt:
+                    sidecar = _local(revision / "retrievals" / f"{stable_hash(relative)}.json", case)
+                    atomic_write_text(sidecar, json.dumps(receipt, ensure_ascii=False, indent=2))
+                    retrieval_args = ["--retrieval-json-file", sidecar]
+                owner = receipt["system"] if receipt else "Approved local export inbox"
+                _call("case_manager.py", "add-evidence", "--case-dir", case, "--file", destination,
+                      "--description", f"Snapshot of the approved monthly inbox export {relative}. SHA-256: {digest}.",
+                      f"--source-owner={owner}", "--period", folder.name, "--independence", "unverified",
+                      "--authorize-root", *retrieval_args)
+            if digest is None or relative in intake_gaps:
+                destination = _local(revision / "missing" / relative, case)
+            paths[relative] = str(destination)
+
+        def bind(inputs: dict[str, Any]) -> None:
+            for name, value in inputs.items():
+                inputs[name] = [paths[part] for part in value] if isinstance(value, list) else paths[value]
+
+        for config in plan.get("modules", {}).values():
+            for item in config if isinstance(config, list) else [config]:
+                bind(item.get("inputs", {}))
+        bind(plan.get("brief", {}))
+        bind(plan.get("draft_outlook", {}))
+        scoped_plan = revision / "bound-plan.json"
+        atomic_write_text(scoped_plan, json.dumps(plan, ensure_ascii=False, indent=2))
+        args = [arg for flag, values in (("--role", policy["roles"]), ("--module", policy["modules"]))
+                for value in values for arg in (flag, value)]
+        expected_receipt = _local(case / "working" / "finance-close" / key / "department.json", case)
+        if expected_receipt.is_file():
+            run = read_json(expected_receipt)
+            if (run["scope"] != {**policy["scope"], "period": folder.name} or run["company_id"] != policy["company_id"]
+                    or Path(run["receipt"]) != expected_receipt):
+                raise FinDataError("The saved completion receipt conflicts with the approved run scope.")
+            if not _local(Path(run["management_pack"]), case).is_file():
+                raise FinDataError("The completed run's management pack is unavailable. Restore it before resuming.")
+        else:
+            run = _call("finance_department.py", "run", "--case-dir", case, "--plan", scoped_plan, "--run-key", key, *args)
+        report = run.get("report") or {}
+        attention = run["attention"]
+        failed = run["task_errors"] or report.get("status") == "failed" or any(item["status"] == "error" for item in attention)
+        result = {"status": "needs_review" if failed else "advanced", "case_dir": str(case),
+                  "receipt": run["receipt"], "report": report.get("file"), "report_status": report.get("status"),
+                  "management_pack": run["management_pack"], "next_work": attention[:3],
+                  "workstreams_needing_attention": len(attention)}
+        if outlook := run.get("draft_outlook"):
+            result["draft_outlook"] = {field: outlook[field] for field in
+                                       ("status", "markdown", "next_evidence", "reason") if field in outlook}
+        if intake_gaps:
+            result["intake_gaps"] = [{"input": name, "reason": reason} for name, reason in sorted(intake_gaps.items())[:5]]
+        _followups(result, run.get("decision_followthrough", {}).get("items", []))
+        if not any(item.get("operations_revision") == key for item in _read_jsonl(case / "investigation-log.jsonl")):
+            append_journal_entry(case, {"action": "analysis", "tool": "finance_operations.py", "status": result["status"],
+                                       "operations_revision": key,
+                                       "summary": f"Ran the approved finance workflow. {result['open_followups']} follow-ups and "
+                                                  f"{len(attention)} workstream gaps need attention.",
+                                       "outputs": {"out_file": run["receipt"], "management_pack": run["management_pack"],
+                                                   "report_path": report.get("file")}})
+        return result
+
+    def _scan(self, conn: sqlite3.Connection, row: sqlite3.Row, now: float, *, check_now: bool) -> list[dict[str, Any]]:
+        policy = json.loads(row["policy"])
+        inbox = _local(self.root / policy["inbox"], self.root)
+        if not inbox.is_dir():
+            return [{"status": "waiting_for_inbox", "workflow_id": row["id"]}]
+        results = []
+        executions = 0
+        for folder in sorted(inbox.iterdir()):
+            period = folder.name
+            if executions >= 4:
+                break
+            if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period) or period < policy["scope"]["period"]:
+                continue
+            if not conn.execute("SELECT 1 FROM workflows WHERE id=? AND enabled=1 AND approval=?",
+                                (row["id"], row["approval"])).fetchone():
+                break
+            fingerprint = "inbox-error"
+            try:
+                folder = _local(folder, inbox)
+                if not (folder / "plan.json").is_file():
+                    continue
+                observation = conn.execute("SELECT files FROM inbox_cache WHERE workflow=? AND period=?",
+                                           (row["id"], period)).fetchone()
+                cached = json.loads(observation["files"]) if observation and not check_now else {}
+                plan, files, states = _input_plan(folder, policy, cached)
+                if states != cached:
+                    with conn:
+                        conn.execute("""INSERT INTO inbox_cache VALUES (?, ?, ?)
+                            ON CONFLICT(workflow, period) DO UPDATE SET files=excluded.files""",
+                                     (row["id"], period, json.dumps(states)))
+                declared = plan.pop("retrieval_receipts", {})
+                receipt_case = self._case_for_period(row["id"], policy, period) if declared else None
+                receipts, intake_gaps = _intake_retrievals(receipt_case, folder, declared) if receipt_case else ({}, {})
+                lineage = {"retrievals": receipts, "intake_gaps": intake_gaps} if declared else {}
+                fingerprint = stable_hash({"period": period, "plan": plan, "files": files,
+                                           "roles": policy["roles"], "modules": policy["modules"], **lineage})
+                previous = conn.execute("SELECT status, attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
+                                        (row["id"], period, fingerprint)).fetchone()
+                completed = previous and previous["status"] in {"advanced", "needs_review"}
+                if previous and not completed and previous["attempts"] >= MAX_ATTEMPTS and not check_now:
+                    continue
+                if not conn.execute("SELECT 1 FROM workflows WHERE id=? AND enabled=1 AND approval=?",
+                                    (row["id"], row["approval"])).fetchone():
+                    break
+                if completed:
+                    result = json.loads(previous["result"])
+                    case = receipt_case or self._case_for_period(row["id"], policy, period)
+                    if Path(result["case_dir"]) != case:
+                        raise FinDataError("The saved receipt belongs to a different case for this finance period.")
+                    before = result.get("approval_updates", [])
+                    changes = self._finish_approvals(conn, row["id"], case, result)
+                    if changes and before != result["approval_updates"]:
+                        with conn:
+                            conn.execute("""UPDATE runs SET result=? WHERE workflow=? AND period=? AND fingerprint=?""",
+                                         (json.dumps(result, ensure_ascii=False), row["id"], period, fingerprint))
+                        results.append({"workflow_id": row["id"], "period": period, **result, "status": "approvals_checked"})
+                    continue
+                executions += 1
+                case = receipt_case or self._case_for_period(row["id"], policy, period)
+                result = self._execute(case, folder, plan, files, fingerprint, policy, receipts=receipts, intake_gaps=intake_gaps)
+                self._finish_approvals(conn, row["id"], case, result)
+            except (FinDataError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
+                last_error = conn.execute("SELECT attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
+                                          (row["id"], period, fingerprint)).fetchone()
+                reason = str(exc)[:300]
+                attempts = last_error["attempts"] if last_error else 0
+                if (fingerprint == "inbox-error" and attempts >= MAX_ATTEMPTS and not check_now
+                        and json.loads(last_error["result"]).get("reason") == reason):
+                    continue
+                result = {"status": "operator_attention" if attempts + 1 >= MAX_ATTEMPTS else "retry_pending", "reason": reason}
+            with conn:
+                conn.execute("""INSERT INTO runs VALUES (?, ?, ?, ?, 1, ?, ?)
+                    ON CONFLICT(workflow, period, fingerprint) DO UPDATE SET
+                    status=excluded.status, checked_at=excluded.checked_at, result=excluded.result, attempts=runs.attempts+1""",
+                             (row["id"], period, fingerprint, result["status"], now, json.dumps(result, ensure_ascii=False)))
+            results.append({"workflow_id": row["id"], "period": period, **result})
+        return results
+
+    def tick(self, workflow: str | None = None, *, check_now: bool = False) -> dict[str, Any]:
+        results = []
+        for item in self._policies():
+            key = item["id"]
+            if not item["enabled"] or (workflow and workflow != key):
+                continue
+            try:
+                with _dir_lock(_local(self.directory / key, self.root), timeout_sec=0), closing(self.connect()) as conn:
+                    row = conn.execute("SELECT * FROM workflows WHERE id=? AND enabled=1", (key,)).fetchone()
+                    now = time.time()
+                    if row is None or (not check_now and row["next_check"] > now):
+                        continue
+                    results.extend(self._scan(conn, row, now, check_now=check_now))
+                    with conn:
+                        policy = json.loads(row["policy"])
+                        conn.execute("UPDATE workflows SET next_check=? WHERE id=? AND approval=? AND enabled=1",
+                                     (now + policy["interval_minutes"] * 60, key, row["approval"]))
+            except (CaseError, FinDataError, OSError, sqlite3.Error) as exc:
+                results.append({"workflow_id": key, "status": "deferred", "reason": str(exc)[:300]})
+        return {"status": "checked", "work": results}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workspace", type=Path, help="Authorized private workspace for a native scheduler action.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    proposal = sub.add_parser("prepare", help="Prepare the exact policy for a user's opt-in.")
+    proposal.add_argument("--case-dir", type=Path, required=True)
+    proposal.add_argument("--inbox", type=Path, required=True)
+    proposal.add_argument("--role", choices=tuple(ROLES), action="append", default=[])
+    proposal.add_argument("--module", choices=tuple(WORKSTREAMS), action="append", default=[])
+    proposal.add_argument("--interval-minutes", type=int, required=True)
+    enroll = sub.add_parser("enroll", help="Enable a workflow using its case's matching user approval.")
+    enroll.add_argument("--case-dir", type=Path, required=True)
+    enroll.add_argument("--approval-ref", required=True)
+    pause = sub.add_parser("pause", help="Prevent future background work for this workflow.")
+    pause.add_argument("--workflow-id", required=True)
+    next_work = sub.add_parser("next", help="Resume from company memory and the latest saved workflow handoff.")
+    next_work.add_argument("--company-id")
+    next_work.add_argument("--workflow-id")
+    schedule = sub.add_parser("schedule-spec", help="Show exact local scheduler arguments for an approved workflow.")
+    schedule.add_argument("--workflow-id", required=True)
+    tick = sub.add_parser("tick", help="Check all due workflows, or wake one approved workflow on demand.")
+    tick.add_argument("--workflow-id")
+    tick.add_argument("--check-now", action="store_true")
+    watch = sub.add_parser("watch", help="Run due work continuously while a local or host supervisor is active.")
+    watch.add_argument("--poll-seconds", type=int, choices=range(5, 61), default=30, metavar="5..60")
+    args = parser.parse_args()
+    try:
+        root = configured_workspace()
+        if args.workspace is not None:
+            if not args.workspace.is_absolute() or (root is not None and args.workspace.resolve() != root):
+                raise FinDataError("Use the same absolute authorized workspace for the local scheduler action.")
+            root = args.workspace.resolve()
+            os.environ["FINDET_WORKSPACE"] = str(root)
+        if root is None:
+            raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
+        operations = FinanceOperations(root)
+        if args.command == "prepare":
+            result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes)
+        elif args.command == "enroll":
+            result = operations.enroll(args.case_dir, args.approval_ref)
+        elif args.command == "pause":
+            result = operations.pause(args.workflow_id)
+        elif args.command == "next":
+            result = operations.context(args.company_id, args.workflow_id)
+        elif args.command == "schedule-spec":
+            result = operations.schedule_spec(args.workflow_id)
+        elif args.command == "watch":
+            while True:
+                changes = operations.tick()
+                if changes["work"]:
+                    print(json.dumps(changes, ensure_ascii=True), flush=True)
+                time.sleep(args.poll_seconds)
+        else:
+            result = operations.tick(args.workflow_id, check_now=args.check_now)
+        print(json.dumps(result, ensure_ascii=True))
+    except KeyboardInterrupt:
+        return 0
+    except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=True), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

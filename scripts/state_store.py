@@ -54,27 +54,32 @@ def stable_hash(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def resolve_state_db_path(store_dir: Path | str) -> Path:
+def resolve_state_db_path(store_dir: Path | str, *, create_dir: bool = True) -> Path:
     """Resolve the SQLite state path inside the authorized workspace."""
     base = workspace_write_path(Path(store_dir).expanduser())
-    base.mkdir(parents=True, exist_ok=True)
+    if create_dir:
+        base.mkdir(parents=True, exist_ok=True)
     return workspace_write_path(base / DB_FILENAME)
 
 
 class FinDetStateStore:
     """Workspace-scoped SQLite store for FinDet company, case, control, and CFO state."""
 
-    def __init__(self, store_dir: Path | str) -> None:
-        self.db_path = resolve_state_db_path(store_dir)
-        self._init_schema()
+    def __init__(self, store_dir: Path | str, *, read_only: bool = False) -> None:
+        self.db_path = resolve_state_db_path(store_dir, create_dir=not read_only)
+        self.read_only = read_only
+        if not read_only:
+            self._init_schema()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        location = f"{self.db_path.as_uri()}?mode=ro" if self.read_only else str(self.db_path)
+        conn = sqlite3.connect(location, timeout=10.0, uri=self.read_only)
         conn.row_factory = sqlite3.Row
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
-            conn.execute("PRAGMA journal_mode = WAL;")
+            if not self.read_only:
+                conn.execute("PRAGMA journal_mode = WAL;")
             yield conn
             conn.commit()
         except Exception:
@@ -1062,7 +1067,7 @@ class FinDetStateStore:
                 context[key] = [dict(row) for row in rows]
         return context
 
-    def load_control_context(self, company_id: str) -> dict[str, Any]:
+    def load_control_context(self, company_id: str, *, include_source_details: bool = True) -> dict[str, Any]:
         """Progressive minimum control context (#32 / AGENTS.md) for fast session startup."""
         with self._connect() as conn:
             comp = conn.execute("SELECT * FROM companies WHERE company_id = ?;", (company_id,)).fetchone()
@@ -1072,10 +1077,15 @@ class FinDetStateStore:
                 "SELECT case_id, case_dir, period, objective, status, updated_at FROM cases WHERE company_id = ? ORDER BY updated_at DESC LIMIT 5;",
                 (company_id,),
             ).fetchall()]
-            stale_sources = [dict(r) for r in conn.execute(
-                "SELECT source_id, case_id, file_path, freshness_status, last_verified_at FROM sources WHERE company_id = ? AND freshness_status != 'fresh';",
-                (company_id,),
-            ).fetchall()]
+            stale_sources = []
+            stale_query = "FROM sources WHERE company_id = ? AND freshness_status != 'fresh'"
+            if include_source_details:
+                stale_sources = [dict(r) for r in conn.execute(
+                    "SELECT source_id, case_id, file_path, freshness_status, last_verified_at " + stale_query, (company_id,),
+                )]
+            stale_count = len(stale_sources) if include_source_details else conn.execute(
+                "SELECT COUNT(*) " + stale_query, (company_id,),
+            ).fetchone()[0]
             open_decisions = [dict(r) for r in conn.execute(
                 "SELECT decision_id, title, impact_amount, currency, confidence_tier, authority_level, recommended_action FROM decisions WHERE company_id = ? AND status = 'open' ORDER BY updated_at DESC LIMIT 5;",
                 (company_id,),
@@ -1118,6 +1128,7 @@ class FinDetStateStore:
                 "active_goals": active_goals,
                 "recent_cases": cases,
                 "stale_sources": stale_sources,
+                "stale_source_count": stale_count,
                 "open_decisions": open_decisions,
                 "open_information_needs": open_needs,
                 "open_issues_continuity": open_issues,
@@ -1125,6 +1136,17 @@ class FinDetStateStore:
                 "data_repairs_recorded": int(repairs_row["c"]) if repairs_row else 0,
                 "semantic_mappings_count": int(mappings_row["c"]) if mappings_row else 0,
             }
+
+    def load_recent_facts(self, company_id: str, *, entity: str, period: str, currency: str) -> list[dict[str, Any]]:
+        """Return a small, labeled preview for exactly one review scope."""
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(
+                """SELECT metric_key, value_decimal, unit_currency, trust_status, source_locator
+                FROM financial_facts
+                WHERE company_id = ? AND entity = ? AND period = ? AND unit_currency = ?
+                ORDER BY recorded_at DESC, metric_key, fact_id LIMIT 5""",
+                (company_id, entity, period, currency),
+            )]
 
     def upsert_semantic_mapping(
         self,

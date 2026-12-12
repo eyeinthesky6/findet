@@ -32,6 +32,7 @@ from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 if sys.platform == "win32":
     import msvcrt
@@ -43,6 +44,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from finverify import validate_evidence_verification
+from workspace_memory import indexable as memory_indexable, record_case as record_workspace_memory
 from finmath import (
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -260,7 +262,7 @@ def read_json(path: Path) -> Any:
 _read_json = read_json
 
 
-def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
+def _append_jsonl(path: Path, record: dict[str, Any]) -> dict[str, Any]:
     """Commit a complete log record while the caller holds the case lock."""
     path = workspace_write_path(path)
     if path.exists():
@@ -273,8 +275,11 @@ def _append_jsonl(path: Path, record: dict[str, Any]) -> None:
         previous += b"\n"
     entry = dict(record)
     entry.setdefault("timestamp", _utc_now())
+    if path.name == "investigation-log.jsonl" and memory_indexable(entry):
+        entry["memory_run_id"] = uuid4().hex
     line = (json.dumps(entry, ensure_ascii=False, default=_json_default) + "\n").encode("utf-8")
     atomic_write_bytes(path, previous + line)
+    return entry
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -422,7 +427,7 @@ def _render_case_md(meta: dict[str, Any]) -> str:
         f"- **Business / Process:** {meta['business']}\n"
         f"- **Period in Scope:** {meta['period']}\n"
         f"- **Cloud-Model Processing Disclosure:** {disclosure_note} "
-        "Local evidence stays read-only on disk with zero FinDet telemetry, though cloud-hosted LLM sessions may transmit inspected excerpts to the user's configured model provider.\n\n"
+        "Original evidence stays read-only on disk. Optional product feedback shares only approved categories. Cloud-hosted agent sessions may transmit inspected excerpts to the configured model provider.\n\n"
         "## Stated Concern (Unverified Hypothesis Until Tested)\n"
         f"{meta['concern']}\n\n"
         "## Investigation Objective\n"
@@ -476,7 +481,13 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
     """Validate case directory and append a structured entry to investigation-log.jsonl."""
     _ensure_case_exists(case_dir)
     with dir_lock(case_dir):
-        _append_jsonl(case_dir / "investigation-log.jsonl", record)
+        entry = _append_jsonl(case_dir / "investigation-log.jsonl", record)
+    if configured_workspace() is not None and memory_indexable(entry):
+        try:
+            manifest = _read_json(case_dir / "evidence-manifest.json")
+        except (OSError, ValueError):
+            return  # A committed case journal can be indexed after the manifest is repaired.
+        record_workspace_memory(case_dir, manifest, [entry])
 
 
 def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
@@ -617,6 +628,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     if store_dir_resolved:
         init_result["store_dir"] = store_dir_resolved
         init_result["company_id"] = company_id_raw
+    init_result["workspace_memory"] = record_workspace_memory(case_dir, manifest_payload)
     return init_result
 
 
@@ -2228,6 +2240,7 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "findings_by_status": finding_counts,
         "journal_entries": len(journal),
         "recent_journal": journal[-5:],
+        "workspace_memory": record_workspace_memory(case_dir, manifest, journal),
         "supplier_credit_reviews": supplier_credit_rows(manifest, journal, integrity_rows),
         "feedback_entries": len(feedback),
         "feedback_dismissed_count": sum(1 for fb in feedback if fb.get("outcome") == "dismissed"),
@@ -2374,7 +2387,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             f"- **Period in Scope:** {meta.get('period', 'N/A')}",
             "- **Important Notice:** FinDet is an investigative screening tool, not a certified audit or legal finding. "
             "Reconciled entries do not prove legitimacy, anomalies do not prove fraud, and no individual is accused of wrongdoing.",
-            "- **Privacy Disclosure:** Local evidence was inspected read-only with zero FinDet telemetry; "
+            "- **Privacy Disclosure:** Original evidence was inspected read-only. Optional product feedback excludes case evidence. "
             "cloud-hosted model sessions may transmit inspected excerpts to the user's model provider.",
             "",
         ]
@@ -2634,11 +2647,12 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 xlsx_status = "exported"
                 xlsx_path_str = xlsx_res["xlsx_path"]
 
-        _append_jsonl(
+        memory_entry = _append_jsonl(
             case_dir / "investigation-log.jsonl",
             {
                 "action": "generate_report",
                 **report_receipt,
+                "status": "partial_report" if xlsx_error is not None else "reported",
                 "xlsx_path": xlsx_path_str,
                 "xlsx_status": xlsx_status,
                 "summary": (
@@ -2664,7 +2678,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             out_res["xlsx_path"] = xlsx_path_str
         if xlsx_error is not None:
             out_res["xlsx_error"] = xlsx_error
-        return out_res
+    out_res["workspace_memory"] = record_workspace_memory(case_dir, manifest, [memory_entry])
+    return out_res
 
 
 def case_feedback_history(case_dir: Path, find_doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2771,7 +2786,10 @@ def cmd_export_maker_telemetry(args: argparse.Namespace) -> dict[str, Any]:
             "1MB-25MB" if size_bytes < 25_000_000 else ">25MB"
         )
         sanitized_evidence.append({
-            "extension": fext if fext in {".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".pdf"} else "other",
+            "extension": fext if fext in {
+                ".csv", ".tsv", ".json", ".jsonl", ".ndjson", ".xlsx", ".xlsm", ".xlsb", ".xls", ".ods", ".pdf",
+                ".docx", ".docm", ".doc", ".txt", ".md", ".eml", ".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff",
+            } else "other",
             "size_bucket": size_bucket,
             "source_category": ev.get("independence", "unknown"),
             "has_coverage_gaps": bool(ev.get("coverage_gaps")),

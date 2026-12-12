@@ -103,6 +103,129 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
                     missing.append(f"{rel_path} -> {target} ({norm})")
         self.assertEqual(missing, [], f"Broken relative links in release archive: {missing}")
 
+    def test_install_skill_preserves_rollback_snapshot_and_restores_without_losing_cases(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="findet-rb-") as directory:
+            root = Path(directory).resolve()
+            codex_dir = root / "codex-skills"
+            claude_dir = root / "claude-skills"
+            workspace = root / "private-ws"
+            workspace.mkdir()
+            install_env = {**os.environ, "PYTHONUTF8": "1"}
+            install_env.pop("FINDET_WORKSPACE", None)
+            case_env = {**install_env, "FINDET_WORKSPACE": str(workspace)}
+
+            install_script = REPO_ROOT / "scripts" / "install_skill.py"
+            # 1. Initial copy install
+            p1 = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--target", "codex", "--copy", "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=install_env, check=True,
+            )
+            out1 = json.loads(p1.stdout)
+            self.assertEqual(out1["status"], "installed")
+            self.assertFalse(out1["targets"][0]["rollback_snapshot_saved"])
+
+            # Tag installed v1 SKILL.md with a distinct marker version to prove overwrite + rollback
+            skill_dest = codex_dir / "findet"
+            skill_md = skill_dest / "SKILL.md"
+            orig_skill = skill_md.read_text(encoding="utf-8")
+            opening, fm, body = orig_skill.split("---\n", 2)
+            self.assertEqual(opening, "")
+            skill_md.write_text(f'---\n{fm}metadata:\n  version: "1.5.9"\n  source-revision: "old-rev"\n---\n{body}', encoding="utf-8")
+
+            # Create a real local case to confirm rollback never touches user workspace/cases
+            case_dir = workspace / "findet-cases" / "keep-me"
+            ev = workspace / "bills.csv"
+            ev.write_text("invoice_no,amount,currency\nINV-1,500.00,INR\n", encoding="utf-8")
+            subprocess.run(
+                [
+                    sys.executable, "-B", str(skill_dest / "scripts" / "case_manager.py"),
+                    "init", "--case-dir", str(case_dir), "--case-id", "keep-me",
+                    "--title", "Preserve", "--concern", "Dup", "--period", "2026-05",
+                    "--business", "Acme", "--objective", "Preserve", "--authorized-root", str(workspace),
+                ],
+                capture_output=True, text=True, env=case_env, check=True,
+            )
+            saved_case = {p: p.read_bytes() for p in [*case_dir.glob("*.json*"), case_dir / "CASE.md"]}
+
+            # 2. Second copy install saves rollback snapshot of 1.5.9
+            p2 = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--target", "codex", "--copy", "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=install_env, check=True,
+            )
+            out2 = json.loads(p2.stdout)
+            self.assertTrue(out2["targets"][0]["rollback_snapshot_saved"])
+            self.assertNotIn("1.5.9", skill_md.read_text(encoding="utf-8"))
+
+            # 3. Rollback restores 1.5.9 cleanly while leaving case files byte-identical
+            p_rb = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--rollback", "--target", "codex", "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=install_env, check=True,
+            )
+            rb_out = json.loads(p_rb.stdout)
+            self.assertEqual(rb_out["status"], "rolled_back")
+            self.assertEqual(rb_out["targets"][0]["rolled_back_to_version"], "1.5.9")
+            self.assertEqual(rb_out["targets"][0]["source_revision"], "old-rev")
+            self.assertIn('version: "1.5.9"', skill_md.read_text(encoding="utf-8"))
+            self.assertEqual({p: p.read_bytes() for p in saved_case}, saved_case)
+
+    def test_install_skill_check_update_offline_cached_and_prerelease_gating(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="findet-upd-") as directory:
+            root = Path(directory).resolve()
+            codex_dir = root / "codex-skills"
+            claude_dir = root / "claude-skills"
+            cache_file = root / "upd-cache.json"
+            rel_file = root / "release.json"
+            install_script = REPO_ROOT / "scripts" / "install_skill.py"
+            env = {**os.environ, "PYTHONUTF8": "1"}
+            env.pop("FINDET_WORKSPACE", None)
+
+            # 1. Offline without release-file does not fail
+            p_off = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            off = json.loads(p_off.stdout)
+            self.assertEqual(off["status"], "offline_unknown")
+            self.assertFalse(off["update_available"])
+
+            # 2. Prerelease ignored unless --include-prerelease
+            rel_file.write_text(json.dumps({"tag_name": "v9.0.0-rc.1", "prerelease": True, "body": "RC build"}), encoding="utf-8")
+            p_pre_skip = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--release-file", str(rel_file), "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertFalse(json.loads(p_pre_skip.stdout)["update_available"])
+
+            p_pre_ok = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--include-prerelease", "--release-file", str(rel_file), "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertTrue(json.loads(p_pre_ok.stdout)["update_available"])
+
+            # 3. Stable update populates cache and avoids noisy re-fetch until --force-check
+            rel_file.write_text(json.dumps({"tag_name": "v9.1.0", "prerelease": False, "body": "Fixes AR forecasting"}), encoding="utf-8")
+            p_upd1 = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--release-file", str(rel_file), "--cache-file", str(cache_file), "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            upd1 = json.loads(p_upd1.stdout)
+            self.assertEqual(upd1["status"], "update_available")
+            self.assertEqual(upd1["latest_version"], "9.1.0")
+            self.assertFalse(upd1["from_cache"])
+            self.assertTrue(upd1["requires_user_opt_in"])
+
+            p_upd2 = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--release-file", str(rel_file), "--cache-file", str(cache_file), "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertTrue(json.loads(p_upd2.stdout)["from_cache"])
+
+            p_upd_force = subprocess.run(
+                [sys.executable, "-B", str(install_script), "--check-update", "--force-check", "--release-file", str(rel_file), "--cache-file", str(cache_file), "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
+                capture_output=True, text=True, env=env, check=True,
+            )
+            self.assertFalse(json.loads(p_upd_force.stdout)["from_cache"])
+
 
 @unittest.skipUnless(LIFECYCLE_BASE, "Set FINDET_LIFECYCLE_BASE to the earlier package revision")
 class TestPackageLifecycle(unittest.TestCase):

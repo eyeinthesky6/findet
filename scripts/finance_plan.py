@@ -159,7 +159,9 @@ def main(argv: list[str] | None = None) -> int:
         atomic_write_text(directory / "plan.json", json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         atomic_write_text(directory / "plan.md", _render(result))
         append_journal_entry(case, {"action": "analysis", "tool": "finance_plan.py", "inputs": [str(source)] if source else [],
-                                    "outputs": {"out_file": str(directory / "plan.json")}})
+                                    "summary": "Prepared the draft finance plan and its assumptions.",
+                                    "outputs": {"out_file": str(directory / "plan.json"),
+                                                "markdown": str(directory / "plan.md")}})
         print(json.dumps({**result, "file": str(directory / "plan.json"), "markdown": str(directory / "plan.md")}, ensure_ascii=False))
     except (CaseError, FinDataError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)

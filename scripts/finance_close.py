@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import calendar
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -123,7 +124,7 @@ def _run(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
 
 
 class FinanceClose:
-    def __init__(self, case: Path, plan_path: Path | None = None) -> None:
+    def __init__(self, case: Path, plan_path: Path | None = None, *, run_key: str | None = None) -> None:
         self.case = workspace_output_path(case)
         manifest = read_json(self.case / "evidence-manifest.json")
         meta = manifest.get("case_meta") or {}
@@ -141,7 +142,9 @@ class FinanceClose:
         _only_keys(self.plan, ("modules", "brief", "draft_outlook"), "close plan")
         self.modules = _object(self.plan.get("modules", {}), "Close modules")
         _only_keys(self.modules, tuple(WORKSTREAMS), "module")
-        self.directory = workspace_output_path(f"working/finance-close/{uuid4().hex}", self.case)
+        if run_key is not None and not re.fullmatch(r"[a-f0-9]{64}", run_key):
+            raise FinDataError("Use the approved workflow's exact revision key.")
+        self.directory = workspace_output_path(f"working/finance-close/{run_key or uuid4().hex}", self.case)
         self.allow_non_private = bool(meta.get("allow_non_private_dir"))
         self.case_args = ["--case-dir", str(self.case)]
         self.write_args = ["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []
@@ -368,6 +371,9 @@ class FinanceClose:
         brief = self.directory / "cfo-brief.md"
         atomic_write_text(brief, result["markdown"])
         append_journal_entry(self.case, {"action": "analysis", "tool": "cfo_brief.py",
+                                        "status": "needs_review" if result["limitations"] else "checked",
+                                        "summary": "Prepared the monthly CFO briefing and its financial snapshot.",
+                                        "markdown": str(brief),
                                         "inputs": [str(path) for paths in brief_inputs.values() for path in paths],
                                         "outputs": {"out_file": str(output), "snapshot_version": result["snapshot_version"]}})
         return {"status": "needs_review" if result["limitations"] else "checked", "file": str(output), "markdown": str(brief),
@@ -463,6 +469,12 @@ class FinanceClose:
         pack["management_pack"] = str(management)
         atomic_write_text(management, render_management_pack(pack))
         checkpoint()
+        append_journal_entry(self.case, {
+            "action": "analysis", "tool": "finance_close.py", "status": pack["status"],
+            "summary": f"Prepared the monthly close across {len(requested)} workstreams. "
+                       f"{pack['open_findings']} findings remain open.",
+            "outputs": {"close_receipt": str(output), "management_pack": str(management)},
+        })
         return pack
 
 

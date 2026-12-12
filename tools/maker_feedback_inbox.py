@@ -103,7 +103,7 @@ class Inbox:
                 WHERE group_key = ? AND state = 'confirming'
             """, (url, _now(), group_key))
 
-    def publish(self, github: GitHubIssues, limit: int = MAX_PUBLIC_BATCH) -> dict[str, Any]:
+    def publish(self, github: GitHubIssues, limit: int = MAX_PUBLIC_BATCH, *, stopped: Event | None = None) -> dict[str, Any]:
         """Link pending groups to issues. An uncertain POST is reconciled without repeating it."""
         linked = []
         retry_pending = False
@@ -113,6 +113,8 @@ class Inbox:
                 WHERE state = 'confirming' ORDER BY attempted_at LIMIT ?
             """, (limit,)).fetchall()
         for row in confirming:
+            if stopped is not None and stopped.is_set():
+                break
             try:
                 url = github.find(row["delivery_marker"], row["attempted_at"])
             except DeliveryError:
@@ -123,7 +125,7 @@ class Inbox:
                 linked.append(url)
 
         for _ in range(limit):
-            if retry_pending:
+            if retry_pending or (stopped is not None and stopped.is_set()):
                 break
             with closing(self._connect()) as conn, conn:
                 conn.execute("BEGIN IMMEDIATE")
@@ -204,7 +206,7 @@ def serve(inbox: Inbox, port: int, *, github: GitHubIssues | None = None, interv
         def publish_periodically(issue_tracker: GitHubIssues) -> None:
             while not stopped.is_set():
                 try:
-                    inbox.publish(issue_tracker)
+                    inbox.publish(issue_tracker, stopped=stopped)
                 except sqlite3.Error:
                     print("Feedback issue delivery will retry when the inbox is available.", file=sys.stderr)
                 stopped.wait(interval)
@@ -216,6 +218,9 @@ def serve(inbox: Inbox, port: int, *, github: GitHubIssues | None = None, interv
             server.serve_forever()
         finally:
             stopped.set()
+            if worker is not None:
+                # Finish the current receipt and close SQLite before releasing the inbox.
+                worker.join()
 
 
 def main() -> int:

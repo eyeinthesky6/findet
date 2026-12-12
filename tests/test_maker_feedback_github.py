@@ -127,6 +127,8 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         inbox = Inbox(tmp_path / "maintainer.sqlite3")
         servers: Queue[ThreadingHTTPServer] = Queue()
         linked = Event()
+        release = Event()
+        finished = Event()
 
         class TestServer(ThreadingHTTPServer):
             def serve_forever(self, poll_interval=0.05):
@@ -137,6 +139,14 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
             def _save_issue(self, group_key, url):
                 super()._save_issue(group_key, url)
                 linked.set()
+                release.wait(timeout=5)
+
+            def publish(self, *args, **kwargs):
+                try:
+                    return super().publish(*args, **kwargs)
+                finally:
+                    if linked.is_set():
+                        finished.set()
 
         self.enterContext(mock.patch.object(maker_feedback_inbox, "ThreadingHTTPServer", TestServer))
         runner = SignalledInbox(inbox.database)
@@ -157,7 +167,14 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
             assert inbox.recent(1)[0]["github"]["issue_url"] == f"{PUBLIC_ISSUES_URL}/1"
         finally:
             server.shutdown()
-            receiver.join(timeout=5)
+            try:
+                if linked.is_set():
+                    receiver.join(timeout=0.2)
+                    assert receiver.is_alive(), "The server returned while a delivery was still in progress"
+            finally:
+                release.set()
+                receiver.join(timeout=5)
+        assert not receiver.is_alive() and finished.is_set()
 
 
     def test_hosted_publisher_recovers_a_lost_receipt_on_its_next_wake(self):

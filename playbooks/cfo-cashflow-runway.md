@@ -11,7 +11,8 @@ Use when a founder, controller, or Virtual CFO asks for:
 ## Required & Optional Inputs
 - **Historical cash / bank transactions (`--input`):** CSV/XLSX/JSON mapped to `date`, `amount` (signed, `credit_amount`/`debit_amount`, or paired with `direction`/`txn_type`/`dr_cr` = `inflow`/`outflow`). If only positive unsigned amounts with no direction column are supplied, FinDet assumes outflows for conservative burn estimation and discloses `unsigned_transactions_assumed_outflows`.
 - **Open AR/AP schedule (`--open-invoices`, optional):** Receivables (`ledger_side="AR"`) and payables (`ledger_side="AP"`) with `date`, `due_date`, and `amount`.
-- **Opening cash & anchor date (`--cash-balance`, `--cash-balance-date` / `--as-of-date`, optional):** Starting cash/bank balance; falls back to `--profile-dir` `cash_balance` if saved or `0` with a coverage disclosure (`opening_cash_balance_missing`).
+- **Opening cash and date** (`--cash-balance`, `--cash-balance-date`, `--as-of-date`). Prefer the checked bank register for that date. Confirm the date of any balance saved in the profile. Without a balance for the currency, report scheduled receipts, payments and cumulative net movement. The cash balance, stress shortfall and runway stay unknown. Enter zero only for a known zero balance.
+- **Which way does the money move?** Give the payable or receivable label for each open item. When FinDet infers a direction from a supplier or customer field, confirm it before relying on the estimate. Items with conflicting labels or no usable direction remain in a separate ageing bucket. Confirm their direction to include them in the schedule.
 
 ## Workflow
 1. **Map inputs cleanly:** Run `map_table.py inspect` -> `map_table.py map` for bank CSVs and AR/AP ageing sheets. Never guess ambiguous `DD/MM` vs `MM/DD` dates; report any `conversion_notice`.
@@ -33,9 +34,13 @@ Use when a founder, controller, or Virtual CFO asks for:
    - **Past-due AP vs. past-due AR:** Past-due AP payables (`due_date < as_of_date`) are placed in **Week 1** as immediate obligations, while past-due AR (`due_date < as_of_date`) is held **out** of assumed Week 1–13 receipts (`overdue_ar_excluded_from_assumed_collections`) so slow collections never hide an upcoming cash crunch.
    - **Safety buffer & AR slippage stress tests:** Pass `--min-cash-buffer` (or inherit from `--profile-dir`) to flag `cash_buffer_breach` even before cash hits zero. Always inspect deterministic `stress_scenarios` (`ar_delayed_2_weeks` and `ar_haircut_20pct`); `cashflow_stress_vulnerability` warns when a 14-day AR slip pushes a fragile positive schedule below zero.
    - **Check innocent working-capital buffers:** An interim `projected_cash_crunch`, `cash_buffer_breach`, or `short_cash_runway` alert may be covered by an undrawn overdraft/CC facility, committed investor tranche, or negotiable vendor terms. Also check `spend-summary --concentration-alert-pct 40` (`counterparty_concentration_risk`) when a single buyer/supplier drives working-capital fragility.
-4. **Consolidate via `triage.py`:** Include `--input "<working/cfo_cashflow.json>"` alongside `spend-summary` and `gst-itc` outputs when preparing the monthly founder checkpoint.
+4. **Explain when to act.** Use the first week below the operating minimum to check payment timing. Size the total projected gap at the lowest weekly close. If cash is already below the minimum, show the current gap separately. Never add the two gaps. Weekly closing balances can miss a shortfall within a week, so check actual payment and receipt dates before committing funds.
+
+   Include `--input "<working/cfo_cashflow.json>"` alongside `spend-summary` and `gst-itc` outputs in `triage.py`. A forecast is an estimate. A projected shortfall cannot establish a loss or an accounting discrepancy.
 
 5. **Compare forecast with checked cash.** Generate the forecast from a case's saved `bank-register` result. In `cfo_brief.py`, pass `--case-dir` and the saved `--cashflow-json` to retain the forecast and its evidence receipt in the company store. On the next close, pass the new case's saved `--bank-register` result. The brief compares the exact forecast week-end date with actual cash when the saved forecast predates that date and both calculations cover the same entity, currency and bank accounts. A manually supplied balance stays an assumption.
+
+6. **Follow up across closes.** Run the monthly `cash` and `forecast` checks together. A checked bank balance below the operating minimum prompts a Treasury review at month end. A projection with complete checks can also prompt a review by the start of the first affected week. The proposal records the bank and forecast receipts. It authorizes no payment. An improved balance updates the answer. Close the decision only after recording acceptance, supporting evidence and the outcome.
 
 ## Prepare next month's first budget
 

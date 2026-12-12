@@ -192,6 +192,10 @@ def test_register_keeps_a_real_inflow_and_reports_unverified_transfer(tmp_path: 
     forecast = _run("verify_checks.py", "cfo-cashflow", "--cash-register", receipt, "--cash-balance", "700")
     assert forecast["input_summary"]["currency_summary"]["INR"]["total_inflows"] == "700.00"
     assert forecast["input_summary"]["cash_history_status"] == "provisional"
+    provisional = _run("verify_checks.py", "cfo-cashflow", "--cash-register", receipt)
+    assert provisional["parameters"]["opening_cash"] is None
+    assert provisional["input_summary"]["rolling_13_week_forecast"]["INR"][0]["closing_cash"] is None
+    assert "opening_cash_basis" not in provisional["input_summary"]
 
 
 def test_bill_review_requires_distinct_postings_for_duplicate_charge(tmp_path: Path) -> None:

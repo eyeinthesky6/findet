@@ -156,6 +156,7 @@ def _collection_inputs(root: Path, period: str, *, mismatch: bool = False) -> di
 
 def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    cash_id = ""
     first_receipt = ""
     prior_close_path = ""
     prior_case = ""
@@ -167,8 +168,10 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
                        "bank_ref": "BATCH-2", "date": f"{period}-18", "amount": "250"}])
         bank = inputs["bank_credits"]
         for path, owner, independence in ((bank, "Bank", "independent_financial"), (book, "Finance", "internal_accounting")):
-            _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", owner,
-                 "--period", period, "--independence", independence)
+            source = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", owner,
+                          "--period", period, "--independence", independence)
+            if path == bank:
+                bank_id = source["evidence_id"]
         bank_close_inputs = {"bank_statement": bank, "cash_book": book,
                              "close_balances": _write(tmp_path / f"{period}-close-balances.json", [{
                                  **_scope(period), "bank_account_id": "A", "bank_source_file": Path(bank).name,
@@ -192,6 +195,7 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
                 }]),
             }, "options": {"positive_means": "inflow"}},
             "collections": {"inputs": inputs},
+            "forecast": {"options": {"min_cash_buffer": "1300"}},
             "inventory": {"not_applicable": "No stock is held."},
         }, "brief": {"pnl": _write(tmp_path / f"{period}-pnl.json", [
             {**_scope(period), "revenue": revenue, "cogs": "350", "opex": "200"},
@@ -202,6 +206,7 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
         assert result["modules"]["inventory"]["status"] == "not_applicable"
         assert result["modules"]["controller"]["status"] == "waiting_for_evidence"
         assert result["modules"]["collections"]["status"] == "checked", result
+        assert "1 matched" in result["modules"]["collections"]["answer"]
         receipt = result["modules"]["collections"]["receipt"]["path"]
         assert receipt != first_receipt
         first_receipt = receipt
@@ -218,10 +223,94 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
         assert result["report"]["status"] == "reviewed", result["report"]
         brief = json.loads(Path(result["cfo_brief"]["file"]).read_text(encoding="utf-8"))
         assert brief["snapshot_version"] and brief["kpis"]["cash_balance"] == closing
+        treasury, = [d for d in result["decision_followthrough"]["items"] if d["key"].startswith("treasury/")]
+        assert treasury["due_date"] == "2026-04-30"
+        assert result["modules"]["forecast"]["decision_id"] == treasury["decision_id"]
+        if not previous_revenue:
+            cash_id = treasury["decision_id"]
+            assert treasury["status"] == "proposed"
+            assert {c["sha256"] for c in treasury["citations"]} == {
+                result["modules"][name]["receipt"]["sha256"] for name in ("cash", "forecast")}
+            assert result["modules"]["forecast"]["liquidity"]["current_gap"] == "50.00"
+            ref = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
+                       json.dumps({"decision_id": cash_id, "status": "accepted", "note": "Review upcoming payments."}))["id"]
+            _run("finance_decisions.py", "record", "--case-dir", case, "--approval-ref", ref)
+            assert brief["actions"][0]["impact"] == "50.00"
+            assert brief["actions"][0]["confidence"] == "verified"
+            assert "current cash shortfall" in Path(result["management_pack"]).read_text(encoding="utf-8")
         if previous_revenue:
             assert brief["prior_period_deltas"]["revenue"] == "300.00"
+            assert treasury["decision_id"] == cash_id and treasury["status"] == "accepted" and treasury["overdue"]
+            assert result["modules"]["forecast"]["liquidity"]["current_gap"] == "0.00"
+            assert all("current cash shortfall" not in a["title"] for a in brief["actions"])
+            ref = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
+                       json.dumps({"decision_id": cash_id, "status": "completed", "note": "Reviewed bank receipts and payment dates.",
+                                   "evidence_ids": [bank_id]}))["id"]
+            outcome = _run("finance_decisions.py", "record", "--case-dir", case, "--approval-ref", ref)
+            assert outcome["status"] == "completed"
         assert "Waiting for evidence" in Path(result["management_pack"]).read_text(encoding="utf-8")
         assert Path(result["file"]).is_file()
+
+
+def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    period = "2026-04"
+    case = _case(tmp_path, period)
+    bills = _write(tmp_path / "due.json", [
+        {**_scope(period), "date": "2026-04-20", "due_date": due, "amount": amount, "ledger_side": "AP"}
+        for due, amount in (("2026-05-08", "300"), ("2026-05-22", "200"))
+    ])
+    forecast = {"inputs": {"open_invoices": bills}, "options": {"min_cash_buffer": "1000"}}
+    plan = _write(tmp_path / "bills.json", {"modules": {"forecast": forecast}})
+    first = _run("finance_close.py", "--case-dir", case, "--plan", plan, "--module", "forecast")
+    assert first["modules"]["forecast"]["status"] == "needs_review", first["modules"]["forecast"]
+    assert "INR -500.00" in first["modules"]["forecast"]["answer"]
+    gaps = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
+    assert gaps and all(gap["status"] == "insufficient_evidence" and not gap.get("financial_impact") for gap in gaps)
+    assert not first["decision_followthrough"]["items"]
+    assert "2026-04-30" in first["cfo_brief"]["next_input"]
+    before = Path(first["management_pack"]).read_bytes()
+    bank = _collection_inputs(tmp_path, period)["bank_credits"]
+    cash = {"inputs": {
+        "bank_statements": [bank],
+        "owned_accounts": _write(tmp_path / "accounts.json", [
+            {"entity_id": "IN-MAKER", "bank_account_id": "A", "account_type": "bank"}]),
+        "statement_controls": _write(tmp_path / "controls.json", [{
+            **_scope(period), "bank_account_id": "A", "statement_file": Path(bank).name,
+            "period_from": "2026-04-01", "period_through": "2026-04-30",
+            "opening_balance": "1000", "closing_balance": "1250",
+        }]),
+    }, "options": {"positive_means": "inflow"}}
+    recovery = _write(tmp_path / "review.json", {"modules": {"forecast": forecast, "cash": cash}})
+    decision_id = ""
+    for _ in range(2):
+        result = _run("finance_close.py", "--case-dir", case, "--plan", recovery, "--module", "forecast", "--module", "cash")
+        assert not result["task_errors"] and result["report"]["status"] == "reviewed", result.get("report")
+        module = result["modules"]["forecast"]
+        assert module["status"] == "checked", module
+        assert module["liquidity"]["projected_gap"] == "250.00"
+        assert module["liquidity"]["first_below_week"] == 2 and module["liquidity"]["trough_week"] == 4
+        decision, = result["decision_followthrough"]["items"]
+        assert decision["confidence"] == "forecast" and decision["due_date"] == "2026-05-07"
+        assert not decision_id or decision_id == decision["decision_id"]
+        decision_id = decision["decision_id"]
+        assert result["cfo_brief"]["actions"][0]["impact"] == "250.00"
+        assert "week 2" in result["cfo_brief"]["actions"][0]["title"]
+        assert result["cfo_brief"]["actions"][0]["decision_id"] == decision_id
+        assert not any(a["title"] == decision["title"] for a in result["cfo_brief"]["actions"])
+        assert "2026-05-07" in result["cfo_brief"]["next_input"]
+        report = Path(result["management_pack"]).read_text(encoding="utf-8")
+        assert "Cash forecast" in report and "Unexplained anomaly" not in report
+        assert "Supply the INR bank balance" not in report
+    assert Path(first["management_pack"]).read_bytes() == before
+    history = json.loads((case / "findings.json").read_text(encoding="utf-8"))
+    answered, = [row for row in history["findings"] if row["check_kind"] == "opening_cash_balance_missing"]
+    assert answered["id"] == gaps[0]["id"] and answered["balance_evidence"]["bank"]["sha256"]
+    answered["balance_evidence"]["bank"]["sha256"] = "altered"
+    _write(case / "findings.json", history)
+    rejected = _run("review_report.py", "--case-dir", case, "--report", result["report"]["file"],
+                    "--markdown-only", "--allow-open-tasks", expected=1)
+    assert "cash_request_proof_mismatch" in json.dumps(rejected)
 
 
 def test_module_retries_keep_the_old_pack_and_route_exceptions_into_the_case(tmp_path, monkeypatch) -> None:
@@ -291,6 +380,13 @@ def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_
         result = output["modules"][name]
         assert result["status"] in {"checked", "needs_review"} and Path(result["receipt"]["path"]).is_file(), (name, result)
     assert output["modules"]["inventory"]["findings"] == 1
+    review = Path(output["management_pack"]).read_text(encoding="utf-8")
+    assert output["report"]["status"] == "reviewed", output["report"]["review"].get("errors")
+    assert "1 exact" in output["modules"]["supplier_payments"]["answer"]
+    assert "1 exact" in output["modules"]["purchase_gst"]["answer"]
+    assert "1 payroll" in review and "1 bank payout" in review
+    assert "Review queue" in review and "INR" in review
+    assert "1 trial" not in review and "2 trial" in review
 
 
 def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unknown_cash(tmp_path, monkeypatch) -> None:
@@ -315,6 +411,8 @@ def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unkno
     assert alternative["projected"]["cash_balance"] is None
     assert alternative["deltas"]["cash_balance_delta"] == "-70.00"
     assert _run("finance_plan.py", "--case-dir", may, "--assumptions", assumptions)["file"] == draft["file"]
+    foreign = _write(tmp_path / "other-unit.json", {"base": {"name": "Equipment", "capital_cash_outlay": "USD 80"}})
+    assert "currency" in _run("finance_plan.py", "--case-dir", may, "--assumptions", foreign, expected=2)["error"]
     assert "Unknown" in Path(draft["markdown"]).read_text(encoding="utf-8")
     changed = _run("finance_plan.py", "--case-dir", may, "--source-snapshot-version", "superseded")
     assert changed["status"] == "waiting_for_evidence" and "snapshot changed" in changed["next_evidence"]

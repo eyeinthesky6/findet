@@ -24,6 +24,36 @@ def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypat
     assert "outside case scope" not in json.dumps(packets)
 
 
+def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    scope = _scope("2026-04")
+    pl = _write(tmp_path / "mapped.json", [{**scope, "revenue": "1100", "cogs": "800", "opex": "175"}])
+    missing = tmp_path / "items.json"
+    plan = _write(tmp_path / "plan.json", {"brief": {"ar_ap": str(missing), "pnl": pl}})
+    args = ("--case-dir", case, "--plan", plan, "--role", "cfo", "--module", "cash")
+    first = _run("finance_department.py", "run", *args)
+    brief = first["cfo_brief"]
+    assert brief["status"] == "needs_review", brief
+    assert "items.json" in brief["next_input"]
+    assert "125.00" in Path(brief["markdown"]).read_text(encoding="utf-8")
+    assert "items.json" in Path(first["management_pack"]).read_text(encoding="utf-8")
+    _write(missing, [{**scope, "ledger_side": "AR", "amount": "200", "days_overdue": "6"}])
+    resumed = _run("finance_department.py", "run", *args)
+    assert resumed["cfo_brief"]["snapshot_version"] != brief["snapshot_version"]
+    assert "Collect overdue" in Path(resumed["management_pack"]).read_text(encoding="utf-8")
+    assert "items.json" not in resumed["cfo_brief"]["next_input"]
+    assert Path(brief["file"]).is_file()
+    evidence = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    assert [(row["filename"], row["independence"]) for row in evidence] == [
+        ("mapped.json", "unverified"), ("items.json", "unverified")]
+    _write(missing, [{**scope, "ledger_side": "AR", "amount": "800", "days_overdue": "6"}])
+    changed = _run("finance_department.py", "run", *args)
+    assert changed["cfo_brief"]["status"] == "error"
+    assert "changed" in changed["cfo_brief"]["reason"]
+    assert json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"] == evidence
+
+
 def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
@@ -51,6 +81,7 @@ def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, mo
     assert set(single["workstreams"]) == {"dashboard_review"}
     assert single["cfo_brief"]["status"] == "not_requested"
     assert single["report"]["status"] == "reviewed", single["report"]
+    assert "cash_collected" in Path(single["management_pack"]).read_text(encoding="utf-8")
     metrics = {row["metric_key"]: row["status"] for row in single["workstreams"]["dashboard_review"]["dashboard_metrics"]}
     assert metrics == {"cash_collected": "stale", "receipts_for_project": "differs", "receipts_for_other_project": "agrees"}
     proposals = {row["decision_id"] for row in single["decision_followthrough"]["items"]}
@@ -103,3 +134,41 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, mo
     operations = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script.with_name("finance_operations.py")), "next"],
                                 cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
     assert json.loads(operations.stdout)["workspace_memory"]["active_case"]["case_dir"] == str(case)
+
+
+def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_path, monkeypatch) -> None:
+    target = tmp_path / "skills"
+    _run("install_skill.py", "--target", "codex", "--copy", "--codex-dir", target)
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+
+    def source(name, *rows):
+        return _write(tmp_path / f"{name}.json", [{**_scope("2026-04"), **row} for row in rows])
+
+    vendors = source("vendors", {"vendor_id": "V1", "vendor_name": "Example Logistics", "bank_account": "B5"})
+    payments = source("payments", {"payment_id": "P1", "vendor_id": "V1", "amount": "100", "date": "2026-04-06"})
+    fee = source("fees", {"record_id": "F1", "account_id": "A", "fee_code": "TRANSFER", "tariff_ref": "T",
+                          "amount": "150", "allowed_amount": "100", "date": "2026-04-08"})
+    asset = source("assets", {"asset_id": "1", "asset_state": "standby", "snapshot_date": "2026-04-30"})
+    bids = source("bids", *[{"buyer_id": "B", "tender_id": "T1", "lot_id": "01", "bidder_id": bidder,
+                             "bid_status": "qualified"} for bidder in ("C", "D")])
+    reviews = source("reviews", {"incident_type": "lease", "incident_id": "L1", "scenario": "lease_authority",
+                                 "claimed_value": "approved", "decision_date": "2026-04-20"})
+    inputs = {"duplicate_payments": {"input": payments}, "vendor_controls": {"vendors": vendors},
+              "procurement": {"bids": bids}, "expense_channels": {"bank_charges": fee},
+              "asset_continuity": {"asset_register": asset}, "forensics": {"payments": payments},
+              "operational_controls": {"reviews": reviews}}
+    plan = _write(tmp_path / "specialists.json", {"modules": {key: {"inputs": files} for key, files in inputs.items()}})
+    script = target / "findet" / "scripts" / "finance_department.py"
+    flags = [arg for name in inputs for arg in ("--module", name)]
+    result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script), "run", "--case-dir", str(case),
+                             "--plan", plan, "--role", "controls", "--role", "payables", *flags],
+                            cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
+    run = json.loads(result.stdout)
+    for name in inputs:
+        module = run["workstreams"][name]
+        assert module["status"] in {"checked", "needs_review"}, (name, module)
+        assert module["answer"] and Path(module["receipt"]["path"]).is_file()
+    assert run["workstreams"]["expense_channels"]["findings"] == 1
+    assert run["report"]["status"] == "reviewed", run["report"]["review"].get("errors")
+    assert "50.00" in Path(run["management_pack"]).read_text(encoding="utf-8")

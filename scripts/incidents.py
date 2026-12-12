@@ -45,7 +45,9 @@ def incident_reference(record: dict[str, Any]) -> dict[str, str]:
 
 
 def active_finding(finding: dict[str, Any]) -> bool:
-    return finding.get("feedback_outcome") != "dismissed" and not finding.get("resolution")
+    answered = (finding.get("check_kind") == "opening_cash_balance_missing" and finding.get("coverage_gap")
+                and finding.get("status") == "insufficient_evidence" and finding.get("balance_evidence"))
+    return finding.get("feedback_outcome") != "dismissed" and not finding.get("resolution") and not answered
 
 
 def decision_reference(record: dict[str, Any]) -> dict[str, str]:

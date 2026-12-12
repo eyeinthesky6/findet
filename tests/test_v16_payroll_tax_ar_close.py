@@ -23,6 +23,27 @@ from checks.tax_crossfile import check_tax_crossfile_reconciliation  # noqa: E40
 
 
 class TestV16PayrollTaxArClose(unittest.TestCase):
+    def test_incomplete_payouts_hold_only_the_affected_employee_and_head(self) -> None:
+        with self.assertRaisesRegex(ValueError, "currency"):
+            check_payroll_reconciliation([{"employee_id": "A", "net_pay": "USD 120", "currency": "INR"}],
+                                         bank_payments=[{"employee_id": "A", "amount": "120", "currency": "INR"}])
+        register = [{"employee_id": "A", "gross_pay": "120", "epf": "20", "tds": "15"},
+                    {"employee_id": "B", "net_pay": "100"}, {"employee_id": "C", "net_pay": "100"}]
+        for amount in ("", "-100"):
+            result = check_payroll_reconciliation(register, jurisdiction="IN", default_currency="INR",
+                bank_payments=[{"employee_id": "A", "amount": "100"}, {"employee_id": "B", "amount": amount},
+                               {"employee_id": "C", "amount": "90"}],
+                statutory_challans=[{"head": "epf", "amount": ""}, {"head": "other", "amount": "50"}])
+            self.assertEqual([(f["kind"], f["excess_amount"]) for f in result["findings"]],
+                             [("payroll_bank_net_pay_mismatch", "10.00")])
+            self.assertEqual(result["findings"][0]["employee_key"], "ID:C")
+            self.assertTrue({"payroll_amount_unconfirmed", "payroll_challan_unconfirmed"} <=
+                            {g["kind"] for g in result["coverage_limitations"]})
+        corrected = check_payroll_reconciliation([{**register[0], "net_pay": 0}], jurisdiction="IN", default_currency="INR",
+            bank_payments=[{"employee_id": "A", "amount": "100"}],
+            statutory_challans=[{"head": "epf", "amount": 0}, {"head": "tds", "amount": "15"}])
+        self.assertEqual([f["excess_amount"] for f in corrected["findings"]], ["100.00", "20.00"])
+
     def test_payroll_reconciliation_bank_mom_challan_and_fnf(self) -> None:
         payroll = [
             {

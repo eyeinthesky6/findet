@@ -75,6 +75,7 @@ AUDIT_SCOPE_COUNTS = {
     "operational-review": (("reviews", "items reviewed"), ("proof_rows", "supporting rows")),
     "asset-continuity": (("registered_assets", "registered assets"), ("in_scope_payables", "payables in scope")),
 }
+CASH_PROJECTIONS = {"cash_buffer_breach", "projected_cash_crunch", "cashflow_stress_vulnerability", "short_cash_runway"}
 STATUS_LABELS = {
     "verified_discrepancy": "Verified discrepancy",
     "corroborated_suspicion": "Corroborated concern",
@@ -92,6 +93,8 @@ def _workflow(finding: dict[str, Any]) -> tuple[str, str]:
         return finding["incident"]["function"], finding["incident"]["flow"]
     kind = str(finding.get("check_kind") or "")
     family = str(finding.get("check_family") or "")
+    if kind in CASH_PROJECTIONS:
+        return "Treasury", "Liquidity"
     if kind in EXPENSE_TITLES:
         return "Employee expenses", "Payables"
     if kind in CHANNEL_TITLES:
@@ -543,12 +546,14 @@ def render_founder_overview(
                 decision = lead.get("decision", {})
                 remaining = list(dict.fromkeys(evidence for f in group if (evidence := _next_evidence(f))))
                 lead_status = STATUS_LABELS[lead["status"]]
-                if kind == CRITICAL_PAYABLE and decision.get("continuity_impact"):
+                if kind in CASH_PROJECTIONS:
+                    lead_status = "Cash forecast"
+                elif kind == CRITICAL_PAYABLE and decision.get("continuity_impact"):
                     lead_status = "Settlement to confirm"
                 elif kind == "payment_before_agreed_due_date":
                     lead_status = "Date difference verified"
                 text = f"- **Issue {number} · {title}.** {lead_status}."
-                if kind in EXPENSE_TITLES or kind in CHANNEL_TITLES or kind == "payment_before_agreed_due_date" or (
+                if kind in CASH_PROJECTIONS or kind in EXPENSE_TITLES or kind in CHANNEL_TITLES or kind == "payment_before_agreed_due_date" or (
                     rule and (lead["status"] != "insufficient_evidence" or any(c.get("excerpt") for c in lead.get("citations", [])))
                 ):
                     text += f" {_inline_text(lead['summary'])}"

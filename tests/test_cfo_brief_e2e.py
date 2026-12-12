@@ -19,11 +19,155 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from cfo_brief import _compute_segment_breakdown, build_cfo_brief, simulate_scenario  # noqa: E402
-from checks.finance_ops import check_cfo_cashflow_forecast  # noqa: E402
+from checks.finance_ops import check_cfo_cashflow_forecast, check_finance_ops_summary  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
+
+    def test_unfunded_schedule_needs_an_opening_balance_per_currency(self) -> None:
+        bill = {"date": "2026-04-15", "due_date": "2026-05-01", "amount": "100", "ledger_side": "AP"}
+        forecast = partial(check_cfo_cashflow_forecast, [], as_of_date="2026-04-30", default_currency="INR")
+        unknown = forecast(open_invoices=[bill])
+        self.assertFalse(unknown["findings"])
+        brief = build_cfo_brief(company_id="a", entity="A", period="2026-04", currency="INR", cashflow_json=unknown)
+        self.assertIn("INR", brief["next_smallest_input"])
+        self.assertIn("2026-04-30", brief["next_smallest_input"])
+        self.assertFalse(brief["actions"])
+        mixed = forecast(open_invoices=[bill, {**bill, "currency": "USD"}], cash_balance="0")
+        self.assertEqual([f["currency"] for f in mixed["findings"]], ["INR"])
+        crunch = mixed["findings"][0]
+        self.assertEqual(crunch["excess_amount"], "100.00")
+        self.assertEqual(crunch["basis"], "forecast")
+        self.assertNotEqual(crunch["status"], "verified_discrepancy")
+        for result, cur in ((unknown, "INR"), (mixed, "USD")):
+            inputs = result["input_summary"]
+            week = inputs["rolling_13_week_forecast"][cur][0]
+            self.assertIsNone(week["opening_cash"])
+            self.assertIsNone(week["closing_cash"])
+            self.assertEqual(week["projected_outflows"], "100.00")
+            self.assertEqual(week["cumulative_net_movement"], "-100.00")
+            for scenario in inputs["stress_scenarios"][cur].values():
+                self.assertIsNone(scenario["breaches_zero"])
+                self.assertIsNone(scenario["trough_closing_cash"])
+
+    def test_first_cash_warning_precedes_low_point(self) -> None:
+        bill = {"date": "2026-04-15", "due_date": "2026-05-01", "amount": "30", "ledger_side": "AP"}
+        forecast = check_cfo_cashflow_forecast([], open_invoices=[bill, {**bill, "due_date": "2026-05-15", "amount": "90"}],
+                                               as_of_date="2026-04-30", default_currency="INR", cash_balance="100", min_cash_buffer="80")
+        brief = partial(build_cfo_brief, company_id="a", entity="A", period="2026-04", currency="INR", cashflow_json=forecast)
+        warning = brief()["actions"][0]
+        self.assertIn("week 1", warning["title"])
+        self.assertIn("2026-04-30", warning["action"])
+        self.assertIn("week 3", warning["action"])
+        self.assertEqual(warning["impact"], "100.00")
+        self.assertIn("week 3", brief(min_cash_buffer="70")["actions"][0]["title"])
+
+    def test_runway_warning_uses_exact_boundary(self) -> None:
+        forecast = partial(check_cfo_cashflow_forecast, [{"date": "2026-04-30", "amount": "-100"}],
+                           as_of_date="2026-04-30", default_currency="INR")
+        for cash, expected in (("1199", ["1.00"]), ("1200", []), ("1201", [])):
+            alerts = forecast(cash_balance=cash)["findings"]
+            self.assertEqual([a["excess_amount"] for a in alerts if a["kind"] == "short_cash_runway"], expected)
+
+    def test_vendor_bill_cannot_fund_payments_and_unknown_direction_stays_separate(self) -> None:
+        base = {"date": "2026-04-02", "due_date": "2026-05-01", "currency": "INR"}
+        records = [
+            {**base, "amount": "100", "vendor_name": "Supplier"},
+            {**base, "amount": "20", "ledger_side": "VENDOR"},
+            {**base, "amount": "10", "customer_name": "Customer"},
+            {**base, "amount": "800"},
+            {**base, "amount": "200", "ledger_side": "AP", "direction": "inflow"},
+        ]
+        forecast = check_cfo_cashflow_forecast([], open_invoices=records, cash_balance="100", as_of_date="2026-04-30")
+        week = forecast["input_summary"]["rolling_13_week_forecast"]["INR"][0]
+        self.assertEqual((week["projected_outflows"], week["projected_inflows"], week["closing_cash"]), ("120.00", "10.00", "-10.00"))
+        ops = check_finance_ops_summary([], open_invoices=records, as_of_date="2026-04-30")
+        buckets = ops["input_summary"]["ageing_buckets_by_side"]["INR"]
+        self.assertEqual({side: bucket["current"] for side, bucket in buckets.items()},
+                         {"AP": "120.00", "AR": "10.00", "UNKNOWN": "1000.00"})
+        for result in (forecast, ops):
+            self.assertIn("open_items_direction_unknown", [c["kind"] for c in result["coverage_limitations"]])
+        brief = build_cfo_brief(company_id="a", entity="A", period="2026-04", currency="INR", cashflow_json=forecast)
+        self.assertIn("payable or receivable", brief["next_smallest_input"])
+        self.assertIn("INR 1000.00", brief["markdown"])
+
+    def test_cash_floor_and_partial_answers(self) -> None:
+        brief = partial(build_cfo_brief, company_id="a", entity="A", period="2026-04", currency="INR")
+        for cash, floor, gap in (("250000", "300000", "50000.00"), ("0", "1", "1.00"), ("-50", "0", "50.00")):
+            result = brief(cash_balance=cash, min_cash_buffer=floor)
+            self.assertEqual(result["actions"][0]["impact"], gap)
+            self.assertEqual(result["actions"][0]["confidence"], "assumption")
+            self.assertIn("INR", result["markdown"])
+            self.assertIn("bank", result["next_smallest_input"].lower())
+        for balance in (None, "300000", "300001"):
+            result = brief(cash_balance=balance, min_cash_buffer="300000")
+            self.assertFalse(result["actions"])
+            self.assertNotIn("No urgent", result["markdown"])
+        forecast = check_cfo_cashflow_forecast([], open_invoices=[{
+            "entity_id": "A", "ledger_side": "AP", "currency": "INR", "amount": "70",
+            "date": "2026-04-01", "due_date": "2026-04-18",
+        }], cash_balance="100", min_cash_buffer="50", default_currency="INR", as_of_date="2026-04-15")
+        projected = brief(cashflow_json=forecast)
+        self.assertEqual(projected["actions"][0]["impact"], "20.00")
+        self.assertEqual(projected["actions"][0]["confidence"], "forecast")
+        self.assertFalse(brief(cashflow_json=forecast, min_cash_buffer="0")["actions"])
+        self.assertFalse(brief(cashflow_json=forecast, cash_balance="20")["actions"])
+
+    def test_margin_bridge_conserves_profit_and_currency_precision(self) -> None:
+        with tempfile.TemporaryDirectory() as root, patch.dict(os.environ, {"FINDET_WORKSPACE": root}):
+            brief = partial(build_cfo_brief, company_id="a", entity="A", currency="INR", store_dir=Path(root) / "state")
+            brief(period="2026-03", pnl_rows=[{"revenue": "300000", "cogs": "200000", "opex": "0"}])
+            report = brief(period="2026-04", pnl_rows=[{"revenue": "600000", "cogs": "450000", "opex": "10"}])
+            bridge = report["driver_bridge"]
+            self.assertEqual(bridge["revenue_scale_margin_effect"], "100000.00")
+            self.assertEqual(bridge["gross_margin_rate_effect"], "-50000.00")
+            self.assertEqual(Decimal(bridge["gross_profit_delta"]) - Decimal(bridge["opex_delta"]), Decimal("49990"))
+            self.assertEqual(bridge["operating_profit_delta"], "49990.00")
+        report = build_cfo_brief(company_id="b", entity="B", period="2026-04", currency="KWD",
+                                 cash_balance="1.001", pnl_rows=[{"revenue": "2.003", "cogs": "1.001", "opex": "0.001"}])
+        self.assertEqual(report["kpis"]["operating_profit"], "1.001")
+        self.assertEqual(simulate_scenario(baseline=report, scenario_name="collect", collect_ar_amount="0.001")["projected"]["cash_balance"], "1.002")
+
+    def test_budget_needs_both_sides_and_honours_explicit_zero(self) -> None:
+        report = build_cfo_brief(company_id="a", entity="A", period="2026-04", currency="INR",
+                                 min_variance_amount="0", variance_pct="0",
+                                 pnl_rows=[{"account_name": "Rent", "account_role": "opex", "amount": "50"},
+                                           {"account_name": "Sales", "account_role": "revenue", "amount": "12000"}],
+                                 budget_rows=[{"account_name": "Rent", "account_role": "opex", "amount": "0"},
+                                              {"account_name": "Ads", "account_role": "opex", "amount": "20000"}])
+        variance = report["budget_variance"]
+        self.assertEqual([row["account"] for row in variance["outliers"]], ["Rent"])
+        self.assertIsNone(variance["outliers"][0]["variance_pct"])
+        self.assertTrue(variance["coverage"])
+        self.assertIn("Rent", report["actions"][0]["title"])
+        self.assertNotIn("100.00%", report["markdown"])
+        self.assertIsNone(variance["total_actual"])
+        self.assertEqual(variance["paired_totals"]["actual"], "50.00")
+
+    def test_cash_units_and_overdue_payables_reach_the_founder(self) -> None:
+        brief = partial(build_cfo_brief, company_id="a", entity="A", period="2026-04", currency="INR")
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(cash_balance="USD 250", min_cash_buffer="300")
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(cash_balance="250", min_cash_buffer="USD 300")
+        for inputs in ({"pnl_rows": [{"revenue": "USD 500", "cogs": "100", "opex": "200"}]},
+                       {"ar_ap_rows": [{"ledger_side": "AR", "balance": "USD 20"}]},
+                       {"pnl_rows": [{"Turnover": "USD 500"}], "column_map": {"revenue": "Turnover"}}):
+            with self.assertRaisesRegex(ValueError, "currency"):
+                brief(**inputs)
+        with self.assertRaisesRegex(ValueError, "currency"):
+            simulate_scenario(baseline=brief(cash_balance="1000"), scenario_name="hire", new_hire_monthly_cost="USD 500")
+        other = brief(cashflow_json={"summary": {"opening_cash": "100", "currency": "USD", "trough_cash": "-200"}})
+        self.assertIsNone(other["kpis"]["cash_balance"])
+        self.assertFalse(other["actions"])
+        payable = {"ledger_side": "AP", "amount": "150", "days_overdue": "2"}
+        due = brief(ar_ap_rows=[payable])
+        self.assertEqual(due["actions"][0]["impact"], "150.00")
+        self.assertIn("overdue", due["markdown"])
+        unaged = brief(ar_ap_rows=[{**payable, "days_overdue": ""}])
+        self.assertFalse(unaged["actions"])
+        self.assertIn("overdue amount unknown", unaged["markdown"])
 
 
     def test_segment_margin_withholds_unassigned_costs_and_distinguishes_known_zero(self) -> None:
@@ -149,6 +293,16 @@ class TestCfoBriefE2E(unittest.TestCase):
             }
             register = {"check": "bank_register", "movements": [], "coverage_limitations": [], "cash_register_review": bank_scope}
             receipt = {"path": "bank-close.json", "sha256": "bank-hash"}
+            for start, account in (("2026-04-03", "BANK-1"), ("2026-04-04", "BANK-2")):
+                other = check_cfo_cashflow_forecast([], cash_balance="960", min_cash_buffer="1000",
+                                                    default_currency="INR", as_of_date=start)
+                other["input_summary"].update({"opening_cash_basis": "case_bank_register",
+                                               "opening_cash_bank_accounts": [account]})
+                separate = build_cfo_brief(company_id="SME", entity="INDIA", currency="INR", period="2026-04",
+                                           bank_register=(register, receipt), cashflow_json=other)
+                self.assertIsNone(separate["kpis"]["min_cash_buffer"])
+                self.assertFalse(separate["actions"])
+                self.assertIn("checked bank date and accounts", " ".join(separate["limitations"]))
             brief = scoped_brief(period="2026-04", bank_register=(register, receipt))
             self.assertEqual(brief["forecast_actual"]["actual_minus_forecast"], "-40.00")
             late_forecast = check_cfo_cashflow_forecast([], cash_balance="960", default_currency="INR", as_of_date="2026-03-29")

@@ -473,6 +473,35 @@ def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dic
     }
 
 
+def _scope_reused_numbers(
+    books: list[dict[str, Any]], portal: list[dict[str, Any]], date_format: str, coverage: list[dict[str, Any]],
+) -> None:
+    """Identify reused numbers before combining tax slabs. Keep original invoice IDs for evidence."""
+    groups: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    book_ids = {id(item) for item in books}
+    for rows in (books, portal):
+        for item in rows:
+            if item["gstin"] and item["norm_inv"]:
+                groups[item["gstin"], item["norm_inv"], item["agg_bucket"], item["currency"]].append(item)
+    for group in groups.values():
+        dates = [_try_parse_gst_date(item["raw_date"], date_format) for item in group]
+        if len({d for d in dates if d is not None}) < 2:
+            continue
+        book_dates = {issued for item, issued in zip(group, dates, strict=True) if id(item) in book_ids}
+        portal_dates = {issued for item, issued in zip(group, dates, strict=True) if id(item) not in book_ids}
+        conflicting = book_dates and portal_dates and book_dates.isdisjoint(portal_dates)
+        if None in dates or conflicting or any(item["is_amendment"] for item in group):
+            coverage.append({
+                "kind": "gst_invoice_date_ambiguous",
+                "detail": f"Confirm the original dates and any amendments for {group[0]['invoice_no']} before matching records with different dates.",
+                "citations": [make_citation(item["row"]) for item in group[:8]],
+            })
+            for item in group:
+                item["date_ambiguous"] = True
+        for item, issued in zip(group, dates, strict=True):
+            item["match_date"] = issued
+
+
 def _aggregate_multiline_rows(
     rows: list[dict[str, Any]],
     label: str,
@@ -485,13 +514,14 @@ def _aggregate_multiline_rows(
         if item.get("is_amendment") and item.get("gstin") and item.get("orig_norm_inv")
     }
 
-    grouped: dict[tuple[str, str, str, str], list[dict[str, Any]]] = {}
-    order: list[tuple[bool, tuple[str, str, str, str] | None, dict[str, Any] | None]] = []
+    grouped: dict[tuple[str, str, str, str, date | None], list[dict[str, Any]]] = {}
+    order: list[tuple[bool, tuple[str, str, str, str, date | None] | None, dict[str, Any] | None]] = []
     for item in rows:
         if item["gstin"] and item["norm_inv"]:
-            key = (item["gstin"], item["norm_inv"], item["agg_bucket"], item["currency"])
-            if not item.get("is_amendment") and key in superseded_originals:
+            identity = (item["gstin"], item["norm_inv"], item["agg_bucket"], item["currency"])
+            if not item.get("is_amendment") and identity in superseded_originals and not item.get("match_date"):
                 continue
+            key = (*identity, item.get("match_date"))
             if key not in grouped:
                 grouped[key] = []
                 order.append((True, key, None))
@@ -599,7 +629,9 @@ def _match_gst_pairs(
     # Pass 1: exact (gstin, norm_inv) across all entries so missing invoices cannot steal exact matches
     for l_idx, l_item in enumerate(left):
         exact_key = (l_item["gstin"], l_item["norm_inv"])
-        r_idx = next((i for i in by_exact.get(exact_key, []) if i not in used_right), None)
+        candidates = [i for i in by_exact.get(exact_key, []) if i not in used_right
+                      and l_item.get("match_date") == right[i].get("match_date")]
+        r_idx = min(candidates, key=lambda i: right[i]["currency"] != l_item["currency"], default=None)
         if r_idx is not None:
             matches[l_idx] = (r_idx, "exact")
             used_right.add(r_idx)
@@ -615,6 +647,8 @@ def _match_gst_pairs(
             if r_idx in used_right or right[r_idx]["currency"] != l_item["currency"]:
                 continue
             r_item = right[r_idx]
+            if r_item.get("match_date") != l_item.get("match_date"):
+                continue
             amt_ok = (
                 abs(l_item["abs_total_tax"] - r_item["abs_total_tax"])
                 <= max(tolerance, r_item["abs_total_tax"] * Decimal("0.20"))
@@ -654,6 +688,8 @@ def _match_gst_pairs(
             l_dt = _try_parse_gst_date(li_item.get("raw_date"), date_format)
             for rj in right_by_gstin.get(li_item["gstin"], []):
                 rj_item = right[rj]
+                if rj_item.get("match_date") != li_item.get("match_date"):
+                    continue
                 if li_item["currency"] != rj_item["currency"]:
                     continue
                 if abs(li_item["abs_taxable"] - rj_item["abs_taxable"]) > tolerance:
@@ -861,16 +897,11 @@ def check_gst_itc_reconciliation(
             untrusted_text_warnings=warnings,
         )
 
-    b_rows = _aggregate_multiline_rows(
-        [_normalize_gst_row(r, default_currency) for r in books],
-        "purchase_register",
-        lookalikes,
-    )
-    g_rows = _aggregate_multiline_rows(
-        [_normalize_gst_row(r, default_currency) for r in gstr2b],
-        "gstr2b",
-        lookalikes,
-    )
+    normalized_books = [_normalize_gst_row(r, default_currency) for r in books]
+    normalized_portal = [_normalize_gst_row(r, default_currency) for r in gstr2b]
+    _scope_reused_numbers(normalized_books, normalized_portal, date_format, coverage)
+    b_rows = _aggregate_multiline_rows(normalized_books, "purchase_register", lookalikes)
+    g_rows = _aggregate_multiline_rows(normalized_portal, "gstr2b", lookalikes)
 
     finding_seq = 0
     invalid_groups: dict[tuple[str, str], dict[str, Any]] = {}
@@ -885,6 +916,8 @@ def check_gst_itc_reconciliation(
         unresolved_keys[label] = set()
         unresolved = []
         for item in coll:
+            if item.get("date_ambiguous"):
+                continue
             valid_supplier = _is_valid_gstin(item["gstin"], verify_checksum=verify_gstin_checksum)
             if item["norm_inv"] and valid_supplier:
                 usable[label].append(item)

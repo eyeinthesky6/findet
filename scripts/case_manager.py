@@ -674,7 +674,7 @@ def _load_evidence_retrieval(path: Path, case_dir: Path) -> dict[str, str]:
     return receipt
 
 
-def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
+def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = False) -> dict[str, Any]:
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
     target = Path(args.file).expanduser()
@@ -711,6 +711,11 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             (e for e in evidence_list if os.path.normcase(str(e.get("resolved_path") or "")) == norm_resolved),
             None,
         )
+        if existing is not None:
+            if existing["sha256"] != sha256:
+                raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
+            if preserve_existing:
+                return existing
         role = getattr(args, "role", "") or (existing or {}).get("role", "")
         saved_credit_scope = (existing or {}).get("credit_scope")
         credit_scope = getattr(args, "credit_scope", None) or saved_credit_scope
@@ -738,8 +743,6 @@ def cmd_add_evidence(args: argparse.Namespace) -> dict[str, Any]:
             if not args.description.strip() and existing is None:
                 raise CaseError("Describe the original source's correction when replacing supplier credit evidence.")
         if existing is not None:
-            if existing["sha256"] != sha256:
-                raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
             if args.evidence_id and args.evidence_id != existing["evidence_id"]:
                 raise CaseError("An existing evidence file must keep its original evidence ID.")
             if existing.get("role") and role != existing["role"]:
@@ -1018,6 +1021,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
         out["check_family"] = str(raw["check_family"])
     if raw.get("coverage_gap") is True and status == "insufficient_evidence":
         out["coverage_gap"] = True
+        if check_kind == "opening_cash_balance_missing" and raw.get("balance_date"):
+            out["balance_date"] = str(raw["balance_date"])
+            if raw.get("balance_evidence"):
+                out["balance_evidence"] = raw["balance_evidence"]
     if raw.get("review_status") == "unvalidated_pending_practitioner_review":
         out["review_status"] = raw["review_status"]
     if check_kind.startswith("process_gap_") and raw.get("gap_type"):
@@ -1506,8 +1513,56 @@ def _accept_operational_snapshot(
     return True
 
 
+def forecast_bank_receipt(case_dir: Path, result: dict[str, Any], scope: dict[str, Any]) -> dict[str, str] | None:
+    """Return the current case receipt only for an exact bank-to-forecast match."""
+    inputs, params = result["input_summary"], result["parameters"]
+    source = result.get("cash_register_source")
+    accounts = inputs.get("opening_cash_bank_accounts")
+    if not source or not accounts or inputs.get("opening_cash_basis") != "case_bank_register":
+        return None
+    bank, receipt = read_check_receipt(source["path"], str(case_dir), "bank-register")
+    review = bank["cash_register_review"]
+    currency = scope["currency"]
+    if (receipt != source or bank["coverage_limitations"] or not review.get("verified_statements")
+            or review["entity_id"] != scope["entity_id"] or review["as_of"] != params["as_of_date"]
+            or review["as_of"][:7] != scope["period"] or accounts != review["bank_accounts_by_currency"].get(currency)
+            or params["opening_cash_currency"] != currency or params["opening_cash"] is None
+            or params["opening_cash"] != review["bank_closing_by_currency"].get(currency)):
+        return None
+    return receipt
+
+
+def _match_cash_requests(case_dir: Path, forecast_path: str, records: list[dict[str, Any]]) -> None:
+    """Keep the previous request, with the exact bank proof that answered it."""
+    pending = [f for f in records if f.get("check_kind") == "opening_cash_balance_missing"
+               and f.get("coverage_gap") and f.get("balance_date") and active_finding(f)]
+    if not pending:
+        return
+    case_scope = _read_json(case_dir / "evidence-manifest.json").get("case_meta", {}).get("review_scope")
+    if not case_scope:
+        return
+    try:
+        result, forecast = read_check_receipt(forecast_path, str(case_dir), "cfo-cashflow")
+        receipt = forecast_bank_receipt(case_dir, result, case_scope)
+    except (FinDataError, OSError):
+        # Standalone or historical inputs can be triaged but cannot settle the request.
+        return
+    if not receipt:
+        return
+    for request in pending:
+        if request.get("review_scope") == case_scope and request["balance_date"] == result["parameters"]["as_of_date"]:
+            request["balance_evidence"] = {"bank": receipt, "forecast": forecast}
+            request["updated_at"] = _utc_now()
+            _append_jsonl(case_dir / "investigation-log.jsonl", {
+                "action": "match_cash_request", "finding_id": request["id"], "outputs": request["balance_evidence"],
+                "balance_date": request["balance_date"], "review_scope": case_scope,
+                "summary": "Matched the requested opening cash to the checked statement balance.",
+            })
+
+
 def save_triage_findings(
     case_dir: Path, findings: list[dict[str, Any]], *, cleared_reviews: list[dict[str, Any]] | None = None,
+    forecast_path: str | None = None,
 ) -> dict[str, str]:
     """Keep case finding IDs stable when detector results change rank."""
     def identity(finding: dict[str, Any]) -> tuple[Any, ...]:
@@ -1594,6 +1649,8 @@ def save_triage_findings(
                 _preserve_finding_review(validated, previous, now)
                 existing_by_id[cleared_id] = validated
         document["findings"] = sorted(existing_by_id.values(), key=lambda f: (f.get("rank", 999), f["id"]))
+        if forecast_path:
+            _match_cash_requests(case_dir, forecast_path, document["findings"])
         _atomic_write_json(findings_path, document)
         _append_jsonl(case_dir / "investigation-log.jsonl", {
             "action": "upsert_triage_findings", "finding_ids": list(dict.fromkeys(remapped.values())),
@@ -2545,6 +2602,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 lines.append(f"- **{outcome} on {resolution['decision']['as_of']}:**")
                 for citation in resolution["citations"]:
                     lines.append(f"  - `{citation['file']}:{citation['row']}`")
+            elif f.get("balance_evidence"):
+                lines.append(f"- **Opening balance supplied** for {f['balance_date']}. See the checked bank register in the case history.")
             elif f.get("missing_evidence"):
                 lines.append("- **Next evidence required:**")
                 for miss in f["missing_evidence"]:
@@ -3241,6 +3300,8 @@ def sync_case_to_state_store(
         fb_outcome = str(rev.get("outcome") or f.get("feedback_outcome") or "")
         if fb_outcome == "dismissed":
             cont_status = "dismissed"
+        elif f.get("balance_evidence"):
+            cont_status = "remediated"
         elif fb_outcome == "confirmed":
             cont_status = "confirmed"
 

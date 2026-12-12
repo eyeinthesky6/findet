@@ -438,7 +438,7 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "gst_rule37_unpaid_180d_itc_risk":
         return f"CGST Rule 37 >180d unpaid ITC risk on {raw.get('invoice_no')} ({raw.get('days_elapsed')}d)"
     if kind == "projected_cash_crunch":
-        return f"13-week projected cash crunch in Week {raw.get('first_negative_week')} (trough {raw.get('currency')} {raw.get('trough_closing_cash')})"
+        return f"{raw.get('horizon_weeks', 13)}-week projected cash crunch in Week {raw.get('first_negative_week')} (trough {raw.get('currency')} {raw.get('trough_closing_cash')})"
     if kind == "short_cash_runway":
         return f"Short cash runway ({raw.get('runway_weeks')} weeks at current net burn)"
     if kind == "self_approved_transaction_sod":
@@ -470,9 +470,9 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "weekend_manual_journal_entries":
         return f"Weekend manual journal cluster ({raw.get('count', 0)} entries)"
     if kind == "cash_buffer_breach":
-        return f"13-week cash trough dips below safety buffer in Week {raw.get('trough_week')}"
+        return f"{raw.get('horizon_weeks', 13)}-week forecast falls below the cash minimum in Week {raw.get('first_below_week') or raw.get('trough_week')}"
     if kind == "cashflow_stress_vulnerability":
-        return f"13-week cash stress test turns negative in Week {raw.get('first_negative_week')} under 14d AR delay"
+        return f"{raw.get('horizon_weeks', 13)}-week cash stress test turns negative in Week {raw.get('first_negative_week')} under 14d AR delay"
     if kind == "counterparty_concentration_risk":
         return f"{raw.get('ledger_side', 'Counterparty')} concentration risk on {raw.get('counterparty')} ({raw.get('share_pct', '?')}%)"
     if kind == "vendor_bank_account_ping_pong":
@@ -1024,6 +1024,9 @@ def consolidate_check_results(
         lookalikes_count += len(res.get("lookalikes_filtered", []))
         prompt_warnings.extend(res.get("untrusted_text_warnings", []))
         for cov in res.get("coverage_limitations", []):
+            if (check_name == "cfo_cashflow" and cov.get("kind") == "opening_cash_balance_missing"
+                    and res.get("review_scope") and res["review_scope"].get("currency") == cov.get("currency")):
+                cov = {**cov, "review_scope": res["review_scope"], "balance_date": res["parameters"]["as_of_date"]}
             key = (str(cov.get("kind") or ""), str(cov.get("detail") or ""))
             if key not in coverage_seen:
                 coverage_seen.add(key)
@@ -1255,6 +1258,8 @@ def consolidate_check_results(
                 "hypothesis_ids": [],
                 "playbook": playbook,
                 "coverage_gap": True,
+                **({"review_scope": cov["review_scope"], "balance_date": cov["balance_date"]}
+                   if ckind == "opening_cash_balance_missing" and cov.get("review_scope") and cov.get("balance_date") else {}),
             }
         )
 
@@ -1355,7 +1360,9 @@ def main(argv: list[str] | None = None) -> int:
             protect_inputs(working_dir / "correlations.json", inputs)
             correlations = triaged["detective_correlations"]
             with dir_lock(case_dir):
-                remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"])
+                forecasts = [path for path, check in zip(args.input, loaded) if check.get("check") == "cfo_cashflow"]
+                remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"],
+                                                forecast_path=forecasts[0] if len(forecasts) == 1 else None)
                 for group in ("entity_convergence", "actor_control_bypass_patterns"):
                     for cluster in correlations[group]:
                         cluster["finding_ids"] = list(dict.fromkeys(remapped[fid] for fid in cluster["finding_ids"] if fid in remapped))

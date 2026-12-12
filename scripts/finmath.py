@@ -851,6 +851,15 @@ def amount_currency(value: Any) -> str:
     return {"₹": "INR", "RS": "INR", "RS.": "INR", "€": "EUR", "£": "GBP", "$": ""}.get(token, token)
 
 
+def require_amount_currency(value: Any, currency: str, field: str) -> None:
+    """Check an embedded unit before removing it to parse a mapped amount."""
+    tag = amount_currency(value)
+    if tag and not currency:
+        raise FinDataError(f"{field} must be a number without a currency tag.")
+    if tag and tag != currency:
+        raise FinDataError(f"{field} currency {tag} differs from the reporting currency {currency}.")
+
+
 def resolve_currency(
     row: dict[str, Any],
     default_currency: str | None = None,

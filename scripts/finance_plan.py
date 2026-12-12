@@ -13,7 +13,7 @@ from typing import Any
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json, resolve_case_store_settings
 from cfo_brief import simulate_scenario
-from finmath import FinDataError, atomic_write_text, fmt_report_amount, parse_decimal, workspace_output_path
+from finmath import FinDataError, atomic_write_text, fmt_report_amount, parse_decimal, require_amount_currency, workspace_output_path
 from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore, stable_hash
 
@@ -21,14 +21,17 @@ _PLANNING_FACTS = ("revenue", "gross_profit", "operating_profit")
 _DRIVERS = ("collect_ar_amount", "cut_opex_pct", "revenue_delta_pct", "new_hire_monthly_cost", "defer_ap_amount")
 
 
-def _scenario(raw: Any, inherited: dict[str, Decimal] | None = None) -> tuple[str, dict[str, Decimal]]:
+def _scenario(raw: Any, currency: str, inherited: dict[str, Decimal] | None = None) -> tuple[str, dict[str, Decimal]]:
     if not isinstance(raw, dict) or raw.keys() - {"name", *_DRIVERS, "capital_cash_outlay"}:
         raise FinDataError("Use a scenario name and supported planning drivers.")
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip():
         raise FinDataError("Give each scenario a name.")
     drivers = dict(inherited or {})
-    drivers.update({key: parse_decimal(value, key) for key, value in raw.items() if key != "name"})
+    for key, value in raw.items():
+        if key != "name":
+            require_amount_currency(value, "" if key.endswith("_pct") else currency, key)
+            drivers[key] = parse_decimal(value, key)
     for key, value in drivers.items():
         if key == "revenue_delta_pct" and value < -100:
             raise FinDataError("Revenue change cannot go below minus 100%.")
@@ -63,11 +66,11 @@ def draft_finance_plan(
     """Use only the immediately preceding comparable monthly snapshot for the plan."""
     if assumptions.keys() - {"base", "alternatives"}:
         raise FinDataError("Use base and alternatives for budget assumptions.")
-    base_name, base = _scenario(assumptions.get("base", {"name": "Carry forward the last month"}))
+    base_name, base = _scenario(assumptions.get("base", {"name": "Carry forward the last month"}), scope["currency"])
     alternatives = assumptions.get("alternatives", [])
     if not isinstance(alternatives, list):
         raise FinDataError("Provide a list of alternative scenarios.")
-    scenarios = [_scenario(item, base) for item in alternatives]
+    scenarios = [_scenario(item, scope["currency"], base) for item in alternatives]
     if len({base_name, *(name for name, _ in scenarios)}) != len(scenarios) + 1:
         raise FinDataError("Give the base and alternatives distinct names.")
 

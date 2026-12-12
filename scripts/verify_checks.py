@@ -922,7 +922,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             register_summary = register["cash_register_review"]
             balances = register_summary["bank_closing_by_currency"]
             chosen_currency = default_cur or (next(iter(balances)) if len(balances) == 1 else None)
-            if chosen_currency in balances and forecast_cutoff == register_cutoff:
+            if (chosen_currency in balances and forecast_cutoff == register_cutoff
+                    and register_summary.get("verified_statements") and not register["coverage_limitations"]):
                 raw_cash_bal, raw_cash_bal_date = f"{chosen_currency} {balances[chosen_currency]}", register_summary["as_of"]
                 opening_cash_from_register = True
         if (not raw_cash_bal) and profile and profile.get("cash_balance") not in (None, ""):
@@ -1612,6 +1613,7 @@ def _resolve_check_cache_context(
     coa_roles_policy = _resolve_coa_roles(args, profile_rules) if args.command in {"completeness", "controller", "ar-close", "forensics"} else None
     policy_rules = {
         "findet_version": FINDET_VERSION,
+        **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),
         "profile": _json_safe_param(profile_rules),
         **({"coa_roles": coa_roles_policy} if coa_roles_policy else {}),
     }

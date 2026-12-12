@@ -18,6 +18,7 @@ from finmath import (
     parse_decimal,
     parse_optional_decimal,
     quantize_money,
+    require_amount_currency,
     require_single_currency,
     resolve_currency,
 )
@@ -62,11 +63,12 @@ def _emp_key(row: dict[str, Any]) -> str:
     return f"NAME:{normalize_name(_emp_name(row))}"
 
 
-def _net_pay(row: dict[str, Any]) -> Decimal:
-    return parse_optional_decimal(first_supplied(row, "net_pay", "net_salary", "payable_amount", "amount", "paid_amount"), "net_pay")
+def _net_pay(row: dict[str, Any]) -> Decimal | None:
+    value = first_supplied(row, "net_pay", "net_salary", "payable_amount", "amount", "paid_amount")
+    return parse_decimal(value, "net_pay") if value is not None else None
 
 
-def _gross_pay(row: dict[str, Any]) -> Decimal:
+def _gross_pay(row: dict[str, Any]) -> Decimal | None:
     gross = first_supplied(row, "gross_pay", "gross_salary", "ctc", "salary", "total_earnings")
     return parse_decimal(gross, "gross_pay") if gross is not None else _net_pay(row)
 
@@ -99,6 +101,13 @@ def check_payroll_reconciliation(
     coverage: list[dict[str, Any]] = []
 
     currency = require_single_currency(all_rows + ((statutory_challans or []) if indian_statutory_scope else []), default_currency)
+    for record in all_rows:
+        for field in ("net_pay", "net_salary", "payable_amount", "paid_amount", "gross_pay", "gross_salary",
+                      "ctc", "salary", "total_earnings", "fnf_payout", "notice_shortfall_amount", "notice_recovery_due",
+                      "salary_advance_balance", "advance_due", "unreturned_assets_value", "asset_recovery_due",
+                      "recovery_deducted", "recoveries", "allowance", "overtime", "reimbursement"):
+            if field in record:
+                require_amount_currency(record[field], currency, field)
     if mom_min_currency and mom_min_currency.upper() != currency:
         mom_min_amount = None
     if mom_min_amount is None and currency == "INR":
@@ -134,7 +143,9 @@ def check_payroll_reconciliation(
 
         if indian_statutory_scope and statutory_challans is not None:
             for head, fields in statutory_fields.items():
-                amount = parse_optional_decimal(first_supplied(row, *fields), head)
+                raw = first_supplied(row, *fields)
+                require_amount_currency(raw, currency, head)
+                amount = parse_optional_decimal(raw, head)
                 if amount:
                     statutory_deducted[head] += amount
                     statutory_rows[head].append(row)
@@ -167,10 +178,11 @@ def check_payroll_reconciliation(
         bank_rows_by_ekey: dict[str, list[dict[str, Any]]] = defaultdict(list)
         unresolved_bank_rows: list[dict[str, Any]] = []
         unresolved_employee_keys: set[str] = set()
+        uncertain_amounts: list[dict[str, Any]] = []
 
         for brow in bank_payments:
             amt = _net_pay(brow)
-            if amt <= Decimal("0"):
+            if amt == 0:
                 continue
             eid = _emp_id(brow)
             bank = _emp_bank(brow)
@@ -184,7 +196,11 @@ def check_payroll_reconciliation(
             conflict |= bool(id_matches and bank_matches and eid not in {_emp_id(row) for row in bank_matches})
             registered_accounts = {account for row in id_matches if (account := _emp_bank(row))}
             conflict |= bool(bank and registered_accounts and bank not in registered_accounts)
-            if conflict or len(matched_keys) > 1:
+            if amt is None or amt < 0:
+                uncertain_amounts.append(brow)
+                unresolved_employee_keys.update(matched_keys | {_emp_key(row) for row in bank_matches})
+                continue
+            if conflict or len(matched_keys) > 1 or not (eid or bank or nname):
                 unresolved_bank_rows.append(brow)
                 unresolved_employee_keys.update(matched_keys | {_emp_key(row) for row in bank_matches})
                 continue
@@ -208,7 +224,11 @@ def check_payroll_reconciliation(
         for ekey, reg_rows in sorted(reg_by_key.items()):
             if ekey in unresolved_employee_keys:
                 continue
-            reg_net = sum((_net_pay(r) for r in reg_rows), Decimal("0"))
+            amounts = [_net_pay(r) for r in reg_rows]
+            if None in amounts or ekey == "NAME:":
+                uncertain_amounts.extend(reg_rows)
+                continue
+            reg_net = sum((value for value in amounts if value is not None), Decimal("0"))
             paid_net = bank_paid_by_ekey.get(ekey, Decimal("0"))
             diff = paid_net - reg_net
             if abs(diff) > tolerance:
@@ -223,6 +243,12 @@ def check_payroll_reconciliation(
                     "innocent_alternatives": ["Separate reimbursement or TDS/advance adjustment paid in another bank batch."],
                     "citations": [make_citation(reg_rows[0], "HR net pay")] + [make_citation(b, "bank payout") for b in bank_rows_by_ekey[ekey][:3]],
                 })
+        if uncertain_amounts:
+            coverage.append({
+                "kind": "payroll_amount_unconfirmed", "count": len(uncertain_amounts),
+                "detail": "Confirm employee identity, net pay and bank payout direction, including any reversals, before comparing these payments.",
+                "citations": [make_citation(row, "Confirm net payout") for row in uncertain_amounts[:8]],
+            })
         if unresolved_bank_rows:
             coverage.append({
                 "kind": "payroll_bank_identity_unresolved", "count": len(unresolved_bank_rows),
@@ -235,10 +261,19 @@ def check_payroll_reconciliation(
     # 3. Month-over-Month Payroll Variance
     if prior_payroll is not None and mom_min_amount is not None:
         prior_by_key: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+        missing_pay: set[str] = set()
         for prow in prior_payroll:
-            prior_by_key[_emp_key(prow)] += _gross_pay(prow)
+            prior_amount = _gross_pay(prow)
+            if prior_amount is None:
+                missing_pay.add(_emp_key(prow))
+            else:
+                prior_by_key[_emp_key(prow)] += prior_amount
         for ekey, reg_rows in sorted(reg_by_key.items()):
-            cur_gross = sum((_gross_pay(r) for r in reg_rows), Decimal("0"))
+            current = [_gross_pay(r) for r in reg_rows]
+            if ekey in missing_pay or None in current or ekey == "NAME:":
+                coverage.append({"kind": "payroll_comparison_incomplete", "detail": "Confirm employee identity and pay in both periods before comparing pay."})
+                continue
+            cur_gross = sum((value for value in current if value is not None), Decimal("0"))
             pri_gross = prior_by_key.get(ekey, Decimal("0"))
             if pri_gross > Decimal("0"):
                 delta = cur_gross - pri_gross
@@ -270,15 +305,28 @@ def check_payroll_reconciliation(
     if statutory_challans is not None and indian_statutory_scope:
         challan_paid: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
         challan_cites: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        incomplete_heads: set[str] = set()
         for crow in statutory_challans:
             raw_head = str(crow.get("statutory_head") or crow.get("head") or crow.get("challan_type") or crow.get("type") or "").strip().lower().replace(" ", "_")
             head = _STATUTORY_HEAD_MAP.get(raw_head, raw_head)
-            amt = parse_optional_decimal(first_supplied(crow, "amount", "paid_amount", "challan_amount"), "challan_amount", Decimal("0"))
+            supplied = first_supplied(crow, "amount", "paid_amount", "challan_amount")
+            if supplied is None:
+                incomplete_heads.add(head)
+                continue
+            require_amount_currency(supplied, currency, "challan_amount")
+            amt = parse_decimal(supplied, "challan_amount")
             if head:
                 challan_paid[head] += amt
                 challan_cites[head].append(make_citation(crow, f"{head} challan {fmt_report_amount(amt, currency)}"))
         for head in statutory_fields:
             ded = statutory_deducted.get(head, Decimal("0"))
+            if ded > tolerance and (head not in challan_paid or head in incomplete_heads):
+                coverage.append({
+                    "kind": "payroll_challan_unconfirmed", "statutory_head": head.upper(),
+                    "detail": f"Confirm the {head.upper()} challan amount for this period before reporting a difference.",
+                    "citations": [make_citation(row, f"{head.upper()} deduction") for row in statutory_rows[head]],
+                })
+                continue
             paid = challan_paid.get(head, Decimal("0"))
             if ded > tolerance and (ded - paid) > tolerance:
                 shortfall = ded - paid
@@ -289,7 +337,7 @@ def check_payroll_reconciliation(
                     "statutory_head": head.upper(),
                     "currency": currency,
                     "excess_amount": fmt_report_amount(shortfall, currency),
-                    "calculation": f"Payroll deducted {head.upper()} {fmt_report_amount(ded, currency)} vs. challan paid {fmt_report_amount(paid, currency)}; unpaid shortfall = {fmt_report_amount(shortfall, currency)}.",
+                    "calculation": f"Payroll deducted {head.upper()} {fmt_report_amount(ded, currency)}. Supplied challans show {fmt_report_amount(paid, currency)}, a difference of {fmt_report_amount(shortfall, currency)}.",
                     "innocent_alternatives": ["A timely remittance may be missing from the export. Check the filing period and original payment receipt."],
                     "citations": [make_citation(row, f"{head.upper()} deduction") for row in statutory_rows[head]]
                     + challan_cites[head],

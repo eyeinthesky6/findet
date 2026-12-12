@@ -24,7 +24,28 @@ Run the commands using `python -B "<SKILL_DIR>/scripts/finance_department.py"` w
 
 Use the [monthly close plan](monthly-founder-review.md#run-the-monthly-close) to declare inputs and workstreams. The plan is optional when previewing gaps. `inputs_present` means that the paths and plan fields are available. The verification step establishes result quality and scope. `depends_on` marks work such as forecasts that can use a pending cash check. The runner gives the agent a list of workstreams, an `attention` queue and links to the management pack, decision follow-through and original check receipts. If an execution stops, `close.json` lists workstreams pending at its last checkpoint. Other work continues when one workstream is blocked. Native tools in the catalog remain callable independently, including for narrower or non-monthly cases. Use the [CLI reference](../references/cli-routing.md) for their contracts.
 
-Use CFO for trade-offs, priorities and management decisions. The controller owns the close and financial statement checks. Treasury owns cash and bank work. Payables, receivables, payroll and tax handle their respective evidence and obligations. Planning connects budgets, forecasts and margins. Controls investigates patterns and failures, and finance systems traces and assesses reports and tools. In a small business the same person may own several decisions. For a larger group run the work within each entity, period and currency and use existing approval chains for handoffs.
+## Answer the decision behind the question
+
+Lead with the most consequential supported answer, the source and date, and one action. When the records are incomplete, give the useful part now and name the missing record that could change the decision. A founder can ask any of these questions without selecting a role.
+
+| Question | Role | What to establish |
+| --- | --- | --- |
+| How is the business doing? | CFO | Explain the biggest supported change in profit or cash. Separate today's position from the forecast and carry forward open decisions. |
+| Can I rely on this month's figures? | Controller | Check the books against bank postings, statement totals and balances. Identify timing differences, unexplained balances and missing support. |
+| Can we cover the next payments? | Treasury | Compare checked cash with the minimum. Name the first week below it, the lowest projected balance and the payments or receipts to confirm. Keep today's gap separate from the total projected gap. Carry the [Treasury review](cfo-cashflow-runway.md) forward until the owner records an outcome. |
+| Which bills should I review before paying? | Payables | Trace bills through approvals, delivery, credits, split payments and bank postings. Distinguish a repeated export from a second payment. |
+| Which customers still owe us money? | Receivables | Show dated overdue balances. Reconcile allocations, deductions and posted credits before preparing a collection request. |
+| Did employees receive the intended amounts? | Payroll | Match net pay to employee and destination. Separate unclear payouts, confirmed amount differences and missing remittance records. |
+| Which tax differences need my CA? | Tax | Compare purchase, sales and withholding records for the confirmed registration and period. Ask for conflicting invoice dates or missing challans before concluding there is a shortfall. |
+| What changed against plan and can we afford a hire? | Planning | Compare paired figures, explain what drove the difference, and show the scenario assumptions. A monthly profit estimate alone cannot establish payment capacity. |
+| Where could money be leaking? | Controls | Trace the strongest signal back to its source. Test a legitimate explanation, give the next independent check and avoid double counting related findings. |
+| Why does my dashboard disagree with the books? | Finance systems | Check the definition, units and reporting dates first. Show the two comparable figures or identify the stale source to refresh. |
+
+Read the management pack's review queue and the relevant check receipt. A row count describes coverage. Use the underlying comparisons and original locations to answer the question. A failed review requires correction and a rerun before presenting the affected conclusions. A planned input that has not arrived can leave other checks usable. On refresh, revisit the same case and explain which conclusion changed.
+
+The close records selected authorized files in the case manifest with unverified ownership when no registration exists. Register known owners and independence using the evidence workflow. Keep originals intact, place derived mappings under the case's `working/` directory and retain original locators. Supply a changed export at a new path so earlier evidence remains reproducible. The preview leaves the evidence register unchanged.
+
+In a small business the same person may own several decisions. For a larger group run the work within each entity, period and currency and use existing approval chains for handoffs. Prepare proposed actions locally and check actual authority before acting outside the case.
 
 For cash tied up in operations, run `--module working_capital` or use the receivables, treasury, planning or CFO role. Start with the [working-capital evidence plan](monthly-founder-review.md#working-capital-and-collections-follow-up). Use `collections-close` when original invoices, receipts, allocations and posted bank credits become available.
 

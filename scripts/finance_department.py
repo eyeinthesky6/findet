@@ -131,10 +131,13 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         result: dict[str, Any] = {"status": "preview", "scope": close.scope, "company_id": close.company}
         if with_brief:
             try:
-                brief_ready = close.brief_files() or workstreams.get("cash", {}).get("status") == "inputs_present"
+                files, pending = close.brief_files()
+                brief_ready = files or any(workstreams.get(key, {}).get("status") == "inputs_present" for key in ("cash", "forecast"))
                 result["cfo_brief"] = {"status": "inputs_present"} if brief_ready else {
-                    "status": "waiting_for_evidence", "any_of": ["pnl", "ar_ap", "cash"],
+                    "status": "waiting_for_evidence", "any_of": ["pnl", "ar_ap", "cash", "forecast"],
                 }
+                if pending:
+                    result["cfo_brief"] = {"status": "needs_review" if brief_ready else "waiting_for_evidence", "reason": pending[0]}
             except CaseInputMissing as exc:
                 result["cfo_brief"] = {"status": "waiting_for_evidence", "reason": str(exc)}
             except (CaseError, FinDataError, OSError, ValueError) as exc:
@@ -142,8 +145,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     else:
         pack = close.run(chosen, include_brief=with_brief)
         workstreams = pack["modules"]
-        ready = (chosen and all(item["status"] in {"checked", "not_applicable"} and not item.get("findings")
-                                for item in workstreams.values()) and not pack["task_errors"] and not pack["open_findings"]
+        ready = (chosen and not _gaps(workstreams) and not pack["task_errors"] and not pack["open_findings"]
                  and pack.get("report", {}).get("status") == "reviewed" and not pack["report"]["review"].get("warnings")
                  and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
                  and pack["cfo_brief"]["status"] in {"checked", "not_requested"})
@@ -163,7 +165,11 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     result["attention"] = _gaps(workstreams)
     brief = result.get("cfo_brief", {})
     if brief.get("status") in {"waiting_for_evidence", "needs_review", "error"}:
-        result["attention"].append({"workstream": "cfo_brief", **{key: brief[key] for key in ("status", "missing", "any_of", "reason", "next_input") if key in brief}})
+        entry = {"workstream": "cfo_brief", **{key: brief[key] for key in ("status", "missing", "any_of", "reason", "next_input", "actions") if key in brief}}
+        if brief.get("actions"):
+            result["attention"].insert(0, entry)
+        else:
+            result["attention"].append(entry)
     if not preview:
         receipt = close.directory / "department.json"
         result["receipt"] = str(receipt)

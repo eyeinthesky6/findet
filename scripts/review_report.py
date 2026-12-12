@@ -943,6 +943,12 @@ def review_case_deliverables(
             continue
 
         fid = vf["id"]
+        if vf.get("balance_evidence") and not any(
+            entry.get("action") == "match_cash_request" and entry.get("finding_id") == fid
+            and entry.get("review_scope") == vf.get("review_scope") and entry.get("balance_date") == vf.get("balance_date")
+            and entry.get("outputs") == vf["balance_evidence"] for entry in journal
+        ):
+            _add_issue(errors, "cash_request_proof_mismatch", f"Opening cash proof for '{fid}' differs from the case history.", finding_id=fid)
         substantive = vf["status"] != "insufficient_evidence"
         if strict_evidence and substantive and not vf["hypothesis_ids"]:
             _add_issue(errors, "missing_hypothesis_link", f"Finding '{fid}' needs a linked case hypothesis.", finding_id=fid)

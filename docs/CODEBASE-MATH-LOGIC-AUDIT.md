@@ -1,6 +1,58 @@
 # FinDet math and logic audit
 
-This audit uses the locally committed workspace and retrieval checkpoint `f4b4e9a` as its starting point. Coverage is organized by the work a user can run from the normal FinDet commands. Cases are synthetic unless an evidence source is identified. A verified discrepancy describes what the supplied records establish within their scope.
+## Cash decisions across closes
+
+Integration plan for [#32](https://github.com/eyeinthesky6/findet/issues/32)
+
+1. Reuse the weekly schedule and stress calculations. Keep payment timing and net movements available when the opening balance is unknown. Check the runway limit before rounding.
+2. Carry the first week below the operating minimum and the lowest projected balance into the management pack and CFO brief. Keep checked bank cash and predictions distinct.
+3. Use the existing decision register for a bank-backed shortfall, preserving the original evidence and requiring an explicit outcome. Exercise missing inputs, reruns and the next month without migrating cases or adding another store.
+
+### Reproducible examples
+
+The arithmetic follows [the cash flow statement method](https://business.gov.au/finance/cash-flow/set-up-a-cash-flow-statement). Each week's closing cash equals opening cash plus receipts less payments. Future receipts and payments are estimates. The operating minimum comes from the company.
+
+| Controlled input | Expected result | Code and verification |
+| --- | --- | --- |
+| INR 500 due, opening unknown | Scheduled movement is negative INR 500. No deficit can be measured yet. Each currency needs its own balance. | [Forecast and stress calculations](../scripts/checks/finance_ops.py) and [brief regressions](../tests/test_cfo_brief_e2e.py) |
+| INR 1,250 opening, INR 1,000 minimum, INR 300 due in week two and INR 200 in week four | First below the minimum in week two at INR 950. Lowest closing cash is INR 750. The total projected gap is INR 250. One review survives a retry. A changed evidence reference fails report review. | [Monthly close](../scripts/finance_close.py), [report review](../scripts/review_report.py) and [bills followed by bank evidence](../tests/test_finance_close.py) |
+| INR 1,250 against INR 1,300 required, then INR 1,500 a month later | The current INR 50 gap disappears. The accepted review carries forward until an outcome is recorded with evidence. | [Decision register](../scripts/finance_decisions.py) and [two-month close](../tests/test_finance_close.py) |
+| INR 1,199 opening, weekly net burn INR 100, target 12 weeks | The target requires INR 1,200. The INR 1 warning survives display rounding. | [Runway boundary](../tests/test_cfo_brief_e2e.py) |
+| INR 120 of supplier bills, INR 10 from a customer and INR 1,000 with missing or conflicting direction | The directional estimate is negative INR 110. The unclassified INR 1,000 remains visible for confirmation. A supplier inferred from a name is an assumption. | [Shared ageing and forecast rules](../scripts/checks/finance_ops.py) and [direction checks](../tests/test_cfo_brief_e2e.py) |
+
+The [cash playbook](../playbooks/cfo-cashflow-runway.md) covers the evidence request, weekly timing limits and decision handoff. Rerun the affected checks to refresh a prior case. The new cache rule applies to `cfo-cashflow` and `spend-summary`. Old receipts stay in the case history.
+
+## Department checks for the India close
+
+Integration plan for [#32](https://github.com/eyeinthesky6/findet/issues/32), [#33](https://github.com/eyeinthesky6/findet/issues/33) and [#30](https://github.com/eyeinthesky6/findet/issues/30)
+
+1. Follow the installed role catalog through the monthly runner, native checks, case receipts, decision register and CFO brief. Test a supported question, a missing input and a retry. Retain the existing roles, approvals and case history.
+2. Recompute cash gaps, changes in profit, budget comparisons and settlement exceptions. Fix the owner of each discrepancy. Carry uncertainty and the next evidence request through the same management pack.
+3. Exercise the existing India workflows and the focused math checks. Keep new departments, new integrations and wider rollout separate. No case migration is planned.
+
+### What changed and how to verify it
+
+The [department questions](../playbooks/finance-department.md#answer-the-decision-behind-the-question) define the first answer each role should give. Each row below identifies a bounded check of the underlying software. Controlled files exercise the calculations and workflow. They cannot establish live host behavior or the completeness of a particular company's records.
+
+| Area | Failure or question | Corrected behavior and evidence |
+| --- | --- | --- |
+| CFO and Treasury | A supplied INR 250,000 balance against an INR 300,000 minimum produced no action without a forecast. The monthly brief could also lose the forecast's minimum. | The brief shows the INR 50,000 gap and the source confidence. A lower projected balance is a separate total. Cash at the minimum does not breach it. A different entity, period, opening balance or currency cannot silently supply a forecast. See [brief checks](../tests/test_cfo_brief_e2e.py) and [two consecutive closes](../tests/test_finance_close.py). |
+| Planning | A one-third prior gross margin rounded to 33.33% understated the revenue effect by INR 10 on a revenue increase of INR 300,000. Unpaired accounts appeared as zero. | The bridge uses the original profit and revenue, rounds at the currency boundary and assigns the remainder to the rate effect. The INR 100,000 scale effect and negative INR 50,000 rate effect explain INR 50,000 gross profit growth. Incomplete comparisons retain paired subtotals and withhold full totals. An explicit zero budget has no percentage denominator. See [scenario and budget checks](../tests/test_cfo_brief_e2e.py). |
+| Payroll and Tax | Missing net pay, unclear payouts or an absent challan could produce a quantified difference. The same invoice number on two dates could combine into a false GST match. | Hold the affected comparisons, retain independently supported differences and preserve explicit zeros. Separate reused dated invoices, retain same-date tax slabs and flag ambiguous dates. See [payroll checks](../tests/test_v16_payroll_tax_ar_close.py) and [GST regressions](../tests/test_financial_integrity_regressions.py). |
+| Controller, Payables and Receivables | Individual checks could succeed while a report failed because an authorized source was absent from the case register. A missing open-items file could block a valid P&L. | The runner preserves the existing source hash and ownership, records new external inputs as unverified and rejects in-place changes. The brief continues from available evidence. The pack includes matched settlements, bank and book checks, supporting records and remaining work. See [monthly workflows](../tests/test_finance_close.py) and [partial evidence and resume](../tests/test_finance_department.py). |
+| Controls and Finance systems | A count alone did not identify the affected record or the next check. | The pack reuses the reviewed case queue and links each check to its receipt. A copied skill exercises seven specialist checks, including a fee of INR 150 against a supplied INR 100 tariff. Separate dashboard tests distinguish stale, incomparable and differing metrics. See [installed roles](../tests/test_finance_department.py). |
+
+The checks retain the distinction between a supported difference, a proposed action and an observed outcome. The [recurring operations tests](../tests/test_finance_operations.py) cover approved intake, missing files, resumption and pausing. The [payout tests](../tests/test_adversarial_payout.py) cover evidence changes, interrupted review and approval timing. No test grants authority to post, pay, file or contact a third party.
+
+### Verification on the December 12 working tree
+
+The focused math audit (`python -B tools/run_math_audit.py --quick`) passed 173 tests and static safety checks. The 24 rounding advisories were 14 percentage or percentage-point displays, one duration display, six forensic distribution diagnostics and three INR withholding estimate calls. These are review locations, not 24 failed calculations.
+
+A separate set of 92 tests and 11 subtests passed across the monthly close, installed departments, recurring operations, working capital, workspace memory, five-dimension review, first use, source repair and restore, bank register, payout reassessment, CFO brief, payroll, tax, receivables, controls and SQLite continuity. The two runs used separate test files. The counts exclude additional targeted reruns. The complete local suite, live model sessions and deployment were outside this check.
+
+## Previous audit
+
+The previous audit used the locally committed workspace and retrieval checkpoint `f4b4e9a` as its starting point. Coverage is organized by the work a user can run from the normal FinDet commands. Cases are synthetic unless an evidence source is identified. A verified discrepancy describes what the supplied records establish within their scope.
 
 ## Confirmed defects fixed
 

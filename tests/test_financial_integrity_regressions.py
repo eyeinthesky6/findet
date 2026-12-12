@@ -188,6 +188,27 @@ class TestFinancialIntegrityRegressions(unittest.TestCase):
             check_cfo_cashflow_forecast(bank, cash_balance="1000", cash_balance_date="2025-12-31", as_of_date="2026-01-01")
 
 
+    def test_gst_reused_invoice_dates_do_not_collapse_or_cross_match(self) -> None:
+        row = {"supplier_gstin": "29AABCS1234E1ZP", "invoice_no": "INV-001", "date": "2026-03-20",
+               "taxable_value": "100", "igst": "18", "invoice_value": "118"}
+        earlier = {**row, "date": "2025-03-20"}
+        combined = {**row, "taxable_value": "200", "igst": "36", "invoice_value": "236"}
+        for portal in ([earlier, row], [row, earlier]):
+            result = check_gst_itc_reconciliation([combined], portal)
+            self.assertEqual(result["input_summary"]["exact_matches"], 0)
+            self.assertEqual(result["input_summary"]["mismatches_count"], 1)
+            self.assertEqual(result["input_summary"]["in_gstr2b_missing_in_books_count"], 1)
+            ambiguous = check_gst_itc_reconciliation([{**row, "date": ""}], portal)
+            self.assertEqual(ambiguous["input_summary"]["exact_matches"], 0)
+            self.assertIn("gst_invoice_date_ambiguous", {g["kind"] for g in ambiguous["coverage_limitations"]})
+            self.assertFalse(ambiguous["findings"])
+        paired = check_gst_itc_reconciliation([combined, earlier], [earlier, row, row])
+        self.assertEqual(paired["input_summary"]["exact_matches"], 2)
+        self.assertFalse(paired["findings"])
+        different_dates = check_gst_itc_reconciliation([row], [{**row, "date": "2026-03-21"}])
+        self.assertFalse(different_dates["findings"])
+        self.assertIn("gst_invoice_date_ambiguous", {g["kind"] for g in different_dates["coverage_limitations"]})
+
     def test_rule37_requires_evidence_of_full_settlement(self) -> None:
         invoice = {
             "gstin": "27ABCDE1234F1Z5", "invoice_no": "I1", "date": "2025-01-01", "currency": "INR",

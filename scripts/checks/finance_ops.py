@@ -34,10 +34,10 @@ from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
 _OPEN_AP_TOKENS = frozenset(
-    {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
+    {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR", "SUPPLIER", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
 )
 _OPEN_AR_TOKENS = frozenset(
-    {"AR", "RECEIVABLE", "RECEIVABLES", "SALES", "SALES_INVOICE", "INFLOW", "DEBTORS", "DEBTOR"}
+    {"AR", "RECEIVABLE", "RECEIVABLES", "CUSTOMER", "SALES", "SALES_INVOICE", "INFLOW", "DEBTORS", "DEBTOR"}
 )
 _MSME_INDICATOR_KEYS = (
     "msme_category",
@@ -52,18 +52,50 @@ _MSME_INDICATOR_KEYS = (
 
 def _resolve_open_item_side(row: dict[str, Any]) -> tuple[str, bool]:
     """Resolve explicit AP vs AR ledger side across common column aliases without silent AR bias."""
+    sides = set()
     for key in ("ledger_side", "side", "direction", "record_type", "doc_type", "type"):
         raw = str(row.get(key) or "").strip().upper().replace(" ", "_")
         if not raw:
             continue
         if raw in _OPEN_AP_TOKENS:
-            return "AP", False
+            sides.add("AP")
         if raw in _OPEN_AR_TOKENS:
-            return "AR", False
-    has_msme_hint = any(str(row.get(k) or "").strip() for k in _MSME_INDICATOR_KEYS)
-    if has_msme_hint and not str(row.get("customer_name") or "").strip():
+            sides.add("AR")
+    if sides:
+        return (next(iter(sides)) if len(sides) == 1 else "UNKNOWN"), False
+    vendor = any(str(row.get(k) or "").strip() for k in ("vendor_name", "supplier_name", "vendor_id", "supplier_id"))
+    customer = any(str(row.get(k) or "").strip() for k in ("customer_name", "customer_id"))
+    if not vendor and not customer and any(str(row.get(k) or "").strip() for k in _MSME_INDICATOR_KEYS):
         return "AP", True
-    return "AR", True
+    if vendor == customer:
+        return "UNKNOWN", False
+    return ("AP" if vendor else "AR"), True
+
+
+def _direction_limits(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    limits: list[dict[str, Any]] = []
+    unresolved: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    inferred: dict[str, int] = defaultdict(int)
+    for item in items:
+        if item["side"] == "UNKNOWN":
+            unresolved[item["currency"]].append(item)
+        elif item["side_inferred"]:
+            inferred[item["currency"]] += 1
+    for currency, rows in sorted(unresolved.items()):
+        total = sum((abs(item["amount"]) for item in rows), Decimal("0"))
+        limits.append({
+            "kind": "open_items_direction_unknown", "currency": currency,
+            "detail": f"Confirm whether each of {len(rows)} open items totalling {currency} {fmt_report_amount(total, currency)} "
+                      "is payable or receivable. Their direction is missing or conflicting, so they are outside the cash schedule.",
+            "citations": [make_citation(item["row"]) for item in rows[:6]],
+        })
+    for currency, count in sorted(inferred.items()):
+        limits.append({
+            "kind": "open_items_ledger_side_inferred", "currency": currency,
+            "detail": f"Confirm whether the {count} open {currency} item(s) with inferred direction are payable or receivable. "
+                      "The estimate uses the supplier or customer fields.",
+        })
+    return limits
 
 
 def _decimal_median(values: list[Decimal]) -> Decimal:
@@ -494,7 +526,6 @@ def check_finance_ops_summary(
             and any(k in r for k in ("udyam_no", "udyam_reg_no", "udyam_registration", "udyam"))
             for r in open_invoices
         )
-        inferred_side_count = 0
         assumed_due_count = 0
         for row in open_invoices:
             amt = parse_decimal(row.get("amount"), field_name="open_invoice.amount")
@@ -507,8 +538,6 @@ def check_finance_ops_summary(
                 assumed_due_count += 1
             cur = resolve_currency(row, default_currency)
             side, side_inferred = _resolve_open_item_side(row)
-            if side_inferred:
-                inferred_side_count += 1
             max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
             parsed_open.append(
                 {
@@ -516,6 +545,7 @@ def check_finance_ops_summary(
                     "id": record_id_of(row),
                     "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
                     "side": side,
+                    "side_inferred": side_inferred,
                     "inv_date": inv_dt,
                     "due_date": due_dt,
                     "anchor_date": inv_dt if ageing_basis == "invoice_date" else due_dt,
@@ -535,13 +565,7 @@ def check_finance_ops_summary(
                     "currency": cur,
                 }
             )
-        if inferred_side_count:
-            coverage.append(
-                {
-                    "kind": "open_items_ledger_side_inferred",
-                    "detail": f"{inferred_side_count} open item(s) omitted explicit ledger_side/record_type; defaulted side cleanly without assuming all items are AR.",
-                }
-            )
+        coverage.extend(_direction_limits(parsed_open))
         if assumed_due_count:
             coverage.append(
                 {
@@ -1134,6 +1158,23 @@ def _simulate_cashflow_schedule(
     return (min_bal if min_bal is not None else start_cash), min_week, first_neg_week, min_week_rows, schedule
 
 
+def cash_outlook(weeks: list[dict[str, Any]], floor: Decimal, currency: str) -> dict[str, Any]:
+    """Use the first week below the minimum for timing and the lowest close for sizing."""
+    if not weeks or any(w.get("closing_cash") in (None, "") or w.get("week") is None for w in weeks):
+        return {}
+    balances = [(parse_decimal(w["closing_cash"], "closing_cash"), w) for w in weeks]
+    low, trough = min(balances, key=lambda pair: pair[0])
+    first = next((w for balance, w in balances if balance < floor), {})
+    return {
+        "first_below_week": first.get("week"),
+        "first_below_start": first.get("week_start"),
+        "first_below_end": first.get("week_end"),
+        "trough_week": trough["week"],
+        "trough_cash": fmt_report_amount(low, currency),
+        "projected_gap": fmt_report_amount(max(Decimal("0"), floor - low), currency),
+    }
+
+
 def check_cfo_cashflow_forecast(
     transactions: list[dict[str, Any]],
     *,
@@ -1229,7 +1270,6 @@ def check_cfo_cashflow_forecast(
         parsed_txns.append({"row": row, "date": dt, "ym": dt.strftime("%Y-%m"), "signed_amt": signed_amt, "currency": cur})
 
     parsed_open: list[dict[str, Any]] = []
-    cf_inferred_side = 0
     cf_assumed_due = 0
     future_open_count = 0
     for row in open_invoices or []:
@@ -1246,8 +1286,6 @@ def check_cfo_cashflow_forecast(
             cf_assumed_due += 1
         cur = resolve_currency(row, default_currency)
         side, side_inferred = _resolve_open_item_side(row)
-        if side_inferred:
-            cf_inferred_side += 1
         max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
         parsed_open.append(
             {
@@ -1255,6 +1293,7 @@ def check_cfo_cashflow_forecast(
                 "id": record_id_of(row),
                 "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
                 "side": side,
+                "side_inferred": side_inferred,
                 "inv_date": inv_dt,
                 "due_date": due_dt,
                 "amount": amt,
@@ -1267,18 +1306,12 @@ def check_cfo_cashflow_forecast(
             "kind": "post_cutoff_open_items_excluded",
             "detail": f"Excluded {future_open_count} open invoice(s) issued after the forecast as-of date.",
         })
-    if cf_inferred_side:
-        coverage.append(
-            {
-                "kind": "open_items_ledger_side_inferred",
-                "detail": f"{cf_inferred_side} open item(s) omitted explicit ledger_side/record_type; defaulted cash direction cleanly.",
-            }
-        )
+    coverage.extend(_direction_limits(parsed_open))
     if cf_assumed_due:
         coverage.append(
             {
                 "kind": "open_items_due_date_assumed_30d",
-                "detail": f"{cf_assumed_due} open item(s) omitted due_date; defaulted due_date to invoice date + 30 days.",
+                "detail": f"Confirm the due dates for {cf_assumed_due} open item(s). The forecast assumes 30 days from the invoice date.",
             }
         )
 
@@ -1314,13 +1347,6 @@ def check_cfo_cashflow_forecast(
             raise FinDataError("The opening cash balance needs an explicit currency. Set --default-currency to its currency for a mixed-currency forecast.")
         if balance_currency != "UNSPECIFIED":
             primary_cur = balance_currency
-    if opening_cash is None:
-        coverage.append(
-            {
-                "kind": "opening_cash_balance_missing",
-                "detail": f"No --cash-balance supplied; 13-week rolling cash floor and runway alerts assume {primary_cur} 0 starting cash unless provided.",
-            }
-        )
     min_runway = parse_decimal(min_runway_weeks, "min_runway_weeks")
     buffer_currency = resolve_currency({"amount": min_cash_buffer}, primary_cur)
     if buffer_currency != primary_cur:
@@ -1386,27 +1412,31 @@ def check_cfo_cashflow_forecast(
                 else:
                     upcoming_ap += o["amount"]
 
+        has_balance_basis = opening_cash is not None and cur == primary_cur
+        # Without an opening, the simulator accumulates relative movements only.
         start_cash = opening_cash if (opening_cash is not None and cur == primary_cur) else Decimal("0")
         runway_weeks: Decimal | None = None
-        if opening_cash is not None and cur == primary_cur and weekly_net_burn > Decimal("0"):
+        if has_balance_basis and weekly_net_burn > Decimal("0"):
             runway_weeks = (start_cash / weekly_net_burn).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
-            if runway_weeks < min_runway:
+            target_cash = weekly_net_burn * min_runway
+            if start_cash < target_cash:
                 finding_seq += 1
                 findings.append(
                     {
                         "id": f"OPS-{finding_seq:03d}",
                         "kind": "short_cash_runway",
-                        "status": "corroborated_suspicion" if runway_weeks < Decimal("8") else "unexplained_anomaly",
-                        "evidence_confidence": "high",
+                        "status": "unexplained_anomaly",
+                        "basis": "forecast",
+                        "evidence_confidence": "medium",
                         "currency": cur,
                         "runway_weeks": str(runway_weeks),
                         "weekly_net_burn": fmt_report_amount(weekly_net_burn, cur),
                         "opening_cash": fmt_report_amount(start_cash, cur),
-                        "excess_amount": fmt_report_amount(weekly_net_burn * min_runway - start_cash, cur),
+                        "excess_amount": fmt_report_amount(target_cash - start_cash, cur),
                         "calculation": (
-                            f"Opening cash {cur} {fmt_report_amount(start_cash, cur)} divided by historical weekly net burn "
-                            f"{cur} {fmt_report_amount(weekly_net_burn, cur)} yields {runway_weeks} weeks of runway "
-                            f"(below minimum target of {min_runway} weeks)."
+                            f"At {cur} {fmt_report_amount(weekly_net_burn, cur)} net burn per week, "
+                            f"{min_runway} weeks require {cur} {fmt_report_amount(target_cash, cur)}. "
+                            f"Opening cash is {cur} {fmt_report_amount(start_cash, cur)}."
                         ),
                         "citations": [make_citation(t["row"], f"{cur} {fmt_report_amount(t['signed_amt'], cur)}") for t in cur_txns[-5:]],
                         "alternative_explanations": [
@@ -1497,23 +1527,41 @@ def check_cfo_cashflow_forecast(
             },
         }
 
-        has_balance_basis = (opening_cash is not None and cur == primary_cur) or use_open_schedule
-        if has_balance_basis and first_neg_week is not None and min_week is not None:
+        if not has_balance_basis:
+            coverage.append({
+                "kind": "opening_cash_balance_missing", "currency": cur,
+                "detail": f"Supply the {cur} bank balance on {ref_date.isoformat()} to estimate available cash. "
+                          f"Use {cur} 0 only if the balance was zero.",
+            })
+            for week in schedule:
+                week["cumulative_net_movement"] = week["closing_cash"]
+                week["opening_cash"] = week["closing_cash"] = None
+            for scenario in stress_scenarios[cur].values():
+                scenario["lowest_cumulative_net_movement"] = scenario["trough_closing_cash"]
+                scenario.update(trough_closing_cash=None, trough_week=None, first_negative_week=None, breaches_zero=None)
+            continue
+
+        outlook = cash_outlook(schedule, cash_buffer, cur)
+        historical_summary[cur]["cash_outlook"] = outlook
+        if first_neg_week is not None and min_week is not None:
             finding_seq += 1
             crunch_drivers = min_week_rows or [t["row"] for t in cur_txns[-5:]]
             findings.append(
                 {
                     "id": f"OPS-{finding_seq:03d}",
                     "kind": "projected_cash_crunch",
-                    "status": "verified_discrepancy",
-                    "evidence_confidence": "high",
+                    "basis": "forecast",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "horizon_weeks": horizon_weeks,
+                    "first_below_week": outlook["first_below_week"],
                     "currency": cur,
                     "first_negative_week": first_neg_week["week"],
                     "trough_week": min_week["week"],
                     "trough_closing_cash": min_week["closing_cash"],
                     "excess_amount": fmt_report_amount(abs(min_bal), cur),
                     "calculation": (
-                        f"13-week rolling CFO cash flow projects deficit starting Week {first_neg_week['week']} "
+                        f"{horizon_weeks}-week rolling CFO cash flow projects deficit starting Week {first_neg_week['week']} "
                         f"({first_neg_week['week_start']}..{first_neg_week['week_end']}) with trough {cur} {min_week['closing_cash']} "
                         f"in Week {min_week['week']} (peak funding shortfall = {cur} {fmt_report_amount(abs(min_bal), cur)})."
                     ),
@@ -1524,9 +1572,7 @@ def check_cfo_cashflow_forecast(
                 }
             )
         elif (
-            has_balance_basis
-            and cur == primary_cur
-            and cash_buffer > Decimal("0")
+            cash_buffer > Decimal("0")
             and Decimal("0") <= min_bal < cash_buffer
             and min_week is not None
         ):
@@ -1537,15 +1583,19 @@ def check_cfo_cashflow_forecast(
                 {
                     "id": f"OPS-{finding_seq:03d}",
                     "kind": "cash_buffer_breach",
-                    "status": "corroborated_suspicion",
-                    "evidence_confidence": "high",
+                    "basis": "forecast",
+                    "status": "unexplained_anomaly",
+                    "evidence_confidence": "medium",
+                    "horizon_weeks": horizon_weeks,
+                    "first_below_week": outlook["first_below_week"],
                     "currency": cur,
                     "trough_week": min_week["week"],
                     "trough_closing_cash": min_week["closing_cash"],
                     "min_cash_buffer": fmt_report_amount(cash_buffer, cur),
                     "excess_amount": fmt_report_amount(shortfall, cur),
                     "calculation": (
-                        f"13-week rolling cash trough {cur} {min_week['closing_cash']} in Week {min_week['week']} "
+                        f"Cash first falls below the minimum in week {outlook['first_below_week']}. "
+                        f"The projected low of {cur} {min_week['closing_cash']} in Week {min_week['week']} "
                         f"dips below configured operating safety buffer {cur} {fmt_report_amount(cash_buffer, cur)} by {fmt_report_amount(shortfall, cur)}."
                     ),
                     "citations": [make_citation(r) for r in buf_drivers[:6]],
@@ -1556,8 +1606,7 @@ def check_cfo_cashflow_forecast(
             )
 
         if (
-            has_balance_basis
-            and use_open_schedule
+            use_open_schedule
             and upcoming_ar > Decimal("0")
             and first_neg_week is None
             and d_first_neg is not None
@@ -1569,6 +1618,8 @@ def check_cfo_cashflow_forecast(
                 {
                     "id": f"OPS-{finding_seq:03d}",
                     "kind": "cashflow_stress_vulnerability",
+                    "basis": "forecast",
+                    "horizon_weeks": horizon_weeks,
                     "status": "unexplained_anomaly",
                     "evidence_confidence": "medium",
                     "currency": cur,
@@ -1577,7 +1628,7 @@ def check_cfo_cashflow_forecast(
                     "trough_closing_cash": fmt_report_amount(d_min, cur),
                     "excess_amount": fmt_report_amount(abs(d_min), cur),
                     "calculation": (
-                        f"Base 13-week forecast stays positive, but a 14-day AR collection slip turns Week {d_first_neg['week']} "
+                        f"Base {horizon_weeks}-week forecast stays at or above zero, but a 14-day AR collection slip turns Week {d_first_neg['week']} "
                         f"negative with trough {cur} {fmt_report_amount(d_min, cur)} in Week {d_min_wk['week']}."
                     ),
                     "citations": [make_citation(r) for r in stress_drivers[:6]],

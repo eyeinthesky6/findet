@@ -25,6 +25,7 @@ from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
 from finmath import (  # noqa: E402
     FINDET_VERSION,
     FinDataError,
+    amount_currency,
     atomic_write_text,
     first_supplied,
     fmt_report_amount,
@@ -32,10 +33,14 @@ from finmath import (  # noqa: E402
     load_records,
     make_citation,
     parse_optional_decimal,
+    quantize_money,
+    require_amount_currency,
     require_single_currency,
     workspace_output_path,
 )
 from checks.bank_register import register_movements  # noqa: E402
+from checks.finance_ops import cash_outlook  # noqa: E402
+from finance_decisions import cash_review_key  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
 
 _MODES = ("simple", "guided", "advanced")
@@ -94,11 +99,19 @@ def _snapshot_sources(rows: list[dict[str, Any]]) -> dict[str, list[str]]:
 
 def _forecast_summary(
     cashflow: dict[str, Any], entity: str, period: str, currency: str, limits: list[str],
+    floor: Decimal | None = None,
 ) -> dict[str, Any]:
-    if cashflow.get("check") != "cfo_cashflow":
-        return cashflow.get("summary") or cashflow
     scope = cashflow.get("review_scope") or {}
     params = cashflow.get("parameters") or {}
+    if cashflow.get("check") != "cfo_cashflow":
+        summary = cashflow.get("summary") or cashflow
+        for block in (scope, params, cashflow, summary):
+            if (any(str(block[key]).strip().casefold() != entity.casefold() for key in ("entity", "entity_id") if block.get(key))
+                    or any(str(block[key])[:7] != period for key in ("period", "as_of_date") if block.get(key))
+                    or any(str(block[key]).upper() != currency for key in ("currency", "opening_cash_currency") if block.get(key))):
+                limits.append("Cash forecast covers a different entity, period or currency. Run it for this brief.")
+                return {}
+        return summary
     source_entity = str(scope.get("entity_id") or params.get("entity_id") or "").strip()
     source_period = str(scope.get("period") or str(params.get("as_of_date") or "")[:7])
     if ((source_entity and source_entity.casefold() != entity.strip().casefold())
@@ -114,19 +127,25 @@ def _forecast_summary(
     opening_currency = params.get("opening_cash_currency") or params.get("default_currency")
     if not opening_currency and len(currencies) == 1:
         opening_currency = currency
-    if opening_currency != currency or params.get("opening_cash") is None:
-        return {}
     weekly = (inputs.get("rolling_13_week_forecast") or {}).get(currency) or []
-    balances = [
-        (value, row["week"]) for row in weekly
-        if row.get("week") is not None and (value := _known_decimal(row.get("closing_cash"), "closing_cash")) is not None
-    ]
-    trough = min(balances, default=None)
+    if opening_currency != currency or params.get("opening_cash") is None:
+        request = f"Supply the {currency} bank balance for {entity} on {params.get('as_of_date') or period}."
+        last = weekly[-1] if weekly else {}
+        if last.get("cumulative_net_movement") is not None:
+            limits.append(f"Projected net movement through {last['week_end']} is {currency} {last['cumulative_net_movement']}. "
+                          "Available cash is unknown.")
+        limits.append(request)
+        return {"opening_request": request}
+    if floor is None:
+        floor = _known_decimal(params.get("min_cash_buffer"), "min_cash_buffer") or Decimal("0")
+    outlook = cash_outlook(weekly, floor, currency)
+    if not outlook:
+        limits.append("The weekly cash balances are incomplete. Refresh the forecast to check the lowest balance.")
     return {
         "opening_cash": params["opening_cash"],
+        "min_cash_buffer": params.get("min_cash_buffer"),
         "runway_weeks": currencies[currency].get("runway_weeks"),
-        "trough_cash": trough[0] if trough else None,
-        "trough_week": trough[1] if trough else None,
+        **outlook,
     }
 
 
@@ -172,6 +191,7 @@ def _pnl_totals(
     columns: dict[str, str],
     coa: dict[str, str],
     *,
+    currency: str,
     amount_field_override: str = "",
 ) -> dict[str, Decimal | None]:
     totals = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
@@ -203,8 +223,17 @@ def _pnl_totals(
                 incomplete.add(key)
             else:
                 seen.add(key)
+                require_amount_currency(value, currency, key)
                 totals[key] += parse_optional_decimal(value, key)
     return {key: total if key in seen and key not in incomplete else None for key, total in totals.items()}
+
+
+def _budget_totals(budget: Decimal, actual: Decimal, currency: str, gaps: list[dict[str, Any]]) -> dict[str, Any]:
+    paired = {"budget": fmt_report_amount(budget, currency), "actual": fmt_report_amount(actual, currency),
+              "variance": fmt_report_amount(actual - budget, currency)}
+    complete = not any(gap["kind"] == "bva_budget_pair_incomplete" for gap in gaps)
+    return {"paired_totals": paired, "total_budget": paired["budget"] if complete else None,
+            "total_actual": paired["actual"] if complete else None, "net_variance": paired["variance"] if complete else None}
 
 
 def _compute_budget_variance(
@@ -228,26 +257,31 @@ def _compute_budget_variance(
     outliers: list[dict[str, Any]] = []
 
     if wide_budget and wide_actual:
-        b_totals = _pnl_totals(budget_rows, columns, coa, amount_field_override="budget_amount")
+        b_totals = _pnl_totals(budget_rows, columns, coa, currency=currency, amount_field_override="budget_amount")
+        coverage = []
         b_sum = Decimal("0")
         a_sum = Decimal("0")
         for key in _PNL_COLUMNS:
             b_val = b_totals.get(key)
             a_val = pnl_totals.get(key)
             if b_val is None or a_val is None:
+                if b_val is not None or a_val is not None:
+                    coverage.append({"kind": "bva_budget_pair_incomplete", "category": key,
+                                     "detail": f"Confirm the budget and actual amounts for {key}."})
                 continue
             b_sum += b_val
             a_sum += a_val
             diff = a_val - b_val
-            pct = _q2((abs(diff) / abs(b_val)) * Decimal("100")) if b_val != Decimal("0") else (Decimal("100.00") if diff else Decimal("0.00"))
+            pct = abs(diff) * 100 / abs(b_val) if b_val else None
             favorable = (diff >= 0) if key == "revenue" else (diff <= 0)
             outliers.append({
                 "account": key,
                 "role": key,
-                "budget": str(_q2(b_val)),
-                "actual": str(_q2(a_val)),
-                "variance": str(_q2(diff)),
-                "variance_pct": str(pct),
+                "budget": fmt_report_amount(b_val, currency),
+                "actual": fmt_report_amount(a_val, currency),
+                "variance": fmt_report_amount(diff, currency),
+                "variance_pct": str(_q2(pct)) if pct is not None else None,
+                "material_outlier": bool(diff) and abs(diff) >= min_variance_amount and (pct is None or pct >= variance_pct),
                 "direction": "favorable" if favorable else "unfavorable",
                 "citations": [make_citation(budget_rows[0], f"budget {key}"), make_citation(pnl_rows[0], f"actual {key}")],
             })
@@ -256,9 +290,8 @@ def _compute_budget_variance(
             "currency": currency,
             "trust_status": trust,
             "mode": "wide_pnl",
-            "total_budget": str(_q2(b_sum)),
-            "total_actual": str(_q2(a_sum)),
-            "net_variance": str(_q2(a_sum - b_sum)),
+            "coverage": coverage,
+            **_budget_totals(b_sum, a_sum, currency, coverage),
             "outliers": outliers,
         }
 
@@ -274,18 +307,18 @@ def _compute_budget_variance(
         for idx, row in enumerate(src, 1):
             label = str(_mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category") or "").strip()
             raw_amt = _mapped_value(row, columns, amt_field if columns.get(amt_field) else "amount", *aliases)
-            if not label or raw_amt is None:
-                continue
-            amt = parse_optional_decimal(raw_amt, amt_field)
+            require_amount_currency(raw_amt, currency, amt_field)
+            amt = _known_decimal(raw_amt, amt_field)
             norm_lbl = " ".join(label.lower().split())
             role = str(row.get("account_role") or coa.get(norm_lbl) or "unmapped").strip().lower()
             entry = target_map.setdefault(norm_lbl, {"label": label, "role": role, "amt": Decimal("0"), "rows": []})
-            entry["amt"] += amt
+            if amt is not None:
+                entry["amt"] += amt
             entry["rows"].append(row)
             qty = _mapped_value(row, columns, "qty", "qty", "quantity", "units")
             n_rec: dict[str, Any] = {
                 "category": norm_lbl,
-                "amount": str(amt),
+                "amount": str(amt) if amt is not None else None,
                 "currency": currency,
                 "_source_file": row.get("_source_file", row.get("file", "bva")),
                 "_source_row": row.get("_source_row", row.get("row", idx)),
@@ -303,20 +336,20 @@ def _compute_budget_variance(
         variance_pct=variance_pct,
         min_variance_amount=min_variance_amount,
         default_currency=currency,
+        require_paired_budget=True,
     )
+    incomplete = {gap["category"] for gap in fpa_res["coverage_limitations"] if gap["kind"] == "bva_budget_pair_incomplete"}
     fpa_by_cat = {str(f.get("category") or ""): f for f in fpa_res.get("findings", []) if f.get("kind") == "bva_variance_outlier"}
 
     b_sum = Decimal("0")
     a_sum = Decimal("0")
-    for norm_lbl in sorted(set(b_map) | set(a_map)):
-        b_ent = b_map.get(norm_lbl, {})
-        a_ent = a_map.get(norm_lbl, {})
-        b_val = b_ent.get("amt", Decimal("0"))
-        a_val = a_ent.get("amt", Decimal("0"))
+    for norm_lbl in sorted((b_map.keys() & a_map.keys()) - incomplete - {"", "unknown"}):
+        b_ent, a_ent = b_map[norm_lbl], a_map[norm_lbl]
+        b_val, a_val = b_ent["amt"], a_ent["amt"]
         b_sum += b_val
         a_sum += a_val
         diff = a_val - b_val
-        pct = _q2((abs(diff) / abs(b_val)) * Decimal("100")) if b_val != Decimal("0") else (Decimal("100.00") if diff else Decimal("0.00"))
+        pct = _q2(abs(diff) * 100 / abs(b_val)) if b_val else None
         role = str(a_ent.get("role") or b_ent.get("role") or "unmapped")
         if role not in _PNL_COLUMNS:
             direction = "unknown"
@@ -327,10 +360,10 @@ def _compute_budget_variance(
         outliers.append({
             "account": str(a_ent.get("label") or b_ent.get("label") or norm_lbl),
             "role": role,
-            "budget": str(_q2(b_val)),
-            "actual": str(_q2(a_val)),
-            "variance": str(_q2(diff)),
-            "variance_pct": str(pct),
+            "budget": fmt_report_amount(b_val, currency),
+            "actual": fmt_report_amount(a_val, currency),
+            "variance": fmt_report_amount(diff, currency),
+            "variance_pct": str(pct) if pct is not None else None,
             "direction": direction,
             "material_outlier": fpa_match is not None,
             **({"fpa_calculation": fpa_match["calculation"]} if fpa_match else {}),
@@ -343,9 +376,7 @@ def _compute_budget_variance(
         "currency": currency,
         "trust_status": trust,
         "mode": "account_level",
-        "total_budget": str(_q2(b_sum)),
-        "total_actual": str(_q2(a_sum)),
-        "net_variance": str(_q2(a_sum - b_sum)),
+        **_budget_totals(b_sum, a_sum, currency, fpa_res["coverage_limitations"]),
         "outliers": outliers,
         "coverage": fpa_res.get("coverage_limitations", []),
     }
@@ -356,6 +387,7 @@ def _compute_segment_breakdown(
     columns: dict[str, str],
     coa: dict[str, str],
     total_revenue: Decimal | None,
+    currency: str = "",
 ) -> list[dict[str, Any]]:
     """Compute segment/business-line margin only when an explicit segment dimension is present."""
     if not rows:
@@ -395,10 +427,10 @@ def _compute_segment_breakdown(
         share_pct = _q2((s_rev / total_revenue) * Decimal("100")) if (s_rev is not None and total_revenue is not None and total_revenue > 0) else None
         out.append({
             "segment": seg,
-            "revenue": str(_q2(s_rev)) if s_rev is not None else None,
-            "cogs": str(_q2(s_cogs)) if s_cogs is not None else None,
-            "opex": str(_q2(s_opex)) if s_opex is not None else None,
-            "gross_profit": str(_q2(s_gp)) if s_gp is not None else None,
+            "revenue": fmt_report_amount(s_rev, currency) if s_rev is not None else None,
+            "cogs": fmt_report_amount(s_cogs, currency) if s_cogs is not None else None,
+            "opex": fmt_report_amount(s_opex, currency) if s_opex is not None else None,
+            "gross_profit": fmt_report_amount(s_gp, currency) if s_gp is not None else None,
             "gross_margin_pct": str(gm_pct) if gm_pct is not None else None,
             "revenue_share_pct": str(share_pct) if share_pct is not None else None,
         })
@@ -409,7 +441,7 @@ def _compute_driver_bridge(
     *,
     rev: Decimal | None,
     gross_profit: Decimal | None,
-    gross_margin_pct: Decimal | None,
+    currency: str,
     operating_profit: Decimal | None,
     prior_facts: dict[str, Decimal],
     latest_prev_period: str | None,
@@ -430,21 +462,21 @@ def _compute_driver_bridge(
     opex_delta = cur_opex - prev_opex
     op_delta = operating_profit - prev_op
 
-    prev_gm_pct = prior_facts.get("gross_margin_pct")
     scale_eff: Decimal | None = None
     rate_eff: Decimal | None = None
-    if prev_gm_pct is not None and gross_margin_pct is not None:
-        scale_eff = _q2((rev_delta * prev_gm_pct) / Decimal("100"))
-        rate_eff = _q2((rev * (gross_margin_pct - prev_gm_pct)) / Decimal("100"))
+    if prev_rev > 0 and rev > 0:
+        # Use the underlying ratio. Assign the minor-unit remainder to the rate effect.
+        scale_eff = quantize_money(rev_delta * prev_gp / prev_rev, currency)
+        rate_eff = quantize_money(gp_delta, currency) - scale_eff
 
     return {
         "prior_period": latest_prev_period,
-        "revenue_delta": str(_q2(rev_delta)),
-        "gross_profit_delta": str(_q2(gp_delta)),
+        "revenue_delta": fmt_report_amount(rev_delta, currency),
+        "gross_profit_delta": fmt_report_amount(gp_delta, currency),
         "revenue_scale_margin_effect": str(scale_eff) if scale_eff is not None else None,
         "gross_margin_rate_effect": str(rate_eff) if rate_eff is not None else None,
-        "opex_delta": str(_q2(opex_delta)),
-        "operating_profit_delta": str(_q2(op_delta)),
+        "opex_delta": fmt_report_amount(opex_delta, currency),
+        "operating_profit_delta": fmt_report_amount(op_delta, currency),
         "learned_driver_links": driver_rules,
     }
 
@@ -488,6 +520,8 @@ def build_cfo_brief(
     cur = require_single_currency(combined, default_currency=currency) if combined else (currency.strip().upper() or "INR")
     if currency.strip() and cur != currency.strip().upper():
         raise FinDataError("The CFO inputs must match the requested currency.")
+    require_amount_currency(cash_balance, cur, "Cash")
+    require_amount_currency(min_cash_buffer, cur, "Minimum cash balance")
 
     store = FinDetStateStore(store_dir) if store_dir else None
     stale_sources: list[dict[str, Any]] = []
@@ -536,7 +570,7 @@ def build_cfo_brief(
         limitations.append(f"{len(stale_sources)} registered source file(s) changed or missing since intake; refresh before relying on affected metrics.")
 
     # 1. P&L / Margin facts
-    pnl = _pnl_totals(pnl_rows, eff_col_map, eff_coa)
+    pnl = _pnl_totals(pnl_rows, eff_col_map, eff_coa, currency=cur)
     rev, cogs, opex = (pnl[key] for key in _PNL_COLUMNS)
     missing_pnl = [key for key, value in pnl.items() if value is None]
     if missing_pnl:
@@ -547,10 +581,12 @@ def build_cfo_brief(
 
     # 2. Cash & Runway (reusing cfo-cashflow output if supplied, or direct cash balance)
     cash_bal = _known_decimal(cash_balance, "cash_balance")
-    buf = parse_optional_decimal(min_cash_buffer, "min_cash_buffer", default=Decimal("0")) or Decimal("0")
+    buf = _known_decimal(min_cash_buffer, "min_cash_buffer")
     runway_weeks: Decimal | None = None
     trough_cash: Decimal | None = None
     trough_week: int | None = None
+    summ: dict[str, Any] = {}
+    forecast_request = ""
     cash_trust = "unknown"
     cash_source = "cash_input"
     forecast_for_snapshot: dict[str, Any] | None = None
@@ -565,7 +601,18 @@ def build_cfo_brief(
         bank_receipt = bank_register[1]
         cash_source = f"{bank_receipt['path']}#cash_register_review.bank_closing_by_currency.{cur}"
     if cashflow_json:
-        summ = _forecast_summary(cashflow_json, entity, period, cur, limitations)
+        summ = _forecast_summary(cashflow_json, entity, period, cur, limitations, buf)
+        if bank_receipt and cashflow_json.get("check") == "cfo_cashflow":
+            source = cashflow_json.get("input_summary") or {}
+            if ((cashflow_json.get("parameters") or {}).get("as_of_date") != actual_date
+                    or (source.get("opening_cash_basis") == "case_bank_register"
+                        and (not bank_accounts or source.get("opening_cash_bank_accounts") != bank_accounts))):
+                limitations.append("Rerun the forecast for the checked bank date and accounts.")
+                summ = {}
+        if any((tag := amount_currency(summ.get(key))) and tag != cur
+               for key in ("opening_cash", "cash_balance", "min_cash_buffer", "trough_cash", "minimum_projected_cash")):
+            limitations.append("Forecast amounts use a different currency. Supply the forecast in the brief currency.")
+            summ = {}
         opening = _known_decimal(first_supplied(summ, "opening_cash", "cash_balance"), "cash_balance")
         if cash_bal is not None and opening is not None and cash_bal != opening:
             limitations.append("The forecast used a different opening balance. Rerun it with the current cash balance.")
@@ -573,14 +620,22 @@ def build_cfo_brief(
         elif cash_bal is None:
             cash_bal = opening
             cash_source = "cash_forecast"
+        if buf is None:
+            buf = _known_decimal(summ.get("min_cash_buffer"), "min_cash_buffer")
         runway_weeks = _known_decimal(summ.get("runway_weeks"), "runway_weeks")
         trough_cash = _known_decimal(first_supplied(summ, "trough_cash", "minimum_projected_cash"), "trough_cash")
         if summ.get("trough_week") is not None:
             trough_week = int(summ["trough_week"])
         if not summ:
             limitations.append("The supplied forecast has no usable cash and runway values for this brief.")
-        elif cashflow_json.get("check") == "cfo_cashflow":
+        elif cashflow_json.get("check") == "cfo_cashflow" and opening is not None:
             inputs = cashflow_json.get("input_summary") or {}
+            for gap in cashflow_json.get("coverage_limitations") or []:
+                if gap.get("currency", cur) != cur or not gap.get("detail"):
+                    continue
+                limitations.append(str(gap["detail"]))
+                if gap.get("kind") in {"open_items_direction_unknown", "open_items_ledger_side_inferred", "open_items_due_date_assumed_30d"}:
+                    forecast_request = forecast_request or str(gap["detail"])
             forecast_for_snapshot = {
                 "scope": cashflow_json.get("review_scope"),
                 "parameters": cashflow_json.get("parameters"),
@@ -633,6 +688,7 @@ def build_cfo_brief(
             if raw_amt is None:
                 incomplete_sides.add(side)
                 continue
+            require_amount_currency(raw_amt, cur, "Open balance")
             amt = parse_optional_decimal(raw_amt, "amount")
             file = first_supplied(row, "_source_file", "source_file", "file") or "ar_ap"
             line = first_supplied(row, "_source_row", "source_row", "row")
@@ -680,15 +736,15 @@ def build_cfo_brief(
         ("gross_margin_pct", gross_margin_pct, "(Revenue - COGS) / Revenue * 100"),
     ):
         if value is not None:
-            metrics_to_record.append((key, str(_q2(value)), definition, "stale" if has_stale else "verified", pnl_loc))
+            metrics_to_record.append((key, str(value) if key == "gross_margin_pct" else fmt_report_amount(value, cur), definition, "stale" if has_stale else "verified", pnl_loc))
     if cash_bal is not None:
-        metrics_to_record.append(("cash_balance", str(_q2(cash_bal)), "Closing/current cash balance", cash_trust, cash_source))
+        metrics_to_record.append(("cash_balance", fmt_report_amount(cash_bal, cur), "Closing/current cash balance", cash_trust, cash_source))
     if has_ar:
-        metrics_to_record.append(("ar_total", str(_q2(ar_total)), "Total open accounts receivable", ar_trust, side_locations["AR"]))
+        metrics_to_record.append(("ar_total", fmt_report_amount(ar_total, cur), "Total open accounts receivable", ar_trust, side_locations["AR"]))
         if ar_age_known:
-            metrics_to_record.append(("ar_overdue", str(_q2(ar_overdue)), "Overdue accounts receivable (>0 days past due)", ar_trust, side_locations["AR"]))
+            metrics_to_record.append(("ar_overdue", fmt_report_amount(ar_overdue, cur), "Overdue accounts receivable (>0 days past due)", ar_trust, side_locations["AR"]))
     if has_ap:
-        metrics_to_record.append(("ap_total", str(_q2(ap_total)), "Total open accounts payable", ap_trust, side_locations["AP"]))
+        metrics_to_record.append(("ap_total", fmt_report_amount(ap_total, cur), "Total open accounts payable", ap_trust, side_locations["AP"]))
 
     prior_facts: dict[str, Decimal] = {}
     latest_prev_period: str | None = None
@@ -736,8 +792,10 @@ def build_cfo_brief(
                         if r["period"] == latest_prev_period and r["trust_status"] in {"verified", "derived"}:
                             prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
 
-    var_pct_dec = parse_optional_decimal(variance_pct, "variance_pct", default=Decimal("15")) or Decimal("15")
-    min_var_dec = parse_optional_decimal(min_variance_amount, "min_variance_amount", default=Decimal("10000")) or Decimal("10000")
+    var_pct_dec = parse_optional_decimal(variance_pct, "variance_pct", default=Decimal("15"))
+    min_var_dec = parse_optional_decimal(min_variance_amount, "min_variance_amount", default=Decimal("10000"))
+    if var_pct_dec < 0 or min_var_dec < 0:
+        raise FinDataError("Budget variance thresholds must be nonnegative.")
     budget_variance = _compute_budget_variance(
         budget_rows=budget_rows,
         pnl_rows=pnl_rows,
@@ -749,11 +807,13 @@ def build_cfo_brief(
         min_variance_amount=min_var_dec,
         has_stale=has_stale,
     )
-    segment_breakdown = _compute_segment_breakdown(pnl_rows, eff_col_map, eff_coa, rev)
+    if budget_variance:
+        limitations.extend(gap["detail"] for gap in budget_variance["coverage"])
+    segment_breakdown = _compute_segment_breakdown(pnl_rows, eff_col_map, eff_coa, rev, cur)
     driver_bridge = _compute_driver_bridge(
         rev=rev,
         gross_profit=gross_profit,
-        gross_margin_pct=gross_margin_pct,
+        currency=cur,
         operating_profit=operating_profit,
         prior_facts=prior_facts,
         latest_prev_period=latest_prev_period,
@@ -762,21 +822,51 @@ def build_cfo_brief(
 
     # 5. Build prioritized CFO actions (combining liquidity, collections, margin & forensic decisions)
     actions: list[dict[str, Any]] = []
-    if trough_cash is not None and buf > 0 and trough_cash < buf:
+    floor = buf if buf is not None else Decimal("0")
+    current_gap = cash_bal is not None and cash_bal < floor
+    if cash_bal is not None and current_gap:
         actions.append({
             "priority": 1,
-            "title": f"Close projected cash buffer gap in week {trough_week or '?'}",
-            "impact": fmt_report_amount(buf - trough_cash, cur),
+            "title": "Check the opening cash shortfall" if cash_source == "cash_forecast" else "Check the current cash shortfall",
+            "impact": fmt_report_amount(floor - cash_bal, cur),
             "confidence": cash_trust,
-            "action": "Accelerate overdue collections and defer discretionary payables before the trough week.",
+            "action": f"The balance is below {cur} {fmt_report_amount(floor, cur)}. Confirm available cash and the next payments due.",
         })
+    if trough_cash is not None and trough_cash < floor and (cash_bal is None or not current_gap or trough_cash < cash_bal):
+        first = summ.get("first_below_week")
+        timing = f"starting in week {first}" if first else f"at the projected low in week {trough_week or '?'}"
+        window = (f" for {summ['first_below_start']} to {summ['first_below_end']}"
+                  if summ.get("first_below_start") and summ.get("first_below_end") else "")
+        actions.append({
+            "priority": 1,
+            "title": f"Check the projected cash buffer gap {timing}",
+            "impact": fmt_report_amount(floor - trough_cash, cur),
+            "confidence": "stale" if has_stale else "forecast",
+            "action": f"Confirm receipts and payments{window}. The total gap is largest in week {trough_week or '?'} "
+                      f"when projected cash reaches {cur} {fmt_report_amount(trough_cash, cur)}.",
+        })
+    if actions and bank_accounts:
+        review_key = cash_review_key(bank_accounts)
+        review = next((d for d in open_decisions if d.get("followup_key") == review_key), None)
+        if review:
+            for action in actions:
+                action["decision_id"] = review["decision_id"]
+            open_decisions.remove(review)
     if has_ar and ar_age_known and ar_overdue > 0:
         actions.append({
             "priority": 2,
             "title": "Collect overdue customer receivables",
             "impact": fmt_report_amount(ar_overdue, cur),
             "confidence": ar_trust,
-            "action": f"Follow up on {fmt_report_amount(ar_overdue, cur)} in past-due AR to strengthen cash runway.",
+            "action": "Check posted receipts and credits before following up on the overdue invoices.",
+        })
+    if has_ap and ap_age_known and ap_overdue > 0:
+        actions.append({
+            "priority": 2,
+            "title": "Review overdue supplier bills",
+            "impact": fmt_report_amount(ap_overdue, cur),
+            "confidence": ap_trust,
+            "action": "Check payments already made, disputed bills and agreed extensions before scheduling payment.",
         })
     for dec in open_decisions[:3]:
         actions.append({
@@ -791,19 +881,20 @@ def build_cfo_brief(
         if delta_gm <= Decimal("-2.00"):
             actions.append({
                 "priority": 2,
-                "title": f"Investigate gross margin drop ({delta_gm}% vs prior period)",
-                "impact": fmt_report_amount(abs(gross_profit - (rev * prior_facts["gross_margin_pct"] / Decimal("100"))), cur),
+                "title": f"Investigate gross margin drop ({abs(delta_gm)} percentage points vs prior period)",
+                "impact": (fmt_report_amount(abs(Decimal(driver_bridge["gross_margin_rate_effect"])), cur)
+                           if driver_bridge and driver_bridge["gross_margin_rate_effect"] is not None else "Review margin"),
                 "confidence": pnl_trust,
                 "action": "Review subcontractor/COGS spikes and unbilled revenue/rate discounts.",
             })
     if budget_variance:
-        for out in budget_variance.get("outliers", [])[:2]:
+        adverse = [item for item in budget_variance["outliers"] if item["direction"] == "unfavorable" and item["material_outlier"]]
+        for out in adverse[:2]:
             var_dec = abs(Decimal(out["variance"]))
-            pct_dec = Decimal(out["variance_pct"])
-            if out["direction"] == "unfavorable" and var_dec >= min_var_dec and pct_dec >= var_pct_dec:
+            if var_dec:
                 actions.append({
                     "priority": 2,
-                    "title": f"Address unfavorable budget variance on '{out['account']}' ({pct_dec}%)",
+                    "title": f"Address unfavorable budget variance on '{out['account']}' ({_variance_label(out)})",
                     "impact": fmt_report_amount(var_dec, cur),
                     "confidence": budget_variance["trust_status"],
                     "action": f"Actual {fmt_report_amount(Decimal(out['actual']), cur)} vs budget {fmt_report_amount(Decimal(out['budget']), cur)}; inspect underlying vouchers.",
@@ -812,12 +903,27 @@ def build_cfo_brief(
     actions.sort(key=lambda item: int(item["priority"]))
 
     # 6. Minimum Viable Truth / Next highest-value input
-    if open_needs:
+    if current_gap:
+        next_input = ("Confirm the next payment dates and amounts." if cash_trust == "verified"
+                      else "Confirm the latest bank balance and the next payments due.")
+    elif summ.get("opening_request"):
+        next_input = summ["opening_request"]
+    elif forecast_request:
+        next_input = forecast_request
+    elif summ.get("first_below_start"):
+        next_input = f"Confirm which receipts and payments will clear in the week starting {summ['first_below_start']}."
+    elif open_needs:
         next_input = open_needs[0]["smallest_input"]
     elif missing_pnl and pnl_rows:
         next_input = "Confirm the missing P&L amounts for this entity and period."
-    elif not has_ar or not has_ap:
+    elif budget_variance and budget_variance["coverage"]:
+        next_input = budget_variance["coverage"][0]["detail"]
+    elif has_ar != has_ap:
+        next_input = "Supply the open payables." if has_ar else "Supply the open receivables."
+    elif not has_ar:
         next_input = "Supply the open receivables and payables needed to finish the working-capital review."
+    elif cash_bal is None:
+        next_input = "Supply the latest bank balance for this entity."
     elif missing_pnl:
         next_input = "Supply the P&L for this entity and period."
     else:
@@ -827,16 +933,17 @@ def build_cfo_brief(
         "entity": entity,
         "period": period,
         "currency": cur,
-        "revenue": str(_q2(rev)) if rev is not None else None,
-        "gross_profit": str(_q2(gross_profit)) if gross_profit is not None else None,
+        "revenue": fmt_report_amount(rev, cur) if rev is not None else None,
+        "gross_profit": fmt_report_amount(gross_profit, cur) if gross_profit is not None else None,
         "gross_margin_pct": str(gross_margin_pct) if gross_margin_pct is not None else None,
-        "operating_profit": str(_q2(operating_profit)) if operating_profit is not None else None,
-        "cash_balance": str(_q2(cash_bal)) if cash_bal is not None else None,
+        "operating_profit": fmt_report_amount(operating_profit, cur) if operating_profit is not None else None,
+        "cash_balance": fmt_report_amount(cash_bal, cur) if cash_bal is not None else None,
+        "min_cash_buffer": fmt_report_amount(buf, cur) if buf is not None else None,
         "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
-        "ar_total": str(_q2(ar_total)) if has_ar else None,
-        "ar_overdue": str(_q2(ar_overdue)) if has_ar and ar_age_known else None,
-        "ap_total": str(_q2(ap_total)) if has_ap else None,
-        "ap_overdue": str(_q2(ap_overdue)) if has_ap and ap_age_known else None,
+        "ar_total": fmt_report_amount(ar_total, cur) if has_ar else None,
+        "ar_overdue": fmt_report_amount(ar_overdue, cur) if has_ar and ar_age_known else None,
+        "ap_total": fmt_report_amount(ap_total, cur) if has_ap else None,
+        "ap_overdue": fmt_report_amount(ap_overdue, cur) if has_ap and ap_age_known else None,
         "dso_days": str(dso_days) if dso_days is not None else None,
         "dpo_days": str(dpo_days) if dpo_days is not None else None,
         "trust": {"pnl": pnl_trust, "cash": cash_trust, "working_capital": working_capital_trust, "receivables": ar_trust, "payables": ap_trust},
@@ -888,7 +995,7 @@ def build_cfo_brief(
         "mode": m,
         "kpis": kpis,
         "prior_period_deltas": {
-            k: str(_q2(Decimal(str(kpis[k])) - prior_facts[k]))
+            k: fmt_report_amount(Decimal(str(kpis[k])) - prior_facts[k], "" if k == "gross_margin_pct" else cur)
             for k in ("revenue", "gross_margin_pct", "operating_profit")
             if kpis.get(k) is not None and k in prior_facts
         },
@@ -900,6 +1007,10 @@ def build_cfo_brief(
         "next_smallest_input": next_input,
         "markdown": rendered,
     }
+
+
+def _variance_label(item: dict[str, Any]) -> str:
+    return f"{item['variance_pct']}%" if item["variance_pct"] is not None else "zero budget, percentage unavailable"
 
 
 def _render_brief(
@@ -918,7 +1029,7 @@ def _render_brief(
     segment_breakdown: list[dict[str, Any]] | None = None,
     driver_bridge: dict[str, Any] | None = None,
 ) -> str:
-    lines = [f"## Business Health Brief — {entity} ({period})", ""]
+    lines = [f"## Business Health Brief — {entity} ({period})", "", f"Amounts in {cur}.", ""]
     lines.append("### What Happened")
     if kpis["revenue"] is not None:
         margin = f"{kpis['gross_margin_pct']}%" if kpis["gross_margin_pct"] is not None else "unknown"
@@ -930,18 +1041,22 @@ def _render_brief(
         )
     if kpis["cash_balance"] is not None:
         runway_part = f" | Estimated runway: **{kpis['runway_weeks']} weeks**" if kpis["runway_weeks"] else ""
-        lines.append(f"- Cash on hand: **{fmt_report_amount(Decimal(kpis['cash_balance']), cur)}**{runway_part}")
+        cash_label = {"verified": "Checked bank balance", "derived": "Forecast opening cash",
+                      "stale": "Last recorded cash (stale)"}.get(kpis["trust"]["cash"], "Supplied cash (unverified)")
+        lines.append(f"- {cash_label}: **{cur} {fmt_report_amount(Decimal(kpis['cash_balance']), cur)}**{runway_part}")
     if kpis["ar_total"] is not None:
         overdue = kpis["ar_overdue"]
         ageing = f"{fmt_report_amount(Decimal(overdue), cur)} overdue" if overdue is not None else "overdue amount unknown"
         lines.append(f"- Open receivables: **{fmt_report_amount(Decimal(kpis['ar_total']), cur)}** (**{ageing}**)")
     if kpis["ap_total"] is not None:
-        lines.append(f"- Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}**")
+        overdue = kpis["ap_overdue"]
+        ageing = f"{fmt_report_amount(Decimal(overdue), cur)} overdue" if overdue is not None else "overdue amount unknown"
+        lines.append(f"- Open payables: **{fmt_report_amount(Decimal(kpis['ap_total']), cur)}** (**{ageing}**)")
     if budget_variance and budget_variance.get("outliers"):
         top = budget_variance["outliers"][0]
         lines.append(
             f"- Budget vs Actual top variance: **{top['account']}** is **{top['direction']}** "
-            f"({fmt_report_amount(Decimal(top['variance']), cur)}, {top['variance_pct']}%)"
+            f"({fmt_report_amount(Decimal(top['variance']), cur)}, {_variance_label(top)})"
         )
     if driver_bridge:
         lines.append(
@@ -952,6 +1067,8 @@ def _render_brief(
     if actions:
         for idx, act in enumerate(actions[:5], 1):
             lines.append(f"{idx}. **{act['title']}** ({act['impact']}) — {act['action']}")
+    elif limitations:
+        lines.append("1. The available records leave open questions. Check the next input below before drawing a conclusion.")
     else:
         lines.append("1. No urgent cash or discrepancy actions detected from supplied records.")
 
@@ -975,7 +1092,7 @@ def _render_brief(
                 extra = f" — {out['fpa_calculation']}" if out.get("fpa_calculation") else ""
                 lines.append(
                     f"- **{out['account']}** ({out['direction']}): Budget {fmt_report_amount(Decimal(out['budget']), cur)} vs Actual {fmt_report_amount(Decimal(out['actual']), cur)} "
-                    f"(Variance {fmt_report_amount(Decimal(out['variance']), cur)}, {out['variance_pct']}%){extra}"
+                    f"(Variance {fmt_report_amount(Decimal(out['variance']), cur)}, {_variance_label(out)}){extra}"
                 )
         if segment_breakdown:
             lines.extend(["", "### Segment Margin Breakdown"])
@@ -988,7 +1105,8 @@ def _render_brief(
     if mode == "advanced" and metrics_to_record:
         lines.extend(["", "### Fact Lineage & Formulas"])
         for key, val_s, defn, ts, loc in metrics_to_record:
-            lines.append(f"- `{key}` = `{val_s} {cur}` (`{ts}`) — {defn} [source: `{loc}`]")
+            unit = "%" if key == "gross_margin_pct" else cur
+            lines.append(f"- `{key}` = `{val_s} {unit}` (`{ts}`) — {defn} [source: `{loc}`]")
 
     return "\n".join(lines) + "\n"
 
@@ -1006,6 +1124,10 @@ def simulate_scenario(
     """Deterministic counterfactual simulator (#32 §55); never modifies baseline snapshot."""
     kpis = baseline["kpis"]
     cur = str(kpis["currency"])
+    for field, value in (("Collections", collect_ar_amount), ("Hiring", new_hire_monthly_cost), ("Deferred bills", defer_ap_amount)):
+        require_amount_currency(value, cur, field)
+    require_amount_currency(revenue_delta_pct, "", "Revenue change")
+    require_amount_currency(cut_opex_pct, "", "Expense reduction")
     rev = _known_decimal(kpis.get("revenue"), "revenue")
     gp = _known_decimal(kpis.get("gross_profit"), "gross_profit")
     op_prof = _known_decimal(kpis.get("operating_profit"), "operating_profit")
@@ -1019,19 +1141,22 @@ def simulate_scenario(
     ap_defer = parse_optional_decimal(defer_ap_amount, "defer_ap_amount", default=Decimal("0")) or Decimal("0")
 
     rev_factor = Decimal("1") + (rev_delta_p / Decimal("100"))
-    scen_rev = _q2(rev * rev_factor) if rev is not None else None
+    def round_amount(value: Decimal) -> Decimal:
+        return quantize_money(value, cur)
+
+    scen_rev = round_amount(rev * rev_factor) if rev is not None else None
     # Assume proportional variable COGS when revenue moves.
-    scen_gp = _q2(gp * rev_factor) if gp is not None else None
-    scen_opex = _q2(opex * (Decimal("1") - opex_cut_p / Decimal("100")) + hire_cost) if opex is not None else None
+    scen_gp = round_amount(gp * rev_factor) if gp is not None else None
+    scen_opex = round_amount(opex * (Decimal("1") - opex_cut_p / Decimal("100")) + hire_cost) if opex is not None else None
     gross_effect = scen_gp - gp if scen_gp is not None and gp is not None else (None if rev_delta_p else Decimal("0"))
-    expense_effect = scen_opex - opex if scen_opex is not None and opex is not None else (None if opex_cut_p else _q2(hire_cost))
-    profit_delta = _q2(gross_effect - expense_effect) if gross_effect is not None and expense_effect is not None else None
-    scen_op_profit = _q2(op_prof + profit_delta) if op_prof is not None and profit_delta is not None else None
-    cash_delta = _q2(ar_in + ap_defer + profit_delta) if profit_delta is not None else None
-    scen_cash = _q2(cash + cash_delta) if cash is not None and cash_delta is not None else None
+    expense_effect = scen_opex - opex if scen_opex is not None and opex is not None else (None if opex_cut_p else round_amount(hire_cost))
+    profit_delta = round_amount(gross_effect - expense_effect) if gross_effect is not None and expense_effect is not None else None
+    scen_op_profit = round_amount(op_prof + profit_delta) if op_prof is not None and profit_delta is not None else None
+    cash_delta = round_amount(ar_in + ap_defer + profit_delta) if profit_delta is not None else None
+    scen_cash = round_amount(cash + cash_delta) if cash is not None and cash_delta is not None else None
 
     def money(value: Decimal | None) -> str | None:
-        return str(_q2(value)) if value is not None else None
+        return fmt_report_amount(value, cur) if value is not None else None
 
     return {
         "scenario_name": scenario_name,

@@ -13,9 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from case_manager import CaseError, _read_jsonl, _verify_evidence_integrity, append_journal_entry, read_json, resolve_case_store_settings
-from finmath import FinDataError, workspace_output_path
+from finmath import FinDataError, parse_decimal, workspace_output_path
 from jurisdictions import normalize_review_scope
-from state_store import FinDetStateStore
+from state_store import FinDetStateStore, stable_hash
+
+
+def cash_review_key(accounts: list[str]) -> str:
+    return "treasury/cash-buffer/" + stable_hash(sorted(accounts))[:24]
 
 
 class FinanceDecisions:
@@ -99,6 +103,16 @@ class FinanceDecisions:
             citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]},
                        *working["balances"]["trade_receivables"]["citations"], *working["ageing"].get("citations", [])[:5]],
             confidence="derived", carry_open=True,
+        )
+
+    def propose_cash_review(self, liquidity: dict[str, Any], bank: dict[str, str], forecast: dict[str, str]) -> str:
+        current = parse_decimal(liquidity["current_gap"], "current gap") > 0
+        return self.propose(
+            key=liquidity["key"], title="Review cash against the operating minimum",
+            action="Confirm available cash and the timing of receipts and payments. Record the funding decision and check the next bank statement.",
+            owner="Treasury owner", due=self.month_end if current else date.fromisoformat(liquidity["first_below_start"]),
+            confidence="derived" if current else "forecast", carry_open=True,
+            citations=[{"source_file": source["path"], "sha256": source["sha256"]} for source in (bank, forecast)],
         )
 
     def propose_budget_review(self, variance: dict[str, Any], series: str, receipt: dict[str, str]) -> str:

@@ -22,6 +22,7 @@ RELEASE_FILES = (
     "requirements-scale.txt",
 )
 RELEASE_DOCS = (
+    "docs/ARCHITECTURE.md",
     "docs/EVIDENCE-AND-CAPABILITY-MAP.md",
     "docs/FRAUD-STRESS-TEST-COVERAGE.md",
     "docs/EVALUATION-RESULTS.md",

@@ -13,6 +13,7 @@ import argparse
 import ast
 import importlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -299,6 +300,8 @@ def _git_lines(root: Path, args: list[str]) -> list[str] | None:
     proc = subprocess.run(
         ["git", *args],
         cwd=str(root),
+        # Windows can omit empty native values after Python restores the environment.
+        env=os.environ.copy(),
         capture_output=True,
         text=True,
         encoding="utf-8",

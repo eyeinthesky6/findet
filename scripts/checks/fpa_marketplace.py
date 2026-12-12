@@ -153,6 +153,7 @@ def check_fpa_and_marketplace(
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
+    require_paired_budget: bool = False,
 ) -> dict[str, Any]:
     """Run budget variance bridges, SaaS deferred revenue cutoff, and marketplace settlement tie-outs."""
     if not any((budget, actual, contracts, marketplace_orders, marketplace_settlements)):
@@ -169,15 +170,18 @@ def check_fpa_and_marketplace(
     currency = require_single_currency(all_rows, default_currency)
 
     # 1. Budget versus actuals and volume / average unit price bridge.
-    if budget and actual:
+    if (budget and actual) or (require_paired_budget and (budget or actual)):
         b_map: dict[str, dict[str, Any]] = {}
         a_map: dict[str, dict[str, Any]] = {}
-        for source, totals, amount_field in ((budget, b_map, "budget_amount"), (actual, a_map, "actual_amount")):
+        for source, totals, amount_field in ((budget or [], b_map, "budget_amount"), (actual or [], a_map, "actual_amount")):
             for row in source:
                 entry = totals.setdefault(_acct_key(row), {
-                    "amt": Decimal("0"), "qty": Decimal("0"), "rows": [], "missing_qty": [],
+                    "amt": Decimal("0"), "qty": Decimal("0"), "rows": [], "missing_qty": [], "missing_amount": [],
                 })
-                entry["amt"] += parse_optional_decimal(first_supplied(row, "amount", amount_field), amount_field)
+                amount = first_supplied(row, "amount", amount_field)
+                if amount is None:
+                    entry["missing_amount"].append(row)
+                entry["amt"] += parse_optional_decimal(amount, amount_field)
                 quantity = first_supplied(row, "qty", "quantity", "units")
                 if quantity is None:
                     entry["missing_qty"].append(row)
@@ -186,6 +190,16 @@ def check_fpa_and_marketplace(
                 entry["rows"].append(row)
 
         for k in sorted(set(b_map) | set(a_map)):
+            if require_paired_budget and (
+                k in {"", "unknown"} or k not in b_map or k not in a_map
+                or b_map[k]["missing_amount"] or a_map[k]["missing_amount"]
+            ):
+                coverage.append({
+                    "kind": "bva_budget_pair_incomplete", "category": k,
+                    "detail": f"Confirm the matching budget and actual amounts for {k}. Use an explicit zero only if the source supports it.",
+                    "citations": [make_citation(row) for group in (b_map, a_map) for row in group.get(k, {}).get("rows", [])][:8],
+                })
+                continue
             b_amt = b_map.get(k, {}).get("amt", Decimal("0"))
             a_amt = a_map.get(k, {}).get("amt", Decimal("0"))
             b_qty = b_map.get(k, {}).get("qty", Decimal("0"))
@@ -193,8 +207,9 @@ def check_fpa_and_marketplace(
             diff = a_amt - b_amt
             if not diff or abs(diff) < min_variance_amount:
                 continue
-            pct = (abs(diff) / abs(b_amt)) * Decimal("100") if b_amt != Decimal("0") else Decimal("100")
-            if pct >= variance_pct:
+            pct = abs(diff) / abs(b_amt) * Decimal("100") if b_amt else (None if require_paired_budget else Decimal("100"))
+            if pct is None or pct >= variance_pct:
+                pct_text = "percentage unavailable for a zero budget" if pct is None else f"{quantize_money(pct)}%"
                 bridge_txt = ""
                 missing_qty = b_map.get(k, {}).get("missing_qty", []) + a_map.get(k, {}).get("missing_qty", [])
                 if missing_qty and (b_qty or a_qty):
@@ -215,10 +230,13 @@ def check_fpa_and_marketplace(
                     "severity": "medium",
                     "category": k,
                     "currency": currency,
+                    "budget_amount": fmt_report_amount(b_amt, currency),
+                    "actual_amount": fmt_report_amount(a_amt, currency),
+                    "variance_amount": fmt_report_amount(diff, currency),
                     "excess_amount": fmt_report_amount(abs(diff), currency),
                     "calculation": (
                         f"BVA '{k}': Actual {fmt_report_amount(a_amt, currency)} vs. Budget {fmt_report_amount(b_amt, currency)} "
-                        f"(variance {fmt_report_amount(diff, currency)}, {quantize_money(pct)}%).{bridge_txt}"
+                        f"(variance {fmt_report_amount(diff, currency)}, {pct_text}).{bridge_txt}"
                     ),
                     "innocent_alternatives": ["Approved mid-quarter hiring/campaign shift or timing difference."],
                     "citations": [make_citation(row, "Budget") for row in b_map.get(k, {}).get("rows", [])]

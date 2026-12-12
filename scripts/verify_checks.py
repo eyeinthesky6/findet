@@ -439,6 +439,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_fpa.add_argument("--as-of-date", default="")
     p_fpa.add_argument("--variance-pct", default=None)
     p_fpa.add_argument("--min-variance-amount", default=None)
+    p_fpa.add_argument("--require-paired-budget", action="store_true",
+                       help="Require mapped budget and actual amounts for each category before reporting a variance.")
     p_fpa.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_fpa)
 
@@ -1063,6 +1065,10 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "fpa-audit":
+        if args.require_paired_budget:
+            if not args.budget or not args.actual:
+                raise FinDataError("Supply both the scoped budget and the actuals for a paired comparison.")
+            _require_distinct_inputs(args.budget, args.actual)
         return check_fpa_and_marketplace(
             budget=load_records(args.budget) if args.budget else None,
             actual=load_records(args.actual) if args.actual else None,
@@ -1072,6 +1078,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             as_of_date=args.as_of_date or None,
             variance_pct=_resolve_threshold(args.variance_pct, profile, "variance_pct", "15"),
             min_variance_amount=_resolve_threshold(args.min_variance_amount, profile, "min_variance_amount", "25000"),
+            require_paired_budget=args.require_paired_budget,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
@@ -1333,6 +1340,8 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
         state = "blocked"
     result["parameters"]["review_scope"] = scope
+    if limitations and args.command == "fpa-audit" and args.require_paired_budget:
+        result["findings"] = [finding for finding in result["findings"] if finding["kind"] != "bva_variance_outlier"]
     if limitations and (working := result.get("working_capital")):
         result["working_capital"] = {"status": "evidence_needed", "currency": working["currency"], "basis": working["basis"],
                                      "rank_collections_review": False}

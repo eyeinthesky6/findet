@@ -2,11 +2,11 @@ import csv
 import json
 import sqlite3
 import sys
+import unittest
 from http import HTTPStatus
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.error import URLError
-
-import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -78,14 +78,16 @@ def test_consent_and_delivery_are_private_idempotent_and_revocable(tmp_path, mon
         assert db.execute("SELECT length(input_sha256) FROM consent").fetchall() == [(64,), (64,)]
 
 
-def test_inbox_and_consent_reject_unapproved_destinations_and_free_text(tmp_path) -> None:
-    for host in ("http://feedback.example.org/v1/reports", "https://127.0.0.1/v1/reports", "https://feedback.example.org/v1/reports?secret=x"):
-        with pytest.raises(FinDataError):
-            maker_feedback._destination(host)
-    inbox = Inbox(tmp_path / "maintainer.sqlite3")
-    assert inbox.receive(b'{"message":"a private bank statement"}')[0] == HTTPStatus.BAD_REQUEST
-    assert inbox.receive(b"x" * (REPORT_LIMIT + 1))[0] == HTTPStatus.REQUEST_ENTITY_TOO_LARGE
-    assert inbox.recent(10) == []
+class TestFeedbackIntake(unittest.TestCase):
+    def test_inbox_and_consent_reject_unapproved_destinations_and_free_text(self) -> None:
+        for host in ("http://feedback.example.org/v1/reports", "https://127.0.0.1/v1/reports", "https://feedback.example.org/v1/reports?secret=x"):
+            with self.assertRaises(FinDataError):
+                maker_feedback._destination(host)
+        with TemporaryDirectory() as directory:
+            inbox = Inbox(Path(directory) / "maintainer.sqlite3")
+            self.assertEqual(inbox.receive(b'{"message":"a private bank statement"}')[0], HTTPStatus.BAD_REQUEST)
+            self.assertEqual(inbox.receive(b"x" * (REPORT_LIMIT + 1))[0], HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            self.assertEqual(inbox.recent(10), [])
 
 
 def test_private_only_consent_requires_a_new_choice_before_public_routing(tmp_path, monkeypatch) -> None:

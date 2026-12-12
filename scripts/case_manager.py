@@ -1025,6 +1025,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
             out["balance_date"] = str(raw["balance_date"])
             if raw.get("balance_evidence"):
                 out["balance_evidence"] = raw["balance_evidence"]
+        if check_kind in {"profitability_pool_unallocated", "profitability_allocation_unconfirmed"} and raw.get("allocation_basis"):
+            out["allocation_basis"] = str(raw["allocation_basis"])
+            if raw.get("allocation_evidence"):
+                out["allocation_evidence"] = raw["allocation_evidence"]
     if raw.get("review_status") == "unvalidated_pending_practitioner_review":
         out["review_status"] = raw["review_status"]
     if check_kind.startswith("process_gap_") and raw.get("gap_type"):
@@ -1560,9 +1564,34 @@ def _match_cash_requests(case_dir: Path, forecast_path: str, records: list[dict[
             })
 
 
+def _match_allocation_requests(case_dir: Path, path: str, records: list[dict[str, Any]]) -> None:
+    pending = [f for f in records if f.get("coverage_gap") and f.get("allocation_basis") and active_finding(f)]
+    if not pending:
+        return
+    try:
+        result, receipt = read_check_receipt(path, str(case_dir), "profitability")
+    except (FinDataError, OSError):
+        return
+    profit = result.get("profitability") or {}
+    scope = _read_json(case_dir / "evidence-manifest.json").get("case_meta", {}).get("review_scope")
+    if (not scope or result.get("review_scope") != scope or result["coverage_limitations"]
+            or profit.get("status") != "reconciled"):
+        return
+    for request in pending:
+        if request.get("review_scope") != scope or request["allocation_basis"] != profit.get("allocation_basis"):
+            continue
+        request["allocation_evidence"] = receipt
+        request["updated_at"] = _utc_now()
+        _append_jsonl(case_dir / "investigation-log.jsonl", {
+            "action": "match_allocation_request", "finding_id": request["id"], "outputs": receipt,
+            "allocation_basis": request["allocation_basis"], "review_scope": scope,
+            "summary": "Approved shared costs reconcile to the same ledger and company totals.",
+        })
+
+
 def save_triage_findings(
     case_dir: Path, findings: list[dict[str, Any]], *, cleared_reviews: list[dict[str, Any]] | None = None,
-    forecast_path: str | None = None,
+    forecast_path: str | None = None, profitability_path: str | None = None,
 ) -> dict[str, str]:
     """Keep case finding IDs stable when detector results change rank."""
     def identity(finding: dict[str, Any]) -> tuple[Any, ...]:
@@ -1578,7 +1607,7 @@ def save_triage_findings(
             for c in finding.get("citations", [])
         }))
         return (
-            finding.get("check_kind"), finding.get("currency"), sources, finding.get("summary"),
+            finding.get("check_kind"), finding.get("currency"), sources, finding.get("summary"), finding.get("allocation_basis"),
             _parse_impact(finding.get("financial_impact")), finding.get("status"),
             tuple(sorted(finding.get("review_scope", {}).items())),
         )
@@ -1651,6 +1680,8 @@ def save_triage_findings(
         document["findings"] = sorted(existing_by_id.values(), key=lambda f: (f.get("rank", 999), f["id"]))
         if forecast_path:
             _match_cash_requests(case_dir, forecast_path, document["findings"])
+        if profitability_path:
+            _match_allocation_requests(case_dir, profitability_path, document["findings"])
         _atomic_write_json(findings_path, document)
         _append_jsonl(case_dir / "investigation-log.jsonl", {
             "action": "upsert_triage_findings", "finding_ids": list(dict.fromkeys(remapped.values())),
@@ -2604,6 +2635,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                     lines.append(f"  - `{citation['file']}:{citation['row']}`")
             elif f.get("balance_evidence"):
                 lines.append(f"- **Opening balance supplied** for {f['balance_date']}. See the checked bank register in the case history.")
+            elif f.get("allocation_evidence"):
+                lines.append("- **Approved allocation supplied.** See the reconciled business-line review in the case history.")
             elif f.get("missing_evidence"):
                 lines.append("- **Next evidence required:**")
                 for miss in f["missing_evidence"]:
@@ -3300,7 +3333,7 @@ def sync_case_to_state_store(
         fb_outcome = str(rev.get("outcome") or f.get("feedback_outcome") or "")
         if fb_outcome == "dismissed":
             cont_status = "dismissed"
-        elif f.get("balance_evidence"):
+        elif f.get("balance_evidence") or f.get("allocation_evidence"):
             cont_status = "remediated"
         elif fb_outcome == "confirmed":
             cont_status = "confirmed"

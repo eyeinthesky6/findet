@@ -7,6 +7,7 @@ from typing import Any
 from checks.bank_balance import parse_bank_amount
 from finmath import FinDataError, currency_minor_unit, fmt_report_amount, make_check_result, make_citation, quantize_money
 from jurisdictions import independent_record_sources
+from state_store import stable_hash
 
 ROLES = ("revenue", "cogs", "opex")
 
@@ -35,6 +36,7 @@ def check_profitability(
     citations: dict[str, list[dict[str, Any]]] = defaultdict(list)
     pool_sources: dict[str, list[dict[str, Any]]] = defaultdict(list)
     counts: dict[str, int] = defaultdict(int)
+    assignments: list[tuple[str, str, str, str, int]] = []
     for entry in entries:
         counts[_field(entry, "entry_id")] += 1
 
@@ -56,6 +58,7 @@ def check_profitability(
             gap("profitability_amount_unconfirmed", "Confirm a valid signed amount in the scoped currency.", [entry])
             continue
         totals[role] += value
+        assignments.append((key, role, line, pool, value))
         if line and not pool:
             lines[line][role] += value
             citations[line].append(make_citation(entry))
@@ -83,8 +86,11 @@ def check_profitability(
         if role not in actual_controls or totals[role] != actual_controls[role]:
             gap("profitability_control_difference", f"Tie the mapped {role} entries to the independent company total.", controls)
 
+    # Splitting overhead changes line profit, never the company result or direct costs.
+    direct_checked = not gaps
+    basis = stable_hash([currency, sorted(assignments), actual_controls]) if direct_checked else None
     rules: dict[str, dict[str, int]] = defaultdict(dict)
-    rule_citations: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    rule_citations: dict[tuple[str, str], dict[str, Any]] = {}
     invalid_pools = set()
     for rule in allocations:
         pool, line = _field(rule, "pool_id"), _field(rule, "business_line")
@@ -96,10 +102,11 @@ def check_profitability(
             gap("profitability_allocation_unconfirmed", "Confirm the approved allocation, business line, share and approval reference.", [rule])
             continue
         rules[pool][line] = weight
-        rule_citations[pool].append(make_citation(rule, f"Allocation approval {_field(rule, 'approval_ref')}"))
+        rule_citations[pool, line] = make_citation(rule, f"Allocation approval {_field(rule, 'approval_ref')}")
 
     shared: dict[str, int] = defaultdict(int)
     unresolved: set[str] = set()
+    allocation_sources: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for pool, total in pools.items():
         if pool in invalid_pools or sum(rules[pool].values()) != 10_000:
             unresolved.add(pool)
@@ -107,7 +114,11 @@ def check_profitability(
             continue
         for line, share in _split_cost(total, rules[pool]).items():
             shared[line] += share
-            citations[line].extend([*rule_citations[pool], *pool_sources[pool]])
+            allocation_sources[line].extend([rule_citations[pool, line], *pool_sources[pool]])
+
+    if basis:
+        for limitation in gaps:
+            limitation["allocation_basis"] = basis
 
     def money(minor_units: int) -> str:
         return fmt_report_amount(quantize_money(minor_units * unit, currency), currency)
@@ -120,17 +131,21 @@ def check_profitability(
         margin = Fraction(100 * profit, values["revenue"]) if values["revenue"] > 0 else None
         segments.append({
             "business_line": line, "observed_entries": {role: money(values[role]) for role in ROLES},
-            "gross_profit": None if gaps else money(gross), "direct_contribution": None if gaps else money(contribution),
+            "gross_profit": money(gross) if direct_checked else None,
+            "direct_contribution": money(contribution) if direct_checked else None,
             "allocated_shared_cost": None if gaps else money(shared[line]),
             "operating_profit": None if gaps else money(profit),
             "operating_margin_pct": None if gaps or margin is None else f"{quantize_money(margin):.2f}",
             "loss_making": not gaps and profit < 0,
-            "citations": [*citations[line][:8], *[make_citation(row) for row in controls[:3]]],
+            "citations": [*citations[line][:8], *allocation_sources[line], *[make_citation(row) for row in controls[:3]]],
         })
+    company_profit = totals["revenue"] - totals["cogs"] - totals["opex"]
     return make_check_result(
         check_name="profitability", parameters={"currency": currency}, input_summary={"entries": len(entries), "lines": len(lines)},
         findings=[], lookalikes_filtered=[], coverage_limitations=gaps, untrusted_text_warnings=[],
         extra={"profitability": {"status": "evidence_needed" if gaps else "reconciled", "currency": currency,
+                                "allocation_basis": basis,
+                                "company_operating_profit": money(company_profit) if direct_checked else None,
                                 "observed_company_entries": {role: money(value) for role, value in totals.items()},
                                 "company_controls": {role: money(value) for role, value in actual_controls.items()},
                                 "unallocated_pools": {pool: money(pools[pool]) for pool in sorted(unresolved)},

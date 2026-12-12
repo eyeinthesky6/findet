@@ -943,12 +943,15 @@ def review_case_deliverables(
             continue
 
         fid = vf["id"]
-        if vf.get("balance_evidence") and not any(
-            entry.get("action") == "match_cash_request" and entry.get("finding_id") == fid
-            and entry.get("review_scope") == vf.get("review_scope") and entry.get("balance_date") == vf.get("balance_date")
-            and entry.get("outputs") == vf["balance_evidence"] for entry in journal
-        ):
-            _add_issue(errors, "cash_request_proof_mismatch", f"Opening cash proof for '{fid}' differs from the case history.", finding_id=fid)
+        for request, proof, basis in (("cash", "balance_evidence", "balance_date"),
+                                      ("allocation", "allocation_evidence", "allocation_basis")):
+            if vf.get(proof) and not any(
+                entry.get("action") == f"match_{request}_request" and entry.get("finding_id") == fid
+                and entry.get("review_scope") == vf.get("review_scope") and entry.get(basis) == vf.get(basis)
+                and entry.get("outputs") == vf[proof] for entry in journal
+            ):
+                _add_issue(errors, f"{request}_request_proof_mismatch",
+                           f"Evidence for the {request} request '{fid}' differs from the case history.", finding_id=fid)
         substantive = vf["status"] != "insufficient_evidence"
         if strict_evidence and substantive and not vf["hypothesis_ids"]:
             _add_issue(errors, "missing_hypothesis_link", f"Finding '{fid}' needs a linked case hypothesis.", finding_id=fid)

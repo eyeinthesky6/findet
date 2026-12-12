@@ -1348,6 +1348,10 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
                                      "rank_collections_review": False}
     if limitations and (profitability := result.get("profitability")):
         profitability["status"] = "evidence_needed"
+        profitability["company_operating_profit"] = None
+        profitability["allocation_basis"] = None
+        for gap in result["coverage_limitations"]:
+            gap.pop("allocation_basis", None)
         for line in profitability["lines"]:
             for metric in ("gross_profit", "direct_contribution", "allocated_shared_cost", "operating_profit", "operating_margin_pct"):
                 line[metric] = None
@@ -1614,6 +1618,7 @@ def _resolve_check_cache_context(
     policy_rules = {
         "findet_version": FINDET_VERSION,
         **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),
+        **({"profitability_revision": 2} if args.command == "profitability" else {}),
         "profile": _json_safe_param(profile_rules),
         **({"coa_roles": coa_roles_policy} if coa_roles_policy else {}),
     }

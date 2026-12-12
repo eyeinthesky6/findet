@@ -122,6 +122,14 @@ def _checked_answer(name: str, result: dict[str, Any], currency: str) -> str:
         for key, label in (("total_debit", "Debits"), ("total_credit", "credits")):
             if summary.get(key) is not None:
                 parts.append(f"{label} {currency} {summary[key]}")
+    elif name == "profitability" and (profit := result.get("profitability")):
+        if profit.get("company_operating_profit") is not None:
+            complete = profit["status"] == "reconciled"
+            metric = "operating_profit" if complete else "direct_contribution"
+            label = "operating profit" if complete else "contribution before shared costs"
+            lowest = min(profit["lines"], key=lambda row: parse_decimal(row[metric], metric))
+            parts.insert(0, f"Company operating profit {currency} {profit['company_operating_profit']}")
+            parts.append(f"lowest {label} for {lowest['business_line']} at {currency} {lowest[metric]}")
     elif name == "forecast":
         weeks = summary.get("rolling_13_week_forecast", {}).get(currency, [])
         outlook = summary.get("currency_summary", {}).get(currency, {}).get("cash_outlook")
@@ -657,12 +665,21 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
     if profitability:
         lines.extend(("", f"## Business-line profit ({profitability['currency']})", ""))
         if profitability["status"] == "reconciled":
-            lines.extend(("| Business line | Revenue | Direct contribution | Allocated costs | Operating profit | Margin |",
+            lines.extend(("| Business line | Revenue | Direct contribution | Allocated costs | Operating profit | Margin (%) |",
                           "| --- | ---: | ---: | ---: | ---: | ---: |"))
             for line in profitability["lines"]:
                 values = [line["business_line"], line["observed_entries"]["revenue"], line["direct_contribution"],
                           line["allocated_shared_cost"], line["operating_profit"], line["operating_margin_pct"]]
                 lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+        elif profitability.get("company_operating_profit") is not None:
+            lines.extend(("These figures show contribution before shared costs. Line profit and margins need an approved split.", "",
+                          "| Business line | Revenue | Gross profit | Direct contribution |",
+                          "| --- | ---: | ---: | ---: |"))
+            for line in profitability["lines"]:
+                values = [line["business_line"], line["observed_entries"]["revenue"], line["gross_profit"], line["direct_contribution"]]
+                lines.append("| " + " | ".join(cell(value) for value in values) + " |")
+            for pool, amount in profitability["unallocated_pools"].items():
+                lines.append(f"\nAwaiting an approved split for {cell(pool)} · {cell(profitability['currency'])} {cell(amount)}.")
         else:
             lines.append("Confirm the company totals, line assignments and approved shared expenses before using line margins.")
     capital = pack["modules"].get("working_capital", {}).get("working_capital", {})

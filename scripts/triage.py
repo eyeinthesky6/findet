@@ -1009,7 +1009,7 @@ def consolidate_check_results(
     exact_duplicate_claims: dict[int, _SourceClaim] = {}
     consolidated_raw: list[dict[str, Any]] = []
     deferred_matches: list[tuple[dict[str, Any], _SourceClaim | None]] = []
-    coverage_seen: set[tuple[str, str]] = set()
+    coverage_seen: set[tuple[str, str, str, str]] = set()
     coverage_items: list[dict[str, Any]] = []
     prompt_warnings: list[dict[str, Any]] = []
     family_by_obj: dict[int, str] = {}
@@ -1027,7 +1027,10 @@ def consolidate_check_results(
             if (check_name == "cfo_cashflow" and cov.get("kind") == "opening_cash_balance_missing"
                     and res.get("review_scope") and res["review_scope"].get("currency") == cov.get("currency")):
                 cov = {**cov, "review_scope": res["review_scope"], "balance_date": res["parameters"]["as_of_date"]}
-            key = (str(cov.get("kind") or ""), str(cov.get("detail") or ""))
+            if check_name == "profitability" and cov.get("allocation_basis") and res.get("review_scope"):
+                cov = {**cov, "review_scope": res["review_scope"]}
+            key = (str(cov.get("kind") or ""), str(cov.get("detail") or ""), str(cov.get("allocation_basis") or ""),
+                   json.dumps(cov.get("review_scope") or {}, sort_keys=True))
             if key not in coverage_seen:
                 coverage_seen.add(key)
                 coverage_items.append(cov)
@@ -1260,6 +1263,8 @@ def consolidate_check_results(
                 "coverage_gap": True,
                 **({"review_scope": cov["review_scope"], "balance_date": cov["balance_date"]}
                    if ckind == "opening_cash_balance_missing" and cov.get("review_scope") and cov.get("balance_date") else {}),
+                **({"review_scope": cov["review_scope"], "allocation_basis": cov["allocation_basis"]}
+                   if cov.get("allocation_basis") and cov.get("review_scope") else {}),
             }
         )
 
@@ -1361,8 +1366,10 @@ def main(argv: list[str] | None = None) -> int:
             correlations = triaged["detective_correlations"]
             with dir_lock(case_dir):
                 forecasts = [path for path, check in zip(args.input, loaded) if check.get("check") == "cfo_cashflow"]
+                profits = [path for path, check in zip(args.input, loaded) if check.get("check") == "profitability"]
                 remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"],
-                                                forecast_path=forecasts[0] if len(forecasts) == 1 else None)
+                                                forecast_path=forecasts[0] if len(forecasts) == 1 else None,
+                                                profitability_path=profits[0] if len(profits) == 1 else None)
                 for group in ("entity_convergence", "actor_control_bypass_patterns"):
                     for cluster in correlations[group]:
                         cluster["finding_ids"] = list(dict.fromkeys(remapped[fid] for fid in cluster["finding_ids"] if fid in remapped))

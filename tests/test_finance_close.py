@@ -114,6 +114,94 @@ def test_india_profitability_and_evidence_backed_followthrough_in_monthly_close(
     assert historical["status"] == "accepted"
 
 
+def test_profitability_distinguishes_contribution_from_profit_until_costs_are_approved(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    inputs = _profitability_inputs(tmp_path, "2026-04")
+    splits = inputs.pop("shared_allocations")
+
+    def run(name: str) -> dict:
+        plan = _write(tmp_path / f"{name}.json", {"modules": {"profitability": {"inputs": inputs}}})
+        return _run("finance_close.py", "--case-dir", case, "--plan", plan, "--module", "profitability")
+
+    first = run("pending")
+    module = first["modules"]["profitability"]
+    assert module["status"] == "needs_review" and first["report"]["status"] == "reviewed"
+    result = module["profitability"]
+    assert result["status"] == "evidence_needed"
+    a, b = result["lines"]
+    assert (a["gross_profit"], a["direct_contribution"], b["direct_contribution"]) == ("70.00", "58.00", "-10.00")
+    assert result["company_operating_profit"] == "47.99"
+    assert result["unallocated_pools"] == {"HQ": "0.01"}
+    assert all(line[k] is None for line in (a, b) for k in ("allocated_shared_cost", "operating_profit", "operating_margin_pct"))
+    assert not any(line["loss_making"] for line in (a, b))
+    assert not first["decision_followthrough"]["items"]
+    pending = Path(first["management_pack"]).read_text(encoding="utf-8")
+    assert "Channel B" in module["answer"] and "-10.00" in module["answer"]
+    assert "before shared costs" in pending and "HQ" in pending and "0.01" in pending
+    assert "47.99" in pending and "58.00" in pending and "Review the operating loss" not in pending
+
+    inputs["shared_allocations"] = splits
+    original = inputs["profitability_entries"]
+    changed = json.loads(Path(original).read_text(encoding="utf-8"))
+    changed[2]["business_line"] = "Channel B"
+    inputs["profitability_entries"] = _write(tmp_path / "different-ledger.json", changed)
+    other = run("reassigned")
+    assert other["modules"]["profitability"]["status"] == "checked"
+    assert "Supply approved shares" in Path(other["management_pack"]).read_text(encoding="utf-8")
+    inputs["profitability_entries"] = original
+    reviewed = run("approved")
+    final = reviewed["modules"]["profitability"]["profitability"]
+    assert final["status"] == "reconciled" and final["company_operating_profit"] == "47.99"
+    assert [line["operating_profit"] for line in final["lines"]] == ["57.99", "-10.00"]
+    assert len(reviewed["decision_followthrough"]["items"]) == 1
+    assert "Supply approved shares" not in Path(reviewed["management_pack"]).read_text(encoding="utf-8")
+    assert Path(first["management_pack"]).read_text(encoding="utf-8") == pending
+    assert reviewed["report"]["status"] == "reviewed"
+    history = json.loads((case / "findings.json").read_text(encoding="utf-8"))
+    request, = [item for item in history["findings"] if item["check_kind"] == "profitability_pool_unallocated"]
+    assert request["allocation_evidence"] == reviewed["modules"]["profitability"]["receipt"]
+    request["allocation_evidence"]["sha256"] = "wrong"
+    _write(case / "findings.json", history)
+    rejected = _run("review_report.py", "--case-dir", case, "--report", reviewed["report"]["file"],
+                    "--markdown-only", "--allow-open-tasks", expected=1)
+    assert "allocation_request_proof_mismatch" in json.dumps(rejected)
+
+
+def test_profitability_credits_round_once_and_bad_controls_block_contribution(tmp_path, monkeypatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    inputs = _profitability_inputs(tmp_path, "2026-04")
+    entries, controls, splits = (Path(value) for value in inputs.values())
+
+    def check() -> dict:
+        return _run("verify_checks.py", "profitability", "--profitability-entries", entries,
+                    "--profitability-controls", controls, "--shared-allocations", splits,
+                    "--scope-json", json.dumps(_scope("2026-04")), "--default-currency", "INR")["profitability"]
+
+    rows = json.loads(entries.read_text(encoding="utf-8"))
+    rows[5]["amount"] = "-0.01"
+    _write(entries, list(reversed(rows)))
+    totals = json.loads(controls.read_text(encoding="utf-8"))
+    totals[2]["amount"] = "11.99"
+    _write(controls, totals)
+    result = check()
+    a, b = result["lines"]
+    assert result["company_operating_profit"] == "48.01"
+    assert (a["allocated_shared_cost"], b["allocated_shared_cost"]) == ("-0.01", "0.00")
+    assert (a["operating_profit"], b["operating_profit"]) == ("58.01", "-10.00")
+    rules = json.loads(splits.read_text(encoding="utf-8"))
+    rules[0]["approval_status"] = "draft"
+    _write(splits, rules)
+    draft = check()
+    assert draft["lines"][0]["direct_contribution"] == "58.00"
+    assert draft["lines"][0]["operating_profit"] is None
+    totals[2]["amount"] = "12.00"
+    _write(controls, totals)
+    mismatch = check()
+    assert mismatch["company_operating_profit"] is None and mismatch["allocation_basis"] is None
+    assert all(line["direct_contribution"] is None and line["gross_profit"] is None for line in mismatch["lines"])
+
+
 def test_india_profitability_withholds_margins_when_coverage_is_unknown(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
@@ -126,6 +214,8 @@ def test_india_profitability_withholds_margins_when_coverage_is_unknown(tmp_path
     module = pack["modules"]["profitability"]
     assert module["status"] == "needs_review", module
     assert module["profitability"]["status"] == "evidence_needed"
+    assert module["profitability"]["company_operating_profit"] is None
+    assert all(row["direct_contribution"] is None for row in module["profitability"]["lines"])
     assert all(row["operating_profit"] is None for row in module["profitability"]["lines"])
     assert not pack["decision_followthrough"]["items"]
 

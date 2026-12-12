@@ -1098,6 +1098,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         checked_bank_register = forecast_receipt = None
         case_store_dir = ""
+        case_scope = {}
         if args.bank_register and not args.case_dir:
             raise FinDataError("Use --case-dir with --bank-register to verify the saved evidence receipt.")
         cf_doc = load_json_object(args.cashflow_json) if args.cashflow_json and not args.case_dir else None
@@ -1109,6 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
             case_store_dir, company_id = resolve_case_store_settings(manifest)
             if company_id != args.company_id:
                 raise FinDataError("The selected case belongs to a different company.")
+            case_scope = manifest.get("case_meta", {}).get("review_scope", {})
             if args.bank_register:
                 checked_bank_register = read_check_receipt(args.bank_register, args.case_dir, "bank-register")
             if args.cashflow_json:
@@ -1148,9 +1150,23 @@ def main(argv: list[str] | None = None) -> int:
                 new_hire_monthly_cost=args.new_hire_monthly,
                 defer_ap_amount=args.defer_ap,
             )
-        if args.out:
-            out_path = workspace_output_path(args.out)
+        out_path = workspace_output_path(args.out) if args.out else None
+        if out_path is not None:
             atomic_write_text(out_path, json.dumps(res, indent=2, ensure_ascii=False))
+        # A standalone brief can select a different scope from the linked company case.
+        # Only attach a case receipt when it describes that case's own period, entity and currency.
+        if case_scope and (args.entity.strip(), args.period.strip(), args.currency.strip().upper()) == (
+            case_scope.get("entity_id"), case_scope.get("period"), case_scope.get("currency"),
+        ):
+            from case_manager import append_journal_entry
+
+            append_journal_entry(case, {
+                "action": "analysis", "tool": "cfo_brief.py",
+                "status": "needs_review" if res["limitations"] else "checked",
+                "summary": "Calculated the CFO briefing for the case.",
+                "outputs": {"out_file": str(out_path) if out_path is not None else None,
+                            "snapshot_version": res["snapshot_version"]},
+            })
     except (FinDataError, FileNotFoundError, OSError, ValueError, json.JSONDecodeError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

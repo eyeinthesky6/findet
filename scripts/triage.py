@@ -1388,6 +1388,7 @@ def main(argv: list[str] | None = None) -> int:
                         "actor_bypass_pattern_count": len(
                             triaged["detective_correlations"]["actor_control_bypass_patterns"]
                         ),
+                        "out_file": str(working_dir / "correlations.json"),
                     },
                     "summary": (
                         f"Triaged {len(loaded)} check output(s) into "

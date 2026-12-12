@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Find recent FinDet work in the authorized workspace from any agent host."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sqlite3
+import sys
+from collections import Counter
+from collections.abc import Iterable
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+from finmath import FinDataError, configured_workspace, workspace_write_path
+
+INDEX = ".findet-memory/index.sqlite3"
+ARTIFACTS = {
+    "out_file": "receipt", "report_path": "report", "xlsx_path": "workbook",
+    "summary_file": "review_summary", "management_pack": "management_pack",
+    "close_receipt": "close_receipt", "markdown": "summary", "tracker": "tracker",
+}
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS cases (
+    path TEXT PRIMARY KEY, case_id TEXT NOT NULL, company_id TEXT,
+    business TEXT, period TEXT, store TEXT, scope TEXT NOT NULL, created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS runs (
+    id TEXT PRIMARY KEY, case_path TEXT NOT NULL REFERENCES cases(path),
+    at TEXT NOT NULL, action TEXT NOT NULL, tool TEXT, status TEXT,
+    summary TEXT NOT NULL, task_id TEXT, artifacts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS runs_recent ON runs(at DESC);
+CREATE INDEX IF NOT EXISTS runs_by_case ON runs(case_path, at DESC);
+CREATE INDEX IF NOT EXISTS cases_company ON cases(company_id, case_id);
+"""
+
+
+def _index_path(root: Path) -> Path:
+    expected = root / INDEX
+    path = workspace_write_path(expected, within=root)
+    if path != expected or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
+        raise FinDataError("FinDet memory needs a regular, private workspace database.")
+    return path
+
+
+def _relative(value: Any, base: Path) -> str | None:
+    if not isinstance(value, (str, Path)) or not value:
+        return None
+    try:
+        path = (base / value).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return path.relative_to(base).as_posix() if path.is_relative_to(base) else None
+
+
+def _one_line(value: Any) -> str | None:
+    if isinstance(value, str):
+        return " ".join(value.split())[:240] or None
+    return None
+
+
+def indexable(record: dict[str, Any]) -> bool:
+    action = record.get("action")
+    return isinstance(action, str) and (
+        action.startswith("verify_") or action in {"analysis", "map_table", "triage", "generate_report", "review_report"}
+    )
+
+
+def _file_stamp(path: Path) -> list[int] | None:
+    try:
+        if path.is_file():
+            stat = path.stat()
+            return [stat.st_size, stat.st_mtime_ns]
+    except OSError:
+        pass
+    return None
+
+
+def _artifacts(case: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
+    outputs = record.get("outputs")
+    if not isinstance(outputs, dict):
+        outputs = {}
+    values = {key: outputs.get(key) or record.get(key) for key in ARTIFACTS}
+    if (record.get("tool") == "finance_department.py" and not values["management_pack"]
+            and (rel := _relative(values["out_file"], case)) and rel.startswith("working/finance-close/")):
+        # Earlier department runs link their management pack only from the receipt.
+        receipt = case / rel
+        stamp = _file_stamp(receipt)
+        if stamp and stamp[0] <= 1024 * 1024:
+            try:
+                run = json.loads(receipt.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                run = None
+            if isinstance(run, dict):
+                values.update({key: run.get(key) for key in ("management_pack", "close_receipt")})
+    found = []
+    for key, kind in ARTIFACTS.items():
+        if rel := _relative(values[key], case):
+            # Only generated files belong here. Original evidence has its own manifest.
+            if rel == "." or Path(rel).parts[0] in {"evidence", ".findet-memory"}:
+                continue
+            found.append({"kind": kind, "relative": rel, "stamp": _file_stamp(case / rel)})
+    return found
+
+
+def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str, Any]] = ()) -> str:
+    """Index after the case commits. Its own journal can recover a missed write."""
+    try:
+        root = configured_workspace()
+        if root is None or not (case_path := _relative(case, root)):
+            return "workspace_required"
+        case = root / case_path
+        path = _index_path(root)
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+        meta = manifest.get("case_meta", {})
+        scope = meta.get("review_scope", {})
+        with closing(sqlite3.connect(path, timeout=2)) as conn, conn:
+            conn.executescript(SCHEMA)
+            conn.execute(
+                """INSERT INTO cases VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(path) DO UPDATE SET case_id=excluded.case_id,
+                company_id=excluded.company_id, business=excluded.business,
+                period=excluded.period, store=excluded.store, scope=excluded.scope,
+                created_at=excluded.created_at""",
+                (case_path, manifest["case_id"], manifest.get("company_id"), _one_line(meta.get("business")),
+                 _one_line(meta.get("period")), _relative(manifest.get("store_dir"), root),
+                 json.dumps({key: scope[key] for key in ("entity_id", "currency", "jurisdiction") if key in scope}),
+                 meta.get("created_at")),
+            )
+            for record in journal:
+                if not indexable(record):
+                    continue
+                action = record["action"]
+                at = record.get("timestamp") or record.get("ts") or ""
+                tool = _one_line(record.get("tool"))
+                summary = _one_line(record.get("summary")) or f"Ran {tool or action}."
+                status = _one_line(record.get("status"))
+                if action == "review_report":
+                    passed = record.get("passed")
+                    status = ("passed" if passed else "failed") if isinstance(passed, bool) else None
+                elif action == "generate_report" and status is None:
+                    status = "partial_report" if record.get("xlsx_status") == "failed" else "reported"
+                parts = json.dumps(list(record.items()), default=str, ensure_ascii=False)
+                run_key = record.get("memory_run_id") or hashlib.sha256(parts.encode("utf-8")).hexdigest()
+                run_id = f"{case_path}:{run_key}"
+                if conn.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
+                    continue
+                artifacts = _artifacts(case, record)
+                conn.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (run_id, case_path, at, action, tool, status, summary, _one_line(record.get("task_id")),
+                     json.dumps(artifacts)),
+                )
+    except (FinDataError, OSError, sqlite3.Error, RuntimeError):
+        return "pending_reindex"
+    return "indexed"
+
+
+def _locate(case: Path, artifact: dict[str, Any]) -> dict[str, Any]:
+    relative = _relative(artifact["relative"], case)
+    path = case / artifact["relative"]
+    stamp = _file_stamp(path) if relative == artifact["relative"] else None
+    status = "missing"
+    if stamp:
+        status = "located" if artifact["stamp"] in (None, stamp) else "changed"
+    return {"kind": artifact["kind"], "path": str(path), "status": status}
+
+
+def _task_overview(root: Path, case: Path) -> dict[str, Any]:
+    path = case / "tasks.json"
+    if not _relative(path, case) or not _relative(path, root):
+        return {"status": "unavailable"}
+    stamp = _file_stamp(path)
+    if not stamp:
+        return {"status": "unavailable"}
+    if stamp[0] > 512 * 1024:
+        return {"status": "open_taskboard_for_details"}
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        tasks = doc["tasks"]
+        counts = Counter(row["status"] for row in tasks)
+        active = (row for row in tasks if row["status"] in {"pending", "in_progress", "blocked", "insufficient_evidence"})
+        preview = []
+        for row in active:
+            preview.append({key: _one_line(row.get(key)) for key in ("id", "status", "title", "blocker")})
+            if len(preview) == 3:
+                break
+        return {"status": "available", "counts": dict(counts), "active": preview}
+    except (OSError, TypeError, KeyError, ValueError):
+        return {"status": "unavailable"}
+
+
+def case_paths_for_period(root: Path, company_id: str, period: str) -> list[Path]:
+    """Find candidate cases. Callers verify the case manifest before accessing evidence."""
+    path = _index_path(root)
+    if not path.is_file():
+        return []
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+        rows = conn.execute("SELECT path FROM cases WHERE company_id = ? AND period = ? ORDER BY path", (company_id, period))
+        return [root / row[0] for row in rows if _relative(root / row[0], root) == row[0]]
+
+
+def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: int,
+           artifact_kind: str | None = None) -> dict[str, Any]:
+    path = _index_path(root)
+    result: dict[str, Any] = {"workspace": str(root), "cases": [], "runs": []}
+    if not path.is_file():
+        return {**result, "status": "empty"}
+    scope = {"company_id": company_id, "case_id": case_id}
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        runs = conn.execute(
+            """SELECT r.*, c.case_id, c.company_id, c.period, c.scope
+            FROM runs r JOIN cases c ON c.path=r.case_path
+            WHERE (:company_id IS NULL OR c.company_id = :company_id)
+                AND (:case_id IS NULL OR c.case_id = :case_id)
+                AND (:artifact_kind IS NULL OR EXISTS (
+                    SELECT 1 FROM json_each(r.artifacts) WHERE json_extract(value, '$.kind') = :artifact_kind
+                ))
+            ORDER BY r.at DESC, r.rowid DESC LIMIT :limit""",
+            {**scope, "artifact_kind": artifact_kind, "limit": limit},
+        ).fetchall()
+        cases = conn.execute(
+            """SELECT c.* FROM cases c
+            WHERE (:company_id IS NULL OR c.company_id = :company_id)
+                AND (:case_id IS NULL OR c.case_id = :case_id)
+            ORDER BY COALESCE((SELECT MAX(at) FROM runs WHERE case_path=c.path), c.created_at) DESC, c.path
+            LIMIT :limit""",
+            {**scope, "limit": limit},
+        ).fetchall()
+        stores = [row["store"] for row in conn.execute(
+            """SELECT DISTINCT c.store FROM cases c
+            WHERE c.company_id = :company_id AND (:case_id IS NULL OR c.case_id = :case_id)
+                AND c.store IS NOT NULL
+            ORDER BY c.store LIMIT 2""", scope,
+        )] if company_id else []
+    for row in runs:
+        run = {key: row[key] for key in ("case_id", "company_id", "period", "at", "action", "tool", "status", "summary", "task_id")}
+        run["scope"] = json.loads(row["scope"])
+        run["artifacts"] = [_locate(root / row["case_path"], item) for item in json.loads(row["artifacts"])]
+        result["runs"].append(run)
+    for row in cases:
+        case = root / row["path"]
+        item = {key: row[key] for key in ("case_id", "company_id", "business", "period")}
+        item.update(case_dir=str(case), scope=json.loads(row["scope"]), taskboard=str(case / "tasks.json"))
+        if row["store"]:
+            item["store_dir"] = str(root / row["store"])
+        result["cases"].append(item)
+    if case_id and len(cases) == 1:
+        result["task_overview"] = _task_overview(root, root / cases[0]["path"])
+    if company_id:
+        from state_store import DB_FILENAME, FinDetStateStore
+
+        if len(stores) == 1:
+            store = root / stores[0]
+            db = store / DB_FILENAME
+            if db.is_file() and _relative(db, root) == (Path(stores[0]) / DB_FILENAME).as_posix():
+                try:
+                    owner = FinDetStateStore(store, read_only=True)
+                    context = owner.load_control_context(company_id, include_source_details=False)
+                    result["company_context"] = {
+                        key: context[key] for key in ("company", "active_goals", "open_decisions", "open_information_needs",
+                                                      "stale_source_count")
+                    }
+                    if case_id and len(cases) == 1:
+                        case_scope = json.loads(cases[0]["scope"])
+                        if case_scope.get("entity_id") and case_scope.get("currency") and cases[0]["period"]:
+                            result["saved_facts"] = owner.load_recent_facts(
+                                company_id, entity=case_scope["entity_id"], period=cases[0]["period"],
+                                currency=case_scope["currency"],
+                            )
+                except (FinDataError, OSError, sqlite3.Error):
+                    result["company_context_status"] = "company_state_unavailable"
+        elif stores:
+            result["company_context_status"] = "select_a_case_for_company_state"
+    return {**result, "status": "found" if cases else "empty"}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    lookup = commands.add_parser("recent", help="List recent case work and artifact locations.")
+    lookup.add_argument("--company-id")
+    lookup.add_argument("--case-id")
+    lookup.add_argument("--limit", type=int, choices=range(1, 21), default=5)
+    lookup.add_argument("--artifact", choices=sorted(set(ARTIFACTS.values())))
+    rebuild = commands.add_parser("reindex", help="Recover saved work from an existing case journal.")
+    rebuild.add_argument("--case-dir", type=Path, help="Case folder. Default: findet-cases directly under the workspace.")
+    args = parser.parse_args()
+    try:
+        root = configured_workspace()
+        if root is None:
+            raise FinDataError("Set FINDET_WORKSPACE to the authorized FinDet workspace.")
+        if args.command == "recent":
+            data = recent(root, company_id=args.company_id, case_id=args.case_id, limit=args.limit, artifact_kind=args.artifact)
+        else:
+            from case_manager import _read_jsonl, read_json
+
+            candidates = [args.case_dir] if args.case_dir else []
+            if not candidates:
+                default_cases = workspace_write_path(root / "findet-cases", within=root)
+                candidates = sorted(path.parent for path in default_cases.glob("*/evidence-manifest.json"))
+                if (root / "evidence-manifest.json").is_file():
+                    candidates.insert(0, root)
+            results = []
+            for candidate in candidates:
+                try:
+                    case = workspace_write_path(candidate, within=root)
+                    manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
+                    journal = _read_jsonl(workspace_write_path(case / "investigation-log.jsonl", within=case))
+                    results.append({"status": record_case(case, manifest, journal), "case_dir": str(case)})
+                except (FinDataError, OSError, ValueError) as exc:
+                    results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
+            status = "pending_reindex" if any(item["status"] == "pending_reindex" for item in results) else "indexed"
+            data = results[0] if args.case_dir else {"status": status if results else "empty", "cases": results}
+        print(json.dumps(data, ensure_ascii=False))
+        return 0 if data["status"] != "pending_reindex" else 2
+    except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

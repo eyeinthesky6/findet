@@ -162,6 +162,8 @@ The September 2026 receivables balance fell by ₹7.1139 crore. The filing's ₹
 
 Reproduce the deterministic checks with `python -m pytest -q tests/test_working_capital.py`. The tests use the cited balances and amounts for the filing replay and separate controlled inputs for credit-sales, inventory and payables days and mixed-entity isolation.
 
+The recurring intake replay registered three source receipts for March and two for September. Both reports passed the review gate and carried forward the same open collections decision. This run used prepared extracts from the cited public filings. It exercised receipt preservation and follow-through across periods.
+
 ## 11. Accent Microcell budget follow-through
 
 The India planning role compared the cumulative issue expenses in Accent Microcell Limited's IPO utilization statements for March and September 2026. The March page was transcribed from the scanned filing. The September row was checked against the PDF text. Each statement shows ₹610.29 lakh disclosed and ₹662.91 lakh utilized. FinDet converted the stated units to INR and reproduced the ₹52.62 lakh difference in both reviewed cases. These are two observations of the same cumulative expense. [March IPO statement, p. 15](https://nsearchives.nseindia.com/corporate/ACCENT_12052026094323_Audited_financials_RE.pdf#page=15) · [September IPO statement, p. 10](https://nsearchives.nseindia.com/corporate/ACCENT_14102026172920_Unaudited_Financial_Statment.pdf#page=10)

@@ -27,6 +27,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from case_manager import (  # noqa: E402
     CaseError,
     CaseReportData,
+    append_journal_entry,
     case_taskboard_rows,
     check_safe_private_dir,
     largest_active_impact_by_currency,
@@ -547,6 +548,11 @@ def main(argv: list[str] | None = None) -> int:
             out_p,
             allow_non_private=bool(args.allow_non_private_dir),
         )
+        append_journal_entry(Path(args.case_dir).expanduser(), {
+            "action": "analysis", "tool": "export_excel.py", "status": res["status"],
+            "summary": f"Exported the case workbook with {len(res['sheets'])} sheets.",
+            "xlsx_path": res["xlsx_path"],
+        })
     except (FileNotFoundError, OSError, ValueError, KeyError, TypeError, CaseError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2

@@ -63,7 +63,7 @@ ROLES = {
     "finance-systems": Role("Finance systems and reporting", "Find how finance information flows and check reports against original records.",
                             ("dashboard_review",), ("connected-evidence-and-public-research.md", "process-discovery.md"),
                             ("discover.py inspect", "map_table.py inspect", "map_table.py map", "profile_manager.py show",
-                             "case_manager.py control-context", "finance_decisions.py propose")),
+                             "case_manager.py control-context", "finance_decisions.py propose", "finance_tracker.py prepare", "finance_tracker.py append")),
 }
 
 
@@ -170,7 +170,12 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         append_journal_entry(close.case, {"action": "analysis", "tool": "finance_department.py",
                                          "workstreams": list(workstreams),
-                                         "outputs": {"out_file": str(receipt), "out_sha256": sha256_file(receipt)}})
+                                         "status": result["status"],
+                                         "summary": f"Ran {len(workstreams)} finance workstreams. "
+                                                    f"{len(result['attention'])} need attention.",
+                                         "outputs": {"out_file": str(receipt), "out_sha256": sha256_file(receipt),
+                                                     "management_pack": result.get("management_pack"),
+                                                     "close_receipt": result.get("close_receipt")}})
     return result
 
 
@@ -187,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--plan", type=Path, help="Confirmed case evidence plan. Omit to surface workstream evidence gaps.")
         command.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
         command.add_argument("--module", action="append", choices=tuple(WORKSTREAMS), default=[])
+        command.add_argument("--run-key", help=argparse.SUPPRESS)
     listing.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
     args = parser.parse_args(argv)
     try:
@@ -195,7 +201,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "inspect":
             result = _inspect(args.case_dir, args.input)
         else:
-            result = department(FinanceClose(args.case_dir, args.plan), args.role, args.module, preview=args.command == "plan")
+            close = FinanceClose(args.case_dir, args.plan, run_key=args.run_key)
+            if args.run_key and args.command == "run" and (close.directory / "department.json").exists():
+                raise FinDataError("This workflow revision has a saved receipt. Resume it through finance operations.")
+            result = department(close, args.role, args.module, preview=args.command == "plan")
         print(json.dumps(result, ensure_ascii=True))
     except (CaseError, FinDataError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=True), file=sys.stderr)

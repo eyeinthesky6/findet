@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Statement comparisons and owner verification
+
+Reuse the evidence manifest, original source rows, exact arithmetic, case tasks and final report review. Bind each comparison to its metric, period columns, units and cited rows. Offer a compact preview and a single save command for agents working with dated statement tables. Keep the same review for hand-written answers, preserve existing case history, and withhold ambiguous comparisons. Test altered figures, dates, percentages and citations before repeating the isolated host trial. Defer unrestricted interpretation of arbitrary prose and new infrastructure.
+
 ## Instruction and runtime consistency
 
 Use SKILL.md for first-use routing, authority, evidence and delivery boundaries. Keep detailed work in the relevant playbook and check command examples against the installed parsers. Make the checkout installer and release builder share their runtime inventory. Detect stale or mismatched hosts independently. Restore retrieval of verified text answers across restarts and reindexing, preserving original hashes and legacy workpapers. Exercise the copy, rollback, resume and review paths. Leave publication, new services and external user acceptance separate.

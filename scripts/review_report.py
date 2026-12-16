@@ -64,6 +64,7 @@ from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
+from statement_claims import check_claims  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -1488,6 +1489,7 @@ def review_case_deliverables(
     # 7. Draft summary number grounding & citation grounding (--summary-file)
     summary_amounts_checked = 0
     summary_citations_checked = 0
+    comparison_count = 0
     mentions: list[dict[str, Any]] = []
     if resolved_summary is not None and resolved_summary.is_file():
         acc_sum = _ACCUSATORY_RE.search(summary_text)
@@ -1518,6 +1520,20 @@ def review_case_deliverables(
 
         mentions = _extract_monetary_mentions(summary_text)
         summary_amounts_checked = len(mentions)
+        cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
+        checked_spans: set[int] = set()
+        if mentions or "%" in summary_text or "percent" in summary_text.lower():
+            references = {f"{m['quoted_file'] or m['file']}:{m['quoted_row'] or m['row']}" for m in cit_matches}
+            statement_scope = manifest.get("case_meta", {}).get("review_scope") or {}
+            try:
+                checked_spans, issues, comparison_count = check_claims(
+                    summary_text, references, registered_sources, mentions, _SCALE_FACTORS,
+                    statement_scope.get("period", manifest.get("case_meta", {}).get("period", "")),
+                    statement_scope.get("currency", ""))
+            except (OSError, ValueError, FinDataError, DecimalException) as exc:
+                issues = [str(exc)]
+            for issue in dict.fromkeys(issues):
+                _add_issue(errors, "statement_claim_mismatch", issue)
         for mention in mentions:
             start, end = mention["span"]
             line_end = summary_text.find("\n", end)
@@ -1528,7 +1544,7 @@ def review_case_deliverables(
                 set().union(*(amounts_by_finding.get(fid, {}).get(currency, set()) for fid in ids))
                 if ids else grounded_decimals.get(currency, set())
             )
-            grounded = _is_amount_grounded(mention, candidates)
+            grounded = (not ids and start in checked_spans) or _is_amount_grounded(mention, candidates)
             if line.strip().startswith("Source amount "):
                 grounded = not ids and _source_quote_matches(line, mention, tracked, manifest)
             if not grounded:
@@ -1541,7 +1557,6 @@ def review_case_deliverables(
                     parsed_value=str(mention["value"]),
                 )
 
-        cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         summary_citations_checked = len(cit_matches)
         for cm in cit_matches:
             fname = cm["quoted_file"] or cm["file"]
@@ -1601,6 +1616,7 @@ def review_case_deliverables(
             "working_jsons": len(working_json_docs),
             "summary_amounts": summary_amounts_checked,
             "summary_citations": summary_citations_checked,
+            "statement_comparisons": comparison_count,
             "has_coverage_limits": has_coverage_limits,
         },
         "error_count": len(errors),

@@ -125,6 +125,9 @@ def _first_look(src: Path, columns: dict[str, set[str]]) -> dict[str, Any]:
     validate_unique_headers(headers, src.name)
     result = {"format": table["detected_format"], "rows": len(records),
               "columns": [str(h)[:64] for h in headers[:32]], "column_count": len(headers)}
+    if {"metric", "selected_metric"}.intersection(headers) and "unit" in headers:
+        result["statement_review"] = ("Run statement_review.py --input <folder> for dated comparisons. "
+                                      "Choose IDs to save a checked answer without a custom script.")
     if table.get("selected_sheet"):
         result["sheet"] = table["selected_sheet"]
         result["sheets"] = len(table.get("sheets") or [])

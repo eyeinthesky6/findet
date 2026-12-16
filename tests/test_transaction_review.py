@@ -125,3 +125,88 @@ def test_dedicated_intake_persists_only_the_turn_and_recovers_after_interrupt(tm
     assert not any(item["step"] == "review_request" for item in view["items"])
     assert any(item.get("request_ref") == captured["request_ref"] for item in view["items"])
     assert view["last_decision_outcome"] is None
+
+
+def test_cumulative_review_matches_keys_and_distinguishes_old_from_new_differences(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    files = [tmp_path / name for name in ("first.csv", "second.csv", "third.csv")]
+    header = "item,period,total,currency\n"
+    files[0].write_text(header + "Fee,3,10,USD\nCost,2,5,USD\nNet,1,,USD\n")
+    files[1].write_text(header + "Cost,1,6,USD\nFee,2,14,USD\n")
+    files[2].write_text(header + "Fee,-1,13,USD\nCost,3,9,USD\n")
+    cmd = ("transaction_review.py", "--input", files[0], "--also", files[1], "--also", files[2],
+           "--roll-forward", "B", "C", "A")
+    preview = _run(*cmd)
+    assert (preview["comparisons"], preview["differences"], preview["rows_without_cumulative"]) == (6, 2, 1)
+    facts = preview["facts"]
+    assert "USD 13 vs 11" in list(facts.values())[1]
+    assert any("USD 13 vs 13" in value for value in facts.values())
+    result = _run(*cmd, "--pick", *list(facts)[:2], "--request", "Is the issue resolved?",
+                  "--action", "Check the earlier difference.", "--challenge", "Possibly a correction.",
+                  "--verify", "Inspect journals.")
+    assert result["checked"]["transaction_facts"] == 2
+    for row, reason in (("Fee,3,9,USD", "Repeated"), ("Other,3,9,USD", "missing"), ("Cost,3,9,GBP", "currency")):
+        files[2].write_text(header + "Fee,-1,13,USD\n" + row + "\n")
+        assert reason in _run(*cmd, expected=1)["error"]
+
+
+def test_signed_components_and_monthly_carry_are_replayed_from_both_sources(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    earlier, later = tmp_path / "earlier.csv", tmp_path / "later.csv"
+    earlier.write_text('item,period,currency,ytd\n"Fees, gross",120,USD,\nCosts,80,USD,\nProfit,-40,USD,-40\n')
+    later.write_text("item,period,currency,ytd\nProfit,15,USD,55\n")
+    cmd = ("transaction_review.py", "--input", earlier, "--also", later,
+           "--tie", "B4=B2-B3", "--tie", "B.D2=A.D4+B.B2")
+    facts = _run(*cmd)["facts"]
+    assert "USD -40 vs 40" in list(facts.values())[0]
+    assert "USD 55 vs -25" in list(facts.values())[1]
+    save = (*cmd, "--pick", *facts, "--business", "Studio 2024 Limited", "--request", "Can I rely on the results?",
+            "--action", "Reconcile Studio 2024 Limited, Part 4.", "--challenge", "Possible restatement.",
+            "--verify", "Obtain the signed ledger.", "--wait-for", "Correction")
+    result = _run(*save)
+    case = Path(result["case_dir"])
+    assert result["checked"]["transaction_facts"] == 2
+    manifest = json.loads((case / "evidence-manifest.json").read_text())
+    assert set(manifest["authorized_roots"]) == {str(earlier), str(later)}
+    assert _run(*cmd, "--tie", "B4=B2+B2", expected=1)["error"]
+    draft = case / "working" / "edited.txt"
+    draft.write_text(result["answer"].replace("55 vs", "99 vs"), encoding="utf8")
+    flags = ("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", draft)
+    assert not _run(*flags, expected=1)["passed"]
+    draft.write_text(result["answer"], encoding="utf8")
+    later.write_text(later.read_text().replace("USD", "EUR"))
+    assert "Conflicting currency" in _run(*cmd, expected=1)["error"]
+    assert not _run(*flags, expected=1)["passed"]
+
+
+def test_unbound_finding_survives_without_a_task_or_a_decision(tmp_path, monkeypatch):
+    case = Path(_run(*_review(_data(tmp_path, monkeypatch)))["case_dir"])
+    path = case / "findings.json"
+    data = json.loads(path.read_text())
+    finding = {"id": "F-001", "status": "unexplained_anomaly", "title": "Confirm timing",
+               "missing_evidence": ["Original dispatch log"]}
+    data["findings"] = [finding]
+    path.write_text(json.dumps(data))
+    view = _run("finance_operations.py", "next", "--brief")["handoff"]
+    assert any(t.get("blocker") == "Original dispatch log" for t in view["items"])
+    assert view["last_decision_outcome"] is None
+    finding["feedback_outcome"] = "dismissed"
+    path.write_text(json.dumps(data))
+    assert not any(t["id"] == "F-001" for t in _run("finance_operations.py", "next", "--brief")["handoff"]["items"])
+
+
+def test_new_source_cannot_silently_fork_a_case_or_grant_folder_access(tmp_path, monkeypatch):
+    path = _data(tmp_path, monkeypatch)
+    case = Path(_run(*_review(path))["case_dir"])
+    _run("case_manager.py", "report", "--case-dir", case, "--xlsx")
+    workbook = next((case / "reports").glob("*.xlsx"))
+    before = workbook.read_bytes()
+    newer = tmp_path / "another.csv"
+    newer.write_bytes(path.read_bytes())
+    cmd = _review(newer)
+    assert "--case-dir" in _run(*cmd, expected=1)["error"]
+    assert "--authorize-file" in _run(*cmd, "--case-dir", case, expected=1)["error"]
+    result = _run(*cmd, "--case-dir", case, "--authorize-files")
+    assert result["passed"] and Path(result["case_dir"]) == case
+    assert any(file.read_bytes() == before for file in (case / "reports/history").glob("*.xlsx"))
+    assert _run(*cmd, "--new-case", "other-business")["case_dir"] != str(case)

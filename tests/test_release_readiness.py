@@ -74,6 +74,13 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
         committed_install_doc = build_skill_release.git("show", "HEAD:docs/INSTALL-SKILL-PACKAGE.md")
         self.assertEqual(files["README.md"], committed_install_doc)
 
+    def test_historical_guide_inventory_accepts_only_literal_document_paths(self) -> None:
+        read = build_skill_release._revision_docs
+        self.assertEqual(read(b'RELEASE_DOCS = ("docs/OLD.md",)'), {"docs/OLD.md"})
+        for content in (b'RELEASE_DOCS = ("docs/../private.md",)', b'RELEASE_DOCS = get_docs()'):
+            with self.assertRaises(ValueError):
+                read(content)
+
     def test_packaged_markdown_relative_links_resolve_within_archive(self) -> None:
         files = build_skill_release.release_files("HEAD", "1.6.0-rc.1")
         self._check_links(files)
@@ -143,6 +150,8 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
             # Tag installed v1 SKILL.md with a distinct marker version to prove overwrite + rollback
             skill_dest = codex_dir / "findet"
             skill_md = skill_dest / "SKILL.md"
+            # Simulate an older installation that predates local install records.
+            (skill_dest / "INSTALLATION.json").unlink()
             orig_skill = skill_md.read_text(encoding="utf-8")
             opening, fm, body = orig_skill.split("---\n", 2)
             self.assertEqual(opening, "")
@@ -170,6 +179,8 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
             )
             out2 = json.loads(p2.stdout)
             self.assertTrue(out2["targets"][0]["rollback_snapshot_saved"])
+            self.assertEqual(list(codex_dir.rglob("SKILL.md")), [skill_md])
+            self.assertTrue((codex_dir / ".findet-rollback" / "findet" / "SKILL.md.saved").is_file())
             self.assertNotIn("1.5.9", skill_md.read_text(encoding="utf-8"))
 
             # 3. Rollback restores 1.5.9 cleanly while leaving case files byte-identical

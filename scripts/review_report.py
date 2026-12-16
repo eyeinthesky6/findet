@@ -1544,7 +1544,8 @@ def review_case_deliverables(
                 _add_issue(errors, "statement_claim_mismatch", issue)
         if (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
                 or re.search(r"\bpercent\b", summary_text, re.I)) and unverified_quantity(
-            summary_text, mentions, comparison_count, verified_lines, cit_matches
+            summary_text, mentions, comparison_count, verified_lines, cit_matches,
+            business=manifest.get("case_meta", {}).get("business", "")
         ):
             _add_issue(errors, "unsupported_quantity",
                        "Select transaction_review.py facts for counts and rates, or cite the matching statement comparison. "

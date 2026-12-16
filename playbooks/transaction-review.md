@@ -1,5 +1,7 @@
 # Explain a change in the business
 
+When reports show both period activity and cumulative amounts, confirm the same entity, reporting basis and consecutive dates with no reset. For example, if A and B identify each line, C holds the period activity and D holds the cumulative amount, use `transaction_review.py --input earlier.csv --also later.csv --roll-forward C D A B`. Add other months in order with more `--also` options. Each later amount is compared with the preceding total plus activity and with the first total plus all subsequent activity. A month can balance while an older difference remains. Inspect skipped rows with blank cumulative values, changes of scope and possible amendments before inferring a cause. Use `--tie` for selected lines if layouts differ.
+
 Start with the decision. Check what a row represents, what dates are present, the sign convention, duplicate keys and whether the same units and entity apply. A decline in totals can reflect a shorter period. A count of rows may differ from a count of unique transactions. Let the question and records determine which measures to compare.
 
 Use `transaction_review.py --input "<table>"` for a read-only preview. Supply literal column names from the original CSV, JSON or JSONL table. Choose only the options that answer the question.
@@ -16,6 +18,8 @@ Repeat the chosen query with the selected IDs and your own wording. Use `--pick 
 For an actionable follow-up use the same request and advice options with `--case-dir` alone when no fresh calculation is needed. Save the specific input needed with `--wait-for` and the responsible role with `--owner`. Include `--draft` for the actual proposed conversation. A brief status lookup remains read-only. A manager conversation requested alongside a status lookup is a separate private deliverable. Keep proposals provisional until the owner responds. Use the scoped decision register for a confirmed choice and separate approval for any external action.
 
 ## Use the host
+
+For signed comparisons use the visible CSV column letters and original line numbers, including the header as line one. A quoted multiline record starts at its first physical line. In `--tie 'C9=C2+C3-C4'` the left side is the reported figure. The result gives both sides and their signed difference. A, B and subsequent file prefixes follow the order of the input and additional tables. Use only confirmed comparable units, entity, dates and additive lines. Inspect whether the data is monthly, cumulative or a snapshot. Recheck causes separately. Include the business effect and the exact evidence needed to resolve a difference in the answer.
 
 Discover the tools actually available in this session. Check the [Hermes toolsets](https://hermesagent.com/docs/user-guide/features/tools) or the current host's tool list. Use the shortest authorized path for the job.
 

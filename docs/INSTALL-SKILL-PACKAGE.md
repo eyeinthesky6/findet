@@ -1,8 +1,14 @@
 # Install the FinDet skill from a local package
 
+Reading the skill starts no service. Installation stages the files and runs local Python self-checks. During use, the host may transmit excerpts to its model provider. Core calculations and case memory run locally. External feedback requires separate consent. Install optional tools or enable a host hook, reminder or delivery only for an authorized purpose. A private workspace should be separate from the installed skill folder.
+
 The archive contains the `findet` Agent Skills folder. Core checks run with Python 3.11, 3.12, or 3.13 and use the standard library. The package includes the optional dependency lists for additional file formats and large exports.
 
 ## 1. Install, update, or roll back
+
+For a trusted copy, run `python -B scripts/security_guard.py --self-audit` from the installed folder. A copied installation records file hashes and any supplied release metadata in INSTALLATION.json. A local build may have no release revision. Matching hashes show consistency with that snapshot only. Verify a release against the publisher's checksum and attestation independently before relying on it.
+
+Check who can read or change the workspace and who can change the skill on the host. The offline report distinguishes read-only mounts from Linux mode bits. A Windows share can display different permissions inside a container. Check the Windows access list separately. Keep source files and installed code read-only for the agent where possible and keep the private working folder writable.
 
 Keep each release archive and its `.sha256` file together. Run installation from a maintenance shell before setting `FINDET_WORKSPACE`. On Windows, run these commands from the folder containing the release files and set `$version` to the version you received.
 

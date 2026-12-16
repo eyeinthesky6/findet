@@ -17,12 +17,6 @@ RELEASE_FILES = (
 RELEASE_DOCS = (
     "docs/ARCHITECTURE.md",
     "docs/EVIDENCE-AND-CAPABILITY-MAP.md",
-    "docs/FRAUD-STRESS-TEST-COVERAGE.md",
-    "docs/EVALUATION-RESULTS.md",
-    "docs/REAL-WORLD-PILOT-AND-LESSONS.md",
-    "docs/CODEBASE-MATH-LOGIC-AUDIT.md",
-    "docs/ROADMAP.md",
-    "docs/V1.6-OPTIONAL-MODULES-ROADMAP.md",
 )
 PACKAGED_README_SOURCE = "docs/INSTALL-SKILL-PACKAGE.md"
 RUNTIME_PATTERNS = (
@@ -74,9 +68,12 @@ def runtime_fingerprint(root: Path) -> str:
 
 def link_development_notes(files: dict[str, bytes], tracked: list[str], revision: str) -> None:
     """Keep test records outside the skill while retaining links to the selected source revision."""
-    for name in ("DEPARTMENT-REPLAY.md", "FOUNDER-ACTION-TRIALS.md", "FOUNDER-WORKFLOWS.md"):
-        source = "docs/" + name
-        if source in tracked and source not in files:
+    for source in tracked:
+        if source.startswith("docs/") and source.endswith(".md") and source not in files:
+            name = source.removeprefix("docs/")
             url = f"https://github.com/eyeinthesky6/findet/blob/{revision}/{source}"
-            for document in ("docs/ROADMAP.md", "docs/ARCHITECTURE.md"):
-                files[document] = files[document].replace(f"]({name}".encode(), f"]({url}".encode())
+            for document in files:
+                if document.startswith("docs/") and document.endswith(".md"):
+                    files[document] = files[document].replace(f"]({name}".encode(), f"]({url}".encode())
+                elif document.startswith(("playbooks/", "references/")) and document.endswith(".md"):
+                    files[document] = files[document].replace(f"](../{source}".encode(), f"]({url}".encode())

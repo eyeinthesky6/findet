@@ -704,12 +704,13 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
         roots: list[str] = manifest.get("authorized_roots", [])
         new_root = None
         if not _is_within_roots(resolved, roots):
-            if not args.authorize_root:
+            exact = getattr(args, "authorize_file", False)
+            if not (args.authorize_root or exact):
                 raise CaseError(
                     f"Unauthorized path '{resolved}'. It is outside authorized_roots={roots}. "
-                    "Obtain user permission and pass --authorize-root."
+                    "Confirm access. For a newly authorized file pass --authorize-file. Use --authorize-root only for its authorized folder."
                 )
-            new_root = str(resolved.parent)
+            new_root = str(resolved if exact else resolved.parent)
 
         sha256 = sha256_file(resolved)
         stat = resolved.stat()
@@ -3351,7 +3352,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_ev.add_argument("--independence", required=True, choices=VALID_INDEPENDENCE)
     p_ev.add_argument("--description", default="")
     p_ev.add_argument("--coverage-gaps", default="")
-    p_ev.add_argument("--authorize-root", action="store_true")
+    access = p_ev.add_mutually_exclusive_group()
+    access.add_argument("--authorize-root", action="store_true")
+    access.add_argument("--authorize-file", action="store_true", help="Add only this exact authorized original to the case.")
     p_ev.add_argument("--evidence-id", default="")
     p_ev.add_argument("--role", choices=(*PAYOUT_EVIDENCE_ROLES, *CREDIT_SOURCE_TYPES), default="")
     p_ev.add_argument("--credit-scope", nargs=3, metavar=("ENTITY", "SUPPLIER", "CURRENCY"),

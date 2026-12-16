@@ -4,7 +4,9 @@ import argparse
 import importlib
 import json
 import re
+import subprocess
 import sys
+import pytest
 from functools import cache
 from pathlib import Path
 from unittest.mock import patch
@@ -14,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import finance_department  # noqa: E402
 import install_skill  # noqa: E402
+import security_guard  # noqa: E402
 import skill_package  # noqa: E402
 
 
@@ -94,9 +97,13 @@ def test_copy_installation_uses_release_inventory(tmp_path):
     target = tmp_path / "findet"
     install_skill._populate_copy(target)
     files = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
-    assert files == {*skill_package.local_names(ROOT), "README.md"}
+    assert files == {*skill_package.local_names(ROOT), "README.md", "INSTALLATION.json"}
+    assert security_guard.verify_snapshot(target)["status"] == "matches_install_record"
     assert (target / "README.md").read_bytes() == (ROOT / skill_package.PACKAGED_README_SOURCE).read_bytes()
     assert not any("audit/" in name or "REPLAY" in name or "TRIALS" in name for name in files)
+    assert not any("ROADMAP" in name or "EVALUATION" in name or "PILOT" in name for name in files)
+    assert not any("OME 2001 Mark Center" in (target / name).read_text(encoding="utf8")
+                   for name in files if name.endswith(".md"))
     assert skill_package.runtime_fingerprint(target) == skill_package.runtime_fingerprint(ROOT)
     issues = []
     for name in sorted(files):
@@ -115,6 +122,49 @@ def test_copy_installation_uses_release_inventory(tmp_path):
                 if anchor not in {re.sub(r"[^\w -]", "", h.strip().lower()).replace(" ", "-") for h in headings}:
                     issues.append(f"{name}: {link}")
     assert not issues, "\n".join(issues)
+
+
+def test_installed_receipt_detects_drift_without_claiming_publisher_trust(tmp_path):
+    target = tmp_path / "findet"
+    install_skill._populate_copy(target)
+    original = security_guard.verify_snapshot(target)
+    assert original["publisher_authenticated"] is False
+    (target / "SKILL.md").write_text("edited")
+    current = security_guard.verify_snapshot(target)
+    assert current["status"] == "changed" and current["changed_files"] == ["SKILL.md"]
+    guard = tmp_path / "guard.py"
+    guard.write_bytes((ROOT / "scripts/security_guard.py").read_bytes())
+    result = subprocess.run([sys.executable, "-I", str(guard), "--self-audit", "--root", str(target)],
+                            capture_output=True, text=True)
+    assert result.returncode and "installation_drift" in result.stdout
+
+
+def test_rollback_rejects_changed_scripts_before_executing_them(tmp_path):
+    dest = tmp_path / "findet"
+    rollback = install_skill._rollback_dir_for(dest)
+    rollback.parent.mkdir()
+    install_skill._populate_copy(rollback)
+    (rollback / "SKILL.md").rename(rollback / "SKILL.md.saved")
+    (rollback / "scripts" / "finance_department.py").write_text("edited")
+    with patch.object(install_skill, "_self_check") as check:
+        with pytest.raises(RuntimeError, match="differs"):
+            install_skill._rollback_dest(dest)
+        check.assert_not_called()
+    assert (rollback / "SKILL.md.saved").is_file() and not dest.exists()
+
+
+def test_update_refuses_unknown_directories_and_nested_company_files(tmp_path):
+    dest = tmp_path / "findet"
+    dest.mkdir()
+    note = dest / "private.txt"
+    note.write_text("Keep")
+    with pytest.raises(RuntimeError, match="Unrecognized"):
+        install_skill._check_existing_copy(dest)
+    assert note.read_text() == "Keep"
+    install_skill._populate_copy(dest)
+    (dest / "findet-cases").mkdir()
+    with pytest.raises(RuntimeError, match="private workspaces"):
+        install_skill._check_existing_copy(dest)
 
 
 def test_default_install_uses_snapshot_and_dry_run_cannot_rollback(monkeypatch, tmp_path):

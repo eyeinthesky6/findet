@@ -9,7 +9,8 @@ from decimal import Decimal, ROUND_HALF_UP, localcontext
 from pathlib import Path
 from typing import Any
 
-from finmath import FinDataError, load_records, parse_decimal, sha256_file
+from finmath import FinDataError, load_records, parse_decimal, read_csv_rows, read_text_auto, sha256_file, validate_unique_headers
+from map_table import _parse_cell_coord
 from security_guard import validate_safe_input_file
 from state_store import stable_hash
 
@@ -186,11 +187,139 @@ def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[s
             "unpaired": len(omitted), "unpaired_examples": omitted[:3]}
 
 
+def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -> tuple[dict[str, str], int]:
+    """Match additive lines by their confirmed keys, even when their order changes."""
+    if len(tables) < 2 or not 3 <= len(columns) <= 6:
+        raise FinDataError("For --roll-forward supply ordered files and column letters for activity, cumulative and one to four keys.")
+    letters = [c.upper() for c in columns]
+    if len(set(letters)) != len(letters) or any(not re.fullmatch("[A-Z]{1,3}", c) for c in letters):
+        raise FinDataError("Use distinct column letters for the measures and matching keys.")
+    current, cumulative = letters[:2]
+    indexes = [_parse_cell_coord(c + "1") for c in letters]
+    cols = [coord[1] for coord in indexes if coord]
+    header = tables["A"][1]
+    if len(cols) != len(letters) or max(cols) >= len(header):
+        raise FinDataError("Check the roll-forward columns against the headers.")
+    matched: dict[tuple[str, ...], dict[str, int]] = {}
+    excluded = 0
+    for alias, rows in tables.items():
+        if rows[1] != header:
+            raise FinDataError("Report headers changed. Confirm mappings and use --tie for selected lines.")
+        for n, row in rows.items():
+            if n == 1:
+                continue
+            if len(row) != len(header):
+                raise FinDataError(f"Check report {alias} row {n} for missing or extra columns.")
+            if not row[cols[1]].strip():
+                excluded += 1
+                continue
+            key = tuple(_label(row[i]) for i in cols[2:])
+            group = matched.setdefault(key, {})
+            if alias in group:
+                raise FinDataError("Repeated roll-forward key. Include another identifying column.")
+            group[alias] = n
+    equation_labels: dict[str, str] = {}
+    names = list(tables)
+    for key, group in matched.items():
+        if len(group) != len(names):
+            raise FinDataError("A cumulative line is missing in another period. Inspect changed keys or use --tie.")
+        for i, alias in enumerate(names[1:], 1):
+            for start in sorted({0, i - 1}):
+                base = names[start]
+                rhs = [f"{base}.{cumulative}{group[base]}"]
+                rhs.extend(f"{a}.{current}{group[a]}" for a in names[start + 1:i + 1])
+                equation_labels[f"{alias}.{cumulative}{group[alias]}=" + "+".join(rhs)] = " / ".join(key)
+                if len(equation_labels) > MAX_GROUPS:
+                    raise FinDataError("Too many comparisons. Select a smaller set of periods or use --tie.")
+    if not equation_labels:
+        raise FinDataError("No comparable cumulative amounts. Check the columns and reporting periods.")
+    return equation_labels, excluded
+
+
+def tie_cells(paths: list[Path], equations: list[str], *, carry: list[str] | None = None) -> dict[str, Any]:
+    """Compare signed CSV cells across reports. No expression interpreter or implicit constants."""
+    if (not 1 <= len(paths) <= 8 or len(set(paths)) != len(paths) or len(equations) > 16
+            or bool(equations) == bool(carry)):
+        raise FinDataError("Use one to eight distinct CSV files and up to sixteen comparisons.")
+    tables = {}
+    hashes = []
+    labels = {}
+    for i, path in enumerate(paths):
+        if path.suffix.lower() != ".csv":
+            raise FinDataError("Select original CSV tables for cell comparisons.")
+        validate_safe_input_file(path, max_bytes=4 * 1024 * 1024, allow_nul=False, error_cls=FinDataError)
+        hashes.append(sha256_file(path))
+        records = dict(read_csv_rows(read_text_auto(path)[0]))
+        if not records.get(1) or sha256_file(path) != hashes[-1]:
+            raise FinDataError("Empty or changed source. Recheck the original.")
+        validate_unique_headers(records[1], path.name)
+        alias = chr(65 + i)
+        tables[alias] = records
+        labels[alias] = _label(path.parent.name + "/" + path.name)
+    if len(set(labels.values())) != len(labels):
+        raise FinDataError("Use unambiguous parent and file names for source references.")
+    descriptions, excluded = _carry_checks(tables, carry) if carry else ({}, 0)
+    facts = {}
+    differences = {}
+    for raw in equations or list(descriptions):
+        formula = raw.strip().upper()
+        cell = r"(?:[A-H]\.)?[A-Z]{1,3}[1-9]\d{0,6}"
+        expr = rf"[+-]?{cell}(?:[+-]{cell})*"
+        if len(formula) > 512 or not re.fullmatch(rf"{expr}={expr}", formula):
+            raise FinDataError("Use signed cells only, for example C9=C2+C3-C4 or B.D4=A.D4+B.C4.")
+        scope: dict[str, str] = {}
+        seen: set[tuple[str, int, int]] = set()
+        totals = []
+        with localcontext() as ctx:
+            ctx.prec = 70
+            for side in formula.split("="):
+                total = Decimal(0)
+                for sign, code, address in re.findall(r"([+-]?)(?:([A-H])\.)?([A-Z]+\d+)", side):
+                    key = code or "A"
+                    coord = _parse_cell_coord(address)
+                    if key not in tables or not coord:
+                        raise FinDataError(f"Check table and cell {key}.{address}.")
+                    n, col = coord
+                    table = tables[key]
+                    header, row = table[1], table.get(n, [])
+                    if n == 1 or len(row) != len(header) or col >= len(row) or (key, n, col) in seen:
+                        raise FinDataError(f"Missing, repeated or malformed source cell {key}.{address}.")
+                    seen.add((key, n, col))
+                    for field, value in zip(header, row):
+                        name = field.strip().lower()
+                        if (name in {"currency", "entity_id", "company", "scope", "unit", "scale", "registration_id"}
+                                and scope.setdefault(name, _label(value)) != _label(value)):
+                            raise FinDataError(f"Conflicting {name} in this comparison.")
+                    total += _number(row[col], address) * (-1 if sign == "-" else 1)
+                totals.append(total)
+            left, right = totals
+            unit = " ".join(dict.fromkeys(scope[k] for k in ("currency", "unit", "scale") if k in scope))
+            values = " vs ".join(format(amount, "f") for amount in totals)
+            line = f"{formula} · {unit} {values} · left minus right {left - right:f}"
+            if carry:
+                line = descriptions[formula] + " · " + line
+            fact_id = stable_hash([hashes, labels, line])[:12]
+            facts[fact_id] = line
+            if carry and left != right:
+                differences[fact_id] = line
+    if carry:
+        return {"sha256": hashes[0], "hashes": hashes, "tables": labels, "facts": {**differences, **facts},
+                "comparisons": len(facts), "differences": len(differences), "rows_without_cumulative": excluded}
+    return {"sha256": hashes[0], "hashes": hashes, "tables": labels, "facts": facts}
+
+
 def replay(receipt: dict[str, Any], manifest: dict[str, Any]) -> list[str]:
     source = next((e for e in manifest["evidence"] if e["evidence_id"] == receipt["evidence_id"]), None)
     if not source or source["sha256"] != receipt["sha256"]:
         raise FinDataError("The original transaction evidence is no longer registered.")
-    result = calculate(Path(source["resolved_path"]), receipt["query"])
+    if "ties" in receipt["query"]:
+        originals = {e["evidence_id"]: e for e in manifest["evidence"]}
+        paths = [Path(originals[k]["resolved_path"]) for k in receipt["sources"]]
+        result = tie_cells(paths, receipt["query"]["ties"], carry=receipt["query"].get("carry"))
+        if result["hashes"] != receipt["hashes"] or result["tables"] != receipt["tables"]:
+            raise FinDataError("The cells or source versions changed. Repeat the comparison.")
+    else:
+        result = calculate(Path(source["resolved_path"]), receipt["query"])
     if result["sha256"] != receipt["sha256"] or any(k not in result["facts"] for k in receipt["keys"]):
         raise FinDataError("Transaction figures changed. Repeat the comparison before relying on it.")
     return [result["facts"][k] for k in receipt["keys"]]
@@ -206,6 +335,8 @@ def reviewed_lines(text: str, manifest: dict[str, Any], journal: list[dict[str, 
         return text, 0
     lines = replay(receipt, manifest)
     source = next(e["filename"] for e in manifest["evidence"] if e["evidence_id"] == receipt["evidence_id"])
+    if "tables" in receipt:
+        source = ", ".join(f"{k} = {v}" for k, v in receipt["tables"].items())
     suffix = "\nSource · " + source + "\n" + "\n".join(lines)
     if not lines or not text.endswith(suffix):
         raise FinDataError("The comparison lines no longer match the original records.")
@@ -214,7 +345,7 @@ def reviewed_lines(text: str, manifest: dict[str, Any], journal: list[dict[str, 
 
 def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
                         verified_lines: set[str] | None = None,
-                        references: list[re.Match[str]] | None = None) -> bool:
+                        references: list[re.Match[str]] | None = None, *, business: str = "") -> bool:
     """Identify unbound numeric claims without guessing what a business metric means."""
     if verified_lines:
         text = "".join(" " * len(line) if line.strip() in verified_lines else line for line in text.splitlines(True))
@@ -226,6 +357,9 @@ def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
     if checked:
         # The statement validator checks both the metric and direction.
         text = re.sub(r"[+-]?\d+(?:\.\d+)?\s*(?:%|percent\b)", "", text, flags=re.I)
+    if business and any(c.isalpha() for c in business):
+        text = re.sub(r"(?<!\w)" + re.escape(business) + r"(?!\w)", "", text, flags=re.I)
+    text = re.sub(r"\b(?:part|page|section|row|column)\s+#?\d+\b", "", text, flags=re.I)
     text = re.sub(r"\b\d{4}-\d\d(?:-\d\d)?\b", "", text)
     month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
     text = re.sub(rf"\b(?:\d{{1,2}}\s+)?{month}\s+(?:\d{{1,2}},?\s+)?\d{{4}}\b", "", text, flags=re.I)

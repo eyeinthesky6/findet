@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Monthly operations and installed trust
+
+Use separate monthly source exports and a fresh host per period. Retain prior work in the same private case. Keep benchmark answers and maintainer operations outside the installed runtime, preserve repository evidence and verify both archive and copy installation. Reuse the existing review, task and handoff contracts. Keep missing explanations open and test host discovery without supplying an answer key. No new hosted service or automatic grant of access.
+
 ## Transaction reviews and follow-through
 
 Reuse the case journal, evidence hashes, reviewed owner file, taskboard and SQLite topic index. Extend review to recompute agent-selected transaction comparisons and counts from the original rows. Keep recommendations provisional, preserve unsent drafts and unresolved requests, and expose a compact handoff. Use approved host tools opportunistically with an offline fallback. No migration or new service is required. Recheck the four blind owner questions in separate profiles, mutated answers, other business records and host portability. Defer paid connectors and new runtime infrastructure.

@@ -7,6 +7,7 @@ from typing import Any
 
 from case_manager import _is_within_roots, _read_jsonl, project_tasks, read_json, task_continuation, task_projection, unmet_task_dependencies
 from finance_decisions import FinanceDecisions
+from incidents import active_finding
 from finmath import FinDataError, sha256_file, workspace_write_path
 from state_store import FinDetStateStore, stable_hash
 
@@ -157,6 +158,20 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                 else:
                     drift.append(cid)
         tasks = board["tasks"]
+        # A standalone investigation can have an unresolved finding before a company
+        # register or task exists. Surface it without manufacturing an owner decision.
+        if projected is None:
+            linked = {link for t in tasks if t["status"] != "done" for link in t.get("linked_ids", [])}
+            findings = _read(case / "findings.json", case)
+            if findings.get("case_id") != cid:
+                raise FinDataError("Finding register belongs to another case.")
+            for finding in findings["findings"]:
+                missing = finding.get("missing_evidence") or []
+                if not missing or not active_finding(finding) or finding["id"] in linked:
+                    continue
+                queue.append({"case_id": cid, "step": "review_finding", "state": "waiting_for_info",
+                              "id": finding["id"], "title": finding["title"][:180],
+                              "blocker": " / ".join(map(str, missing))[:240], "status": finding["status"]})
         refs = {task.get("request_ref") for task in tasks}
         requests = case / "user-inputs.jsonl"
         if requests.is_file() and requests.resolve() == requests and requests.stat().st_nlink == 1:

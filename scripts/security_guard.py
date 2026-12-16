@@ -11,13 +11,18 @@ from __future__ import annotations
 
 import argparse
 import ast
+import hashlib
 import json
+import os
 import re
 import stat
 import subprocess
 import zipfile
 from pathlib import Path
 from typing import Any, NoReturn
+
+# The pre-push hook runs this file alone from a trusted commit in a temporary folder.
+INSTALL_RECEIPT = "INSTALLATION.json"
 
 DEFAULT_MAX_FILE_BYTES = 100 * 1024 * 1024  # 100 MB for CSV/JSON/Excel/PDF
 DEFAULT_MAX_DUCKDB_FILE_BYTES = 500 * 1024 * 1024  # 500 MB for DuckDB streaming
@@ -357,19 +362,81 @@ def _iter_repo_files(repo_root: Path) -> list[Path]:
     return sorted(out)
 
 
+def snapshot_files(root: Path) -> dict[str, str]:
+    """Hash installed content, including local guides, without following redirected files."""
+    files = {}
+    base = root.resolve()
+    for path in base.rglob("*"):
+        rel = path.relative_to(base)
+        if "__pycache__" in rel.parts or rel.as_posix() == INSTALL_RECEIPT:
+            continue
+        if path.resolve() != path:
+            raise ValueError("A file in the installed package was redirected.")
+        if path.is_file():
+            with path.open("rb") as stream:
+                files[rel.as_posix()] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return files
+
+
+def verify_snapshot(root: Path) -> dict[str, object]:
+    """A local comparison can detect drift but cannot authenticate its own publisher."""
+    receipt = root.resolve() / INSTALL_RECEIPT
+    if not receipt.exists():
+        return {"status": "no_install_record"}
+    try:
+        if receipt.resolve() != receipt or receipt.stat().st_size > 1024 * 1024:
+            raise ValueError
+        saved = json.loads(receipt.read_text(encoding="utf8"))
+        if not isinstance(saved, dict) or not isinstance(saved.get("files"), dict):
+            raise ValueError
+        actual = snapshot_files(root)
+        expected = saved["files"]
+        changed = sorted(k for k in set(expected) | set(actual) if actual.get(k) != expected.get(k))
+        return {"status": "changed" if changed else "matches_install_record", "file_count": len(actual),
+                "changed_count": len(changed), "changed_files": changed[:10],
+                "source": saved.get("source"), "publisher_authenticated": False}
+    except (OSError, ValueError, RuntimeError):
+        return {"status": "unreadable_install_record"}
+
+
+def _storage_status(path: Path) -> dict[str, Any]:
+    """Report mount facts separately from permissions. Never probe by creating files."""
+    try:
+        mode = path.stat().st_mode
+        query = getattr(os, "statvfs", None)
+        readonly = bool(query(path).f_flag & os.ST_RDONLY) if query and hasattr(os, "ST_RDONLY") else None
+        return {"mount_read_only": readonly, "posix_other_write_bit": bool(mode & stat.S_IWOTH) if os.name == "posix" else None,
+                "host_access_verified": False}
+    except OSError:
+        return {"status": "unavailable", "host_access_verified": False}
+
+
 def run_self_audit(repo_root: Path) -> dict[str, Any]:
     """Audit runtime Python scripts via AST and repository files for Trojan Source / secrets."""
     root = repo_root.resolve()
     scripts_dir = root / "scripts"
     findings: list[dict[str, Any]] = []
+    snapshot = verify_snapshot(root)
+    if snapshot["status"] in {"changed", "unreadable_install_record"}:
+        findings.append({"kind": "installation_drift", "file": "INSTALLATION.json", "line": 1,
+                         "detail": "Compare with the trusted source before using this copy."})
+    if not scripts_dir.is_dir() or not any(scripts_dir.rglob("*.py")):
+        findings.append({"kind": "missing_skill", "file": "scripts", "line": 1,
+                         "detail": "Select the installed FinDet folder or repository root."})
     scanned_scripts = 0
     scanned_files = 0
 
     for py_path in sorted(scripts_dir.rglob("*.py")):
         scanned_scripts += 1
-        src = py_path.read_text(encoding="utf-8")
-        tree = ast.parse(src, filename=str(py_path))
         rel = str(py_path.relative_to(root)).replace("\\", "/")
+        try:
+            if py_path.resolve() != py_path:
+                raise ValueError
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+        except (OSError, SyntaxError, ValueError, RuntimeError):
+            findings.append({"kind": "unreadable_script", "file": rel, "line": 1,
+                             "detail": "Check for redirected, damaged or invalid scripts."})
+            continue
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -436,8 +503,14 @@ def run_self_audit(repo_root: Path) -> dict[str, Any]:
             continue
         scanned_files += 1
         try:
+            if fpath.resolve() != fpath:
+                raise ValueError
             content = fpath.read_text(encoding="utf-8")
         except UnicodeDecodeError:
+            continue
+        except (OSError, ValueError, RuntimeError):
+            findings.append({"kind": "unreadable_file", "file": fpath.relative_to(root).as_posix(), "line": 1,
+                             "detail": "Review inaccessible or redirected content."})
             continue
         rel = str(fpath.relative_to(root)).replace("\\", "/")
         if _BIDI_CONTROL_RE.search(content):
@@ -462,6 +535,11 @@ def run_self_audit(repo_root: Path) -> dict[str, Any]:
         "status": "passed" if passed else "failed",
         "passed": passed,
         "repo_root": str(root),
+        "installation": snapshot,
+        "skill_storage": _storage_status(root),
+        "workspace_storage": (_storage_status(Path(os.environ["FINDET_WORKSPACE"]))
+                              if os.environ.get("FINDET_WORKSPACE") else {"status": "not_configured"}),
+        "limits": "Local checks cannot attest the publisher or host access. Check host permissions for shared or mounted folders.",
         "scripts_audited": scanned_scripts,
         "repo_files_scanned": scanned_files,
         "finding_count": len(findings),

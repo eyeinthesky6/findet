@@ -5,17 +5,11 @@ import os
 import subprocess
 import sys
 import time
-import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-try:
-    import pytest
-except ModuleNotFoundError as exc:
-    if exc.name != "pytest":
-        raise
-    raise unittest.SkipTest("The failure isolation tests use pytest fixtures.") from exc
+from pytest_support import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 

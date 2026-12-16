@@ -4,19 +4,13 @@ import csv
 import json
 import subprocess
 import sys
-import unittest
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-try:
-    import pytest
-except ModuleNotFoundError as exc:
-    if exc.name != "pytest":
-        raise
-    raise unittest.SkipTest("The adversarial payout tests use pytest fixtures.") from exc
+from pytest_support import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 

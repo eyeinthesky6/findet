@@ -2,7 +2,7 @@
 
 import json
 
-import pytest
+from pytest_support import pytest
 
 from eval import grade_host_trial as trial
 

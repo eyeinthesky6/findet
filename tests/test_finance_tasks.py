@@ -6,7 +6,7 @@ import sys
 import venv
 from pathlib import Path
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import SCRIPTS, _case, _run, _write
 

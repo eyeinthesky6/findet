@@ -4,7 +4,7 @@ import json
 import sys
 from types import SimpleNamespace
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import SCRIPTS, _run
 

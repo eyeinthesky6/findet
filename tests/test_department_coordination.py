@@ -1,7 +1,7 @@
 """Decisions that cross roles, sessions, evidence revisions and legal scopes."""
 import json
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 from test_finance_tasks import _approve, _draft, _task, _tasks

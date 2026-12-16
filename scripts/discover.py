@@ -203,8 +203,15 @@ def compare_rows(src: Path, *, row: int, match: list[str], show: list[str], shee
         raise FinDataError(f"Check the exact column names: {', '.join(missing)}.")
     records = table["records"]
     anchor = next((r for r in records if r["_source_row"] == row), None)
-    if not anchor or any(not anchor.get(f) for f in match):
-        raise FinDataError("Choose an original row with populated matching fields.")
+    if anchor is None:
+        if not records:
+            raise FinDataError("No data rows found. Check the selected table and worksheet.")
+        raise FinDataError(
+            f"Row {row} is not a data row. Count the header and blank rows. "
+            f"The first data row is {records[0]['_source_row']}. Use --row with the original row number."
+        )
+    if any(not anchor.get(f) for f in match):
+        raise FinDataError(f"Row {row} has a blank matching field. Choose a populated reference.")
     cohort = [r for r in records if all(r.get(f) == anchor[f] for f in match)]
     selected = [anchor] + [r for r in cohort if r is not anchor][:15]
     preview = [{"row": r["_source_row"], "cells": {f: str(r.get(f, ""))[:120] for f in fields}}
@@ -245,7 +252,8 @@ def _brief_sources(inputs: list[Path | str]) -> dict[str, Any]:
     return {"scope": "First look only. Check one lead against the original rows and possible offsets. "
             "Repeated numbers alone do not establish duplicate payments.",
             "compare": "discover.py compare --input <file> --row <example> --match <column> --show <column1,column2>. "
-            "Choose a stable reference that can also find offsets. Observed months only describe screened rows.",
+            "Count the header and blank rows. Choose a stable reference that can also find offsets. "
+            "Observed months only describe screened rows.",
             "first_reply": "Give one action scoped to the affected items and one sourced example. "
             "Keep unrelated obligations moving. Use a subject and one short request when useful. "
             "Plain text. No amounts or counts in an initial observation. Check units, gross, tax and net separately.",
@@ -433,7 +441,8 @@ def build_parser() -> argparse.ArgumentParser:
     compare = sub.add_parser("compare", help="Check a lead by matching selected columns of an original row.")
     compare.add_argument("--input", required=True, type=Path)
     compare.add_argument("--sheet", default="")
-    compare.add_argument("--row", required=True, type=int)
+    compare.add_argument("--row", required=True, type=int,
+                         help="Original row number counting the header and blank rows. Data usually starts on row 2.")
     compare.add_argument("--match", required=True, help="Comma-separated exact columns for matching.")
     compare.add_argument("--show", required=True, help="Additional columns to return alongside matching columns.")
 

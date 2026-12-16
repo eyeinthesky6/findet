@@ -77,9 +77,14 @@ def test_compare_shows_later_credit_and_keeps_other_fields_private(tmp_path):
     assert result["matched"] == 2 and result["examined"] == 4 and result["omitted"] == 0
     assert result["rows"][1] == {"row": 5, "cells": {"ref": "A", "when": "2026-05", "status": "credited"}}
     assert "Private" not in str(result)
-    for row, field in ((6, "ref"), (1, "ref"), (2, "unknown")):
-        with pytest.raises(discover.FinDataError):
-            discover.compare_rows(source, row=row, match=[field], show=["status"])
+    for row in (0, 1, 4, 99):
+        with pytest.raises(discover.FinDataError, match="first data row is 2") as err:
+            discover.compare_rows(source, row=row, match=["ref"], show=["status"])
+        assert "Private" not in str(err.value)
+    with pytest.raises(discover.FinDataError, match="blank matching field"):
+        discover.compare_rows(source, row=6, match=["ref"], show=["status"])
+    with pytest.raises(discover.FinDataError, match="exact column names"):
+        discover.compare_rows(source, row=2, match=["unknown"], show=["status"])
 
 
 def test_compare_limits_and_rejects_duplicate_headers(tmp_path):

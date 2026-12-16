@@ -1,5 +1,7 @@
 # FinDet CLI Decision & Routing Guide
 
+For grouped counts, comparisons and private follow-ups use [transaction review](../playbooks/transaction-review.md). Run `transaction_review.py --help` to inspect the available operations.
+
 For [competing recommendations](../playbooks/finance-department.md#when-two-teams-recommend-different-actions), reuse the question key with `finance_decisions.py propose`. Link a confirmed goal through `--goal-id`. Inspect `compare_with` before recording any choice. For operations implementing that choice, include `--decision-id` in `finance_tasks.py prepare`. See [approval and delivery](../playbooks/tasks-and-workflows.md#approval-and-delivery). Use `cfo_brief.py --margin-drop-pp` for an explicitly agreed screening threshold in percentage points.
 
 To locate an internal report, tool, policy or dashboard, use `finance_resources.py find --case-dir <case> --search <term>`. Open one result with `--key <key>`. See [company resources](../playbooks/company-resources.md) for adding, updating and retiring a location or preparing a private dashboard.

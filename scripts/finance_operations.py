@@ -550,10 +550,25 @@ class FinanceOperations:
                 memory = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
                 memory["active_case"] = selected_case
                 result["workspace_memory"] = memory
-            result["handoff"]["questions"] = [
-                {key: (value[:240] if isinstance(value, str) and key not in {"id", "case_id", "task_id", "decision_id"} else value)
-                 for key, value in t.items() if focus or key in {"id", "case_id", "question", "decision_id", "task_id"}}
-                for t in topics[:3]]
+            fields = {"id", "case_id", "question", "decision_id", "task_id", "status", "recommendation"}
+            questions = []
+            if any(t.get("facts") for t in topics[:3]):
+                current = read_json(_local(case / "evidence-manifest.json", case))
+                version = stable_hash([(e["evidence_id"], e["sha256"]) for e in current["evidence"]])
+            else:
+                version = ""
+            for topic in topics[:3]:
+                item = {k: v[:240] if isinstance(v, str) and k not in {"id", "case_id", "task_id", "decision_id"} else v
+                        for k, v in topic.items() if k in fields or (focus and k not in {"facts", "source_version"})}
+                if topic.get("facts"):
+                    if (topic["case_id"] == active["case_id"] and not result["handoff"]["evidence_alerts"]
+                            and version == topic.get("source_version")):
+                        item["facts"] = [str(line)[:240] for line in topic["facts"][:3]]
+                    else:
+                        item["recheck_sources"] = True
+                        item.pop("recommendation", None)
+                questions.append(item)
+            result["handoff"]["questions"] = questions
             result["handoff"]["next_topic_offset"] = topic_offset + 3 if len(topics) > 3 else None
             if focus:
                 result["handoff"]["objective"] = topics[0]["question"][:240]

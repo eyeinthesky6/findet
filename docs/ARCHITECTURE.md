@@ -23,6 +23,8 @@ Use `finance_department.py catalog --brief` to compare the goals of fourteen rol
 
 ### Financial tools
 
+[Transaction review](../playbooks/transaction-review.md) connects [agent-selected calculations](../scripts/transaction_claims.py) to [case work](../scripts/transaction_review.py). Original file hashes, filters, selected measures and periods are replayed before delivery. The journal owns the calculation, SQLite indexes reviewed questions, and the existing taskboard owns open work and private drafts. The repository's `tests/test_transaction_review.py` covers restarts, source changes, follow-ups and unsupported claims.
+
 | Job | Implementation | What to check |
 | --- | --- | --- |
 | Understand the records | [discover.py](../scripts/discover.py), [map_table.py](../scripts/map_table.py) and [extract_optional.py](../scripts/extract_optional.py) | Inspect the source and confirm what material columns mean. Preserve the originals and record repairs to working copies. |

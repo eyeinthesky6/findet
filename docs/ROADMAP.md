@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Transaction reviews and follow-through
+
+Reuse the case journal, evidence hashes, reviewed owner file, taskboard and SQLite topic index. Extend review to recompute agent-selected transaction comparisons and counts from the original rows. Keep recommendations provisional, preserve unsent drafts and unresolved requests, and expose a compact handoff. Use approved host tools opportunistically with an offline fallback. No migration or new service is required. Recheck the four blind owner questions in separate profiles, mutated answers, other business records and host portability. Defer paid connectors and new runtime infrastructure.
+
 ## Owner-led work across sessions
 
 Use the four priorities in the owner audit of 16 December 2026. Reuse the workspace index, taskboard and company register. Detect missing projections on read and repair them on authorized continuation. Carry the owner's request, alternatives, source handles and success criteria through the same handoff. Keep the startup response small. Let the agent compose checks for a new question without a code change. Retain the existing examples and signed workflow boundaries. Compare separate Hermes sessions with identical public records, then verify the calculations and authority independently.

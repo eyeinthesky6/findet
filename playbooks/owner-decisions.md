@@ -4,6 +4,8 @@ An owner can ask “Can we take this order and still make payroll?” The agent 
 
 ## Choose checks
 
+Is this a new decision using an existing transaction case? If the available data cannot answer it, save the new question, the limitation, what could change the advice and the missing evidence with [transaction review](transaction-review.md). An earlier open task may concern a different decision. A gap check only knows requests already saved. Keep a simple lookup read-only.
+
 Start with the business decision and the evidence you have. The catalog contains examples. For a new question choose relevant modules or roles, or use the checks in a confirmed evidence plan. Supply `--question`, `--challenge` and `--verify` together on the department plan or run. For example, a festival rebate review could check whether dealers received the credit, consider offsets against later invoices and verify the result with the dealer statement. The agent decides what to investigate. Only a run saves the question.
 
 Use `finance_operations.py next --brief` to read the latest questions in the selected scope. Use `--topic-offset` for another page. With a question ID, `--focus` retrieves its latest matching case, competing explanation and outcome test. The company queue still includes other commitments. Matching uses the same question text apart from case and whitespace. Different wording stays separate. Verify that a saved question still fits before reusing it.

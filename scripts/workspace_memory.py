@@ -167,7 +167,8 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
                     question = " ".join(review["question"].split()).casefold()
                     topic = hashlib.sha256(question.encode()).hexdigest()[:24]
                     details = {key: review[key] for key in ("question", "verify", "challenge", "task_id", "next_input",
-                                                            "next_check", "decision_id", "request_ref") if key in review}
+                                                            "next_check", "decision_id", "request_ref", "recommendation",
+                                                            "facts", "status", "source_version") if key in review}
                     conn.execute("INSERT OR IGNORE INTO review_topics VALUES (?,?,?)",
                                  (run_id, topic, json.dumps(details)))
                 previous = conn.execute("SELECT artifacts FROM runs WHERE id=?", (run_id,)).fetchone()

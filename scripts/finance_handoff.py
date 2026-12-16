@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from case_manager import _is_within_roots, project_tasks, read_json, task_continuation, task_projection, unmet_task_dependencies
+from case_manager import _is_within_roots, _read_jsonl, project_tasks, read_json, task_continuation, task_projection, unmet_task_dependencies
 from finance_decisions import FinanceDecisions
 from finmath import FinDataError, sha256_file, workspace_write_path
 from state_store import FinDetStateStore, stable_hash
@@ -157,6 +157,14 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                 else:
                     drift.append(cid)
         tasks = board["tasks"]
+        refs = {task.get("request_ref") for task in tasks}
+        requests = case / "user-inputs.jsonl"
+        if requests.is_file() and requests.resolve() == requests and requests.stat().st_nlink == 1:
+            for entry in _read_jsonl(requests):
+                if entry.get("kind") in {"request", "follow_up"} and entry["id"] not in refs:
+                    queue.append({"case_id": cid, "step": "review_request", "state": "findet_handling",
+                                  "id": entry["id"], "request_ref": entry["id"], "title": entry["text"][:180],
+                                  "next_action": "Review this unanswered request. Link the answer with its request reference."})
         waiting = unmet_task_dependencies(tasks)
         links = {t["id"]: board["briefs"][t["id"]] for t in tasks
                  if t["status"] != "done" and t["id"] in board.get("briefs", {})}
@@ -218,6 +226,10 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                                      if task["id"] in ev.get("task_ids", [])][:3],
                     **(opt or {"id": task["id"], "step": "await_evidence", "title": task["title"][:180],
                                "needed_by": task.get("due_at"), "blocker": task.get("blocker", "")[:240]})}
+            if task["id"] in links:
+                state = proposals[task["id"]]
+                item["draft"] = ({"status": "unsent", "file": str(case / links[task["id"]]["path"])}
+                                 if not stale and state == "draft_recheck_sources" else {"status": "review_required"})
             queue.append(item)
     for item in queue:
         if item.get("case_id") and item["case_id"] not in by_id:
@@ -239,6 +251,9 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
             **({"draft": draft} if draft else {}),
             "active_goals": goals, "stale_source_count": stale_count,
             "last_decision_outcome": resolution, "objective": objective,
+            "decision_context": ("Check the matching decision ID, status and owner response before describing a choice."
+                                 if resolution or any(item.get("decision_status") == "accepted" for item in queue)
+                                 else "No owner agreement shown. Open tasks and proposals are recommendations only."),
             "total": len(queue), "items": queue[offset:offset + 5],
             "next_offset": offset + 5 if offset + 5 < len(queue) else None,
             "next_authorized_review": available[0] if available else None, "last_completed": closed,

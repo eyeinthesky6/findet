@@ -260,7 +260,8 @@ def confirmed_columns(manifest: dict[str, Any], journal: list[dict[str, Any]]) -
 
 def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: list[dict[str, Any]],
                  scales: dict[str, Decimal], period: str, currency: str,
-                 mappings: dict[str, dict[str, str]] | None = None) -> tuple[set[int], list[str], int]:
+                 mappings: dict[str, dict[str, str]] | None = None,
+                 verified_lines: set[str] | None = None) -> tuple[set[int], list[str], int]:
     """Check generated lines exactly and simple comparative prose against its cited source cells."""
     rows: list[Comparison] = []
     known: set[str] = set()
@@ -289,6 +290,8 @@ def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: l
         line_money = [m for m in mentions if offset <= m["span"][0] < offset + len(raw)]
         offset += len(raw)
         if component_refs and line.startswith("Signed component ·"):
+            if verified_lines is not None:
+                verified_lines.add(line)
             covered.update(m["span"][0] for m in line_money)
             checked += 1
             continue
@@ -296,6 +299,8 @@ def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: l
             continue
         exact = [r for r in candidates if line == r.line()]
         if len(exact) == 1:
+            if verified_lines is not None:
+                verified_lines.add(line)
             used.update(exact[0].refs)
             covered.update(m["span"][0] for m in line_money)
             checked += 1

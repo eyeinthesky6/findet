@@ -256,12 +256,13 @@ def _brief_sources(inputs: list[Path | str]) -> dict[str, Any]:
     return {"workspace": workspace_status(),
             "scope": "First look only. Check one lead against the original rows and possible offsets. "
             "Repeated numbers alone do not establish duplicate payments.",
+            "transactions": "transaction_review.py --input <table> --help for grouped counts, changes, ratios and checked answers.",
             "compare": "discover.py compare --input <file> --row <example> --match <column> --show <column1,column2>. "
             "Count the header and blank rows. Choose a stable reference that can also find offsets. "
             "Observed months only describe screened rows.",
             "first_reply": "Give one action scoped to the affected items and one sourced example. "
             "Keep unrelated obligations moving. Use a subject and one short request when useful. "
-            "Plain text. No amounts or counts in an initial observation. Check units, gross, tax and net separately.",
+            "In plain text include the most useful verified magnitude and period. Withhold unchecked numbers. Check units, gross, tax and net separately.",
             **_file_overlap(samples),
             "file_limit_reached": capped, "files_count": len(packets), "files": packets}
 

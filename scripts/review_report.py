@@ -65,6 +65,7 @@ from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
 from statement_claims import check_claims, confirmed_columns  # noqa: E402
+from transaction_claims import reviewed_lines, unverified_quantity  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -1488,6 +1489,7 @@ def review_case_deliverables(
 
     # 7. Draft summary number grounding & citation grounding (--summary-file)
     summary_amounts_checked = 0
+    transaction_count = 0
     summary_citations_checked = 0
     comparison_count = 0
     mentions: list[dict[str, Any]] = []
@@ -1518,10 +1520,15 @@ def review_case_deliverables(
             _collect_grounded_decimals(finding, amounts)
             amounts_by_finding[finding["id"]] = amounts
 
+        try:
+            summary_text, transaction_count = reviewed_lines(summary_text, manifest, journal)
+        except (OSError, ValueError, KeyError, TypeError, FinDataError, DecimalException) as exc:
+            _add_issue(errors, "transaction_claim_mismatch", str(exc))
         mentions = _extract_monetary_mentions(summary_text)
         summary_amounts_checked = len(mentions)
         cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         checked_spans: set[int] = set()
+        verified_lines: set[str] = set()
         if mentions or "%" in summary_text or "percent" in summary_text.lower():
             references = {f"{m['quoted_file'] or m['file']}:{m['quoted_row'] or m['row']}" for m in cit_matches}
             statement_scope = manifest.get("case_meta", {}).get("review_scope") or {}
@@ -1530,11 +1537,22 @@ def review_case_deliverables(
                     summary_text, references, registered_sources, mentions, _SCALE_FACTORS,
                     manifest.get("case_meta", {}).get("statement_end") or statement_scope.get(
                         "period", manifest.get("case_meta", {}).get("period", "")),
-                    statement_scope.get("currency", ""), confirmed_columns(manifest, journal))
+                    statement_scope.get("currency", ""), confirmed_columns(manifest, journal), verified_lines)
             except (OSError, ValueError, FinDataError, DecimalException) as exc:
                 issues = [str(exc)]
             for issue in dict.fromkeys(issues):
                 _add_issue(errors, "statement_claim_mismatch", issue)
+        if (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
+                or re.search(r"\bpercent\b", summary_text, re.I)) and unverified_quantity(
+            summary_text, mentions, comparison_count, verified_lines, cit_matches
+        ):
+            _add_issue(errors, "unsupported_quantity",
+                       "Select transaction_review.py facts for counts and rates, or cite the matching statement comparison. "
+                       "Keep unverified quantities out of the advice.")
+        if re.search(r"\b(?:we|you|the owner|management)\s+(?:have\s+)?(?:approved|decided|agreed|accepted|authorized)\b",
+                     summary_text, re.I):
+            _add_issue(errors, "unbound_decision",
+                       "Describe a recommendation as proposed. Quote any actual owner choice separately from its decision record.")
         for mention in mentions:
             start, end = mention["span"]
             line_end = summary_text.find("\n", end)
@@ -1609,7 +1627,9 @@ def review_case_deliverables(
             "Review failed. Repair the evidence or withhold affected figures." if not passed else
             "Only the report was checked. Review the actual answer with --summary-file before quoting amounts."
             if not resolved_summary else
-            "Draft reviewed. Keep the checked amounts attached to their original dates, purpose and sources."
+            "Draft reviewed. Keep the checked figures with their sources." if (
+                summary_amounts_checked or transaction_count or comparison_count
+            ) else "Qualitative review only. No figures or owner decisions were verified."
         ),
         "checked": {
             "evidence_files": len(integrity_rows),
@@ -1618,6 +1638,7 @@ def review_case_deliverables(
             "summary_amounts": summary_amounts_checked,
             "summary_citations": summary_citations_checked,
             "statement_comparisons": comparison_count,
+            "transaction_facts": transaction_count,
             "has_coverage_limits": has_coverage_limits,
         },
         "error_count": len(errors),
@@ -1648,11 +1669,15 @@ def review_case_deliverables(
                 atomic_write_bytes(target, draft_bytes)
             result.update(owner_file=str(target), owner_sha256=digest)
     if log_review:
+        topic = next((entry["owner_question"] for entry in reversed(journal)
+                      if entry.get("tool") == "transaction_review.py" and entry.get("owner_question")
+                      and entry.get("answer_hash") == result.get("owner_sha256")), None) if "owner_file" in result else None
         append_journal_entry(
             resolved_case_dir,
             {
                 "ts": utc_now(),
                 "action": "review_report",
+                **({"objectives": {"custom": topic}} if topic else {}),
                 "passed": passed,
                 "error_count": len(errors),
                 "warning_count": len(warnings),

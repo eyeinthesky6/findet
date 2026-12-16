@@ -428,6 +428,8 @@ def _render_case_md(meta: dict[str, Any]) -> str:
         f"- **Created (UTC):** {meta['created_at']}\n"
         f"- **Business / Process:** {meta['business']}\n"
         f"- **Period in Scope:** {meta['period']}\n"
+        "- **Owner decisions:** This opening brief records a question. A completed review or assigned task "
+        "does not establish agreement. Check the matching owner response in FinDet before attributing a decision.\n"
         f"- **Cloud-Model Processing Disclosure:** {disclosure_note} "
         "Original evidence stays read-only on disk. Optional product feedback shares only approved categories. Cloud-hosted agent sessions may transmit inspected excerpts to the configured model provider.\n\n"
         "## Stated Concern (Unverified Hypothesis Until Tested)\n"
@@ -2462,7 +2464,7 @@ def cmd_check_gaps(args: argparse.Namespace) -> dict[str, Any]:
         journal = _read_jsonl(case_dir / "investigation-log.jsonl")
         user_inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
     integrity_rows = _verify_evidence_integrity(manifest)
-    return _compute_case_gaps(
+    result = _compute_case_gaps(
         manifest=manifest,
         hyp_doc=hyp_doc,
         tasks_doc=tasks_doc,
@@ -2470,6 +2472,15 @@ def cmd_check_gaps(args: argparse.Namespace) -> dict[str, Any]:
         integrity_rows=integrity_rows,
         user_inputs=user_inputs,
     )
+    result["coverage"] = "Only recorded requests are checked. Compare this question with the latest saved request."
+    if latest := next((entry for entry in reversed(user_inputs) if entry.get("kind") in
+                       {"request", "follow_up", "concern"}), None):
+        result["latest_input"] = {key: str(latest.get(key, ""))[:240] for key in ("id", "kind", "text")}
+    if any(row.get("tool") == "transaction_review.py" for row in journal):
+        result["follow_up"] = ("For a new decision or requested draft, save the answer and next step together with "
+                               "transaction_review.py --case-dir <case> --request ... --action ... --challenge ... "
+                               "--verify ... [--wait-for ...] [--draft ...]. Status alone is read-only.")
+    return result
 
 
 def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]:

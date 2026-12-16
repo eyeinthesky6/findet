@@ -315,6 +315,7 @@ def check_completeness_and_controls(
             }
         )
     elif invoices is not None:
+        unclear_delivery = []
         grn_po_ids: dict[str, set[str]] = defaultdict(set)
         grn_inv_ids: dict[str, set[str]] = defaultdict(set)
         for r in goods_receipts:
@@ -357,6 +358,7 @@ def check_completeness_and_controls(
             if crole in {"non_goods", "service", "intangible", "lease", "rent", "utility", "subscription"}:
                 continue
             if crole != "goods" and (rtype in _NON_GOODS_GRN_CATEGORIES or cat in _NON_GOODS_GRN_CATEGORIES):
+                unclear_delivery.append(row)
                 continue
             po_norm = normalize_id(row.get("po_id") or "")
             inv_norm = normalize_id(row.get("invoice_id") or row.get("invoice_no") or "")
@@ -393,12 +395,21 @@ def check_completeness_and_controls(
                 }
             )
 
+        if unclear_delivery:
+            coverage.append({
+                "kind": "delivery_basis_unconfirmed", "count": len(unclear_delivery),
+                "detail": "Confirm whether these purchases require a goods receipt or service acceptance. "
+                          "A category label alone cannot settle the delivery check.",
+                "citations": [make_citation(row, "Confirm delivery basis") for row in unclear_delivery[:5]],
+            })
+
     # 4. Approval threshold splitting
     if approval_threshold is not None:
         thresh = parse_decimal(approval_threshold, field_name="approval_threshold")
         lower_bound = thresh * split_lower_ratio
         source_rows = invoices if invoices is not None else (purchase_orders or [])
         by_vc: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+        unclear_approval = []
 
         for row in source_rows:
             amt = parse_decimal(row.get("amount"), field_name="amount")
@@ -409,6 +420,8 @@ def check_completeness_and_controls(
             if crole in {"non_ap_split", "lease", "rent", "utility", "subscription", "tax"}:
                 continue
             if crole != "ap_split" and cat in _NON_AP_SPLIT_CATEGORIES:
+                if lower_bound <= amt < thresh:
+                    unclear_approval.append(row)
                 continue
             if lower_bound <= amt < thresh:
                 dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
@@ -430,6 +443,12 @@ def check_completeness_and_controls(
                     }
                 )
 
+        if unclear_approval:
+            coverage.append({
+                "kind": "approval_basis_unconfirmed", "count": len(unclear_approval),
+                "detail": "Confirm whether the approval limit covers these categories before ruling out a split.",
+                "citations": [make_citation(row, "Confirm approval basis") for row in unclear_approval[:5]],
+            })
         for (vkey, cur), items in sorted(by_vc.items()):
             items.sort(key=lambda x: (x["date"], x["id"]))
             i = 0

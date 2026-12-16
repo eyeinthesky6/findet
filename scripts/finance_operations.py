@@ -25,7 +25,9 @@ from case_manager import (
     append_journal_entry,
     check_safe_private_dir,
     read_json,
+    task_continuation,
 )
+from checks.finance_ops import CASH_TIMING_REVISION
 from finance_close import WORKSTREAMS, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
 from finance_department import ROLES
@@ -38,7 +40,7 @@ from workspace_memory import case_paths_for_period, recent
 PURPOSE = "indian-finance-operations"
 MAX_PLAN = 1024 * 1024
 MAX_ATTEMPTS = 3
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflows (
     id TEXT PRIMARY KEY, policy TEXT NOT NULL, approval TEXT NOT NULL, decision_at TEXT NOT NULL,
@@ -58,7 +60,11 @@ CREATE TABLE IF NOT EXISTS approval_actions (
     workflow TEXT NOT NULL, case_path TEXT NOT NULL, approval TEXT NOT NULL,
     PRIMARY KEY (workflow, case_path, approval)
 );
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS host_checks (
+    workflow TEXT PRIMARY KEY, approval TEXT NOT NULL,
+    last_timer REAL, last_change REAL, last_status TEXT, last_notice TEXT
+);
+PRAGMA user_version = 2;
 """
 
 
@@ -90,12 +96,13 @@ def _selected(roles: list[str], modules: list[str]) -> set[str]:
     return set(modules) or workstreams or set(WORKSTREAMS)
 
 
-def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: list[str], minutes: int) -> dict[str, Any]:
+def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: list[str], minutes: int,
+                on_change: bool = False) -> dict[str, Any]:
     case = workspace_write_path(case, within=root)
     inbox = workspace_write_path(inbox, within=root)
     if inbox == root or not inbox.is_dir() or inbox.is_relative_to(case) or case.is_relative_to(inbox):
         raise FinDataError("Choose an existing, separate private inbox directory inside the FinDet workspace.")
-    if inbox.relative_to(root).parts[0] in {".findet-operations", ".findet-memory", "findet-cases"}:
+    if inbox.relative_to(root).parts[0] in {".findet-operations", ".findet-memory", "findet-cases", ".findet-cases"}:
         raise FinDataError("Choose a dedicated inbox outside FinDet state and generated cases.")
     manifest, scope = _case_manifest(case)
     metadata = manifest["case_meta"]
@@ -119,6 +126,7 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
         "company_id": manifest["company_id"], "inbox": inbox.relative_to(root).as_posix(),
         "store": store.relative_to(root).as_posix(), "roles": sorted(set(roles)), "modules": sorted(set(modules)),
         "interval_minutes": minutes,
+        **({"on_change": True} if on_change else {}),
     }
 
 
@@ -261,10 +269,33 @@ def _call(script: str, *args: str | Path) -> dict[str, Any]:
 def _followups(result: dict[str, Any], decisions: list[dict[str, Any]]) -> None:
     open_items = [item for item in decisions if item.get("status") in {"proposed", "accepted"}]
     result["open_followups"] = len(open_items)
+    result["options_to_compare"] = sum(bool(item.get("compare_with")) for item in open_items)
     result["decisions_due"] = [
-        {key: item[key] for key in ("decision_id", "title", "action", "owner_role", "due_date", "status")}
+        {key: item[key] for key in ("decision_id", "title", "action", "owner_role", "due_date", "status",
+                                    "outcome", "compare_with", "goal_id") if key in item}
         for item in open_items[:3]
     ]
+
+
+def _binding(policy: dict[str, Any], approval: str, decision_at: str) -> str:
+    return stable_hash([policy, approval, decision_at])
+
+
+def _health(item: dict[str, Any], checks: sqlite3.Row | None) -> dict[str, Any]:
+    """Observed invocations are evidence of past work, never proof of future delivery."""
+    timer = checks["last_timer"] if checks else None
+    if not item["enabled"]:
+        state = "paused"
+    elif not timer:
+        state = "awaiting_first_check"
+    elif time.time() > timer + 2 * item["policy"]["interval_minutes"] * 60:
+        state = "timer_overdue"
+    else:
+        state = "timer_seen"
+    return {"state": state, "last_timer_unix": timer,
+            "last_change_unix": checks["last_change"] if checks else None,
+            "last_status": checks["last_status"] if checks else None,
+            "on_change": bool(item["policy"].get("on_change"))}
 
 
 class FinanceOperations:
@@ -297,10 +328,10 @@ class FinanceOperations:
         raw = _object(json.loads(entry["text"]), "User approval")
         try:
             policy = _get_policy(self.root, anchor, self.root / _plain_relative(raw["inbox"]),
-                                 raw["roles"], raw["modules"], raw["interval_minutes"])
+                                 raw["roles"], raw["modules"], raw["interval_minutes"], raw.get("on_change") is True)
         except KeyError as exc:
             raise FinDataError("Record the exact proposed recurring workflow in the user approval.") from exc
-        if raw != policy:
+        if stable_hash(raw) != stable_hash(policy):
             raise FinDataError("The approval must match the exact proposed company, scope, inbox, roles and cadence.")
         workflow = _owned_id(policy)
         journal = _read_jsonl(_local(anchor / "investigation-log.jsonl", anchor))
@@ -316,6 +347,7 @@ class FinanceOperations:
                 return {"status": "enabled", "workflow_id": workflow}
             if old and entry["timestamp"] <= old["decision_at"]:
                 raise FinDataError("Record a new user approval after the previous workflow decision.")
+            conn.execute("DELETE FROM host_checks WHERE workflow=?", (workflow,))
             conn.execute("""INSERT INTO workflows VALUES (?, ?, ?, ?, 1, 0)
                 ON CONFLICT(id) DO UPDATE SET policy=excluded.policy, approval=excluded.approval,
                 decision_at=excluded.decision_at, enabled=1, next_check=0""",
@@ -351,11 +383,15 @@ class FinanceOperations:
         item = next((item for item in self._policies() if item["id"] == workflow and item["enabled"]), None)
         if item is None:
             raise FinDataError("Enable the exact workflow with recorded user approval before scheduling it.")
+        argv = [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--workspace", str(self.root),
+                "tick", "--workflow-id", workflow, "--binding",
+                _binding(item["policy"], item["approval"], item["decision_at"])]
+        signal = [*argv, "--signal-only"]
         return {
             "workflow_id": workflow, "interval_minutes": item["policy"]["interval_minutes"], "overlap": "skip",
             "working_directory": str(self.root),
-            "argv": [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve()), "--workspace", str(self.root),
-                     "tick", "--workflow-id", workflow],
+            "argv": argv, "signal_argv": signal,
+            **({"change_argv": [*signal, "--on-change"]} if item["policy"].get("on_change") else {}),
         }
 
     def context(self, company_id: str | None = None, workflow: str | None = None) -> dict[str, Any]:
@@ -365,10 +401,22 @@ class FinanceOperations:
         if workflow:
             company_id = owners[0]["policy"]["company_id"]
         memory = recent(self.root, company_id=company_id, case_id=None, limit=5)
+        if not owners and company_id is None and memory["status"] == "empty":
+            # Only probe the standard reindex locations. An unindexed case has no trusted company scope.
+            folders = (_local(self.root / name, self.root) for name in ("findet-cases", ".findet-cases"))
+            if _local(self.root / "evidence-manifest.json", self.root).is_file() or any(
+                _local(folder / "evidence-manifest.json", self.root).is_file()
+                for cases in folders if cases.is_dir() for folder in cases.iterdir() if folder.is_dir()
+            ):
+                return {"status": "pending_reindex", "workflows": [], "workspace_memory": memory,
+                        "next_step": "Case files exist without a workspace index. Run workspace_memory.py reindex "
+                                     "and then finance_operations.py next before starting another case."}
         workflows = []
         anchor = None
         for item in owners:
             with closing(self.connect()) as conn:
+                checks = conn.execute("SELECT * FROM host_checks WHERE workflow=? AND approval=?",
+                                      (item["id"], item["approval"])).fetchone()
                 latest = conn.execute("""SELECT period, result FROM runs WHERE workflow=?
                     ORDER BY period DESC, checked_at DESC LIMIT 1""", (item["id"],)).fetchone()
                 last_case = conn.execute("""SELECT json_extract(result, '$.case_dir') FROM runs
@@ -380,7 +428,7 @@ class FinanceOperations:
                 "workflow_id": item["id"], "enabled": bool(item["enabled"]), "company_id": policy["company_id"],
                 "roles": policy["roles"], "modules": policy["modules"], "interval_minutes": policy["interval_minutes"],
                 "inbox": str(self.root / policy["inbox"]), "next_due_unix": item["next_check"] or None,
-                "last_work": work,
+                "last_work": work, "host": _health(item, checks),
             })
             if len(owners) == 1 and (company_id or len({case["company_id"] for case in memory["cases"]}) <= 1):
                 anchor = self.root / (last_case[0] if last_case else policy["case"])
@@ -393,14 +441,26 @@ class FinanceOperations:
                 if just_case["cases"] and Path(just_case["cases"][0]["case_dir"]) == anchor:
                     selected_case = just_case["cases"][0]
         elif not owners and memory["cases"] and len({
-            (case["company_id"], case["scope"].get("entity_id"), case["scope"].get("currency"), case["scope"].get("jurisdiction"))
+            (case["company_id"], case["scope"].get("entity_id"), case["scope"].get("currency"),
+             case["scope"].get("jurisdiction"), case["scope"].get("registration_id"))
             for case in memory["cases"]
         }) == 1:
             selected_case = memory["cases"][0]
         if selected_case:
             scoped = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
-            memory.update({key: scoped[key] for key in ("task_overview", "company_context", "saved_facts") if key in scoped})
+            memory.update({key: scoped[key] for key in ("task_overview", "company_context", "saved_facts",
+                                                        "finance_topics", "resource_directory") if key in scoped})
             memory["active_case"] = selected_case
+            case = _local(Path(selected_case["case_dir"]), self.root)
+            board = _local(case / "tasks.json", case)
+            overview = memory.get("task_overview", {})
+            if overview.get("status") == "available" and board.is_file():
+                manifest = read_json(_local(case / "evidence-manifest.json", case))
+                if (manifest.get("case_id") != selected_case["case_id"]
+                        or manifest.get("company_id") != selected_case["company_id"]
+                        or (manifest.get("case_meta", {}).get("review_scope") or {}) != selected_case["scope"]):
+                    raise FinDataError("The case scope has changed. Reindex this workspace before resuming.")
+                overview["continuation"] = task_continuation(read_json(board), manifest)
         return {"status": "ready" if workflows or memory["cases"] else "waiting_for_first_source",
                 "workflows": workflows, "workspace_memory": memory}
 
@@ -535,6 +595,10 @@ class FinanceOperations:
                   "receipt": run["receipt"], "report": report.get("file"), "report_status": report.get("status"),
                   "management_pack": run["management_pack"], "next_work": attention[:3],
                   "workstreams_needing_attention": len(attention)}
+        result["owner_questions"] = {
+            key: review["question"] for key, role in run.get("roles", {}).items()
+            if (review := role.get("owner_review")) and review["needs_attention"]
+        }
         if outlook := run.get("draft_outlook"):
             result["draft_outlook"] = {field: outlook[field] for field in
                                        ("status", "markdown", "next_evidence", "reason") if field in outlook}
@@ -550,7 +614,8 @@ class FinanceOperations:
                                                    "report_path": report.get("file")}})
         return result
 
-    def _scan(self, conn: sqlite3.Connection, row: sqlite3.Row, now: float, *, check_now: bool) -> list[dict[str, Any]]:
+    def _scan(self, conn: sqlite3.Connection, row: sqlite3.Row, now: float, *, check_now: bool,
+              on_change: bool = False) -> list[dict[str, Any]]:
         policy = json.loads(row["policy"])
         inbox = _local(self.root / policy["inbox"], self.root)
         if not inbox.is_dir():
@@ -573,7 +638,7 @@ class FinanceOperations:
                     continue
                 observation = conn.execute("SELECT files FROM inbox_cache WHERE workflow=? AND period=?",
                                            (row["id"], period)).fetchone()
-                cached = json.loads(observation["files"]) if observation and not check_now else {}
+                cached = json.loads(observation["files"]) if observation and not (check_now or on_change) else {}
                 plan, files, states = _input_plan(folder, policy, cached)
                 if states != cached:
                     with conn:
@@ -584,7 +649,9 @@ class FinanceOperations:
                 receipt_case = self._case_for_period(row["id"], policy, period) if declared else None
                 receipts, intake_gaps = _intake_retrievals(receipt_case, folder, declared) if receipt_case else ({}, {})
                 lineage = {"retrievals": receipts, "intake_gaps": intake_gaps} if declared else {}
-                fingerprint = stable_hash({"period": period, "plan": plan, "files": files,
+                timing = ({"cash_timing_revision": CASH_TIMING_REVISION}
+                          if "forecast" in _selected(policy["roles"], policy["modules"]) else {})
+                fingerprint = stable_hash({"period": period, "plan": plan, "files": files, **timing,
                                            "roles": policy["roles"], "modules": policy["modules"], **lineage})
                 previous = conn.execute("SELECT status, attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
                                         (row["id"], period, fingerprint)).fetchone()
@@ -628,9 +695,28 @@ class FinanceOperations:
             results.append({"workflow_id": row["id"], "period": period, **result})
         return results
 
-    def tick(self, workflow: str | None = None, *, check_now: bool = False) -> dict[str, Any]:
+    def _check_authority(self, row: sqlite3.Row, policy: dict[str, Any]) -> None:
+        anchor = self._case_for_period(row["id"], policy, policy["scope"]["period"])
+        ref = row["approval"].removeprefix(policy["case"] + ":")
+        entry = _user_approval(anchor, ref)
+        if (stable_hash(json.loads(entry["text"])) != stable_hash(policy) or entry["timestamp"] != row["decision_at"]
+                or _owned_id(policy) != row["id"]):
+            raise FinDataError("The saved workflow and approval disagree. Review the policy before continuing.")
+        journal = _read_jsonl(_local(anchor / "investigation-log.jsonl", anchor))
+        if any(r.get("action") == "pause_finance_operations" and r.get("workflow_id") == row["id"]
+               and r.get("decision_at", "") >= row["decision_at"] for r in journal):
+            raise FinDataError("The case records a pause. Reconcile the workflow before continuing.")
+
+    def tick(self, workflow: str | None = None, *, check_now: bool = False, binding: str | None = None,
+             on_change: bool = False) -> dict[str, Any]:
+        if (on_change or binding is not None) and (not workflow or not binding or check_now):
+            raise FinDataError("Use the exact scheduled command from schedule-spec.")
         results = []
-        for item in self._policies():
+        signal = False
+        policies = self._policies()
+        if binding and not any(item["id"] == workflow for item in policies):
+            raise FinDataError("The scheduled workflow is missing from the private workspace.")
+        for item in policies:
             key = item["id"]
             if not item["enabled"] or (workflow and workflow != key):
                 continue
@@ -638,16 +724,51 @@ class FinanceOperations:
                 with _dir_lock(_local(self.directory / key, self.root), timeout_sec=0), closing(self.connect()) as conn:
                     row = conn.execute("SELECT * FROM workflows WHERE id=? AND enabled=1", (key,)).fetchone()
                     now = time.time()
-                    if row is None or (not check_now and row["next_check"] > now):
+                    if row is None:
                         continue
-                    results.extend(self._scan(conn, row, now, check_now=check_now))
+                    policy = json.loads(row["policy"])
+                    if binding and (binding != _binding(policy, row["approval"], row["decision_at"])
+                                    or (on_change and not policy.get("on_change"))):
+                        raise FinDataError("This trigger is no longer approved. Check the active schedule.")
+                    if not (check_now or on_change) and row["next_check"] > now:
+                        continue
+                    self._check_authority(row, policy)
+                    changes = self._scan(conn, row, now, check_now=check_now, on_change=on_change)
+                    results.extend(changes)
                     with conn:
-                        policy = json.loads(row["policy"])
-                        conn.execute("UPDATE workflows SET next_check=? WHERE id=? AND approval=? AND enabled=1",
-                                     (now + policy["interval_minutes"] * 60, key, row["approval"]))
+                        conn.execute("BEGIN IMMEDIATE")
+                        if not conn.execute("SELECT 1 FROM workflows WHERE id=? AND enabled=1 AND approval=?",
+                                            (key, row["approval"])).fetchone():
+                            continue
+                        if not on_change:
+                            conn.execute("UPDATE workflows SET next_check=? WHERE id=?",
+                                         (now + policy["interval_minutes"] * 60, key))
+                        if binding:
+                            signal = self._record_check(conn, row, changes, now, on_change)
             except (CaseError, FinDataError, OSError, sqlite3.Error) as exc:
+                if binding:
+                    raise
                 results.append({"workflow_id": key, "status": "deferred", "reason": str(exc)[:300]})
-        return {"status": "checked", "work": results}
+        return {"status": "checked", "work": results, **({"signal": signal} if binding else {})}
+
+    @staticmethod
+    def _record_check(conn: sqlite3.Connection, row: sqlite3.Row, changes: list[dict[str, Any]],
+                      now: float, on_change: bool) -> bool:
+        previous = conn.execute("SELECT * FROM host_checks WHERE workflow=? AND approval=?",
+                                (row["id"], row["approval"])).fetchone()
+        urgent = [r for r in changes if r["status"] in {"operator_attention", "waiting_for_inbox", "needs_review"}
+                  or r.get("intake_gaps") or r.get("workstreams_needing_attention") or r.get("open_followups")]
+        notice = stable_hash(urgent) if urgent else None
+        status = "needs_attention" if urgent else ("updated" if changes else "unchanged")
+        if not urgent and any(r["status"] == "retry_pending" for r in changes):
+            status = "retry_pending"
+        conn.execute("""INSERT INTO host_checks VALUES (?, ?, ?, ?, ?, ?)
+            ON CONFLICT(workflow) DO UPDATE SET
+            last_timer=COALESCE(excluded.last_timer, host_checks.last_timer),
+            last_change=COALESCE(excluded.last_change, host_checks.last_change),
+            last_status=excluded.last_status, last_notice=excluded.last_notice""",
+            (row["id"], row["approval"], None if on_change else now, now if on_change else None, status, notice))
+        return bool(notice and (not previous or previous["last_notice"] != notice))
 
 
 def main() -> int:
@@ -660,6 +781,7 @@ def main() -> int:
     proposal.add_argument("--role", choices=tuple(ROLES), action="append", default=[])
     proposal.add_argument("--module", choices=tuple(WORKSTREAMS), action="append", default=[])
     proposal.add_argument("--interval-minutes", type=int, required=True)
+    proposal.add_argument("--on-change", action="store_true", help="Also check after approved local exports arrive.")
     enroll = sub.add_parser("enroll", help="Enable a workflow using its case's matching user approval.")
     enroll.add_argument("--case-dir", type=Path, required=True)
     enroll.add_argument("--approval-ref", required=True)
@@ -668,11 +790,16 @@ def main() -> int:
     next_work = sub.add_parser("next", help="Resume from company memory and the latest saved workflow handoff.")
     next_work.add_argument("--company-id")
     next_work.add_argument("--workflow-id")
+    next_work.add_argument("--advance", action="store_true",
+                           help="Run due work for one approved workflow before returning the refreshed handoff.")
     schedule = sub.add_parser("schedule-spec", help="Show exact local scheduler arguments for an approved workflow.")
     schedule.add_argument("--workflow-id", required=True)
     tick = sub.add_parser("tick", help="Check all due workflows, or wake one approved workflow on demand.")
     tick.add_argument("--workflow-id")
     tick.add_argument("--check-now", action="store_true")
+    tick.add_argument("--binding")
+    tick.add_argument("--on-change", action="store_true")
+    tick.add_argument("--signal-only", action="store_true")
     watch = sub.add_parser("watch", help="Run due work continuously while a local or host supervisor is active.")
     watch.add_argument("--poll-seconds", type=int, choices=range(5, 61), default=30, metavar="5..60")
     args = parser.parse_args()
@@ -687,13 +814,19 @@ def main() -> int:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
         operations = FinanceOperations(root)
         if args.command == "prepare":
-            result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes)
+            result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes, args.on_change)
         elif args.command == "enroll":
             result = operations.enroll(args.case_dir, args.approval_ref)
         elif args.command == "pause":
             result = operations.pause(args.workflow_id)
         elif args.command == "next":
             result = operations.context(args.company_id, args.workflow_id)
+            if args.advance:
+                if not args.workflow_id:
+                    raise FinDataError("Select one approved workflow with --workflow-id to advance due work.")
+                progress = operations.tick(args.workflow_id)
+                result = operations.context(args.company_id, args.workflow_id)
+                result["progress"] = progress
         elif args.command == "schedule-spec":
             result = operations.schedule_spec(args.workflow_id)
         elif args.command == "watch":
@@ -703,11 +836,21 @@ def main() -> int:
                     print(json.dumps(changes, ensure_ascii=True), flush=True)
                 time.sleep(args.poll_seconds)
         else:
-            result = operations.tick(args.workflow_id, check_now=args.check_now)
+            if args.signal_only and not args.binding:
+                raise FinDataError("Use schedule-spec to get the host command.")
+            result = operations.tick(args.workflow_id, check_now=args.check_now,
+                                     binding=args.binding, on_change=args.on_change)
+            if args.signal_only:
+                if result["signal"]:
+                    print("A FinDet review needs attention. Open your private workspace.")
+                return 0
         print(json.dumps(result, ensure_ascii=True))
     except KeyboardInterrupt:
         return 0
-    except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+    except (CaseError, FinDataError, OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        if getattr(args, "signal_only", False):
+            print("FinDet could not complete a scheduled check. Review the private workflow.", file=sys.stderr)
+            return 2
         print(json.dumps({"error": str(exc)}, ensure_ascii=True), file=sys.stderr)
         return 2
     return 0

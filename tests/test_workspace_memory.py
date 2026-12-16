@@ -32,7 +32,7 @@ def test_new_host_finds_the_department_pack_and_company_state(tmp_path, monkeypa
     for period, amount in (("2026-04", "50.00"), ("2026-03", "11.00")):
         store.record_financial_fact(company_id="IN-MAKER", fact_id=period, entity="IN-MAKER", period=period,
                                     metric_key="receivables", value_decimal=amount, unit_currency="INR",
-                                    definition="Verified case total", trust_status="verified", source_locator="E-1")
+                                    definition="Verified case total", trust_status="verified", source_locator="E-1", jurisdiction="IN")
     _run("case_manager.py", "upsert-task", "--case-dir", case, "--id", "T-REQUEST", "--title", "Confirm the invoice balance",
          "--status", "blocked", "--blocker", "Waiting for the April subledger")
 
@@ -100,10 +100,24 @@ def test_journal_survives_an_unavailable_index(tmp_path, monkeypatch):
     assert run["artifacts"] == []
 
 
+def test_recover_hidden_case_directory_on_a_second_host(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = tmp_path / ".findet-cases" / "owner"
+    (tmp_path / ".findet-memory").write_text("index unavailable", encoding="utf-8")
+    _run("case_manager.py", "init", "--case-dir", case, "--case-id", "owner", "--title", "Supplier credit",
+         "--concern", "Check allocation", "--period", "2026-05", "--business", "Maker",
+         "--objective", "Review credit", "--authorized-root", tmp_path)
+    (tmp_path / ".findet-memory").unlink()
+    assert _run("finance_operations.py", "next")["status"] == "pending_reindex"
+    assert _run("workspace_memory.py", "reindex")["status"] == "indexed"
+    assert _run("finance_operations.py", "next")["workspace_memory"]["active_case"]["case_id"] == "owner"
+
+
 def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path, monkeypatch):
     workspace = tmp_path / "before"
     workspace.mkdir()
     monkeypatch.setenv("FINDET_WORKSPACE", str(workspace))
+    assert _run("finance_operations.py", "next")["status"] == "waiting_for_first_source"
     (workspace / ".findet-memory").write_text("index unavailable during initial run", encoding="utf-8")
     init = _run("case_manager.py", "init", "--case-id", "example-company", "--title", "Evidence review",
                 "--concern", "Review monthly records", "--period", "2026-04", "--business", "Example company",
@@ -112,7 +126,13 @@ def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path, mon
     assert init["workspace_memory"] == "pending_reindex"
     _run("case_manager.py", "report", "--case-dir", case)
     (workspace / ".findet-memory").unlink()
+    pending = _run("finance_operations.py", "next")
+    assert pending["status"] == "pending_reindex"
+    assert "workspace_memory.py reindex" in pending["next_step"]
+    assert not (workspace / ".findet-memory").exists()
+    assert _run("finance_operations.py", "next", "--company-id", "OTHER")["status"] == "waiting_for_first_source"
     assert _run("workspace_memory.py", "reindex")["status"] == "indexed"
+    assert _run("finance_operations.py", "next")["status"] == "ready"
     moved = tmp_path / "after"
     workspace.rename(moved)
     monkeypatch.setenv("FINDET_WORKSPACE", str(moved))

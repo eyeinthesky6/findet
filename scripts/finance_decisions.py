@@ -23,21 +23,21 @@ def cash_review_key(accounts: list[str]) -> str:
 
 
 class FinanceDecisions:
-    def __init__(self, case: Path) -> None:
+    def __init__(self, case: Path, *, read_only: bool = False) -> None:
         self.case = workspace_output_path(case)
         self.manifest = read_json(self.case / "evidence-manifest.json")
         meta = self.manifest.get("case_meta") or {}
         scope = normalize_review_scope(meta.get("review_scope"))
         if scope["period"] != meta.get("period") or len(scope["period"]) != 7:
             raise FinDataError("Use a case scoped to a finance review month.")
-        self.scope = {key: value for key, value in scope.items() if key != "registration_id"}
+        self.scope = scope
         year, month = map(int, scope["period"].split("-"))
         self.month_end = date(year, month, calendar.monthrange(year, month)[1])
         workspace, self.company = resolve_case_store_settings(self.manifest)
         if not workspace:
             raise FinDataError("Initialize the case with the company's shared local finance store.")
         self.case_id = meta["case_id"]
-        self.store = FinDetStateStore(workspace)
+        self.store = FinDetStateStore(workspace, read_only=read_only)
 
     def evidence(self, evidence_ids: list[str]) -> list[dict[str, Any]]:
         by_id = {entry["evidence_id"]: entry for entry in self.manifest.get("evidence", [])}
@@ -53,7 +53,7 @@ class FinanceDecisions:
 
     def propose(
         self, *, key: str, title: str, action: str, owner: str, due: date, citations: list[dict[str, Any]],
-        confidence: str, carry_open: bool = False,
+        confidence: str, carry_open: bool = False, goal_id: str = "",
     ) -> str:
         if not all(field.strip() for field in (key, title, action, owner)) or not citations:
             raise FinDataError("Supply a decision key, title, recommendation, owner role and supporting evidence.")
@@ -62,7 +62,7 @@ class FinanceDecisions:
         return self.store.propose_finance_followup(
             company_id=self.company, case_id=self.case_id, scope=self.scope, key=key.strip(), title=title.strip(),
             action=action.strip(), owner=owner.strip(), due=due.isoformat(), citations=citations, confidence=confidence,
-            carry_open=carry_open,
+            carry_open=carry_open, goal_id=goal_id,
         )
 
     def propose_profitability_reviews(self, profitability: dict[str, Any], receipt: dict[str, str]) -> None:
@@ -71,9 +71,13 @@ class FinanceDecisions:
         for line in profitability["lines"]:
             if line["loss_making"]:
                 name = line["business_line"]
+                action = "Compare realized prices, direct costs and approved shared cost drivers before recommending a change."
+                if parse_decimal(line["direct_contribution"], "direct contribution") > 0:
+                    action = ("Check which shared costs would actually stop and what would replace the positive "
+                              "contribution before recommending an exit. Compare a pricing or terms trial.")
                 self.propose(
                     key=f"profitability/{name}", title=f"Review the operating loss for {name}",
-                    action="Compare realized prices, direct costs and approved shared cost drivers before recommending a change.",
+                    action=action,
                     owner="Finance owner", due=self.month_end + timedelta(days=7),
                     citations=[{"source_file": receipt["path"], "sha256": receipt["sha256"]}, *line["citations"]],
                     confidence="derived", carry_open=True,
@@ -133,21 +137,36 @@ class FinanceDecisions:
         try:
             decision = json.loads(user_input["text"])
             fields = decision.keys()
-            if not {"decision_id", "status", "note"} <= fields or fields - {"decision_id", "status", "note", "evidence_ids"}:
+            if not {"decision_id", "status", "note"} <= fields or fields - {"decision_id", "status", "note", "evidence_ids", "benefit"}:
                 raise ValueError
             evidence_ids = decision.get("evidence_ids", [])
             if (not all(isinstance(decision[key], str) and decision[key].strip() for key in ("decision_id", "status", "note"))
                     or not isinstance(evidence_ids, list) or not all(isinstance(item, str) for item in evidence_ids)):
                 raise ValueError
         except (AttributeError, ValueError) as exc:
-            raise FinDataError("Record approval as JSON with decision_id, status, note and optional evidence_ids.") from exc
+            raise FinDataError("Record approval as JSON with decision_id, status, note and optional evidence_ids and benefit.") from exc
+        benefit = decision.get("benefit")
+        if decision["status"] == "reversed" and not any(
+                row["evidence_id"] in evidence_ids and row.get("period") == self.scope["period"]
+                and row.get("independence") in {"independent_financial", "independent_operational"}
+                and not row.get("coverage_gaps") for row in self.manifest.get("evidence", [])):
+            raise FinDataError("Link an independent record of the reversal in this period.")
+        if benefit is not None:
+            if not isinstance(benefit, dict) or set(benefit) != {"event_ref", "category", "amount", "currency", "evidence_id"}:
+                raise FinDataError("Include the event_ref, category, amount, currency and evidence_id for the benefit.")
+            proof = next((row for row in self.manifest.get("evidence", [])
+                          if row["evidence_id"] == benefit["evidence_id"] and row["evidence_id"] in evidence_ids), None)
+            if (not proof or proof.get("period") != self.scope["period"] or proof.get("coverage_gaps")
+                    or proof.get("independence") not in {"independent_financial", "independent_operational"}):
+                raise FinDataError("Link independent outcome evidence covering this period. Leave the benefit out until supported.")
         return self.store.record_finance_followup(
             company_id=self.company, case_id=self.case_id, scope=self.scope, decision_id=decision["decision_id"],
             approval_ref=approval_ref, status=decision["status"], note=decision["note"].strip(), evidence=self.evidence(evidence_ids),
+            benefit=benefit,
         )
 
-    def snapshot(self) -> list[dict[str, Any]]:
-        return self.store.finance_followups(self.company, self.scope, self.month_end.isoformat())
+    def snapshot(self, *, live: bool = False) -> list[dict[str, Any]]:
+        return self.store.finance_followups(self.company, self.scope, self.month_end.isoformat(), live=live)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     for field in ("key", "title", "action", "owner-role", "due-date"):
         propose.add_argument("--" + field, required=True)
     propose.add_argument("--evidence-id", action="append", required=True)
+    propose.add_argument("--goal-id", default="", help="Link this option to a confirmed active company goal.")
     record.add_argument("--approval-ref", required=True)
     args = parser.parse_args(argv)
     try:
@@ -171,8 +191,10 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "propose":
             decision_id = decisions.propose(key="review/" + args.key, title=args.title, action=args.action, owner=args.owner_role,
                                             due=date.fromisoformat(args.due_date), citations=decisions.evidence(args.evidence_id),
-                                            confidence="assumption")
-            result = {"decision_id": decision_id, "status": "registered"}
+                                            confidence="assumption", goal_id=args.goal_id)
+            current = next(item for item in decisions.snapshot() if item["decision_id"] == decision_id)
+            result = {"decision_id": decision_id, "status": "registered", "decision_status": current["status"],
+                      "compare_with": current.get("compare_with", [])}
         else:
             result = {"items": decisions.snapshot()}
         if args.command in {"record", "propose"}:

@@ -9,7 +9,9 @@ financial exposure across multiple control gaps on the same transaction.
 
 from __future__ import annotations
 
-from collections import defaultdict
+import hashlib
+import json
+from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Any
 
@@ -94,6 +96,7 @@ def check_process_gaps(
     rcpt_by_po = _index_by_key(receipts, "po_id", "invoice_id", "grn_id")
     appr_by_ref = _index_by_key(approvals, "invoice_id", "payment_id", "po_id")
     policy_by_payment = _index_by_key(approval_evidence, "payment_id")
+    exact_approvals = _index_by_key(approvals, "payment_id")
 
     comp_map: dict[str, dict[str, Any]] = {}
     for cc in compensating_controls or []:
@@ -124,10 +127,13 @@ def check_process_gaps(
     variant_counts: dict[str, int] = defaultdict(int)
     assessed_chains = 0
     chains_with_independent_receipt = 0
+    reviewed_exceptions = 0
     chains_with_valid_approval = 0
     counted_exposure_keys: set[str] = set()
 
     source_rows = payments if payments else (invoices or [])
+    payment_counts = Counter(str(p.get("payment_id") or "") for p in payments or [])
+    corrections = []
     for row in source_rows:
         assessed_chains += 1
         pay_id = str(first_supplied(row, "payment_id", "record_id") or "")
@@ -136,18 +142,30 @@ def check_process_gaps(
         amt = parse_optional_decimal(first_supplied(row, "paid_amount", "amount"), "amount", default=Decimal("0")) or Decimal("0")
         pay_date = parse_optional_date(first_supplied(row, "payment_date", "date"), field_name="payment_date")
         pay_actor = normalize_actor(str(first_supplied(row, "released_by", "initiated_by", "actor") or ""))
-        exposure_key = inv_ref or pay_id or f"row:{row.get('row', assessed_chains)}"
+        supplier = str(first_supplied(row, "supplier_id", "vendor_id") or "").strip()
+        exposure_key = json.dumps([row.get("entity_id"), row.get("registration_id"), supplier,
+                                   inv_ref or pay_id or f"row:{row.get('row', assessed_chains)}"], default=str)
 
-        linked_invs = inv_by_id.get(inv_ref, []) if inv_ref else []
+        def compatible(record: dict[str, Any], payment: dict[str, Any] = row, party: str = supplier) -> bool:
+            counterparty = str(first_supplied(record, "supplier_id", "vendor_id") or "").strip()
+            if party and counterparty and party != counterparty:
+                return False
+            return all(not (record.get(field) and payment.get(field)) or record[field] == payment[field]
+                       for field in ("entity_id", "jurisdiction", "registration_id", "period", "payment_id"))
+
+        linked_invs = [r for r in inv_by_id.get(inv_ref, []) if compatible(r)] if inv_ref else []
         if not po_ref and linked_invs:
             po_ref = str(first_supplied(linked_invs[0], "po_id", "po_number") or "")
-        linked_pos = po_by_id.get(po_ref, []) if po_ref else []
+        linked_pos = [r for r in po_by_id.get(po_ref, []) if compatible(r)] if po_ref else []
         linked_rcpts = (rcpt_by_po.get(po_ref, []) if po_ref else []) or (rcpt_by_po.get(inv_ref, []) if inv_ref else [])
-        linked_apprs = (
+        linked_apprs = exact_approvals.get(pay_id, []) or (
             (appr_by_ref.get(inv_ref, []) if inv_ref else [])
             or (appr_by_ref.get(pay_id, []) if pay_id else [])
             or (appr_by_ref.get(po_ref, []) if po_ref else [])
         )
+
+        linked_rcpts = [r for r in linked_rcpts if compatible(r)]
+        linked_apprs = [r for r in linked_apprs if compatible(r)]
 
         # Record observed process variant string
         steps_present = [
@@ -161,10 +179,33 @@ def check_process_gaps(
         variant_counts[variant] += 1
 
         # 1. Missing independent delivery / service acceptance when receipts file was provided
-        item_type = str(first_supplied(linked_invs[0] if linked_invs else row, "item_type", "category") or "").strip().lower()
+        item_type = str(first_supplied(linked_invs[0] if linked_invs else {}, "item_type", "category")
+                        or first_supplied(row, "item_type", "category") or "").strip().lower()
         is_service = item_type in {"service", "saas", "retainer", "advisory", "utility"}
-        if has_rcpt_table and not linked_rcpts:
-            if is_service and str(first_supplied(row, "service_accepted_by") or "").strip():
+        assigned = normalize_actor(str(row.get("assigned_by") or ""))
+        service_actor = normalize_actor(str(row.get("service_accepted_by") or ""))
+        # Use explicit mapped actors and dated evidence. An exception label alone proves no review.
+        acceptance_records = []
+        exceptions = []
+        for entry in linked_rcpts:
+            if entry.get("invoice_id") and inv_ref and entry["invoice_id"] != inv_ref:
+                continue
+            actor = normalize_actor(str(first_supplied(entry, "accepted_by", "service_accepted_by") or ""))
+            acceptance = str(entry.get("accepted", "")).strip().lower()
+            if acceptance and acceptance != "true":
+                continue
+            if entry.get("exception_due"):
+                due = parse_optional_date(entry["exception_due"], field_name="exception_due")
+                reviewed = parse_optional_date(entry.get("reviewed_on"), field_name="reviewed_on")
+                reviewer = normalize_actor(str(entry.get("reviewed_by") or ""))
+                if (due and reviewed and reviewed <= due and reviewer and assigned and reviewer != assigned
+                        and str(entry.get("exception_allowed")).lower() == "true" and entry.get("review_reference")):
+                    exceptions.append(entry)
+            elif (not assigned or (actor and actor != assigned)) and (
+                    actor or acceptance == "true" or (not is_service and str(entry.get("grn_id") or "").strip())):
+                acceptance_records.append(entry)
+        if has_rcpt_table and not (acceptance_records or exceptions):
+            if is_service and service_actor and service_actor != assigned and not linked_rcpts:
                 chains_with_independent_receipt += 1
             else:
                 seq += 1
@@ -182,25 +223,35 @@ def check_process_gaps(
                     "currency": cur if include_exposure else None,
                     "exposure_deduplicated": not include_exposure,
                     "calculation": (
-                        f"Transaction '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}) has no matching "
+                        f"Transaction '{pay_id or inv_ref}' ({fmt_report_amount(abs(amt), cur)}) lacks independent "
                         f"{'service acceptance' if is_service else 'goods receipt (GRN)'} in supplied receipts."
                     ),
-                    "citations": [make_citation(row, f"amount={amt}, po={po_ref or 'none'}")],
+                    "citations": [make_citation(row, f"amount={amt}, po={po_ref or 'none'}"),
+                                  *(make_citation(r, "Check acceptance or exception evidence") for r in linked_rcpts
+                                    if r.get("entity_id") == row.get("entity_id") and r.get("invoice_id") == inv_ref)],
                     "alternative_explanations": [
                         "Service/SaaS delivery confirmed via email/ticket outside the GRN table, or goods in transit."
                     ],
                     "recommended_control": "Require dated independent service/delivery sign-off before releasing payment.",
                 })
-        elif linked_rcpts:
+        elif acceptance_records or exceptions:
             chains_with_independent_receipt += 1
+            if exceptions and not acceptance_records:
+                reviewed_exceptions += 1
+                lookalikes_filtered.append({
+                    "kind": "compensating_control_recorded", "record_id": pay_id or inv_ref,
+                    "reason": "Timely review under the supplied exception route.",
+                    "citations": [make_citation(r, "Documented exception review") for r in exceptions],
+                })
 
         # 2. Approval evidence describes the applicable policy and the supplied log's coverage.
         policy_rows = policy_by_payment.get(pay_id, []) if payments and pay_id else []
         policy = policy_rows[0] if len(policy_rows) == 1 else {}
-        if not policy.get("_source_file") or not policy.get("_source_row"):
+        if not compatible(policy) or not policy.get("_source_file") or not policy.get("_source_row"):
             policy = {}
         approval_required = policy.get("policy_status") == "pre_payment_required"
         approval_complete = has_appr_table and str(policy.get("approval_records_complete")).lower() == "true"
+        payment_key = hashlib.sha256(json.dumps(row, sort_keys=True, default=str).encode()).hexdigest()
         # Match exceptions against the actual approval evidence when it has been supplied.
         if has_appr_table:
             if not linked_apprs:
@@ -230,6 +281,7 @@ def check_process_gaps(
                     findings.append({
                         "id": f"PG-{seq:03d}",
                         "kind": "process_gap_unapproved_disbursement",
+                        "payment_key": payment_key,
                         "gap_type": gap_kind,
                         "process_name": "purchase_to_pay",
                         "severity": "high" if confirmed_bypass else "medium",
@@ -251,6 +303,16 @@ def check_process_gaps(
                         "recommended_control": "Record owner/approver sign-off or periodic independent bank review.",
                     })
             else:
+                if len(linked_apprs) != 1 or any(
+                    str(entry.get(field, "")).strip().casefold() not in {"", "true", "approved"}
+                    for entry in linked_apprs for field in ("approval_status", "approved")
+                ):
+                    coverage_limitations.append({
+                        "kind": "evidence_incomplete",
+                        "detail": f"Confirm the operative approval and any rejection or amendment for {pay_id or inv_ref}.",
+                        "citations": [make_citation(entry) for entry in linked_apprs],
+                    })
+                    continue
                 appr = linked_apprs[0]
                 approver = normalize_actor(str(first_supplied(appr, "approved_by", "approver", "actor") or ""))
                 appr_date = parse_optional_date(first_supplied(appr, "approved_date", "date"), field_name="approved_date")
@@ -283,7 +345,7 @@ def check_process_gaps(
                             "alternative_explanations": ["Small-team dual role with independent founder bank-statement review."],
                             "recommended_control": "Separate payment release from invoice approval or add weekly founder bank sign-off.",
                         })
-                elif pay_date and appr_date and appr_date > pay_date:
+                if pay_date and appr_date and appr_date > pay_date:
                     seq += 1
                     confirmed_bypass = approval_required and approval_complete and len(linked_apprs) == 1
                     include_exposure = confirmed_bypass and exposure_key not in counted_exposure_keys
@@ -310,8 +372,21 @@ def check_process_gaps(
                         if not confirmed_bypass else [],
                         "recommended_control": "Require pre-payment approval capture in accounting/bank workflow.",
                     })
-                else:
+                elif not approver or not appr_date or not pay_date or appr_date == pay_date:
+                    coverage_limitations.append({
+                        "kind": "evidence_incomplete",
+                        "detail": f"Confirm the approver and order of approval and release for {pay_id or inv_ref}.",
+                        "citations": [make_citation(row), make_citation(appr)],
+                    })
+                elif not pay_actor or pay_actor != approver:
                     chains_with_valid_approval += 1
+                    if (approval_complete and approval_required and pay_id and payment_counts[pay_id] == 1
+                            and len(linked_apprs) == 1 and str(appr.get("payment_id")) == pay_id
+                            and approver and appr_date and pay_date and appr_date < pay_date
+                            and len({record.get("_source_file") for record in (row, policy, appr)}) == 3
+                            and all(record.get("_source_file") and record.get("_source_row") for record in (row, policy, appr))):
+                        corrections.append({"payment_key": payment_key, "citations": [
+                            make_citation(row), make_citation(appr), make_citation(policy)]})
 
     return make_check_result(
         check_name="process_gaps",
@@ -329,9 +404,11 @@ def check_process_gaps(
         untrusted_text_warnings=[],
         extra={
             "process_variants": dict(sorted(variant_counts.items())),
+            "approval_corrections": corrections,
             "control_coverage": {
                 "assessed_chains": assessed_chains,
                 "receipt_verified": chains_with_independent_receipt if has_rcpt_table else "not_assessable",
+                "reviewed_exceptions": reviewed_exceptions if has_rcpt_table else "not_assessable",
                 "approval_verified": chains_with_valid_approval if has_appr_table else "not_assessable",
             },
         },

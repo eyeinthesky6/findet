@@ -12,7 +12,7 @@ from typing import Any
 
 from case_manager import CaseError, append_journal_entry, read_json
 from discover import inspect_sources
-from finance_close import ON_DEMAND, WORKSTREAMS, CaseInputMissing, FinanceClose, authorized_case_file
+from finance_close import ON_DEMAND, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file
 from finmath import FinDataError, atomic_write_text, sha256_file, workspace_output_path
 
 
@@ -23,19 +23,20 @@ class Role:
     workstreams: tuple[str, ...]
     playbooks: tuple[str, ...]
     tools: tuple[str, ...] = ()
+    review_limit: str = ""
 
 
 ROLES = {
     "cfo": Role("Chief financial officer", "Prioritize performance, liquidity and decisions for management.",
                 ("cash", "controller", "budget", "profitability", "working_capital", "forecast"),
-                ("monthly-founder-review.md", "cfo-cashflow-runway.md"),
+                ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
                 ("cfo_brief.py", "case_manager.py inbox", "case_manager.py set-goal", "finance_decisions.py list", "finance_decisions.py record")),
     "controller": Role("Financial controller", "Close the books and trace balances to independent evidence.",
                        ("bank_to_books", "cash", "controller", "inventory", "asset_continuity"),
                        ("controller-audit.md", "money-map.md"), ("review_report.py",)),
     "treasury": Role("Treasury", "Reconcile the bank, review liquidity and investigate cash at risk.",
                      ("bank_to_books", "cash", "working_capital", "forecast", "expense_channels"),
-                     ("cfo-cashflow-runway.md", "general-leakage-triage.md"),
+                     ("cfo-cashflow-runway.md", "financial-inquiry.md", "general-leakage-triage.md"),
                      ("verify_checks.py bank-activity", "verify_checks.py bank-patterns", "verify_checks.py cross-border-transfers",
                       "verify_checks.py bank-review", "verify_checks.py spend-summary")),
     "payables": Role("Accounts payable and spend", "Verify obligations, approvals, vendors and payments.",
@@ -52,27 +53,74 @@ ROLES = {
                 ("verify_checks.py jurisdiction-plan", "verify_checks.py in-discover", "verify_checks.py statutory-audit",
                  "verify_checks.py uk-discover", "verify_checks.py uk-audit", "verify_checks.py uae-discover", "verify_checks.py uae-audit",
                  "verify_checks.py us-discover", "verify_checks.py us-audit")),
+    "ca-cs": Role("CA/CS coordination and corporate governance",
+                  "Prepare accounting and governance questions for the appropriate practitioner and track replies.",
+                  ("controller", "bank_to_books", "purchase_gst", "sales_gst", "tds"),
+                  ("finance-department.md", "controller-audit.md", "gst-itc-reconciliation.md", "tasks-and-workflows.md"),
+                  ("finance_tasks.py brief", "finance_tasks.py agenda", "finance_memory.py recall", "finance_resources.py find"),
+                  "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
+    "commercial": Role("Commercial finance and contract performance",
+                       "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
+                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement"),
+                       ("finance-department.md", "vendor-payments.md", "revenue-receivables.md", "from-finding-to-action.md"),
+                       ("case_manager.py reassess-supplier-credit", "finance_tasks.py brief", "finance_decisions.py propose",
+                        "finance_decisions.py record", "state_store.py value-summary"),
+                       "Confirm the effective agreement and amendments separately. A claim, credit note or promise alone cannot prove settlement."),
+    "analytics": Role("Business and financial analytics",
+                      "Explain changes in contribution and cash using operating records and test a practical intervention.",
+                      ("profitability", "working_capital", "budget", "dashboard_review"),
+                      ("finance-department.md", "monthly-founder-review.md", "financial-inquiry.md", "analysis-options.md"),
+                      ("finance_tasks.py brief", "finance_decisions.py propose", "finance_memory.py recall", "map_table.py inspect"),
+                      "A measured change alone cannot establish a cause or the savings achievable by exiting a business line."),
     "planning": Role("Financial planning and analysis", "Compare budgets, business-line returns and forecast assumptions.",
                      ("cash", "budget", "profitability", "working_capital", "forecast"), ("cfo-cashflow-runway.md", "monthly-founder-review.md"),
                      ("finance_plan.py",)),
+    "strategy": Role("Corporate strategy", "Compare growth, capital allocation and exit choices with the owner's priorities.",
+                     ("profitability", "working_capital", "forecast", "asset_continuity"),
+                     ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
+                     ("finance_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
     "controls": Role("Internal controls and investigation", "Find process gaps, test plausible explanations and track remediation.",
                      ("supplier_controls", "procurement", "forensics", "operational_controls", "asset_continuity"),
                      ("process-discovery.md", "hypothesis-driven-investigation.md", "operational-fraud.md"),
                      ("verify_checks.py custom-rules", "verify_checks.py check-delta", "propose_hypotheses.py", "money_map.py",
-                      "document_evidence.py", "finance_decisions.py propose")),
+                      "verify_checks.py operational-review", "finance_decisions.py propose")),
     "finance-systems": Role("Finance systems and reporting", "Find how finance information flows and check reports against original records.",
-                            ("dashboard_review",), ("connected-evidence-and-public-research.md", "process-discovery.md"),
-                            ("discover.py inspect", "map_table.py inspect", "map_table.py map", "profile_manager.py show",
-                             "case_manager.py control-context", "finance_decisions.py propose", "finance_tracker.py prepare", "finance_tracker.py append")),
+                            ("dashboard_review",), ("company-resources.md", "connected-evidence-and-public-research.md", "process-discovery.md"),
+                            ("discover.py inspect", "discover.py compare", "map_table.py inspect", "map_table.py map", "profile_manager.py show",
+                             "case_manager.py control-context", "finance_decisions.py propose", "finance_tracker.py prepare", "finance_tracker.py append",
+                             "finance_resources.py find", "finance_resources.py save", "finance_resources.py dashboard")),
 }
 
 
-def catalog(roles: list[str]) -> dict[str, Any]:
+ACTION_FIELDS = ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
+
+
+def _role_questions() -> dict[str, dict[str, str]]:
+    """The agent chooses the perspective. These prompts do not classify records or authorize actions."""
+    guidance = read_json(Path(__file__).resolve().parents[1] / "references" / "role-questions.json")
+    fields = ("goal", "tradeoff", "question", "investigate", "challenge", "follow_up", *ACTION_FIELDS)
+    for key in ROLES:
+        row = guidance.get(key) if isinstance(guidance, dict) else None
+        if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip() for k in fields):
+            raise FinDataError(f"Incomplete finance guidance for {key}. Check the installed role-questions.json.")
+    return guidance
+
+
+def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
+    guidance = _role_questions()
     result: dict[str, Any] = {}
     for key in roles or list(ROLES):
         role = ROLES[key]
-        detail: dict[str, Any] = {"title": role.title, "purpose": role.purpose, "workstreams": role.workstreams}
+        if brief:
+            result[key] = {field: guidance[key][field] for field in ("goal", "tradeoff") if roles or field == "goal"}
+            continue
+        detail: dict[str, Any] = {"title": role.title, "purpose": role.purpose, "workstreams": role.workstreams,
+                                  "goal": guidance[key]["goal"], "tradeoff": guidance[key]["tradeoff"],
+                                  "owner_question": guidance[key]["question"], "challenge": guidance[key]["challenge"]}
+        if role.review_limit:
+            detail["review_limit"] = role.review_limit
         if roles:
+            detail["review_guidance"] = {field: guidance[key][field] for field in ("investigate", "challenge", "follow_up", *ACTION_FIELDS)}
             detail["playbooks"] = ["playbooks/" + name for name in role.playbooks]
             detail["native_tools"] = role.tools
             detail["inputs"] = {name: {"required": WORKSTREAMS[name].required, "optional": WORKSTREAMS[name].optional,
@@ -105,11 +153,56 @@ def _gaps(workstreams: dict[str, Any]) -> list[dict[str, Any]]:
         per_scope = result.get("accounts", [result])
         for index, item in enumerate(per_scope, 1):
             if item["status"] not in {"checked", "inputs_present", "not_applicable"} or item.get("findings"):
-                details = {key: item[key] for key in ("status", "missing", "any_of", "coverage", "workstream", "reason", "findings") if key in item}
+                details = {key: item[key] for key in ("status", "missing", "any_of", "coverage", "workstream",
+                                                       "reason", "findings", "answer", "next_check") if key in item}
                 if "accounts" in result:
                     details["plan_entry"] = index
                 gaps.append({"workstream": name, **details})
     return gaps
+
+
+def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, Any],
+                  guidance: dict[str, str], *, include_brief: bool) -> dict[str, Any]:
+    """Surface independent leads for the host. A task transition is not a financial outcome."""
+    leads: list[dict[str, Any]] = []
+    brief = result["cfo_brief"]
+    if include_brief and brief.get("status") not in {"checked", "not_requested"}:
+        leads.append({"workstream": "cfo_brief", "status": brief["status"],
+                      "actions": brief.get("actions", []), "check": brief.get("next_input") or _next_check(brief)})
+    checked = []
+    for name in names:
+        stream = result["workstreams"][name]
+        task = f"finance-close-{name}"
+        before = previous.get(task, {})
+        for index, item in enumerate(stream.get("accounts", [stream]), 1):
+            if item["status"] == "not_applicable":
+                continue
+            lead = {"workstream": name, "status": item["status"], "task_id": task}
+            if "accounts" in stream:
+                lead["plan_entry"] = index
+            if item.get("receipt"):
+                lead["source"] = item["receipt"]["path"]
+                if item["receipt"].get("sha256"):
+                    lead["source_sha256"] = item["receipt"]["sha256"]
+                if item.get("answer") and (result.get("report") or {}).get("status") == "reviewed":
+                    lead["checked_summary"] = item["answer"]
+            if item.get("dependency"):
+                lead["dependency"] = item["dependency"]
+                lead.pop("task_id")
+            if item.get("findings") or item["status"] != "checked":
+                lead["check"] = _next_check(item)
+                if before.get("status") == "done" and not item.get("dependency"):
+                    lead["change"] = "Previously completed check needs review again."
+                leads.append(lead)
+            else:
+                if before.get("status") == "blocked" and "accounts" not in stream:
+                    lead["change"] = "Check now passed for the supplied scope. Verify the outcome separately."
+                checked.append(lead)
+    return {"goal": guidance["goal"], "tradeoff": guidance["tradeoff"],
+            "question": guidance["question"], "investigate": guidance["investigate"], "challenge": guidance["challenge"],
+            "actions": {field: guidance[field] for field in ACTION_FIELDS},
+            "follow_up": guidance["follow_up"], "needs_attention": leads, "checked": checked,
+            "report_status": (result.get("report") or {}).get("status", "unavailable")}
 
 
 def department(close: FinanceClose, roles: list[str], selected: list[str], *, preview: bool) -> dict[str, Any]:
@@ -120,6 +213,10 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     chosen = selected or list(role_workstreams)
     if roles and set(selected) - role_workstreams:
         raise FinDataError("Select a workstream belonging to one of the requested roles.")
+    # A supplied cash plan unlocks Strategy's forecast. A narrow module request stays narrow.
+    # Recurring intake has already restricted the plan to its approved workstreams.
+    if "strategy" in roles and not selected and "cash" in close.modules and "cash" not in chosen:
+        chosen.append("cash")
     with_brief = "cfo" in roles or (not selected and not roles) or (
         "draft_outlook" in close.plan and "budget" in close.workstreams(chosen)
     )
@@ -143,6 +240,9 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
             except (CaseError, FinDataError, OSError, ValueError) as exc:
                 result["cfo_brief"] = {"status": "error", "reason": str(exc)}
     else:
+        board = workspace_output_path("tasks.json", close.case)
+        previous = {row["id"]: row for row in read_json(board)["tasks"]} if board.is_file() else {}
+        guidance = _role_questions()
         pack = close.run(chosen, include_brief=with_brief)
         workstreams = pack["modules"]
         ready = (chosen and not _gaps(workstreams) and not pack["task_errors"] and not pack["open_findings"]
@@ -158,10 +258,14 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         if "draft_outlook" in pack:
             result["draft_outlook"] = pack["draft_outlook"]
     result["roles"] = {key: {"title": ROLES[key].title,
-                             "workstreams": [name for name in ROLES[key].workstreams if name in workstreams],
+                             "workstreams": [name for name in workstreams if name in ROLES[key].workstreams
+                                             or (key == "strategy" and name == "cash" and "forecast" in workstreams)],
                              "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams]}
                        for key in role_ids}
     result["workstreams"] = workstreams
+    for key, role in result["roles"].items():
+        if ROLES[key].review_limit:
+            role["review_limit"] = ROLES[key].review_limit
     result["attention"] = _gaps(workstreams)
     brief = result.get("cfo_brief", {})
     if brief.get("status") in {"waiting_for_evidence", "needs_review", "error"}:
@@ -171,6 +275,13 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         else:
             result["attention"].append(entry)
     if not preview:
+        pending_decisions = [row for row in result["decision_followthrough"]["items"] if row.get("compare_with")]
+        result["needs_cfo_review"] = sorted({row["decision_id"] for row in pending_decisions})
+        if pending_decisions:
+            result["status"] = "open"
+        for key, role in result["roles"].items():
+            role["owner_review"] = _owner_review(role["workstreams"], result, previous, guidance[key],
+                                                  include_brief=key == "cfo")
         receipt = close.directory / "department.json"
         result["receipt"] = str(receipt)
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
@@ -185,6 +296,30 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     return result
 
 
+def _receipt_index(result: dict[str, Any]) -> dict[str, Any]:
+    """Return routing information only. The full department receipt stays in the case."""
+    report = result.get("report") or {}
+    review = report.get("review") or {}
+    attention: dict[str, int] = {}
+    for item in result["attention"]:
+        key = item["workstream"]
+        attention[key] = attention.get(key, 0) + 1
+    return {
+        **{key: result[key] for key in ("company_id", "scope", "status", "receipt", "management_pack")},
+        "preview_only": True,
+        "roles": {key: role["workstreams"] for key, role in result["roles"].items()},
+        "review_limits": {key: role["review_limit"] for key, role in result["roles"].items() if "review_limit" in role},
+        "workstreams": {key: item.get("status", "see_receipt") for key, item in result["workstreams"].items()},
+        "attention_by_workstream": attention,
+        "options_to_compare": len(result["needs_cfo_review"]),
+        "task_error_count": len(result["task_errors"]),
+        "report_status": report.get("status", "unavailable"),
+        "review_passed": review.get("passed"),
+        "warning_count": len(review["warnings"]) if "warnings" in review else None,
+        "next": "Read selected roles.<role>.owner_review and supporting records in the receipt before concluding.",
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -192,18 +327,20 @@ def main(argv: list[str] | None = None) -> int:
     inspect = sub.add_parser("inspect", help="Preview authorized inputs without guessing their business meaning.")
     inspect.add_argument("--case-dir", type=Path, required=True)
     inspect.add_argument("--input", type=Path, required=True, action="append")
-    for command in (sub.add_parser("plan", help="Report which workstreams have inputs without executing checks."),
-                    sub.add_parser("run", help="Run the whole monthly close or a selected role or module.")):
+    run = sub.add_parser("run", help="Run the whole monthly close or a selected role or module.")
+    run.add_argument("--brief", action="store_true", help="Print a small index and save the complete receipt.")
+    for command in (sub.add_parser("plan", help="Report which workstreams have inputs without executing checks."), run):
         command.add_argument("--case-dir", type=Path, required=True)
         command.add_argument("--plan", type=Path, help="Confirmed case evidence plan. Omit to surface workstream evidence gaps.")
         command.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
         command.add_argument("--module", action="append", choices=tuple(WORKSTREAMS), default=[])
         command.add_argument("--run-key", help=argparse.SUPPRESS)
     listing.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
+    listing.add_argument("--brief", action="store_true", help="Show goals only, plus trade-offs for selected roles.")
     args = parser.parse_args(argv)
     try:
         if args.command == "catalog":
-            result = catalog(list(dict.fromkeys(args.role)))
+            result = catalog(list(dict.fromkeys(args.role)), brief=args.brief)
         elif args.command == "inspect":
             result = _inspect(args.case_dir, args.input)
         else:
@@ -211,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.run_key and args.command == "run" and (close.directory / "department.json").exists():
                 raise FinDataError("This workflow revision has a saved receipt. Resume it through finance operations.")
             result = department(close, args.role, args.module, preview=args.command == "plan")
+            if args.command == "run" and args.brief:
+                result = _receipt_index(result)
         print(json.dumps(result, ensure_ascii=True))
     except (CaseError, FinDataError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=True), file=sys.stderr)

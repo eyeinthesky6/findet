@@ -9,6 +9,7 @@ runs a fast CLI self-check, and prints ready-to-use prompts.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -19,30 +20,18 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
 from finmath import FINDET_VERSION, FinDataError, configured_workspace, workspace_write_path
+from skill_package import PACKAGED_README_SOURCE, dependency_command, link_development_notes, local_names, runtime_fingerprint
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-RUNTIME_FILES = (
-    "LICENSE",
-    "SKILL.md",
-    "README.md",
-    "requirements-optional.txt",
-    "requirements-ocr-trial.txt",
-    "requirements-scale.txt",
-)
-RUNTIME_DIRS = ("agents", "playbooks", "references", "scripts", "docs")
 
 
 def _verify_runtime_source() -> None:
-    for fname in RUNTIME_FILES:
-        if not (REPO_ROOT / fname).exists():
-            raise RuntimeError(f"Missing required skill file: {REPO_ROOT / fname}")
-    for dname in RUNTIME_DIRS:
-        if not (REPO_ROOT / dname).is_dir():
-            raise RuntimeError(f"Missing required skill directory: {REPO_ROOT / dname}")
+    local_names(REPO_ROOT)
 
 
 def _resolve_targets(
@@ -112,10 +101,21 @@ def _remove_existing(dest: Path) -> None:
 
 def _populate_copy(target: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
-    for fname in RUNTIME_FILES:
-        shutil.copy2(REPO_ROOT / fname, target / fname)
-    for dname in RUNTIME_DIRS:
-        shutil.copytree(REPO_ROOT / dname, target / dname, ignore=_ignore_pycache)
+    names = local_names(REPO_ROOT)
+    for name in names:
+        source = REPO_ROOT / name
+        if not source.resolve().is_relative_to(REPO_ROOT):
+            raise RuntimeError(f"Runtime path leaves the skill directory: {name}")
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target / name)
+    shutil.copy2(target / PACKAGED_README_SOURCE, target / "README.md")
+    # Published archives already carry revision-pinned links. Checkout copies
+    # reference the repository rather than shipping pilot answers and private notes.
+    guides = {name: (target / name).read_bytes() for name in ("docs/ARCHITECTURE.md", "docs/ROADMAP.md")}
+    link_development_notes(guides, [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docs").glob("*.md")], "main")
+    for name, data in guides.items():
+        if data != (target / name).read_bytes():
+            (target / name).write_bytes(data)
 
 
 _SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
@@ -141,7 +141,7 @@ def _parse_semver(raw: str) -> tuple[int, int, int, int, tuple[tuple[int, int | 
 
 def _read_skill_metadata(skill_dir: Path) -> dict[str, str]:
     skill_md = skill_dir / "SKILL.md"
-    info = {"version": FINDET_VERSION, "source_revision": "", "skill_dir": str(skill_dir)}
+    info = {"version": FINDET_VERSION, "version_basis": "engine_fallback", "source_revision": "", "skill_dir": str(skill_dir)}
     if not skill_md.is_file():
         return info
     try:
@@ -156,6 +156,7 @@ def _read_skill_metadata(skill_dir: Path) -> dict[str, str]:
     rev_m = re.search(r'^\s*source-revision:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
     if ver_m:
         info["version"] = ver_m.group(1).strip()
+        info["version_basis"] = "package"
     if rev_m:
         info["source_revision"] = rev_m.group(1).strip()
     return info
@@ -261,7 +262,7 @@ def _install_link_or_copy(dest: Path, force_copy: bool) -> tuple[str, bool]:
     try:
         os.symlink(REPO_ROOT, tmp_link, target_is_directory=True)
         _self_check(tmp_link)
-        rb = _swap_staged_into_dest(tmp_link, dest, keep_rollback=False)
+        rb = _swap_staged_into_dest(tmp_link, dest, keep_rollback=True)
         return "symlinked", rb
     except OSError:
         rb = _install_copy(dest)
@@ -273,7 +274,30 @@ def _install_link_or_copy(dest: Path, force_copy: bool) -> tuple[str, bool]:
 
 
 def _self_check(skill_dir: Path) -> None:
+    # Rollback snapshots can predate the department runner. Exercise the actual
+    # catalog for versions that ship it, including its packaged role guidance.
+    department = skill_dir / "scripts" / "finance_department.py"
+    if department.exists() or (skill_dir / "references" / "role-questions.json").exists():
+        proc = subprocess.run([sys.executable, "-B", str(department), "catalog"], capture_output=True,
+                              text=True, encoding="utf-8")
+        if proc.returncode != 0:
+            raise RuntimeError(f"Finance department self-check failed: {proc.stderr or proc.stdout}")
+    tasks = skill_dir / "scripts" / "finance_tasks.py"
+    guide = skill_dir / "playbooks" / "tasks-and-workflows.md"
+    if tasks.exists() != guide.exists():
+        raise RuntimeError("The task runner and workflow playbook must be installed together.")
+    memory = skill_dir / "scripts" / "finance_memory.py"
+    if memory.exists() != (skill_dir / "playbooks" / "company-history.md").exists():
+        raise RuntimeError("The finance memory runner and company history playbook must be installed together.")
+    resources = skill_dir / "scripts" / "finance_resources.py"
+    if resources.exists() != (skill_dir / "playbooks" / "company-resources.md").exists():
+        raise RuntimeError("The resource directory and its playbook must be installed together.")
     for script_name in (
+        *(("discover.py",) if (skill_dir / "scripts/discover.py").exists() else ()),
+        *(("finance_operations.py",) if (skill_dir / "scripts/finance_operations.py").exists() else ()),
+        *(("finance_resources.py",) if resources.exists() else ()),
+        *(("finance_memory.py",) if memory.exists() else ()),
+        *(("finance_tasks.py",) if tasks.exists() else ()),
         "security_guard.py",
         "case_manager.py",
         "profile_manager.py",
@@ -287,7 +311,7 @@ def _self_check(skill_dir: Path) -> None:
         "review_report.py",
     ):
         proc = subprocess.run(
-            [sys.executable, str(skill_dir / "scripts" / script_name), "--help"],
+            [sys.executable, "-B", str(skill_dir / "scripts" / script_name), "--help"],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -299,7 +323,11 @@ def _self_check(skill_dir: Path) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Install FinDet skill into Claude Code and/or Codex.")
     parser.add_argument("--target", choices=("auto", "claude", "codex", "all"), default="auto")
-    parser.add_argument("--copy", action="store_true", help="Copy runtime files instead of attempting symlinks.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--copy", action="store_true", help="Install the isolated runtime files (default).")
+    mode.add_argument("--link", action="store_true", help="Developer mode. Follow this source tree, including future edits.")
+    parser.add_argument("--dependencies-only", action="store_true",
+                        help="Install selected optional packages without changing any skill installation.")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved destinations without modifying disk.")
     parser.add_argument("--claude-dir", default="", help="Override Claude skills directory (default: ~/.claude/skills).")
     parser.add_argument("--codex-dir", default="", help="Override Codex skills directory (default: ~/.agents/skills).")
@@ -364,7 +392,6 @@ def _doc_readiness() -> dict[str, Any]:
     req_file = (REPO_ROOT / "requirements-optional.txt").resolve()
     ocr_req_file = (REPO_ROOT / "requirements-ocr-trial.txt").resolve()
     scale_req_file = (REPO_ROOT / "requirements-scale.txt").resolve()
-    script_abs = (REPO_ROOT / "scripts" / "install_skill.py").resolve()
     return {
         "native_stdlib": [
             "csv",
@@ -391,11 +418,11 @@ def _doc_readiness() -> dict[str, Any]:
         "ocr_trial_images": has_rapidocr,
         "duckdb_scale_analytics": has_duckdb,
         "rapidfuzz_fast_matching": has_rapidfuzz,
-        "enable_doc_libs_command": f'python "{script_abs}" --with-doc-libs',
+        "enable_doc_libs_command": dependency_command("--with-doc-libs"),
         "pip_requirements_file": str(req_file),
-        "enable_ocr_trial_command": f'python "{script_abs}" --with-ocr-trial',
+        "enable_ocr_trial_command": dependency_command("--with-ocr-trial"),
         "ocr_trial_requirements_file": str(ocr_req_file),
-        "enable_scale_libs_command": f'python "{script_abs}" --with-scale-libs',
+        "enable_scale_libs_command": dependency_command("--with-scale-libs"),
         "scale_requirements_file": str(scale_req_file),
     }
 
@@ -419,33 +446,28 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
     if cache_path is not None and configured_workspace() is not None:
         cache_path = workspace_write_path(cache_path)
     now_epoch = time.time()
-    if cache_path and cache_path.is_file() and not getattr(args, "force_check", False):
-        cached: Any = None
-        try:
-            cached = json.loads(cache_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
-            cached = None
-        if isinstance(cached, dict):
-            checked_at = float(cached.get("checked_at_epoch") or 0)
-            ttl_sec = max(1, int(getattr(args, "cache_ttl_hours", 24))) * 3600
-            if (now_epoch - checked_at) < ttl_sec:
-                return {**cached, "from_cache": True}
-
     source_meta = _read_skill_metadata(REPO_ROOT)
+    source_digest = runtime_fingerprint(REPO_ROOT)
     installed_targets: list[dict[str, Any]] = []
     for harness, dest in targets:
-        meta = _read_skill_metadata(dest) if dest.exists() else source_meta
+        present = (dest / "SKILL.md").is_file()
+        meta = _read_skill_metadata(dest) if present else source_meta
+        digest = None
+        if present:
+            # Older or incomplete installations may lack required package files.
+            with suppress(OSError, ValueError):
+                digest = runtime_fingerprint(dest)
         installed_targets.append({
-            "harness": harness,
-            "path": str(dest),
-            "installed": dest.exists(),
-            "version": meta["version"],
-            "source_revision": meta["source_revision"],
+            "harness": harness, "path": str(dest), "installed": present,
+            "version": meta["version"], "source_revision": meta["source_revision"],
+            "version_basis": meta["version_basis"] if present else "not_installed",
+            "runtime_hash": digest,
+            "runtime_status": ("not_installed" if not present else "incomplete" if not digest
+                               else "matches_source" if digest == source_digest else "differs_from_source"),
             "rollback_available": _rollback_dir_for(dest).is_dir(),
         })
-    installed_ver = installed_targets[0]["version"] if installed_targets else source_meta["version"]
-    installed_parsed = _parse_semver(installed_ver)
-
+    active = [item for item in installed_targets if item["installed"]]
+    installed_ver = active[0]["version"] if active else source_meta["version"]
     release_doc: dict[str, Any] | None = None
     release_file = str(getattr(args, "release_file", "") or "").strip()
     if release_file:
@@ -454,6 +476,19 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
             loaded = json.loads(rpath.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
                 release_doc = loaded
+    cache_key = hashlib.sha256(json.dumps(
+        [source_digest, installed_targets, release_doc, bool(args.include_prerelease)], sort_keys=True
+    ).encode()).hexdigest()
+    cache_invalid = False
+    if cache_path and cache_path.is_file() and not getattr(args, "force_check", False):
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and cached.get("cache_key") == cache_key:
+                age = now_epoch - float(cached["checked_at_epoch"])
+                if 0 <= age < max(1, int(args.cache_ttl_hours)) * 3600:
+                    return {**cached, "from_cache": True}
+        except (OSError, ValueError, TypeError, KeyError):
+            cache_invalid = True
 
     if release_doc is None:
         result = {
@@ -474,12 +509,13 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
         latest_raw = str(release_doc.get("tag_name") or release_doc.get("tagName") or release_doc.get("version") or "").strip().lstrip("v")
         is_pre = bool(release_doc.get("prerelease")) or ("-" in latest_raw)
         latest_parsed = _parse_semver(latest_raw)
-        if is_pre and not getattr(args, "include_prerelease", False):
-            newer = False
-        elif installed_parsed is not None and latest_parsed is not None:
-            newer = latest_parsed > installed_parsed
-        else:
-            newer = bool(latest_raw and latest_raw != installed_ver)
+        eligible = not is_pre or args.include_prerelease
+        if latest_parsed is None:
+            raise ValueError("Release metadata needs a valid version.")
+        for item in installed_targets:
+            parsed = _parse_semver(item["version"])
+            item["update_available"] = bool(eligible and parsed and latest_parsed > parsed)
+        newer = any(item["update_available"] for item in active or installed_targets)
         result = {
             "status": "update_available" if newer else "up_to_date",
             "update_available": newer,
@@ -495,12 +531,16 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
             "from_cache": False,
             "recommended_action": (
                 "Update explicitly when ready using `python scripts/install_skill.py --copy` (your cases and profiles will be preserved and a rollback snapshot saved)."
-                if newer else "Current FinDet version matches the latest approved release."
+                if newer else "No newer eligible release found. Check each host’s runtime status separately."
             ),
             "targets": installed_targets,
             "checked_at_epoch": now_epoch,
         }
 
+    result["source_runtime_hash"] = source_digest
+    if cache_invalid:
+        result["cache_warning"] = "Could not reuse the previous update check. Recomputed from local files."
+    result["cache_key"] = cache_key
     if cache_path:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -514,7 +554,14 @@ def main(argv: list[str] | None = None) -> int:
         workspace = configured_workspace()
         if workspace is not None and not args.dry_run and not args.check_update:
             raise RuntimeError("Install FinDet and its dependencies outside the workspace-bound investigation session.")
-        targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
+        if args.dry_run and (args.rollback or args.check_update):
+            raise ValueError("Dry run previews installation only. Run rollback or update checks separately.")
+        if args.dependencies_only:
+            if args.copy or args.link or args.rollback or args.check_update or not (args.with_doc_libs or args.with_ocr_trial or args.with_scale_libs):
+                raise ValueError("Choose at least one optional package group without copy, rollback or update checks.")
+            targets = []
+        else:
+            targets = _resolve_targets(args.target, args.claude_dir, args.codex_dir)
         if args.check_update:
             update_out = _check_updates(args, targets)
             print(json.dumps(update_out, indent=2, ensure_ascii=False))
@@ -545,8 +592,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.dry_run:
                 installed.append({"harness": harness, "path": str(dest), "mode": "dry_run"})
                 continue
-            # Attempt symlink unless --copy is passed or OS permissions fall back to staged copy
-            mode, rb_saved = _install_link_or_copy(dest, force_copy=args.copy)
+            mode, rb_saved = _install_link_or_copy(dest, force_copy=not args.link)
             installed.append({
                 "harness": harness,
                 "path": str(dest),
@@ -554,7 +600,7 @@ def main(argv: list[str] | None = None) -> int:
                 "self_check": "ok",
                 "rollback_snapshot_saved": rb_saved,
             })
-    except (FinDataError, RuntimeError, OSError) as exc:
+    except (ValueError, FinDataError, RuntimeError, OSError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 

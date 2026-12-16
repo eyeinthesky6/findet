@@ -487,8 +487,8 @@ def record_id_of(row: dict[str, Any]) -> str:
         "line_id",
         "po_id",
         "grn_id",
-        "vendor_id",
         "invoice_no",
+        "vendor_id",
         "vendor_name",
         "party_name",
     ):

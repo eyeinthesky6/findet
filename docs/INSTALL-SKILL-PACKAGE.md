@@ -31,7 +31,9 @@ The Apple Silicon test used Python 3.12 on macOS 15. Use Python 3.12 to try the 
 
 Use `--target codex` or `--target claude` to install one host. The installer defaults to the user's skill directories. For a project-local installation, pass `--codex-dir .agents/skills` and `--claude-dir .claude/skills` from that project. Those paths let the hosts find the skill without a global install. Restart the host after changing the installed version. In Codex, select `$findet`. In Claude Code, invoke `/findet`.
 
-For an update or rollback, run the installer from the unpacked version you want. The installer stages and checks the replacement before swapping it into place. The installed `SKILL.md` lists the version and its source revision. Store case folders and company profiles in a separate, host-authorized workspace. Reopening the case uses `case_manager.py resume`; keep a copy of important case data before switching across versions with different case formats.
+For an update, run the installer with `--copy` from the unpacked version you want. It checks the replacement before swapping it into place. To restore the previous copied installation, use `--rollback` with the same target and directories. Keep cases and company profiles in a separate private workspace. Back up case data before switching versions.
+
+Use `python scripts/install_skill.py --check-update --target all` to compare active guides and code in each installation with the installer’s source. `matches_source` checks local contents. `differs_from_source` means the contents differ, even if the versions agree. `incomplete` means required package files were absent or unreadable. An unpacked release carries version and revision metadata in `SKILL.md`. For older copies and development checkouts, `engine_fallback` identifies a tool version that cannot establish the installed package version. A local comparison alone cannot tell you whether a newer release exists. Use `--release-file` for previously obtained release metadata.
 
 Before publishing a release, run **Pre-release Package Lifecycle** manually on the intended green `main` revision. Enter the release version and previous shipped tag or known rollback commit. It builds one candidate archive and tests that archive on Windows x64 and macOS 15 on Apple Silicon and Intel. Each runner installs, updates and rolls back both skill copies, resumes a saved case, and checks that its evidence and findings are unchanged. This exercises the package and CLI, while activation in the actual Codex and Claude Code clients still needs host testing.
 
@@ -43,6 +45,8 @@ If you already use Vercel's `skills` installer, it can copy an unpacked local pa
 npx skills add "./findet-$version/findet" --skill findet --agent codex claude-code --copy
 ```
 
+The Python installer copies a snapshot by default. Developers can use `--link` to follow a working tree, including edits and development files. Keep pilot installs on a copied snapshot. To add approved readers to the current Python environment without changing host skills, use `--dependencies-only` with the selected package flags in a separate maintenance session.
+
 ## 2. Try it with sample data
 
 Open Codex or Claude Code with a private local workspace and invoke FinDet. Paste this prompt to run the sample included in the package.
@@ -51,4 +55,4 @@ Open Codex or Claude Code with a private local workspace and invoke FinDet. Past
 
 Expect one duplicate-invoice finding citing records 1 and 2, with an excess invoice entry of INR 1,000. Payment status requires separate evidence. The local checks run on your machine. A cloud model can receive excerpts the agent inspects.
 
-After the sample, ask for a specialist task, such as “Have the collections role check which receipts reached the bank,” or ask FinDet to coordinate your monthly finance review. The installed skill includes the [role catalog and runner](../playbooks/finance-department.md), the individual tools and the instructions to report missing evidence to the agent.
+After the sample, ask for a specialist task, such as “Have the collections role check which receipts reached the bank,” or ask FinDet to coordinate your monthly finance review. The skill includes the role catalog, operating guides and individual checks. See `playbooks/finance-department.md` inside the installed folder.

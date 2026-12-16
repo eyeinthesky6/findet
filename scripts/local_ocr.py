@@ -15,16 +15,16 @@ from typing import Any
 
 from finmath import FinDataError, clean_text_cell
 from security_guard import validate_safe_input_file
+from skill_package import dependency_command
 
 MAX_IMAGE_FRAMES = 50
 
 
 def _ocr_missing(subject: str, packages: str, exc: BaseException) -> FinDataError:
-    installer = (Path(__file__).resolve().parent / "install_skill.py").resolve()
     requirements = (Path(__file__).resolve().parent.parent / "requirements-ocr-trial.txt").resolve()
     return FinDataError(
         f"[OCR_TRIAL_MISSING] Trial local OCR for {subject} requires {packages} ({exc}). "
-        f'Ask the user for approval, then run: python "{installer}" --with-ocr-trial '
+        f'After approval, run outside the investigation session: {dependency_command("--with-ocr-trial")} '
         f'(or python -m pip install -r "{requirements}").'
     )
 

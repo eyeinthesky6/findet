@@ -1,0 +1,14 @@
+Hilltop Paper Demo
+December 2026
+
+Do not pay North Mill invoice NM-88 again. The replacement transfer settled on 14 December under reference BNK-D14. The payment desk note is ready.
+
+For HT-41, the warehouse still needs to provide the signed delivery slip. The internal request is drafted. No message has been sent.
+
+The deposit advice and challan agree on the company, period, payment date and references DB-99 and CH-55. The challan confirms receipt of payment. Filing status remains unknown.
+
+Records checked
+bank.txt:1
+dispatch.txt:1
+deposit-advice.txt:1
+challan.txt:1

@@ -22,6 +22,7 @@ from finmath import (
     parse_decimal,
     parse_optional_decimal,
     quantize_money,
+    require_amount_currency,
     resolve_currency,
 )
 
@@ -156,14 +157,23 @@ def check_treasury_and_inventory(
 
     # 3. Inventory Obsolescence & NRV Write-Down
     missing_nrv = 0
+    unclear_cost = 0
+    valued = 0
     for irow in (inventory_items or []):
-        carrying = parse_optional_decimal(first_supplied(irow, "carrying_cost", "book_value", "amount"), "carrying_cost")
+        currency = resolve_currency(irow, home_currency)
+        raw_cost = first_supplied(irow, "carrying_cost", "book_value", "amount")
         raw_nrv = first_supplied(irow, "nrv", "net_realizable_value")
+        require_amount_currency(raw_cost, currency, "carrying_cost")
+        require_amount_currency(raw_nrv, currency, "nrv")
+        carrying = parse_optional_decimal(raw_cost, "carrying_cost")
         nrv = parse_optional_decimal(raw_nrv, "nrv")
-        if raw_nrv is None and carrying > tolerance:
+        if raw_cost is None or carrying < 0:
+            unclear_cost += 1
+        elif raw_nrv is None or nrv < 0:
             missing_nrv += 1
+        else:
+            valued += 1
         if raw_nrv is not None and nrv >= 0 and carrying > nrv + tolerance:
-            currency = resolve_currency(irow, home_currency)
             write_down = fmt_report_amount(carrying - nrv, currency)
             cost_text = fmt_report_amount(carrying, currency)
             nrv_text = fmt_report_amount(nrv, currency)
@@ -174,7 +184,7 @@ def check_treasury_and_inventory(
                 "sku": str(irow.get("sku") or irow.get("item_name") or ""),
                 "currency": currency,
                 "excess_amount": write_down,
-                "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' carrying cost ({cost_text}) exceeds NRV ({nrv_text}); write-down needed = {write_down}.",
+                "calculation": f"Inventory '{irow.get('sku') or irow.get('item_name')}' carrying cost ({cost_text}) exceeds NRV ({nrv_text}) by {write_down}.",
                 "innocent_alternatives": ["Firm sales order already locked at contracted price above NRV."],
                 "citations": [make_citation(irow, f"NRV shortfall {write_down}")],
             })
@@ -197,8 +207,12 @@ def check_treasury_and_inventory(
                     "citations": [make_citation(irow, f"idle inventory {idle_days}d")],
                 })
 
+    if unclear_cost:
+        coverage.append({"kind": "inventory_cost_unconfirmed", "count": unclear_cost,
+                         "detail": "Confirm missing or negative inventory costs before comparing stock values."})
     if missing_nrv:
-        coverage.append({"kind": "inventory_nrv_missing", "count": missing_nrv, "detail": "Supply net realizable values for inventory with a carrying value to complete the valuation check."})
+        coverage.append({"kind": "inventory_nrv_missing", "count": missing_nrv,
+                         "detail": "Confirm missing or negative net realizable values before comparing stock values."})
 
     # 4. Corporate Card vs Out-of-Pocket Cash T&E Double-Dipping
     if card_txns and reimbursements:
@@ -250,7 +264,7 @@ def check_treasury_and_inventory(
         parameters={"home_currency": home_currency, "stale_cheque_days": stale_cheque_days, "stale_deposit_days": stale_deposit_days, "slow_inventory_days": slow_inventory_days},
         input_summary={
             "brs_rows": len(brs_items or []), "fx_rows": len(fx_open_items or []),
-            "inventory_rows": len(inventory_items or []), "card_rows": len(card_txns or []),
+            "inventory_rows": len(inventory_items or []), "inventory_values_compared": valued, "card_rows": len(card_txns or []),
             "reimbursement_rows": len(reimbursements or []), "petty_cash_rows": len(petty_cash or []),
             "bank_fee_rows": len(bank_charges or []), **expense_counts,
         },

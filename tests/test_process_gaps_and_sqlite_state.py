@@ -94,12 +94,21 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
             payments=[
                 {"file": "pay.csv", "row": 2, "payment_id": "PAY-1", "invoice_ref": "INV-1", "date": "2026-03-10", "amount": "50000.00", "released_by": "alice@co.in", "currency": "INR"},
             ],
-            receipts=[{"file": "grn.csv", "row": 2, "invoice_id": "INV-1", "currency": "INR"}],
+            receipts=[{"file": "grn.csv", "row": 2, "invoice_id": "INV-1", "grn_id": "GRN-1", "currency": "INR"}],
             approvals=[{"file": "appr.csv", "row": 2, "invoice_id": "INV-1", "approved_by": "alice@co.in", "approved_date": "2026-03-09", "currency": "INR"}],
             compensating_controls=[{"process_name": "purchase_to_pay", "verified": "true", "control_description": "Founder reviews bank statement weekly"}],
         )
         self.assertEqual(comp_res["findings"], [])
         self.assertEqual(comp_res["lookalikes_filtered"][0]["kind"], "compensating_control_recorded")
+        # A bank review can compensate for the shared role but cannot prove delivery.
+        incomplete = check_process_gaps(
+            payments=[{"payment_id": "P1", "invoice_ref": "INV-1", "amount": "50", "released_by": "A", "currency": "INR"}],
+            receipts=[{"invoice_id": "INV-1", "currency": "INR"}],
+            approvals=[{"invoice_id": "INV-1", "approved_by": "A", "currency": "INR"}],
+            compensating_controls=[{"process_name": "purchase_to_pay", "verified": "true",
+                                    "control_description": "Founder reviews bank statement weekly"}],
+        )
+        self.assertEqual([f["kind"] for f in incomplete["findings"]], ["process_gap_missing_independent_receipt"])
 
     def test_sqlite_state_store_continuity_cache_invalidation_and_isolation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,7 +122,7 @@ class TestProcessGapsAndSqliteState(unittest.TestCase):
                     FinDetStateStore(outside)
 
                 store = FinDetStateStore(root / "state")
-                self.assertEqual(store.schema_version(), 6)
+                self.assertEqual(store.schema_version(), 11)
                 store.upsert_company(company_id="CO-A", name="Alpha Pvt Ltd", default_currency="INR", jurisdictions=["IN"])
                 store.upsert_company(company_id="CO-B", name="Beta LLC", default_currency="USD", jurisdictions=["US"])
                 store.register_case(company_id="CO-A", case_id="CASE-A1", case_dir=root / "case_a1", period="2026-03")

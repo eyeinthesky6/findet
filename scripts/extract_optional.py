@@ -15,6 +15,9 @@ import io
 import json
 import re
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -25,6 +28,7 @@ _SKILL_DIR = _SCRIPTS_DIR.parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
+from analysis_capacity import capacity, check_intake  # noqa: E402
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
 from finmath import FinDataError, atomic_write_text, clean_text_cell, configured_workspace, protect_inputs, sha256_file, workspace_output_path  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
@@ -116,6 +120,7 @@ def cmd_xls_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     src = Path(args.input).expanduser().resolve()
     validate_safe_input_file(src, error_cls=FinDataError)
+    check_intake([src])
     security_warnings = scan_xls_ole2_safety(
         src,
         allow_macro_readonly=bool(getattr(args, "allow_macro_readonly", False)),
@@ -191,6 +196,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 2, _missing_pkg_error("pdfplumber", "digital text PDF table/line extraction")
 
     src = Path(args.input).expanduser().resolve()
+    check_intake([src])
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = workspace_output_path(args.out, args.case_dir)
@@ -304,6 +310,7 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     src = Path(args.input).expanduser().resolve()
     if not src.exists():
         return 2, {"error": f"Input .xlsb/.xlsx file not found: {src}"}
+    check_intake([src])
 
     try:
         _, sel_sheet, raw_rows = _read_calamine_rows(src, sheet_name=args.sheet)
@@ -351,6 +358,7 @@ def cmd_xlsb_to_csv(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
 def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     src = Path(args.input).expanduser().resolve()
+    check_intake([src], ocr=True)
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = workspace_output_path(args.out, args.case_dir)
@@ -439,6 +447,50 @@ def _harden_duckdb_pre_load(con: Any, case_dir: str = "") -> None:
         scratch = workspace_output_path("working/duckdb-scratch", workspace)
         scratch.mkdir(parents=True, exist_ok=True)
         con.execute("SET temp_directory = ?", [str(scratch)])
+
+
+def _limits(args: argparse.Namespace) -> dict[str, int]:
+    return {key: value for key in ("memory_mib", "scratch_mib", "threads", "seconds")
+            if (value := getattr(args, key, None)) is not None}
+
+
+@contextmanager
+def _bounded_connection(engine: Any, paths: list[Path], case_dir: str, output: Path | None,
+                        ceiling: dict[str, int] | None = None) -> Iterator[tuple[Any, dict[str, Any]]]:
+    plan = capacity(paths, case_dir, output, ceiling)
+    if plan["status"] == "hold":
+        raise FinDataError(" ".join([*plan["reasons"], plan["next_step"]]))
+    limits = plan["limits"]
+    con = engine.connect(":memory:")
+    deadline = threading.Event()
+
+    def interrupt() -> None:
+        deadline.set()
+        con.interrupt()
+
+    timer = threading.Timer(limits["seconds"], interrupt)
+    try:
+        con.execute(f"SET threads = {limits['threads']}")
+        con.execute(f"SET memory_limit = '{limits['memory_mib']}MiB'")
+        _harden_duckdb_pre_load(con, case_dir)
+        con.execute(f"SET max_temp_directory_size = '{limits['scratch_mib']}MiB'")
+        timer.start()
+        yield con, plan
+        if deadline.is_set():
+            raise FinDataError("The local time allowance expired. Narrow the job and rerun.")
+    except Exception as exc:
+        if deadline.is_set() or isinstance(exc, MemoryError) or type(exc).__name__ in {
+            "OutOfMemoryException", "InterruptException", "OutOfMemoryError"
+        }:
+            raise FinDataError("Local analysis stopped at a resource limit. Use a smaller slice or an approved alternate host.") from exc
+        if type(exc).__module__ in {"duckdb", "_duckdb"}:
+            raise FinDataError(f"DuckDB could not complete this local analysis: {exc}") from exc
+        raise
+    finally:
+        timer.cancel()
+        if timer.is_alive():
+            timer.join()
+        con.close()
 
 
 def _seal_duckdb_sandbox(con: Any) -> None:
@@ -532,9 +584,7 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         protect_inputs(out_path, paths)
         check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
-    con = duckdb.connect(":memory:")
-    try:
-        _harden_duckdb_pre_load(con, args.case_dir)
+    with _bounded_connection(duckdb, paths, args.case_dir, out_path, _limits(args)) as (con, plan):
         # All identifiers escaped via _quote_ident against schema allowlist before DuckDB sandbox lock
         union_sql = " UNION ALL BY NAME ".join(f"SELECT * FROM {_duckdb_read_expr(p, csv_as_text=True)}" for p in paths)  # nosec B608
         con.execute(f"CREATE TEMP TABLE _src AS {union_sql}")  # nosec B608
@@ -636,11 +686,9 @@ def cmd_duckdb_profile(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 ") t"
             )
             exact_dup_groups = int(_fetchone_required(con.execute(dup_sql), "exact_dup_groups")[0])
-    finally:
-        con.close()
-
     res: dict[str, Any] = {
         "status": "duckdb_profiled",
+        "capacity": plan,
         "inputs": [{"file": str(p), "sha256": sha256_file(p)} for p in paths],
         "row_count": row_count,
         "unparseable_amount_rows": unparseable_amount_rows,
@@ -703,20 +751,29 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     protect_inputs(out_path, (path for _, path in tables))
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
 
-    con = duckdb.connect(":memory:")
-    try:
-        _harden_duckdb_pre_load(con, args.case_dir)
+    with _bounded_connection(duckdb, [path for _, path in tables], args.case_dir, out_path, _limits(args)) as (con, plan):
         for alias, src in tables:
             tbl_sql = f"CREATE TEMP TABLE {_quote_ident(alias)} AS SELECT * FROM {_duckdb_read_expr(src)}"  # nosec B608
             con.execute(tbl_sql)
         _seal_duckdb_sandbox(con)
         cur = con.execute(clean_sql)
         headers = [str(d[0]) for d in (cur.description or [])]
-        fetched = cur.fetchmany(args.limit + 1)
-        truncated = len(fetched) > args.limit
-        rows = fetched[: args.limit]
-    finally:
-        con.close()
+        rows: list[tuple[Any, ...]] = []
+        remaining = min(16, plan["limits"]["memory_mib"] // 8) * 1024 * 1024
+        truncated = False
+        while True:
+            requested = min(256, args.limit + 1 - len(rows))
+            batch = cur.fetchmany(requested)
+            for row in batch:
+                if len(rows) == args.limit:
+                    truncated = True
+                    break
+                remaining -= len(json.dumps(row, default=str)) + 64 * len(row)
+                if remaining < 0:
+                    raise FinDataError("This result is too large to return safely. Select fewer columns or a smaller period.")
+                rows.append(row)
+            if truncated or len(batch) < requested:
+                break
 
     if out_path.suffix.lower() == ".json":
         records = [
@@ -735,6 +792,7 @@ def cmd_duckdb_query(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     res = {
         "status": "duckdb_queried",
+        "capacity": plan,
         "tables": {alias: str(src) for alias, src in tables},
         "headers": headers,
         "rows_returned": len(rows),
@@ -763,6 +821,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="Check availability of optional doc, scale (duckdb, rapidfuzz), and trial OCR packages.")
+    probe = sub.add_parser("capacity", help="Check local headroom before a demanding job. No installation or data upload.")
+    probe.add_argument("--input", action="append", default=[])
+    probe.add_argument("--case-dir", default="")
 
     p_xls = sub.add_parser("xls-to-csv", help="Convert legacy .xls workbook sheet to provenance-tagged CSV (requires xlrd).")
     p_xls.add_argument("--input", required=True)
@@ -811,6 +872,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_dq.add_argument("--limit", type=int, default=50000)
     p_dq.add_argument("--case-dir", default="")
     p_dq.add_argument("--allow-non-private-dir", action="store_true")
+    for command in (probe, p_dp, p_dq):
+        command.add_argument("--memory-mib", type=int, help="Lower the DuckDB memory budget in MiB.")
+        command.add_argument("--scratch-mib", type=int, help="Lower temporary disk space in MiB. Zero disables spill.")
+        command.add_argument("--threads", type=int, help="Lower the worker thread count.")
+        command.add_argument("--seconds", type=int, help="Shorten the query interruption timer.")
 
     return parser
 
@@ -821,6 +887,12 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "check":
             rc, payload = 0, cmd_check(args)
+        elif args.command == "capacity":
+            paths = [validate_safe_input_file(Path(raw).expanduser().resolve(),
+                                              max_bytes=DEFAULT_MAX_DUCKDB_FILE_BYTES, error_cls=FinDataError)
+                     for raw in args.input]
+            payload = capacity(paths, args.case_dir, ceiling=_limits(args))
+            rc = 2 if payload["status"] == "hold" else 0
         elif args.command == "xls-to-csv":
             rc, payload = cmd_xls_to_csv(args)
         elif args.command == "xlsb-to-csv":

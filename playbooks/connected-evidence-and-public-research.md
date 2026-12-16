@@ -4,6 +4,8 @@ Start from the founder's question, the people who own the process, and the recor
 
 ## Find the next source
 
+Check the [company resource directory](company-resources.md) for the relevant report, internal site or responsible team. Reuse a saved locator only after confirming current access. Where useful, remember the source of an authorized retrieval for next time. Keep live records in their own systems.
+
 Use available authorized records for the first pass. After the first useful result, on a request to go deeper, or when a missing record would change a material decision, pick the highest-value unresolved question. Specify the record, date range, entity and locator that would resolve it. Check case history, profile notes, and source metadata for a known system or previous permission.
 
 If the system is unknown, look for relevant clues in records already authorized for the case. An export header, approval email, vendor portal link, or implementation note may name the application and the business team that owns it. Treat those clues as candidates. Verify the company or tenant and the source record you need before searching another system. If the clues are missing or conflict, ask one focused question about where the record is kept or who can export it. Adding a new mailbox or folder to discovery requires its own scope.

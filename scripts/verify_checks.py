@@ -67,7 +67,7 @@ from checks.delta_watch import check_delta_watchlist
 from checks.discrepancies import check_amount_qty_rate
 from checks.duplicates import check_duplicates
 from checks.asset_continuity import CONTINUITY_WINDOWS, check_asset_continuity, parse_continuity_window
-from checks.finance_ops import check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary
+from checks.finance_ops import CASH_TIMING_REVISION, check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary
 from checks.forensics import check_forensic_red_flags
 from checks.fpa_marketplace import check_fpa_and_marketplace
 from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
@@ -315,7 +315,8 @@ def build_parser() -> argparse.ArgumentParser:
     cfo_history = p_cfo.add_mutually_exclusive_group()
     cfo_history.add_argument("--input", default="", help="Historical cash/bank transactions CSV/JSON.")
     cfo_history.add_argument("--cash-register", default="", help="Saved bank-register result, with bank-to-bank transfers excluded.")
-    p_cfo.add_argument("--open-invoices", default="", help="Open AR/AP items CSV/JSON for 13-week cash timing.")
+    p_cfo.add_argument("--open-invoices", default="", help="Map ledger_side AR/AP, amount, currency, invoice date (date) "
+                       "or commitment evidence date (known_on), payment due_date and optional AR earliest_receipt_date.")
     p_cfo.add_argument("--cash-balance", default="", help="Opening cash balance in primary currency.")
     p_cfo.add_argument("--cash-balance-date", default="")
     p_cfo.add_argument("--as-of-date", default="")
@@ -1025,6 +1026,9 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "payroll":
+        _require_distinct_inputs(args.payroll_register, args.bank_payments)
+        if args.payroll_register and args.bank_payments and sha256_file(Path(args.payroll_register).expanduser()) == sha256_file(Path(args.bank_payments).expanduser()):
+            raise FinDataError("The bank export is a copy of the payroll register. Supply separate payout records.")
         mom_min_amount, mom_min_currency = _resolve_monetary_threshold(args.mom_min_amount, profile, "mom_min_amount")
         return check_payroll_reconciliation(
             load_records(args.payroll_register) if args.payroll_register else [],
@@ -1341,6 +1345,8 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
         state = "blocked"
     result["parameters"]["review_scope"] = scope
+    if not limitations and args.command == "payroll" and args.payroll_register:
+        result["parameters"]["register_sha256"] = sha256_file(Path(args.payroll_register).expanduser())
     if limitations and args.command == "fpa-audit" and args.require_paired_budget:
         result["findings"] = [finding for finding in result["findings"] if finding["kind"] != "bva_variance_outlier"]
     if limitations and (working := result.get("working_capital")):
@@ -1618,7 +1624,9 @@ def _resolve_check_cache_context(
     policy_rules = {
         "findet_version": FINDET_VERSION,
         **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),
+        **({"cash_timing_revision": CASH_TIMING_REVISION} if args.command == "cfo-cashflow" else {}),
         **({"profitability_revision": 2} if args.command == "profitability" else {}),
+        **({"register_revision": 3} if args.command in {"payroll", "gst-itc", "duplicates", "treasury-audit"} else {}),
         "profile": _json_safe_param(profile_rules),
         **({"coa_roles": coa_roles_policy} if coa_roles_policy else {}),
     }

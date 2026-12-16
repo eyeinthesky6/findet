@@ -22,7 +22,7 @@ Use ICAI's implementation guide for evidence handling and the public procurement
 The CLI takes mapped CSV or JSON records. Register the decision and independent sources separately in the case. `--operational-proof` can be omitted to put scoped questions with missing proof into the review queue.
 
 ```powershell
-python "<SKILL_DIR>/scripts/verify_checks.py" operational-review --reviews reviews.csv --operational-proof proof.csv --as-of-date 2026-04-15 --case-dir "<case-dir>" --out "<case-dir>/working/operations.json"
+python "<SKILL_DIR>/scripts/verify_checks.py" operational-review --reviews reviews.csv --operational-proof proof.csv --as-of-date 2026-04-15 --case-dir "<case-dir>" --out "working/operations.json"
 ```
 
 - Both inputs use exact `entity_id`, `incident_type`, `incident_id`, and `scenario`. One incident can have several scenarios. `reviews` supplies `decision_date` and `claimed_value`. Use the decision date relevant to the founder, such as the notice deadline. An absent claimed value leaves the decision open. Optionally set `function` and `flow` to values from the incident index below.
@@ -48,7 +48,7 @@ The Markdown report includes one action per open incident and a short, anonymous
 Start from settled capital purchases and equipment leases, the ERP fixed-asset or fleet register, and independent use records. Include a unit or pooled asset only where the accounting and receiving records explicitly support that link. A bank payment shows cash movement. The register identifies the recorded asset. Check receiving records, serials or physical custody when the question is whether it exists. Use the same company and stable asset ID across sources and keep leases or non-capitalized assets in the operating register where useful.
 
 ```powershell
-python "<SKILL_DIR>/scripts/verify_checks.py" asset-continuity --asset-purchases purchases.csv --asset-register assets.csv --asset-usage usage.csv --open-payables ap.csv --operating-dependencies terms.csv --as-of-date 2026-04-15 --case-dir "<case-dir>" --out "<case-dir>/working/asset-continuity.json"
+python "<SKILL_DIR>/scripts/verify_checks.py" asset-continuity --asset-purchases purchases.csv --asset-register assets.csv --asset-usage usage.csv --open-payables ap.csv --operating-dependencies terms.csv --as-of-date 2026-04-15 --case-dir "<case-dir>" --out "working/asset-continuity.json"
 ```
 
 Supply only the available sources. Add each source to the case with its owner and provenance. For corroborated decisions, register the records under distinct owners and identify the independent operational source. Use ISO dates and exact scoped IDs.

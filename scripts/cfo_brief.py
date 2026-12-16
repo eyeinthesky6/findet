@@ -15,7 +15,7 @@ import json
 import sys
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
@@ -33,6 +33,7 @@ from finmath import (  # noqa: E402
     load_records,
     make_citation,
     parse_optional_decimal,
+    protect_inputs,
     quantize_money,
     require_amount_currency,
     require_single_currency,
@@ -41,10 +42,16 @@ from finmath import (  # noqa: E402
 from checks.bank_register import register_movements  # noqa: E402
 from checks.finance_ops import cash_outlook  # noqa: E402
 from finance_decisions import cash_review_key  # noqa: E402
-from state_store import FinDetStateStore  # noqa: E402
+from state_store import FinDetStateStore, stable_hash  # noqa: E402
+from jurisdictions import recorded_scope_values  # noqa: E402
 
 _MODES = ("simple", "guided", "advanced")
 _PNL_COLUMNS = ("revenue", "cogs", "opex")
+
+
+class _BriefScope(TypedDict):
+    jurisdiction: str
+    registration_id: str | None
 
 
 def _q2(val: Decimal) -> Decimal:
@@ -53,23 +60,30 @@ def _q2(val: Decimal) -> Decimal:
 
 def _scope_brief_rows(
     rows: list[dict[str, Any]] | None, *, entity: str, period: str, source: str, limitations: list[str],
+    jurisdiction: str = "", registration_id: str | None = None,
 ) -> list[dict[str, Any]]:
     if not rows:
         return []
     requested = {"entity": entity.strip(), "period": period.strip()}
+    if jurisdiction:
+        requested["jurisdiction"] = jurisdiction
+    if registration_id:
+        requested["registration_id"] = registration_id
     scopes = []
     for row in rows:
         entity_ids = {str(row[key]).strip() for key in ("entity_id", "legal_entity_id") if first_supplied(row, key) is not None}
         entity_name = first_supplied(row, "entity")
-        periods = {str(row[key]).strip() for key in ("period", "reporting_period") if first_supplied(row, key) is not None}
-        scopes.append({"entity": entity_ids or ({str(entity_name).strip()} if entity_name else set()), "period": periods})
+        scopes.append({"entity": entity_ids or ({str(entity_name).strip()} if entity_name else set()),
+                       **{key: recorded_scope_values(row, key) for key in requested if key != "entity"}})
     recorded_fields = {field for field in requested if any(scope[field] for scope in scopes)}
+    if registration_id:
+        recorded_fields.add("registration_id")
     selected = [
         row for row, scope in zip(rows, scopes, strict=True)
         if all(scope[field] == {requested[field]} for field in recorded_fields)
     ]
     if len(selected) != len(rows):
-        limitations.append(f"{source}: excluded {len(rows) - len(selected)} row(s) outside or missing the selected entity or period.")
+        limitations.append(f"{source}: excluded {len(rows) - len(selected)} row(s) outside or missing the selected scope ({', '.join(sorted(recorded_fields))}).")
     if selected and recorded_fields != requested.keys():
         missing = ", ".join(sorted(requested.keys() - recorded_fields))
         limitations.append(f"{source}: the requested {missing} applies to this pre-scoped input because those fields are absent.")
@@ -503,8 +517,14 @@ def build_cfo_brief(
     side_map: dict[str, str] | None = None,
     variance_pct: Decimal | str = Decimal("15"),
     min_variance_amount: Decimal | str = Decimal("10000"),
+    jurisdiction: str = "",
+    registration_id: str | None = None,
+    margin_drop_pp: Decimal | str | None = None,
 ) -> dict[str, Any]:
     """Build a deterministic, lineage-tracked CFO snapshot and progressive brief."""
+    margin_trigger = _known_decimal(margin_drop_pp, "margin_drop_pp")
+    if margin_trigger is not None and margin_trigger < 0:
+        raise FinDataError("Supply a nonnegative margin decline threshold in percentage points.")
     m = str(mode or "simple").strip().lower()
     if m not in _MODES:
         raise FinDataError(f"Unsupported mode '{mode}'. Choose from: {', '.join(_MODES)}.")
@@ -513,9 +533,16 @@ def build_cfo_brief(
     if not entity or not period:
         raise FinDataError("Supply the entity and reporting period for the CFO brief.")
     limitations: list[str] = []
-    pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations)
-    budget_rows = _scope_brief_rows(budget_rows, entity=entity, period=period, source="Budget", limitations=limitations)
-    ar_ap_rows = _scope_brief_rows(ar_ap_rows, entity=entity, period=period, source="AR/AP", limitations=limitations)
+    if not jurisdiction:
+        countries = {value for rows in (pnl_rows, budget_rows, ar_ap_rows) for row in rows or []
+                     for value in recorded_scope_values(row, "jurisdiction")}
+        if len(countries) > 1:
+            raise FinDataError("Select a case with the intended jurisdiction before combining these records.")
+        jurisdiction = next(iter(countries), "")
+    dimensions: _BriefScope = {"jurisdiction": jurisdiction, "registration_id": registration_id or None}
+    pnl_rows = _scope_brief_rows(pnl_rows, entity=entity, period=period, source="P&L", limitations=limitations, **dimensions)
+    budget_rows = _scope_brief_rows(budget_rows, entity=entity, period=period, source="Budget", limitations=limitations, **dimensions)
+    ar_ap_rows = _scope_brief_rows(ar_ap_rows, entity=entity, period=period, source="AR/AP", limitations=limitations, **dimensions)
     combined = [*pnl_rows, *budget_rows, *ar_ap_rows]
     cur = require_single_currency(combined, default_currency=currency) if combined else (currency.strip().upper() or "INR")
     if currency.strip() and cur != currency.strip().upper():
@@ -535,7 +562,8 @@ def build_cfo_brief(
     driver_rules: list[dict[str, Any]] = []
     if store is not None:
         try:
-            ctx = store.load_cfo_context(company_id, entity=entity, period=period, currency=cur)
+            ctx = store.load_cfo_context(company_id, entity=entity, period=period, currency=cur,
+                                         jurisdiction=jurisdiction, registration_id=registration_id)
             stale_sources = ctx.get("stale_sources", [])
             open_decisions = ctx.get("open_decisions", [])
             open_needs = ctx.get("open_information_needs", [])
@@ -593,6 +621,14 @@ def build_cfo_brief(
     actual_date = ""
     bank_accounts: list[str] = []
     bank_receipt: dict[str, str] | None = None
+    for document, label in ((bank_register[0] if bank_register else None, "Bank register"), (cashflow_json, "Cash forecast")):
+        if not document:
+            continue
+        declared = document.get("review_scope") or {}
+        for field, expected in dimensions.items():
+            values = recorded_scope_values(declared, field) | recorded_scope_values(document, field)
+            if (expected and values and values != {expected}) or (field == "registration_id" and bool(values) != bool(expected)):
+                raise FinDataError(f"{label} does not establish the selected {field}. Use a matching receipt.")
     if bank_register is not None:
         checked_cash, actual_date, bank_accounts = _checked_bank_actual(bank_register, entity, period, cur)
         if cash_bal is not None and checked_cash != cash_bal:
@@ -753,7 +789,9 @@ def build_cfo_brief(
         for key, val_s, defn, ts, loc in metrics_to_record:
             store.record_financial_fact(
                 company_id=company_id,
-                fact_id=f"{entity}:{period}:{cur}:{key}",
+                fact_id=("CFO-" + stable_hash([entity, period, cur, key, dimensions])
+                         if jurisdiction or registration_id else f"{entity}:{period}:{cur}:{key}"),
+                jurisdiction=jurisdiction, registration_id=registration_id,
                 entity=entity,
                 period=period,
                 metric_key=key,
@@ -763,10 +801,10 @@ def build_cfo_brief(
                 trust_status=ts,
                 source_locator=loc,
             )
-        prior = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur)
+        prior = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur, **dimensions)
         if actual_date and cash_bal is not None and cash_trust == "verified":
             earlier_forecast = store.prior_cfo_snapshot(company_id, entity=entity, period=period, currency=cur,
-                                                        bank_forecast_before=actual_date)
+                                                        bank_forecast_before=actual_date, **dimensions)
             if earlier_forecast is not None:
                 forecast_actual = _compare_forecast_to_bank(earlier_forecast, cash_bal, actual_date, cur, bank_accounts)
         if prior is not None:
@@ -783,8 +821,10 @@ def build_cfo_brief(
             # Cases written before snapshot versioning retain their scoped period comparisons.
             with store._connect() as conn:
                 rows = conn.execute(
-                    "SELECT metric_key, value_decimal, period, trust_status FROM financial_facts WHERE company_id = ? AND entity = ? AND unit_currency = ? AND period < ? ORDER BY period DESC, recorded_at DESC;",
-                    (company_id, entity, cur, period),
+                    """SELECT metric_key, value_decimal, period, trust_status FROM financial_facts
+                       WHERE company_id=? AND entity=? AND unit_currency=? AND period<? AND jurisdiction=? AND registration_id=?
+                       ORDER BY period DESC, recorded_at DESC""",
+                    (company_id, entity, cur, period, jurisdiction, registration_id or ""),
                 ).fetchall()
                 latest_prev_period = rows[0]["period"] if rows else None
                 if latest_prev_period:
@@ -837,12 +877,15 @@ def build_cfo_brief(
         timing = f"starting in week {first}" if first else f"at the projected low in week {trough_week or '?'}"
         window = (f" for {summ['first_below_start']} to {summ['first_below_end']}"
                   if summ.get("first_below_start") and summ.get("first_below_end") else "")
+        timing_check = (f"Confirm cover{window} before the projected shortfall on {summ['first_below_date']}. "
+                        "Exclude receipts that can only clear later." if summ.get("first_below_date")
+                        else f"Confirm receipts and payments{window}.")
         actions.append({
             "priority": 1,
             "title": f"Check the projected cash buffer gap {timing}",
             "impact": fmt_report_amount(floor - trough_cash, cur),
             "confidence": "stale" if has_stale else "forecast",
-            "action": f"Confirm receipts and payments{window}. The total gap is largest in week {trough_week or '?'} "
+            "action": f"{timing_check} The total gap is largest in week {trough_week or '?'} "
                       f"when projected cash reaches {cur} {fmt_report_amount(trough_cash, cur)}.",
         })
     if actions and bank_accounts:
@@ -878,14 +921,16 @@ def build_cfo_brief(
         })
     if rev is not None and gross_profit is not None and gross_margin_pct is not None and "gross_margin_pct" in prior_facts:
         delta_gm = gross_margin_pct - prior_facts["gross_margin_pct"]
-        if delta_gm <= Decimal("-2.00"):
+        if delta_gm < 0 and (margin_trigger is None or -delta_gm >= margin_trigger):
             actions.append({
                 "priority": 2,
                 "title": f"Investigate gross margin drop ({abs(delta_gm)} percentage points vs prior period)",
                 "impact": (fmt_report_amount(abs(Decimal(driver_bridge["gross_margin_rate_effect"])), cur)
                            if driver_bridge and driver_bridge["gross_margin_rate_effect"] is not None else "Review margin"),
                 "confidence": pnl_trust,
-                "action": "Review subcontractor/COGS spikes and unbilled revenue/rate discounts.",
+                "action": "Check whether both periods include the same costs and sales. Compare realized prices, "
+                          "sales mix and direct costs before attributing the change.",
+                "screening_threshold_pp": str(margin_trigger) if margin_trigger is not None else None,
             })
     if budget_variance:
         adverse = [item for item in budget_variance["outliers"] if item["direction"] == "unfavorable" and item["material_outlier"]]
@@ -930,6 +975,7 @@ def build_cfo_brief(
         next_input = "None required for current decision."
 
     kpis = {
+        **dimensions,
         "entity": entity,
         "period": period,
         "currency": cur,
@@ -952,6 +998,7 @@ def build_cfo_brief(
     snapshot_version = None
     if store is not None and (metrics_to_record or forecast_for_snapshot):
         snapshot_payload = {
+            **dimensions,
             "findet_version": FINDET_VERSION,
             "period_days": period_days,
             "kpis": kpis,
@@ -1030,6 +1077,8 @@ def _render_brief(
     driver_bridge: dict[str, Any] | None = None,
 ) -> str:
     lines = [f"## Business Health Brief — {entity} ({period})", "", f"Amounts in {cur}.", ""]
+    if kpis.get("registration_id"):
+        lines.extend([f"Filing registration · {kpis['jurisdiction']} {kpis['registration_id']}", ""])
     lines.append("### What Happened")
     if kpis["revenue"] is not None:
         margin = f"{kpis['gross_margin_pct']}%" if kpis["gross_margin_pct"] is not None else "unknown"
@@ -1213,8 +1262,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--coa-map", default="", help="Optional JSON string/file mapping account labels to revenue/cogs/opex roles.")
     p.add_argument("--side-map", default="", help="Optional JSON string/file mapping custom AR/AP side labels to AR/AP.")
     p.add_argument("--variance-pct", default="15", help="Material budget variance %% threshold (default 15).")
+    p.add_argument("--margin-drop-pp", help="Optional confirmed margin decline threshold in percentage points.")
     p.add_argument("--min-variance-amount", default="10000", help="Material minimum monetary budget variance (default 10000).")
-    p.add_argument("--out", default="")
+    p.add_argument("--out", default="", help="Save a .md briefing or a structured JSON result. Standard output remains JSON.")
     return p
 
 
@@ -1222,6 +1272,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         checked_bank_register = forecast_receipt = None
+        out_path = workspace_output_path(args.out) if args.out else None
+        if out_path is not None:
+            sources = [args.pnl, args.budget, args.ar_ap, args.cashflow_json, args.bank_register]
+            for mapping in (args.columns_json, args.coa_map, args.side_map):
+                if mapping and not mapping.strip().startswith("{"):
+                    sources.append(mapping.strip().removeprefix("@"))
+            protect_inputs(out_path, [item for item in sources if item])
         case_store_dir = ""
         case_scope = {}
         if args.bank_register and not args.case_dir:
@@ -1236,6 +1293,12 @@ def main(argv: list[str] | None = None) -> int:
             if company_id != args.company_id:
                 raise FinDataError("The selected case belongs to a different company.")
             case_scope = manifest.get("case_meta", {}).get("review_scope", {})
+            if case_scope and (args.entity.strip(), args.currency.strip().upper()) != (
+                    case_scope.get("entity_id"), case_scope.get("currency")):
+                if args.bank_register or args.cashflow_json:
+                    raise FinDataError("Use the original case scope for checked bank and forecast receipts.")
+                # A standalone brief cannot inherit another entity's filing registration.
+                case_scope = {}
             if args.bank_register:
                 checked_bank_register = read_check_receipt(args.bank_register, args.case_dir, "bank-register")
             if args.cashflow_json:
@@ -1264,6 +1327,8 @@ def main(argv: list[str] | None = None) -> int:
             side_map=side_map if isinstance(side_map, dict) else None,
             variance_pct=args.variance_pct,
             min_variance_amount=args.min_variance_amount,
+            jurisdiction=case_scope.get("jurisdiction", ""), registration_id=case_scope.get("registration_id"),
+            margin_drop_pp=args.margin_drop_pp,
         )
         if args.simulate:
             res["simulation"] = simulate_scenario(
@@ -1275,9 +1340,19 @@ def main(argv: list[str] | None = None) -> int:
                 new_hire_monthly_cost=args.new_hire_monthly,
                 defer_ap_amount=args.defer_ap,
             )
-        out_path = workspace_output_path(args.out) if args.out else None
         if out_path is not None:
-            atomic_write_text(out_path, json.dumps(res, indent=2, ensure_ascii=False))
+            if out_path.suffix.lower() in {".md", ".markdown"}:
+                text = res["markdown"]
+                if scenario := res.get("simulation"):
+                    text += "\n\n## Scenario\n\n" + str(scenario["scenario_name"]) + "\n"
+                    for section in ("assumptions", "projected", "deltas"):
+                        text += f"\n### {section.title()} ({scenario['currency']}, except percentages)\n\n"
+                        for key, value in scenario[section].items():
+                            label = key.replace("_pct", " (%)").replace("_", " ").capitalize()
+                            text += f"- {label}  {value if value is not None else 'Unknown'}\n"
+            else:
+                text = json.dumps(res, indent=2, ensure_ascii=False)
+            atomic_write_text(out_path, text)
         # A standalone brief can select a different scope from the linked company case.
         # Only attach a case receipt when it describes that case's own period, entity and currency.
         if case_scope and (args.entity.strip(), args.period.strip(), args.currency.strip().upper()) == (

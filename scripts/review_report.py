@@ -38,6 +38,8 @@ from case_manager import (  # noqa: E402
     case_feedback_history,
     evidence_retrieval_report_lines,
     case_taskboard_rows,
+    check_safe_private_dir,
+    cmd_report,
     compute_supplier_credit,
     dir_lock,
     largest_active_impact_by_currency,
@@ -46,6 +48,7 @@ from case_manager import (  # noqa: E402
     payout_evidence_scope,
     read_case_correlations,
     read_json,
+    report_output_path,
     resolve_prior_finance_case,
     render_case_feedback_log,
     render_case_taskboard,
@@ -65,13 +68,18 @@ from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
     FinDataError,
+    atomic_write_bytes,
     fmt_report_amount,
     iter_jsonl_lines,
     parse_decimal,
     read_csv_rows,
     read_text_auto,
     sha256_file,
+    workspace_output_path,
+    validate_unique_headers,
 )
+from security_guard import validate_safe_input_file  # noqa: E402
+from jurisdictions import review_scope_match  # noqa: E402
 from founder_report import (  # noqa: E402
     AUDIT_COVERAGE_END,
     AUDIT_COVERAGE_START,
@@ -622,6 +630,52 @@ def _extract_aggregate_total_line(report_text: str) -> str:
     return ""
 
 
+def _source_quote_matches(line: str, mention: dict[str, Any], tracked: dict[str, set[Path]],
+                          manifest: dict[str, Any]) -> bool:
+    """A standalone transcription from a scoped original, never proof of a finding or total."""
+    match = re.fullmatch(
+        r"Source amount " + re.escape(mention["raw"]) +
+        r" \[([A-Za-z0-9_.-]+\.(?:csv|tsv)):(\d+) \| ((?:[a-z]+_)*(?:amount|total|balance|value))\]",
+        line.strip(),
+    )
+    if not match or mention.get("scaled") or mention.get("value") is None:
+        return False
+    name, number, field = match.groups()
+    ref = _resolve_citation(name, tracked)
+    scope = manifest.get("case_meta", {}).get("review_scope") or {}
+    if not ref or scope.get("currency") != mention["currency"] or not any(
+        Path(ev["resolved_path"]) == ref[0] and ev.get("period") == scope.get("period")
+        for ev in manifest.get("evidence", [])
+    ):
+        return False
+    text, _ = read_text_auto(ref[0])
+    rows = read_csv_rows(text, delimiter="\t" if name.endswith(".tsv") else ",")
+    _, headers = next(rows, (0, []))
+    try:
+        validate_unique_headers(headers, name)
+    except FinDataError:
+        return False
+    cells = next((cells for index, cells in rows if str(index) == number), [])
+    if len(cells) != len(headers):
+        return False
+    row = dict(zip(headers, cells))
+    if review_scope_match(row, scope) != "included":
+        return False
+    if any(row.get(key, "").strip().lower() not in ("", "1", "units", mention["currency"].lower())
+           for key in ("unit", "units", "scale", "multiplier")):
+        return False
+    raw = row.get(field, "")
+    return bool(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", raw)) and Decimal(raw) == mention["value"]
+
+
+def _task_rows_match(expected: list[list[str]], actual: list[list[str]]) -> bool:
+    """A spreadsheet reader may omit empty cells at the end of a row."""
+    return len(expected) == len(actual) and all(
+        len(row) <= len(want) and row + [""] * (len(want) - len(row)) == want
+        for want, row in zip(expected, actual)
+    )
+
+
 def review_case_deliverables(
     *,
     case_dir: Path,
@@ -632,12 +686,29 @@ def review_case_deliverables(
     allow_open_tasks: bool = False,
     strict_evidence: bool = False,
     log_review: bool = True,
+    finish: bool = False,
 ) -> dict[str, Any]:
     """Run all deterministic pre-presentation checks against a FinDet case."""
     if markdown_only and xlsx_path is not None:
         raise CaseError("Choose either Markdown-only review or an explicit workbook.")
     resolved_case_dir = case_dir.expanduser().resolve()
     _ensure_case_exists(resolved_case_dir)
+    draft_bytes = b""
+    if finish:
+        if not summary_file or not log_review or markdown_only or report_path or xlsx_path:
+            raise CaseError("Use --finish with --summary-file working/answer.txt and the standard logged case review.")
+        draft = workspace_output_path(summary_file, resolved_case_dir)
+        if draft.parent != resolved_case_dir / "working" or draft.suffix.lower() != ".txt":
+            raise CaseError("Keep the plain-text answer in this case's working folder.")
+        validate_safe_input_file(draft, max_bytes=32768, allow_nul=False, error_cls=CaseError)
+        draft_bytes = draft.read_bytes()
+        if not draft_bytes.decode("utf-8-sig").strip():
+            raise CaseError("Give the owner a useful answer before finishing.")
+        summary_file = str(draft)
+        initial = read_json(resolved_case_dir / "evidence-manifest.json")
+        workpaper = _resolve_report_path(resolved_case_dir, initial["case_id"], None)
+        if workpaper is None or not workpaper.exists():
+            cmd_report(argparse.Namespace(case_dir=str(resolved_case_dir), out=""))
 
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -757,7 +828,10 @@ def review_case_deliverables(
                 f"Draft summary file not found at '{resolved_summary}'.",
             )
         else:
-            summary_text, _ = read_text_auto(resolved_summary)
+            if finish:
+                summary_text = draft_bytes.decode("utf-8-sig")
+            else:
+                summary_text, _ = read_text_auto(resolved_summary)
 
     combined_text_lower = (report_text + "\n" + summary_text).lower()
 
@@ -944,6 +1018,7 @@ def review_case_deliverables(
 
         fid = vf["id"]
         for request, proof, basis in (("cash", "balance_evidence", "balance_date"),
+                                      ("payroll", "payroll_evidence", "register_sha256"),
                                       ("allocation", "allocation_evidence", "allocation_basis")):
             if vf.get(proof) and not any(
                 entry.get("action") == f"match_{request}_request" and entry.get("finding_id") == fid
@@ -1245,7 +1320,7 @@ def review_case_deliverables(
                 _, _, actual_tasks = _read_xlsx_rows(resolved_xlsx, sheet_name="Task_Ledger")
                 expected_rows = [[sanitize_excel_text(cell) for cell in row] for row in taskboard]
                 actual_rows = [cells for _, cells in actual_tasks]
-                if (len(expected_rows) > 1 and actual_rows != expected_rows) or (
+                if (len(expected_rows) > 1 and not _task_rows_match(expected_rows, actual_rows)) or (
                     len(expected_rows) == 1 and len(actual_rows) > 1
                 ):
                     _add_issue(errors, "taskboard_xlsx_drift", "The workbook taskboard differs from the current case. Regenerate the workbook.")
@@ -1413,6 +1488,7 @@ def review_case_deliverables(
     # 7. Draft summary number grounding & citation grounding (--summary-file)
     summary_amounts_checked = 0
     summary_citations_checked = 0
+    mentions: list[dict[str, Any]] = []
     if resolved_summary is not None and resolved_summary.is_file():
         acc_sum = _ACCUSATORY_RE.search(summary_text)
         if acc_sum:
@@ -1452,7 +1528,10 @@ def review_case_deliverables(
                 set().union(*(amounts_by_finding.get(fid, {}).get(currency, set()) for fid in ids))
                 if ids else grounded_decimals.get(currency, set())
             )
-            if not _is_amount_grounded(mention, candidates):
+            grounded = _is_amount_grounded(mention, candidates)
+            if line.strip().startswith("Source amount "):
+                grounded = not ids and _source_quote_matches(line, mention, tracked, manifest)
+            if not grounded:
                 _add_issue(
                     errors,
                     "ungrounded_summary_amount",
@@ -1488,6 +1567,18 @@ def review_case_deliverables(
                     row=row_num,
                 )
 
+    if finish:
+        if not integrity_rows:
+            _add_issue(errors, "empty_owner_evidence", "Register the source for the owner answer first.")
+        if re.search(r"(?m)^\s*(?:#{1,6}\s|>{1,3}\s|\x60{3})|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\n]+\)", summary_text):
+            _add_issue(errors, "owner_text_format", "Use ordinary sentences and plain source references in the text answer.")
+        # A grouped number without a currency must not slip past the monetary checks.
+        for number in re.finditer(r"(?<![\w/-])\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?(?![\w/-])", summary_text):
+            if not any(item["span"][0] <= number.start() and item["span"][1] >= number.end()
+                       for item in mentions):
+                _add_issue(errors, "ambiguous_owner_number",
+                           "State and verify the currency for a grouped amount. Write counts without grouping.")
+                break
     passed = len(errors) == 0
     result: dict[str, Any] = {
         "engine": ENGINE_TAG,
@@ -1498,6 +1589,12 @@ def review_case_deliverables(
         "report_path": str(resolved_report.resolve()) if resolved_report and resolved_report.exists() else str(resolved_report),
         "xlsx_path": str(resolved_xlsx.resolve()) if resolved_xlsx and resolved_xlsx.exists() else None,
         "summary_file": str(resolved_summary) if resolved_summary else None,
+        "owner_answer": (
+            "Review failed. Repair the evidence or withhold affected figures." if not passed else
+            "Only the report was checked. Review the actual answer with --summary-file before quoting amounts."
+            if not resolved_summary else
+            "Draft reviewed. Keep the checked amounts attached to their original dates, purpose and sources."
+        ),
         "checked": {
             "evidence_files": len(integrity_rows),
             "findings": len(raw_findings),
@@ -1512,6 +1609,27 @@ def review_case_deliverables(
         "warnings": warnings,
     }
 
+    if finish and passed and resolved_summary:
+        digest = hashlib.sha256(draft_bytes).hexdigest()
+        with dir_lock(resolved_case_dir):
+            if resolved_summary.read_bytes() != draft_bytes or any(
+                read_json(resolved_case_dir / name) != prior for name, prior in (
+                    ("evidence-manifest.json", manifest), ("findings.json", find_doc),
+                    ("hypotheses.json", hyp_doc),
+                )
+            ) or _load_tasks_doc(resolved_case_dir, case_id) != tasks_doc or (
+                _verify_evidence_integrity(manifest) != integrity_rows
+            ):
+                raise CaseError("The case or answer changed during review. Review the current version again.")
+            target = report_output_path(resolved_case_dir, f"reports/owner-{digest[:16]}.txt", manifest)
+            check_safe_private_dir(target.parent, allow_non_private=bool(
+                manifest.get("case_meta", {}).get("allow_non_private_dir")))
+            if target.exists():
+                if target.read_bytes() != draft_bytes:
+                    raise CaseError("The saved answer changed. Preserve the edit and prepare a new version.")
+            else:
+                atomic_write_bytes(target, draft_bytes)
+            result.update(owner_file=str(target), owner_sha256=digest)
     if log_review:
         append_journal_entry(
             resolved_case_dir,
@@ -1524,6 +1642,8 @@ def review_case_deliverables(
                 "report_path": result["report_path"],
                 "xlsx_path": result["xlsx_path"],
                 "summary_file": result["summary_file"],
+                **({"owner_file": result["owner_file"], "owner_sha256": result["owner_sha256"]}
+                   if "owner_file" in result else {}),
                 "summary": (
                     f"Pre-presentation review {'PASSED' if passed else 'FAILED'} "
                     f"({len(errors)} error(s), {len(warnings)} warning(s))."
@@ -1554,6 +1674,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Downgrade open tasks/hypotheses/uninspected evidence from blocking errors to warnings if explicitly disclosed.",
     )
     parser.add_argument("--no-log", action="store_true", help="Do not append review_report entry to investigation-log.jsonl.")
+    parser.add_argument("--finish", action="store_true", help="Create a missing workpaper and save a checked private text answer.")
     parser.add_argument("--strict-evidence", action="store_true", help="Require linked hypotheses and independent corroboration for deep investigations.")
     parser.add_argument("--json", action="store_true", help="Output structured JSON (default).")
     return parser
@@ -1572,6 +1693,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_open_tasks=bool(args.allow_open_tasks),
             strict_evidence=args.strict_evidence,
             log_review=not bool(args.no_log),
+            finish=args.finish,
         )
         print(json.dumps(res, indent=2, sort_keys=True))
         return 0 if res["passed"] else 1

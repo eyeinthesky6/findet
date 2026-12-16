@@ -76,6 +76,22 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
 
     def test_packaged_markdown_relative_links_resolve_within_archive(self) -> None:
         files = build_skill_release.release_files("HEAD", "1.6.0-rc.1")
+        self._check_links(files)
+
+    def test_working_runtime_links_before_release(self) -> None:
+        files = {name: (REPO_ROOT / name).read_bytes() for name in
+                 (*build_skill_release.RELEASE_FILES, *build_skill_release.RELEASE_DOCS)}
+        install = build_skill_release._PACKAGED_README_SOURCE
+        files["README.md"] = files[install] = (REPO_ROOT / install).read_bytes()
+        for pattern in build_skill_release.RUNTIME_PATTERNS:
+            files.update({p.relative_to(REPO_ROOT).as_posix(): p.read_bytes() for p in REPO_ROOT.glob(pattern)})
+        tracked = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docs").glob("*.md")]
+        build_skill_release.link_development_notes(files, tracked, "a" * 40)
+        self.assertIn("scripts/finance_memory.py", files)
+        self.assertIn("playbooks/company-history.md", files)
+        self._check_links(files)
+
+    def _check_links(self, files: dict[str, bytes]) -> None:
         link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
         missing: list[str] = []
         for rel_path, content in files.items():

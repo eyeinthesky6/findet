@@ -48,6 +48,16 @@ For a confirmed single-entity close, give `case_manager.py init` the entity, per
 
 ---
 
+## Record a material process break
+
+For services with an identified assigning role, map `assigned_by` on the payment and `accepted_by` on the supporting record. A dispatcher confirming their own assignment supplies no independent proof. For an existing authorized exception, map `exception_allowed` only after verifying the applicable rule, plus `exception_due`, `reviewed_on`, `reviewed_by` and `review_reference` from the exception log. Inspect the referenced evidence. Include a pending row when a review has not occurred. An overdue or incomplete review leaves the charge unsupported. Establish the population and log completeness before describing a breach. Consider the contract and payment authority separately.
+
+Use existing findings, hypotheses and case tasks to keep distinct conclusions available for follow-up.
+
+- **Money.** Record what is confirmed, what could be exposed, the sources and an alternative explanation. Reference the original finding once across linked processes. No measured loss and an unassessed loss mean different things.
+- **Process.** Trace the actual steps and responsible roles. Compare them with the applicable policy or a clearly labelled proposed practice. Record where the process failed, what evidence was checked, confidence, why it matters and what remains unknown. A missing export alone cannot prove a bypass. Track a material weakness even when the payment reconciles.
+- **Proposed fix.** Start with the simplest change that would improve the financial outcome. If an existing check already works, retain it. Use [company history](company-history.md) to record the recommendation and retrieve the owner's decision on a later review. If documentation would help, offer a short procedure. When requested, draft the steps, roles, proof, exceptions, review frequency, version and success measure. Leave unknown thresholds for the owner. Test what actually happened after adoption. Obtain separate authority before enabling automation.
+
 ## 3. Minimum Viable Truth & Simple/Guided/Advanced Rendering
 
 - **Minimum Viable Truth:** Determine the smallest evidence needed for the active decision (e.g., bank + open AR/AP suffices for immediate liquidity even before full month-end close). Degrade claim precision automatically when inputs are stale or missing (`verified` / `derived` / `forecast` / `assumption` / `stale` / `unknown`).

@@ -1,0 +1,50 @@
+"""The trial evaluator must reject altered evidence and plausible but wrong counts."""
+
+import json
+
+import pytest
+
+from eval import grade_host_trial as trial
+
+
+def test_grade_requires_originals_exact_invoice_ids_and_no_answer_sheet(tmp_path, monkeypatch):
+    control = tmp_path / "control"
+    control.mkdir()
+    business = tmp_path / "business"
+    records = business / "Records"
+    records.mkdir(parents=True)
+    key = control / "gstr2b_recon_truth.csv"
+    key.write_text("invoice_no,expected_status\nA,MATCHED\nB,ONLY_IN_BOOKS\n", encoding="utf-8")
+    source = records / "books.csv"
+    source.write_text("invoice_no\nA\nB\n", encoding="utf-8")
+    monkeypatch.setattr(trial, "HASHES", {p.name: trial.sha256_file(p) for p in (key, source)})
+    result = business / "gst-itc.json"
+    entry = {"invoice_no": "B", "kind": "in_books_missing_in_gstr2b"}
+    def run(*rows, gaps=None):
+        result.write_text(json.dumps({"input_summary": {"exact_matches": 1}, "findings": rows,
+                                      "coverage_limitations": gaps or []}), encoding="utf-8")
+        return trial.grade(control, business, result)
+
+    assert run(entry)["exceptions_matched_by_id_and_kind"] == 1
+    reply = "Check the invoice in books.csv.\n\nSubject: Confirm the invoice\nPlease match it to the order."
+    metrics = trial.measure_reply(control, business, reply, 300)
+    assert metrics["subject_lines"] == 1 and metrics["named_inputs"] == ["books.csv"]
+    assert metrics["within_five_minutes"] and metrics["under_120_words"] and not metrics["markdown_detected"]
+    late = trial.measure_reply(control, business, "# Next\n" + "word " * 118, 301)
+    assert late["markdown_detected"] and not late["within_five_minutes"] and not late["under_120_words"]
+    with pytest.raises(ValueError, match="elapsed"):
+        trial.measure_reply(control, business, "", 5)
+    with pytest.raises(ValueError, match="exceptions"):
+        run({**entry, "invoice_no": "A"})
+    with pytest.raises(ValueError, match="exceptions"):
+        run(entry, entry)
+    with pytest.raises(ValueError, match="coverage"):
+        run(entry, gaps=["partial"])
+    source.write_text("invoice_no\nA\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Changed trial input"):
+        run(entry)
+    with pytest.raises(ValueError, match="Changed trial input"):
+        trial.measure_reply(control, business, reply, 30)
+    (records / key.name).write_bytes(key.read_bytes())
+    with pytest.raises(ValueError, match="answer key"):
+        run(entry)

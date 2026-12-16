@@ -76,7 +76,8 @@ def draft_finance_plan(
 
     start = date.fromisoformat(f"{scope['period']}-01")
     previous_month = (start - timedelta(days=1)).isoformat()[:7]
-    prior = store.prior_cfo_snapshot(company, entity=scope["entity_id"], period=scope["period"], currency=scope["currency"])
+    prior = store.prior_cfo_snapshot(company, entity=scope["entity_id"], period=scope["period"], currency=scope["currency"],
+                                     jurisdiction=scope["jurisdiction"], registration_id=scope.get("registration_id"))
     result: dict[str, Any] = {"scope": scope, "company_id": company, "status": "waiting_for_evidence", "source_snapshot": None}
     if not prior or prior["period"] != previous_month or not 28 <= prior["payload"].get("period_days", 0) <= 31:
         result["next_evidence"] = f"Build the scoped monthly CFO brief for {previous_month}."

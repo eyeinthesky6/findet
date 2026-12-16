@@ -77,6 +77,7 @@ def test_approved_tick_creates_next_period_and_resumes_without_case_id(tmp_path,
     resumed = _run("finance_operations.py", "next", "--company-id", "IN-MAKER")
     assert resumed["workspace_memory"]["active_case"]["case_dir"] == may["case_dir"]
     assert resumed["workflows"][0]["last_work"]["management_pack"] == may["management_pack"]
+    assert list(resumed["workflows"][0]["last_work"]["owner_questions"]) == ["finance-systems"]
     _run("finance_operations.py", "pause", "--workflow-id", enrollment["workflow_id"])
     _dashboard(inbox / "2026-06", "2026-06")
     assert _run("finance_operations.py", "tick", "--check-now")["work"] == []
@@ -100,9 +101,14 @@ def test_partial_inbox_advances_independent_role_then_reuses_same_tasks(tmp_path
     plan["modules"]["duplicate_payments"] = {"inputs": {"input": "payments.json"}}
     _write(plan_path, plan)
     _, approval = _approve(anchor, inbox, "--module", "dashboard_review", "--module", "duplicate_payments")
-    _run("finance_operations.py", "enroll", "--case-dir", anchor, "--approval-ref", approval)
-
-    first, = _run("finance_operations.py", "tick")["work"]
+    enrolled = _run("finance_operations.py", "enroll", "--case-dir", anchor, "--approval-ref", approval)
+    advance = ("finance_operations.py", "next", "--advance", "--workflow-id", enrolled["workflow_id"])
+    assert "workflow-id" in _run("finance_operations.py", "next", "--advance", expected=2)["error"]
+    assert _run(*advance, "--company-id", "unrelated", expected=2)["error"]
+    resumed = _run(*advance)
+    first, = resumed["progress"]["work"]
+    assert resumed["workflows"][0]["last_work"]["receipt"] == first["receipt"]
+    assert _run(*advance)["progress"]["work"] == []
     assert first["report_status"] == "reviewed"
     assert any(item["workstream"] == "duplicate_payments" and item["status"] == "waiting_for_evidence"
                for item in first["next_work"])
@@ -115,6 +121,8 @@ def test_partial_inbox_advances_independent_role_then_reuses_same_tasks(tmp_path
     assert {item["id"] for item in first_tasks} == {item["id"] for item in after}
     manifest = json.loads((anchor / "evidence-manifest.json").read_text())
     assert len(manifest["evidence"]) == 3
+    _run("finance_operations.py", "pause", "--workflow-id", enrolled["workflow_id"])
+    assert _run(*advance)["progress"]["work"] == []
 
 
 def test_schedule_rejects_escaped_sources_and_work_outside_the_approval(tmp_path, monkeypatch):

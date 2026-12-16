@@ -1,0 +1,10 @@
+Check the April rent invoices with accounts before paying any disputed item. Keep unrelated payments on schedule.
+
+Orbit Estates invoices INV-202604-049 and INV-202604-035 show the same office rent for April 2026. They may cover separate premises. The purchase register cannot tell us whether either has been paid. A lease schedule and bank entries would settle that.
+
+Source purchase_register.csv:5 and purchase_register.csv:6
+
+Subject: Please match the April rent invoices to the lease
+
+Could you match each Orbit Estates invoice to its site, rental period and payment reference?
+Please flag anything still unmatched before the next rent payment so we can avoid paying twice.

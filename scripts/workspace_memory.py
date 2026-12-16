@@ -11,15 +11,17 @@ import sys
 from collections import Counter
 from collections.abc import Iterable
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from finmath import FinDataError, configured_workspace, workspace_write_path
+from finmath import FinDataError, configured_workspace, sha256_file, workspace_write_path
 
 INDEX = ".findet-memory/index.sqlite3"
 ARTIFACTS = {
     "out_file": "receipt", "report_path": "report", "xlsx_path": "workbook",
     "summary_file": "review_summary", "management_pack": "management_pack",
+    "owner_file": "owner_answer",
     "close_receipt": "close_receipt", "markdown": "summary", "tracker": "tracker",
 }
 SCHEMA = """
@@ -65,7 +67,7 @@ def _one_line(value: Any) -> str | None:
 def indexable(record: dict[str, Any]) -> bool:
     action = record.get("action")
     return isinstance(action, str) and (
-        action.startswith("verify_") or action in {"analysis", "map_table", "triage", "generate_report", "review_report"}
+        action.startswith("verify_") or action in {"analysis", "map_table", "triage", "generate_report", "review_report", "prepare_brief"}
     )
 
 
@@ -102,7 +104,12 @@ def _artifacts(case: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
             # Only generated files belong here. Original evidence has its own manifest.
             if rel == "." or Path(rel).parts[0] in {"evidence", ".findet-memory"}:
                 continue
-            found.append({"kind": kind, "relative": rel, "stamp": _file_stamp(case / rel)})
+            artifact = {"kind": kind, "relative": rel, "stamp": _file_stamp(case / rel)}
+            if kind == "owner_answer":
+                if record.get("action") != "review_report" or record.get("passed") is not True or not record.get("owner_sha256"):
+                    continue
+                artifact["sha256"] = record["owner_sha256"]
+            found.append(artifact)
     return found
 
 
@@ -127,7 +134,7 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
                 created_at=excluded.created_at""",
                 (case_path, manifest["case_id"], manifest.get("company_id"), _one_line(meta.get("business")),
                  _one_line(meta.get("period")), _relative(manifest.get("store_dir"), root),
-                 json.dumps({key: scope[key] for key in ("entity_id", "currency", "jurisdiction") if key in scope}),
+                 json.dumps({key: scope[key] for key in ("entity_id", "currency", "jurisdiction", "registration_id", "period") if key in scope}),
                  meta.get("created_at")),
             )
             for record in journal:
@@ -146,7 +153,13 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
                 parts = json.dumps(list(record.items()), default=str, ensure_ascii=False)
                 run_key = record.get("memory_run_id") or hashlib.sha256(parts.encode("utf-8")).hexdigest()
                 run_id = f"{case_path}:{run_key}"
-                if conn.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
+                previous = conn.execute("SELECT artifacts FROM runs WHERE id=?", (run_id,)).fetchone()
+                if previous:
+                    if record.get("owner_file") and record.get("passed") is True:
+                        saved = json.loads(previous[0])
+                        if not any(item["kind"] == "owner_answer" for item in saved):
+                            saved.extend(item for item in _artifacts(case, record) if item["kind"] == "owner_answer")
+                            conn.execute("UPDATE runs SET artifacts=? WHERE id=?", (json.dumps(saved), run_id))
                     continue
                 artifacts = _artifacts(case, record)
                 conn.execute(
@@ -166,6 +179,11 @@ def _locate(case: Path, artifact: dict[str, Any]) -> dict[str, Any]:
     status = "missing"
     if stamp:
         status = "located" if artifact["stamp"] in (None, stamp) else "changed"
+        if artifact["kind"] == "owner_answer":
+            try:
+                status = "located" if stamp[0] <= 32768 and sha256_file(path) == artifact.get("sha256") else "changed"
+            except OSError:
+                status = "missing"
     return {"kind": artifact["kind"], "path": str(path), "status": status}
 
 
@@ -182,13 +200,17 @@ def _task_overview(root: Path, case: Path) -> dict[str, Any]:
         doc = json.loads(path.read_text(encoding="utf-8"))
         tasks = doc["tasks"]
         counts = Counter(row["status"] for row in tasks)
-        active = (row for row in tasks if row["status"] in {"pending", "in_progress", "blocked", "insufficient_evidence"})
+        active = [row for row in tasks if row["status"] in {"pending", "in_progress", "blocked", "insufficient_evidence"}]
+        active.sort(key=lambda row: datetime.fromisoformat(row["due_at"]).timestamp() if row.get("due_at") else float("inf"))
         preview = []
         for row in active:
-            preview.append({key: _one_line(row.get(key)) for key in ("id", "status", "title", "blocker")})
+            preview.append({key: _one_line(row.get(key)) for key in ("id", "status", "title", "blocker", "owner", "due_at")})
             if len(preview) == 3:
                 break
-        return {"status": "available", "counts": dict(counts), "active": preview}
+        workflow = doc.get("workflow", {})
+        pending = [ref for ref, item in workflow.get("actions", {}).items() if item.get("status") == "unconfirmed"]
+        return {"status": "available", "counts": dict(counts), "active": preview,
+                "reminders_enabled": bool(workflow.get("enabled")), "unconfirmed_handoffs": pending[:3]}
     except (OSError, TypeError, KeyError, ValueError):
         return {"status": "unavailable"}
 
@@ -260,17 +282,25 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
             if db.is_file() and _relative(db, root) == (Path(stores[0]) / DB_FILENAME).as_posix():
                 try:
                     owner = FinDetStateStore(store, read_only=True)
-                    context = owner.load_control_context(company_id, include_source_details=False)
+                    case_scope = json.loads(cases[0]["scope"]) if case_id and len(cases) == 1 else None
+                    context = owner.load_control_context(company_id, include_source_details=False, review_scope=case_scope)
                     result["company_context"] = {
                         key: context[key] for key in ("company", "active_goals", "open_decisions", "open_information_needs",
-                                                      "stale_source_count")
+                                                      "stale_source_count", "open_control_gap_count", "control_history")
                     }
                     if case_id and len(cases) == 1:
                         case_scope = json.loads(cases[0]["scope"])
-                        if case_scope.get("entity_id") and case_scope.get("currency") and cases[0]["period"]:
+                        if case_scope.get("period") and owner.schema_version() >= 7:
+                            result["finance_topics"] = owner.topic_summary(company_id, case_scope)
+                        if owner.schema_version() >= 9:
+                            directory = owner.resource_summary(company_id, case_id, case_scope)
+                            if directory["count"]:
+                                result["resource_directory"] = directory
+                        if case_scope.get("entity_id") and case_scope.get("currency") and cases[0]["period"] and owner.schema_version() >= 11:
                             result["saved_facts"] = owner.load_recent_facts(
                                 company_id, entity=case_scope["entity_id"], period=cases[0]["period"],
-                                currency=case_scope["currency"],
+                                currency=case_scope["currency"], jurisdiction=case_scope.get("jurisdiction", ""),
+                                registration_id=case_scope.get("registration_id"),
                             )
                 except (FinDataError, OSError, sqlite3.Error):
                     result["company_context_status"] = "company_state_unavailable"
@@ -301,8 +331,12 @@ def main() -> int:
 
             candidates = [args.case_dir] if args.case_dir else []
             if not candidates:
-                default_cases = workspace_write_path(root / "findet-cases", within=root)
-                candidates = sorted(path.parent for path in default_cases.glob("*/evidence-manifest.json"))
+                for name in ("findet-cases", ".findet-cases"):
+                    default_cases = workspace_write_path(root / name, within=root)
+                    if default_cases != root / name:
+                        raise FinDataError("Use a regular case folder in the authorized workspace.")
+                    candidates.extend(sorted(path.parent for path in default_cases.glob("*/evidence-manifest.json")
+                                             if path.resolve() == path and path.stat().st_nlink == 1))
                 if (root / "evidence-manifest.json").is_file():
                     candidates.insert(0, root)
             results = []

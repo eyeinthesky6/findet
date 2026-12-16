@@ -36,7 +36,7 @@ def _number(value: Any, column: str) -> Decimal:
 
 def _fmt(value: Decimal) -> str:
     digits = Decimal(".01") if abs(value) >= 1 or not value else Decimal(1).scaleb(value.adjusted() - 3)
-    return format(value.quantize(digits), "f").removesuffix(".00")
+    return format(value.quantize(digits, rounding=ROUND_HALF_UP), "f").removesuffix(".00")
 
 
 def _metrics(rows: list[dict[str, Any]], q: dict[str, Any]) -> dict[str, Decimal]:

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import calendar
 import json
 import re
@@ -498,6 +499,8 @@ class FinanceClose:
             self.completed[key] = output
         module = {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
                   "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
+        if module["findings"] and status != "waiting_for_evidence":
+            module["exception_set"] = hashlib.sha256(json.dumps(result["findings"], sort_keys=True).encode()).hexdigest()
         if status != "waiting_for_evidence":
             module["answer"] = _checked_answer(name, result, self.scope["currency"])
             if not any(gap.get("kind") == "check_input_scope_unverified" for gap in gaps):
@@ -546,7 +549,11 @@ class FinanceClose:
         needs_review = result["status"] not in {"checked", "not_applicable"} or any(item.get("findings") for item in runs)
         detail = next((step for item in runs if item["status"] != "not_applicable" and (step := _next_check(item))),
                       "Review the findings and evidence in the monthly finance pack.")
-        flags = ("--status", "blocked", "--blocker", detail) if needs_review else ("--status", "done", "--outcome", "Check completed for the supplied scope.")
+        flags: tuple[str, ...] = (("--status", "blocked", "--blocker", detail) if needs_review else
+                                  ("--status", "done", "--outcome", "Check completed for the supplied scope."))
+        exceptions = [item["exception_set"] for item in runs if item.get("exception_set")]
+        if exceptions:
+            flags += ("--review-ref", hashlib.sha256(json.dumps(exceptions).encode()).hexdigest())
         data, code = _run("case_manager.py", "upsert-task", *self.case_args, "--id", f"finance-close-{name}", "--title", title, *flags)
         return {"status": "error", "reason": data.get("error", "Could not save close task.")} if code else {}
 

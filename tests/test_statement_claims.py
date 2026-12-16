@@ -1,4 +1,5 @@
 """The gate must check the statement relation, even when every number occurs in evidence."""
+import json
 from pathlib import Path
 
 from test_finance_close import _run
@@ -24,6 +25,90 @@ def _preview(tmp_path, monkeypatch):
 def _save(source, keys, expected=0):
     return _run("statement_review.py", "--input", source.parent, "--pick", *keys,
                 "--request", "How are we doing?", "--action", "Check whether the change will last.", expected=expected)
+
+
+def test_explicit_columns_recheck_original_cells_and_periods(tmp_path, monkeypatch):
+    source, _ = _preview(tmp_path, monkeypatch)
+    raw = source.read_text().splitlines()
+    headers = ["Organisation", "Division", "Name", "Units", "March 24", "March 23", "Half 24", "Half 23"]
+    mapping = dict(zip(headers, raw[0].split(",")))
+    source.write_text("\n".join([",".join(headers), *raw[1:]]))
+    original = source.read_bytes()
+    args = ("statement_review.py", "--input", source)
+    assert not _run(*args)["preview"]
+    mapped = (*args, "--confirmed-columns", json.dumps(mapping))
+    preview = _run(*mapped)["preview"]
+    assert len(preview) == 5
+    reviewed = _run(*mapped, "--pick", *list(preview)[:2], "--request", "How are we doing?",
+                    "--action", "Verify whether the change will last.")
+    assert reviewed["passed"] and reviewed["checked"]["statement_comparisons"] == 2
+    assert source.read_bytes() == original
+    assert _run(*args, "--confirmed-columns", json.dumps({**mapping, "March 24": "3m_2023-03-31"}), expected=1)["error"]
+    assert _run("statement_review.py", "--bind-case", reviewed["case_dir"], "--business", "Harbour Group",
+                "--company-id", "Harbour", "--entity-id", "Harbour", "--jurisdiction", "UK")["proposal"]["status"] == "linked"
+
+
+def test_interim_bridge_validates_scope_additivity_units_and_both_periods(tmp_path, monkeypatch):
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    inputs = tmp_path / "input"
+    inputs.mkdir()
+
+    def write(name, duration, month, body):
+        (inputs / name).write_text(
+            f"company,scope,metric,unit,{duration}_2026-{month},{duration}_2025-{month}\n" + body, encoding="utf8")
+
+    write("control.csv", "3m", "09-30", "Desk,East,Net movement,GBP,24,16\n")
+    write("later.csv", "6m", "09-30", "Desk,East,Transfers,GBP,48,40\nDesk,East,Returns,GBP,-8,-9\n")
+    write("early.csv", "3m", "06-30", "Desk,East,Transfers,GBP,19,20\nDesk,East,Returns,GBP,-3,-5\n")
+    args = ("statement_review.py", "--input", inputs)
+    choices = _run(*args)["preview"]
+    selected = next(k for k, v in choices.items() if "Net movement" in v)
+    base = (*args, "--bridge", selected, "--flow", "later.csv:2", "early.csv:2")
+    assert _run(*base)["status"] == "unexplained_difference"
+    assert _run(*base, "--flow", "later.csv:2", "early.csv:2", expected=1)["error"]
+    paired = (*base, "--flow", "later.csv:3", "early.csv:3")
+    result = _run(*paired)
+    assert result["status"] == "reconciled" and [p["change"] for p in result["components"]] == ["9", "-1"]
+    case = Path(_save(inputs / "control.csv", [selected])["case_dir"])
+    save = (*paired, "--bridge-case", case, "--action", "Confirm the timing of the transfers.")
+    assert "Register" in _run(*save, expected=1)["error"]
+    for file in ("early.csv", "later.csv"):
+        _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", inputs / file,
+             "--source-owner", "Desk", "--period", "2026-09-30", "--independence", "unverified")
+    _run("case_manager.py", "report", "--case-dir", case)
+    checked = _run(*save)
+    assert checked["passed"] and checked["checked"]["statement_comparisons"] == 3
+    assert "change GBP 9" in checked["answer"]
+    (case / "working" / "wrong.txt").write_text(checked["answer"].replace("change GBP 9", "change GBP 8"), encoding="utf8")
+    assert not _run("review_report.py", "--case-dir", case, "--finish", "--summary-file",
+                    "working/wrong.txt", expected=1)["passed"]
+    for window, month, company, unit in [("3m", "03-31", "Desk", "GBP"), ("at", "06-30", "Desk", "GBP"),
+                                          ("3m", "06-30", "Other", "GBP"), ("3m", "06-30", "Desk", "USD")]:
+        write("early.csv", window, month, f"{company},East,Transfers,{unit},19,20\nDesk,East,Returns,GBP,-3,-5\n")
+        assert _run(*paired, expected=1)["error"]
+
+
+def test_follow_up_preserves_unsent_draft_and_detects_changes(tmp_path, monkeypatch):
+    source, keys = _preview(tmp_path, monkeypatch)
+    result = _save(source, keys[:1])
+    command = ("statement_review.py", "--prepare-case", result["case_dir"], "--draft",
+               "Please confirm which client renewals were collected.", "--verify", "Match bank receipts.")
+    draft = _run(*command)["draft"]
+    assert _run("finance_operations.py", "next", "--brief")["handoff"]["questions"][0]["question"] == "How are we doing?"
+    assert _run("workspace_memory.py", "recent")["runs"][0]["action"] == "prepare_brief"
+    for _ in range(2):
+        resumed = _run("finance_operations.py", "next", "--brief", "--resume")
+        assert len(resumed["handoff"]["questions"]) == 1 and resumed["handoff"]["draft"] == draft
+    path = Path(draft["file"])
+    assert draft["status"] == "unsent" and "bank receipts" in path.read_text(encoding="utf8")
+    assert _run(*command)["draft"] == draft
+    assert _run("finance_operations.py", "next", "--brief")["handoff"]["draft"] == draft
+    path.write_text("Owner edits", encoding="utf8")
+    assert "edited draft" in _run(*command, expected=1)["error"]
+    assert _run("finance_operations.py", "next", "--brief")["handoff"]["draft"] == {"status": "review_required"}
+    assert path.read_text(encoding="utf8") == "Owner edits"
+    source.write_text(source.read_text().replace("125", "126"))
+    assert "changed" in _run(*command, expected=1)["error"]
 
 
 def test_snapshot_scope_and_replay(tmp_path, monkeypatch):

@@ -2,6 +2,8 @@
 
 ## Capability map
 
+Start with the [owner decision guide](../playbooks/owner-decisions.md). [Department checks](../scripts/finance_department.py) accept an agent-defined question or [optional examples](../references/owner-questions.json). [Workspace memory](../scripts/workspace_memory.py) indexes the question from the journal and [the company handoff](../scripts/finance_handoff.py) brings it together with task state, evidence, drafts and decision outcomes. [Dated options](../scripts/finance_options.py) check incremental contribution and cash timing. A host can supply an authorized workspace and wake the approved [recurring operation](../scripts/finance_operations.py).
+
 The owner sets the goal and grants access. Their agent uses [one FinDet skill](../SKILL.md) to choose the finance questions, run checks against authorized records and explain what to do next. FinDet keeps the evidence, decisions and follow-up in a private workspace. The active host supplies its own connections and scheduling where available.
 
 For example, when an owner asks “Can we afford another hire?”, the agent can combine treasury and planning, check the payroll dates against available cash, and compare a late collection with the expected payment date. If one receipt changes the answer, prepare a follow-up for the person who can confirm it. Save the decision and revisit it when the bank record arrives. Sending the follow-up requires separate authority.

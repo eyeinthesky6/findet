@@ -44,12 +44,28 @@ def _check_example(example):
         return [f"missing {name}"]
     parser = _parser(name)
     choices = next((a.choices for a in parser._actions if isinstance(a, argparse._SubParsersAction)), {})
+    if choices and command.startswith("--"):
+        # Validate options on either side of a subcommand against the parser that owns them.
+        rest = example[match.start(2):]
+        for part in re.finditer(r"(?<!\S)([a-z][a-z0-9-]*)(?=\s|$)", rest):
+            if part[1] in choices:
+                prefix = set(re.findall(r"--[a-z][a-z0-9-]*", rest[:part.start()]))
+                suffix = set(re.findall(r"--[a-z][a-z0-9-]*", rest[part.end():]))
+                return ([f"{name} has no {flag}" for flag in sorted(prefix - parser._option_string_actions.keys())]
+                        + [f"{name} {part[1]} has no {flag}"
+                           for flag in sorted(suffix - choices[part[1]]._option_string_actions.keys())])
     if choices and not command.startswith("--"):
         if command not in choices:
             return [f"{name} has no command {command}"]
         parser = choices[command]
     flags = set(re.findall(r"--[a-z][a-z0-9-]*", example[match.start():]))
     return [f"{name} {command} has no {flag}" for flag in sorted(flags - parser._option_string_actions.keys())]
+
+
+def test_global_and_command_options_are_both_checked():
+    assert not _check_example("finance_operations.py --workspace <dir> next --brief")
+    assert _check_example("finance_operations.py --workspace <dir> next --unknown")
+    assert _check_example("finance_operations.py --unknown <dir> next --brief")
 
 
 def test_runtime_examples_and_roles_use_real_commands():

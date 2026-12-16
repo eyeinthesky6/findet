@@ -2048,7 +2048,7 @@ def _linked_inputs(manifest: dict[str, Any], task_id: str) -> str:
 
 
 def task_continuation(doc: dict[str, Any], manifest: dict[str, Any], *,
-                      proposals: dict[str, str] | None = None) -> dict[str, Any]:
+                      proposals: dict[str, str] | None = None, limit: int = 3) -> dict[str, Any]:
     """Prioritize work the agent can examine now. This never grants action authority."""
     if doc.get("case_id") != manifest.get("case_id"):
         raise CaseError("The taskboard belongs to another case.")
@@ -2074,9 +2074,12 @@ def task_continuation(doc: dict[str, Any], manifest: dict[str, Any], *,
             continue
         if task["status"] in {"blocked", "insufficient_evidence"}:
             # Older boards have no snapshot. Review their linked sources once.
-            if task.get("blocked_inputs", _EMPTY_INPUTS) == _linked_inputs(manifest, tid):
+            if task.get("blocked_inputs", _EMPTY_INPUTS) != _linked_inputs(manifest, tid):
+                step = "review_new_evidence"
+            elif task.get("review_ref") and task["review_ref"] != task.get("reviewed_ref"):
+                step = "review_exceptions"
+            else:
                 continue
-            step = "review_new_evidence"
         elif tid in handoffs:
             step = ("check_provider_without_retry" if handoffs[tid] == "unconfirmed"
                     else "verify_outcome_without_retry")
@@ -2087,13 +2090,52 @@ def task_continuation(doc: dict[str, Any], manifest: dict[str, Any], *,
         else:
             continue
         item = {"id": tid, "step": step, "title": task["title"][:180]}
+        if step == "review_exceptions":
+            item["next_action"] = task["blocker"][:240]
         if tid in deadlines:
             item["needed_by"] = deadlines[tid].isoformat()
         options.append(item)
     options.sort(key=lambda item: deadlines[item["id"]].timestamp() if item["id"] in deadlines else float("inf"))
     return {"status": "continue" if options else ("waiting" if open_count else "no_open_tasks"),
-            "next": options[:3], "more": max(0, len(options) - 3), "open": open_count,
+            "next": options[:limit], "more": max(0, len(options) - limit), "open": open_count,
             "scope": "Continue authorized work only. A task or receipt never grants permission to act externally."}
+
+
+def task_projection(doc: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    """Use exactly the same dependency and deadline calculation at write and recovery time."""
+    tasks = doc.get("tasks", [])
+    dependencies = unmet_task_dependencies(tasks)
+    steps = {x["id"]: x for x in task_continuation(doc, manifest, limit=len(tasks))["next"]}
+    updates = []
+    for task in tasks:
+        tid = task["id"]
+        step = steps.get(tid, {})
+        updates.append({"task_id": tid, "title": task["title"], "status": task["status"],
+                        "blocker": task.get("blocker") or task.get("missing_evidence", ""),
+                        "task": {"ready": bool(step), "step": step.get("step"),
+                                 "handling": ("agent" if step and step["step"] != "continue_task"
+                                              else task.get("handling", "owner")),
+                                 "waiting_for": dependencies[tid], "owner": task.get("owner", ""),
+                                 "due_at": step.get("needed_by", task.get("due_at"))}})
+    return updates
+
+
+def project_tasks(case: Path, *, store: Any = None, company: str = "") -> None:
+    """Read the latest committed board under its lock. The case remains authoritative after a crash."""
+    from state_store import FinDetStateStore
+
+    case = case.resolve()
+    with _dir_lock(case, 10):
+        manifest = read_json(case / "evidence-manifest.json")
+        path, company = resolve_case_store_settings(manifest, company_id=company)
+        if store is None:
+            if not path:
+                return
+            store = FinDetStateStore(path)
+        case_id = manifest["case_id"]
+        doc = _load_tasks_doc(case, case_id)
+        updates = task_projection(doc, manifest)
+        store.sync_taskboard(company, case_id, updates, directory=case)
 
 
 def upsert_task_record(
@@ -2110,6 +2152,8 @@ def upsert_task_record(
     owner: str | None = None,
     due_at: str | None = None,
     reviewed_evidence: list[str] | None = None,
+    handling: str | None = None,
+    review_ref: str | None = None,
 ) -> dict[str, Any]:
     """Track user requests and checklist tasks deterministically in tasks.json."""
     _ensure_case_exists(case_dir)
@@ -2170,6 +2214,20 @@ def upsert_task_record(
             "created_at": existing["created_at"] if existing else now,
             "updated_at": now,
         }
+        if handling is not None and handling not in {"owner", "agent"}:
+            raise CaseError("Choose owner or agent handling. This does not authorize execution.")
+        if handling or previous.get("handling"):
+            entry["handling"] = handling or previous["handling"]
+        if review_ref:
+            if status != "blocked" or not re.fullmatch(r"[a-f0-9]{64}", review_ref):
+                raise CaseError("Use a finding digest for an unresolved check.")
+            entry["review_ref"] = review_ref
+            if previous.get("review_ref") != review_ref:
+                entry["outcome"] = ""
+        elif previous.get("review_ref") and status != "done":
+            entry["review_ref"] = previous["review_ref"]
+        if entry.get("review_ref"):
+            entry["reviewed_ref"] = entry["review_ref"] if outcome and outcome.strip() else previous.get("reviewed_ref", "")
         assigned = previous.get("owner", "") if owner is None else owner.strip()
         due = previous.get("due_at", "") if due_at is None else due_at.strip()
         if assigned:
@@ -2238,10 +2296,11 @@ def upsert_task_record(
                 "summary": f"Task {tid} [{status}]: {clean_title}",
             },
         )
-        return {
-            **entry, "newly_ready_task_ids": newly_ready, "requeued_task_ids": [task["id"] for task in requeued],
-            "continuation": continuation,
-        }
+    # A containing finding transaction runs its own projection after leaving the case write scope.
+    if manifest.get("store_dir") and (os.getpid(), os.path.normcase(str(case_dir.resolve()))) not in getattr(_LOCK_TLS, "held", set()):
+        project_tasks(case_dir)
+    return {**entry, "newly_ready_task_ids": newly_ready, "requeued_task_ids": [task["id"] for task in requeued],
+            "continuation": continuation}
 
 
 def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
@@ -2256,6 +2315,8 @@ def cmd_upsert_task(args: argparse.Namespace) -> dict[str, Any]:
         depends_on=[] if args.clear_dependencies else args.depends_on,
         outcome=args.outcome,
         owner=args.owner,
+        handling=getattr(args, "handling", None),
+        review_ref=getattr(args, "review_ref", None),
         due_at="" if args.clear_due else args.due_at,
         reviewed_evidence=getattr(args, "reviewed_evidence", None),
     )
@@ -3375,6 +3436,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Record actual inspection of this original using --outcome. Repeat for each source checked.")
     p_tsk.add_argument("--blocker")
     p_tsk.add_argument("--owner", help="Person or team responsible. Does not grant access or send a message.")
+    p_tsk.add_argument("--handling", choices=("agent", "owner"), help="Who can proceed. Never grants execution authority.")
+    p_tsk.add_argument("--review-ref", help=argparse.SUPPRESS)
     timing = p_tsk.add_mutually_exclusive_group()
     timing.add_argument("--due-at", help="Reminder time including UTC offset, e.g. 2026-12-15T15:00+05:30.")
     timing.add_argument("--clear-due", action="store_true", help="Cancel the local reminder and keep the task.")
@@ -3650,18 +3713,7 @@ def sync_case_to_state_store(
                 review_scope=f.get("review_scope"),
             )
 
-    with dir_lock(resolved_case_dir):
-        tasks = _load_tasks_doc(resolved_case_dir, case_id).get("tasks", [])
-        dependencies = unmet_task_dependencies(tasks)
-        for task in tasks:
-            waiting = dependencies[task["id"]]
-            store.sync_case_task_need(
-                company_id=resolved_company, case_id=case_id, task_id=str(task["id"]),
-                title=str(task.get("title") or task["id"]), status=str(task["status"]),
-                blocker=str(task.get("blocker") or task.get("missing_evidence") or ""),
-                task={"ready": not waiting and task["status"] in {"pending", "in_progress"},
-                      "waiting_for": waiting, "owner": task.get("owner", ""), "due_at": task.get("due_at")},
-            )
+    project_tasks(resolved_case_dir, store=store, company=resolved_company)
 
     return {
         "status": "synced",

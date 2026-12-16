@@ -1,0 +1,64 @@
+FinDet owner review • 16 December 2026
+Local Hermes 1.0.4 with its existing Codex access, model gpt-6-sol
+
+What changed for an owner
+
+1. Company continuity. The preview reports the effective workspace. Read-only startup checks the company task projection against durable case tasks. An authorized resume can repair it and recover journal entries missing from the index. Unchanged journals skip redundant replay. Company and registration boundaries still apply before choosing a case.
+
+2. Follow-through. The owner question, proposed decision, original request, evidence handles, competing explanation, outcome test and any internal draft can be retrieved after restart. An agent can prepare a private draft even while identity is provisional. The text comes from the agent. Changed evidence or edits require review. A proposal, user decision, provider receipt and verified financial outcome remain separate.
+
+3. Context. Brief startup skips the detailed case overview, historical facts and receipt descriptions. It returns up to five queue entries, up to three question handles, the active objective and relevant status. A focus ID can reopen an older case while preserving company-wide deadlines. Question matching uses exact normalized wording. It does not silently merge synonyms. Larger archives still require local integrity checks.
+
+4. Decision coverage. The packaged examples are optional. A new question can combine existing checks, a challenge and a closure test without a code edit. The same question can be included in an approved recurring workflow. The agent selects evidence and proposes an action. An interim-flow tool checks an explicitly selected additive reconciliation in both periods. It does not infer that rows are additive, explain tax policy or establish causation.
+
+How the trial ran
+
+Independent Hermes calls, each with terminal, file and skill tools. No skill preloaded. No reference answer, case name, analysis method or follow-up directions in the questions. Four public Infosys CSV extracts were identical at first use. The working directory option was explicit in the final profile. CLI durations below exclude profile setup.
+
+First question
+How is my business doing? Please look at the files in Records and tell me what I should do first.
+
+First profile • 79 seconds
+The numerical answer was useful but Hermes skipped FinDet and left no case. The host's index had clipped the description before it mentioned finance. The revised first sentence identifies financial records, cash flow and profits.
+
+Second profile • 79 seconds
+Hermes discovered FinDet and used its statement review. The case landed under a scratch cache. A follow-up saw a transcript in the parent directory, so this run cannot establish independent recall.
+
+Third profile • 91 seconds
+Hermes discovered the skill and saved a persistent case. A new chat recovered the review, recognized it as a recommendation and offered to draft the request. It did not prepare it. We added explicit support for saving a private draft with the reviewed evidence.
+
+Fourth profile • 80 seconds
+Hermes found FinDet, read the originals and saved six comparisons, a proposed next step, a competing explanation, a test and an unsent request. Six calculations were independently reproduced. Files were in the profile's persistent workspace. The CLI sometimes did not inherit the workspace binding.
+
+New chat • 69 seconds
+What did we decide about our finances last time, and what can you do about it now?
+
+It opened the earlier case, answer and unsent request. It correctly described the recommendation as proposed. The first workspace lookup failed and the agent retried using the profile directory. The agent did not itself repair an incomplete question index. A subsequent installed --resume check recovered the missing entry from the journal. The writer now updates the workspace index outside the case-only lock.
+
+New evidence • 264 seconds
+I added another file to Records. Can you take our last finance review further and tell me what we should do now?
+
+Added ten signed rows from the June consolidated cash-flow statement, with source page and URL, in a fifth CSV. The agent also looked at earlier public trial transcripts in a neighboring directory. These predated the June input. Count this as evidence of calculation and follow-through, not a blind memory test.
+
+Hermes reopened the case, registered the new source, worked out the quarter by subtraction, updated the follow-up and created a new unsent request. Its hand-written derived figures did not pass the existing summary gate. It returned the qualitative conclusion instead. We then added an exact calculation and review path for these signed differences. We verified it separately on the same case. This final capability was exercised directly, not by another unassisted Hermes session.
+
+Independent result in INR crore
+
+September quarter                     2026      2025    Difference
+Cash generated before cash taxes    12,712    11,286       +1,426
+Cash taxes paid                     -3,005    -1,122       -1,883
+Net capital expenditure               -809      -487         -322
+Free cash flow                       8,898     9,677         -779
+
+Residual in each period was zero. Reconcile the cash tax increase with the payment calendar and obligations. The payment timing and the reason for the increase remain unknown. The last gate checked 11 amounts and seven citations. A changed component was rejected in the synthetic test.
+
+Scope and sources
+
+The trial used only selected public extracts. No business was contacted, no production job was enabled and no external action was authorized by the proposed decisions. These trials do not guarantee that every model will choose FinDet. The packaged code and documentation were redeployed locally. The full repository suite and cross-platform release matrix were not run.
+
+June cash flows, PDF page 6
+https://www.infosys.com/investors/reports-filings/quarterly-results/2026-2027/q1/documents/consolifrsinr-fy27-q1-finstatement.pdf
+September consolidated figures, PDF pages 3 and 6
+https://www.infosys.com/investors/reports-filings/quarterly-results/2026-2027/q2/documents/consolifrsinr-fy27-q2-and-h1-finstatement.pdf
+Quarterly free cash flow and definition, PDF page 2
+https://www.infosys.com/investors/reports-filings/quarterly-results/2026-2027/q2/documents/fact-sheet.pdf

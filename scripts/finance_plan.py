@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from datetime import date, timedelta
 from decimal import Decimal
@@ -13,6 +14,7 @@ from typing import Any
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json, resolve_case_store_settings
 from cfo_brief import simulate_scenario
+from finance_options import run_options
 from finmath import FinDataError, atomic_write_text, fmt_report_amount, parse_decimal, require_amount_currency, workspace_output_path
 from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore, stable_hash
@@ -132,9 +134,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--assumptions", type=Path, help="Local JSON assumptions inside an authorized case source root.")
     parser.add_argument("--next-month", action="store_true", help="Draft an outlook for the month after the case close.")
     parser.add_argument("--source-snapshot-version", help=argparse.SUPPRESS)
+    parser.add_argument("--options-evidence", help="Registered case ID of the dated decision options sheet.")
+    parser.add_argument("--action", help="Proposed next step for the owner, separate from the forecast.")
+    parser.add_argument("--owner", help="Role responsible for the proposed follow-up.")
+    parser.add_argument("--challenge", help="Assumption or competing explanation to test.")
+    parser.add_argument("--verify", help="How to check the outcome.")
+    parser.add_argument("--supporting-evidence", action="append", default=[], help="Additional registered source ID.")
     args = parser.parse_args(argv)
     try:
         case = workspace_output_path(args.case_dir)
+        review = {key: getattr(args, key).strip() for key in ("action", "owner", "challenge", "verify") if getattr(args, key)}
+        if review and (not args.options_evidence or any(not v or len(v) > 600 or not v.isprintable() for v in review.values())):
+            raise FinDataError("Use short review details with a dated options comparison.")
+        if args.options_evidence:
+            if args.assumptions or args.next_month or args.source_snapshot_version:
+                raise FinDataError("Compare dated options separately from a monthly budget draft.")
+            print(json.dumps(run_options(case, args.options_evidence, args.supporting_evidence, review=review), ensure_ascii=False))
+            return 0
+        if args.supporting_evidence:
+            raise FinDataError("Include the options sheet for these supporting records.")
         manifest = read_json(case / "evidence-manifest.json")
         meta = manifest["case_meta"]
         scope = normalize_review_scope(meta.get("review_scope"))
@@ -167,7 +185,7 @@ def main(argv: list[str] | None = None) -> int:
                                     "outputs": {"out_file": str(directory / "plan.json"),
                                                 "markdown": str(directory / "plan.md")}})
         print(json.dumps({**result, "file": str(directory / "plan.json"), "markdown": str(directory / "plan.md")}, ensure_ascii=False))
-    except (CaseError, FinDataError, OSError, ValueError) as exc:
+    except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
     return 0

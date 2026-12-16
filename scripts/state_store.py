@@ -1026,8 +1026,37 @@ class FinDetStateStore:
         task: dict[str, Any] | None = None,
     ) -> None:
         """Keep the inbox request aligned with its durable case task."""
-        reason = "Needed to complete open investigation task."
         with self._connect() as conn:
+            self._project_need(conn, company_id, case_id, task_id, title, status, blocker, task or {})
+
+    def projected_tasks(self, company: str) -> dict[str, dict[str, Any]]:
+        result: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            for row in conn.execute("""SELECT case_id, need_id, question, smallest_input, task_json
+                FROM information_needs WHERE company_id=? AND status='open' AND why_it_matters=?""",
+                                    (company, "Needed to complete open investigation task.")):
+                task = json.loads(row["task_json"])
+                if "ready" in task:
+                    cid = row["case_id"]
+                    key = row["need_id"].removeprefix(f"case-task:{cid}:")
+                    result.setdefault(cid, {})[key] = (row["question"], row["smallest_input"], task)
+        return result
+
+    def sync_taskboard(self, company: str, case: str, board: list[dict[str, Any]], *, directory: Path) -> None:
+        """Publish the prerequisite and all affected dependents in one SQLite transaction."""
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            saved = conn.execute("SELECT case_dir FROM cases WHERE company_id=? AND case_id=?", (company, case)).fetchone()
+            if not saved or Path(saved["case_dir"]) != directory:
+                raise FinDataError("Recover the registered company case before projecting its tasks.")
+            for item in board:
+                self._project_need(conn, company, case, **item)
+
+    @staticmethod
+    def _project_need(conn: sqlite3.Connection, company_id: str, case_id: str, task_id: str, title: str,
+                      status: str, blocker: str, task: dict[str, Any]) -> None:
+        reason = "Needed to complete open investigation task."
+        if task_id:
             legacy = conn.execute(
                 "SELECT need_id FROM information_needs "
                 "WHERE company_id = ? AND case_id = ? AND need_id = ? AND why_it_matters = ?;",
@@ -1042,10 +1071,20 @@ class FinDetStateStore:
                 )
                 return
 
-        self.upsert_information_need(
-            company_id=company_id, case_id=case_id, need_id=need_id, question=title,
-            why_it_matters=reason, smallest_input=blocker or title, task=task,
-        )
+        else:
+            raise FinDataError("A case task needs an identifier.")
+        conn.execute("""
+            INSERT INTO information_needs (need_id, company_id, case_id, question, why_it_matters,
+                smallest_input, priority, status, answer_text, updated_at, task_json)
+            VALUES (?, ?, ?, ?, ?, ?, 1, 'open', '', ?, ?)
+            ON CONFLICT(company_id,need_id) DO UPDATE SET question=excluded.question,
+                smallest_input=excluded.smallest_input, status='open', answer_text='',
+                updated_at=excluded.updated_at, task_json=excluded.task_json
+            WHERE information_needs.case_id=excluded.case_id AND
+                (information_needs.question!=excluded.question OR information_needs.status!='open'
+                 OR information_needs.smallest_input!=excluded.smallest_input
+                 OR information_needs.task_json!=excluded.task_json)
+            """, (need_id, company_id, case_id, title, reason, blocker or title, _utc_now(), json.dumps(task)))
 
     def upsert_decision(
         self,
@@ -1255,6 +1294,29 @@ class FinDetStateStore:
                      note, json.dumps({"event_ref": benefit["event_ref"], "evidence": evidence, "scope": scope}), now))
         return result
 
+    def latest_resolution(self, company_id: str, scope: dict[str, str]) -> dict[str, Any] | None:
+        """Latest recorded disposition across the selected entity. Never infer recovery from task status."""
+        with self._connect() as conn:
+            row = conn.execute("""
+                SELECT o.decision_id, o.user_decision, o.observed_outcome, o.followup_review_json, o.recorded_at
+                FROM decision_outcomes o JOIN decisions d
+                  ON d.company_id=o.company_id AND d.decision_id=o.decision_id
+                WHERE o.company_id=? AND o.user_decision IN ('completed','reversed','rejected')
+                  AND json_extract(o.followup_review_json,'$.period') <= ?
+                  AND json_extract(d.review_scope_json,'$.entity_id')=?
+                  AND json_extract(d.review_scope_json,'$.currency')=?
+                  AND json_extract(d.review_scope_json,'$.jurisdiction')=?
+                  AND json_extract(d.review_scope_json,'$.registration_id') IS ?
+                ORDER BY o.rowid DESC LIMIT 1
+                """, (company_id, scope["period"], scope["entity_id"], scope["currency"], scope["jurisdiction"],
+                      scope.get("registration_id"))).fetchone()
+        if not row:
+            return None
+        review = json.loads(row["followup_review_json"])
+        return {"id": row["decision_id"], "case_id": review["case_id"], "status": row["user_decision"],
+                "at": row["recorded_at"], "note": row["observed_outcome"][:240],
+                "evidence": [item["evidence_id"] for item in review["evidence"][:3]]}
+
     def finance_followups(self, company_id: str, scope: dict[str, str], as_of: str, *,
                           live: bool = False) -> list[dict[str, Any]]:
         """Historical reports stop at the case month. Execution must see later changes and competing views."""
@@ -1288,7 +1350,7 @@ class FinDetStateStore:
                               "action": row["recommended_action"], "owner_role": row["followup_owner"],
                               "source_case": row["case_id"], "source_period": json.loads(row["review_scope_json"])["period"],
                               "confidence": row["confidence_tier"], "due_date": row["followup_due"], "status": status,
-                              "overdue": open_item and row["followup_due"] < as_of,
+                              "overdue": open_item and bool(row["followup_due"]) and row["followup_due"] < as_of,
                               "citations": json.loads(row["citations_json"]), "outcome": row["observed_outcome"],
                               "outcome_review": review})
         alternatives: dict[str, list[str]] = {}
@@ -1929,8 +1991,9 @@ class FinDetStateStore:
                 "source_kind": "information_need",
                 "source_id": str(n["need_id"]),
                 "case_id": str(n.get("case_id") or ""),
-                "state": "needs_you" if ready else "waiting_for_info",
-                **({"owner": task.get("owner", ""), "due_at": due_at, "due": due,
+                "state": ("findet_handling" if task.get("handling") == "agent" else "needs_you")
+                         if ready else "waiting_for_info",
+                **({"owner": task.get("owner", ""), "due_at": due_at, "due": due, "step": task.get("step"),
                     "ready": ready, "waiting_for": task.get("waiting_for", []),
                     "source_kind": "case_task" if n["need_id"].startswith(f"case-task:{n['case_id']}:")
                     else "information_need"} if "ready" in task else {}),

@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_recent ON runs(at DESC);
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs(case_path, at DESC);
 CREATE INDEX IF NOT EXISTS cases_company ON cases(company_id, case_id);
+CREATE TABLE IF NOT EXISTS review_topics (
+    run_id TEXT NOT NULL, topic_id TEXT NOT NULL, details TEXT NOT NULL,
+    PRIMARY KEY(run_id,topic_id)
+);
+CREATE INDEX IF NOT EXISTS reviews_by_topic ON review_topics(topic_id);
+CREATE TABLE IF NOT EXISTS replayed_journals (
+    path TEXT PRIMARY KEY, stamp TEXT NOT NULL
+);
 """
 
 
@@ -153,6 +161,15 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
                 parts = json.dumps(list(record.items()), default=str, ensure_ascii=False)
                 run_key = record.get("memory_run_id") or hashlib.sha256(parts.encode("utf-8")).hexdigest()
                 run_id = f"{case_path}:{run_key}"
+                for review in (record.get("objectives") or {}).values() if isinstance(record.get("objectives"), dict) else ():
+                    if not isinstance(review, dict) or not isinstance(review.get("question"), str):
+                        continue
+                    question = " ".join(review["question"].split()).casefold()
+                    topic = hashlib.sha256(question.encode()).hexdigest()[:24]
+                    details = {key: review[key] for key in ("question", "verify", "challenge", "task_id", "next_input",
+                                                            "next_check", "decision_id", "request_ref") if key in review}
+                    conn.execute("INSERT OR IGNORE INTO review_topics VALUES (?,?,?)",
+                                 (run_id, topic, json.dumps(details)))
                 previous = conn.execute("SELECT artifacts FROM runs WHERE id=?", (run_id,)).fetchone()
                 if previous:
                     if record.get("owner_file") and record.get("passed") is True:
@@ -225,8 +242,96 @@ def case_paths_for_period(root: Path, company_id: str, period: str) -> list[Path
         return [root / row[0] for row in rows if _relative(root / row[0], root) == row[0]]
 
 
+def case_directory(root: Path, company_id: str | None = None) -> list[dict[str, Any]]:
+    """Resolve identity before paging history. A provisional case never implies shared ownership."""
+    index = _index_path(root)
+    if not index.is_file():
+        return []
+    with closing(sqlite3.connect(f"{index.as_uri()}?mode=ro", uri=True)) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT path,case_id,company_id,period,business,scope,store FROM cases
+            WHERE ? IS NULL OR company_id=? ORDER BY period DESC, created_at DESC, rowid DESC""",
+                            (company_id, company_id))
+        return [{**dict(row), "scope": json.loads(row["scope"])} for row in rows]
+
+
+def review_topics(root: Path, directory: list[dict[str, Any]], focus: str | None = None,
+                  offset: int = 0) -> list[dict[str, Any]]:
+    """Only match exact handles within an already resolved company scope. Keep historical runs on disk."""
+    if not directory:
+        return []
+    index = _index_path(root)
+    with closing(sqlite3.connect(f"{index.as_uri()}?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_topics'").fetchone():
+            return []
+        rows = conn.execute("""
+            WITH ranked AS (
+                SELECT t.topic_id, c.case_id, t.details, r.at,
+                       ROW_NUMBER() OVER (PARTITION BY t.topic_id ORDER BY r.at DESC, r.rowid DESC) AS n
+                FROM review_topics t JOIN runs r ON t.run_id=r.id JOIN cases c ON c.path=r.case_path
+                WHERE c.path IN (SELECT value FROM json_each(?)) AND (? IS NULL OR t.topic_id=?)
+            ) SELECT topic_id, case_id, details FROM ranked WHERE n=1 ORDER BY at DESC, topic_id LIMIT 4 OFFSET ?
+            """, (json.dumps([r["path"] for r in directory]), focus, focus, offset))
+        return [{"id": key, "case_id": case, **json.loads(details)} for key, case, details in rows]
+
+
+def default_cases(root: Path) -> list[Path]:
+    candidates: list[Path] = []
+    for name in ("findet-cases", ".findet-cases"):
+        folder = workspace_write_path(root / name, within=root)
+        if folder != root / name:
+            raise FinDataError("Use a regular case folder in the authorized workspace.")
+        candidates.extend(sorted(path.parent for path in folder.glob("*/evidence-manifest.json")
+                                 if path.resolve() == path and path.stat().st_nlink == 1))
+    if (root / "evidence-manifest.json").is_file():
+        candidates.insert(0, root)
+    return candidates
+
+
+def _journal_stamp(case: Path) -> str:
+    path = workspace_write_path(case / "investigation-log.jsonl", within=case)
+    if path != case / "investigation-log.jsonl" or not path.is_file() or path.stat().st_nlink != 1:
+        raise FinDataError("Recover the original local journal before rebuilding history.")
+    stat = path.stat()
+    return json.dumps([stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+
+
+def changed_journals(root: Path, directory: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """This cache skips redundant index replay only. Originals and task state are checked separately."""
+    if not directory:
+        return []
+    with closing(sqlite3.connect(f"{_index_path(root).as_uri()}?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replayed_journals'").fetchone():
+            return directory
+        stamps = dict(conn.execute("SELECT path, stamp FROM replayed_journals WHERE path IN (SELECT value FROM json_each(?))",
+                                   (json.dumps([r["path"] for r in directory]),)))
+    return [r for r in directory if (root / r["path"] / "investigation-log.jsonl").is_file()
+            and stamps.get(r["path"]) != _journal_stamp(root / r["path"])]
+
+
+def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
+    from case_manager import _read_jsonl, read_json
+    results = []
+    for candidate in candidates:
+        try:
+            case = workspace_write_path(candidate, within=root)
+            manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
+            stamp = _journal_stamp(case)
+            journal = _read_jsonl(case / "investigation-log.jsonl")
+            status = record_case(case, manifest, journal)
+            if status == "indexed" and _journal_stamp(case) == stamp:
+                with closing(sqlite3.connect(_index_path(root))) as conn, conn:
+                    conn.execute("INSERT OR REPLACE INTO replayed_journals VALUES (?, ?)",
+                                 (case.relative_to(root).as_posix(), stamp))
+            results.append({"status": status, "case_dir": str(case)})
+        except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+            results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
+    status = "pending_reindex" if any(item["status"] != "indexed" for item in results) else "indexed"
+    return {"status": status, "cases": results}
+
+
 def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: int,
-           artifact_kind: str | None = None) -> dict[str, Any]:
+           artifact_kind: str | None = None, compact: bool = False) -> dict[str, Any]:
     path = _index_path(root)
     result: dict[str, Any] = {"workspace": str(root), "cases": [], "runs": []}
     if not path.is_file():
@@ -260,6 +365,9 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
             ORDER BY c.store LIMIT 2""", scope,
         )] if company_id else []
     for row in runs:
+        if compact:
+            result["runs"].append({"action": row["action"]})
+            continue
         run = {key: row[key] for key in ("case_id", "company_id", "period", "at", "action", "tool", "status", "summary", "task_id")}
         run["scope"] = json.loads(row["scope"])
         run["artifacts"] = [_locate(root / row["case_path"], item) for item in json.loads(row["artifacts"])]
@@ -271,6 +379,8 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
         if row["store"]:
             item["store_dir"] = str(root / row["store"])
         result["cases"].append(item)
+    if compact:
+        return {**result, "status": "found" if cases else "empty"}
     if case_id and len(cases) == 1:
         result["task_overview"] = _task_overview(root, root / cases[0]["path"])
     if company_id:
@@ -327,29 +437,10 @@ def main() -> int:
         if args.command == "recent":
             data = recent(root, company_id=args.company_id, case_id=args.case_id, limit=args.limit, artifact_kind=args.artifact)
         else:
-            from case_manager import _read_jsonl, read_json
-
-            candidates = [args.case_dir] if args.case_dir else []
-            if not candidates:
-                for name in ("findet-cases", ".findet-cases"):
-                    default_cases = workspace_write_path(root / name, within=root)
-                    if default_cases != root / name:
-                        raise FinDataError("Use a regular case folder in the authorized workspace.")
-                    candidates.extend(sorted(path.parent for path in default_cases.glob("*/evidence-manifest.json")
-                                             if path.resolve() == path and path.stat().st_nlink == 1))
-                if (root / "evidence-manifest.json").is_file():
-                    candidates.insert(0, root)
-            results = []
-            for candidate in candidates:
-                try:
-                    case = workspace_write_path(candidate, within=root)
-                    manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
-                    journal = _read_jsonl(workspace_write_path(case / "investigation-log.jsonl", within=case))
-                    results.append({"status": record_case(case, manifest, journal), "case_dir": str(case)})
-                except (FinDataError, OSError, ValueError) as exc:
-                    results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
-            status = "pending_reindex" if any(item["status"] == "pending_reindex" for item in results) else "indexed"
-            data = results[0] if args.case_dir else {"status": status if results else "empty", "cases": results}
+            recovered = recover_index(root, [args.case_dir] if args.case_dir else default_cases(root))
+            data = recovered["cases"][0] if args.case_dir else recovered
+            if not recovered["cases"]:
+                data["status"] = "empty"
         print(json.dumps(data, ensure_ascii=False))
         return 0 if data["status"] != "pending_reindex" else 2
     except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:

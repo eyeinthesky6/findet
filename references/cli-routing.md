@@ -8,6 +8,8 @@ Run investigation commands via `python -B "<SKILL_DIR>/scripts/..."` with `FINDE
 
 Use `finance_department.py catalog --brief` to find roles by goal. Repeat `--role` to compare trade-offs. Omit `--brief` for role questions and tools. Use `plan` for evidence coverage and `run --brief` to save the full receipt and print an index. Read the relevant full review before advising. See [finance roles](../playbooks/finance-department.md) and [CFO decisions](../playbooks/financial-inquiry.md#resolve-competing-objectives).
 
+For a business question try `finance_department.py catalog --objectives --brief`. Combine questions or select individual checks. See [ordinary questions and dated options](../playbooks/owner-decisions.md) for examples, evidence and scope. Use the same guide to bind a checked statement to a company or confirm custom headers.
+
 For earlier decisions use `finance_memory.py recall --case-dir <case> --brief --search <term>`. For scoped control and SOP history use `--controls` with optional `--limit` and `--offset`. Read full entries without `--brief`. Keep [proposals, competing views and outcomes](../playbooks/company-history.md#save-useful-financial-knowledge) distinct.
 
 | User Task or File Format | Command / Tool & Key Flags | Playbook / Reference to Load |

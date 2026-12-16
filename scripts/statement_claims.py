@@ -1,6 +1,7 @@
 """Reconstruct dated statement comparisons from evidence, independent of agent-supplied totals."""
 from __future__ import annotations
 
+import calendar
 import hashlib
 import re
 from collections.abc import Iterable
@@ -65,7 +66,8 @@ class Comparison:
         return hashlib.sha256((self.digest + self.line()).encode()).hexdigest()[:10]
 
 
-def read_comparisons(path: Path, scales: dict[str, Decimal]) -> tuple[set[str], list[Comparison]]:
+def read_comparisons(path: Path, scales: dict[str, Decimal],
+                     mapping: dict[str, str] | None = None) -> tuple[set[str], list[Comparison]]:
     """Only pair like durations and like dates. Do not infer signs or currency from a country."""
     if path.suffix.lower() not in {".csv", ".tsv"} or path.stat().st_size > 4 * 1024 * 1024:
         return set(), []
@@ -73,6 +75,20 @@ def read_comparisons(path: Path, scales: dict[str, Decimal]) -> tuple[set[str], 
     text, _ = read_text_auto(path)
     rows = read_csv_rows(text, delimiter="\t" if path.suffix.lower() == ".tsv" else ",")
     _, headers = next(rows, (0, []))
+    if mapping is not None:
+        validate_unique_headers(headers, path.name)
+        canonical = {"company", "entity_id", "scope", "metric", "selected_metric", "unit"}
+        if not isinstance(mapping, dict) or not mapping:
+            raise FinDataError("Provide confirmed original headers and their statement meanings.")
+        for original, target in mapping.items():
+            if (original not in headers or not isinstance(target, str)
+                    or (target not in canonical and not _PERIOD.fullmatch(target))
+                    or ((original in canonical or _PERIOD.fullmatch(original)) and original != target)):
+                raise FinDataError("Check the original statement columns. Do not override existing meanings.")
+        headers = [mapping.get(h, h) for h in headers]
+        validate_unique_headers(headers, path.name)
+        if any({a, b} <= set(headers) for a, b in (("company", "entity_id"), ("metric", "selected_metric"))):
+            raise FinDataError("Choose one company and metric field per statement.")
     columns = [m.groups() for h in headers if (m := _PERIOD.fullmatch(h))]
     label = next((h for h in ("metric", "selected_metric") if h in headers), "")
     if not label or not columns or "unit" not in headers:
@@ -119,6 +135,81 @@ def read_comparisons(path: Path, scales: dict[str, Decimal]) -> tuple[set[str], 
     return locators, out
 
 
+def _flow_start(end: str, window: str) -> int:
+    day = date.fromisoformat(end)
+    if window == "at" or day.day != calendar.monthrange(day.year, day.month)[1]:
+        raise FinDataError("Use whole-month additive flows, never point-in-time balances.")
+    return day.year * 12 + day.month - int(window[:-1])
+
+
+def checked_components(control: Comparison, rows: dict[str, list[Comparison]],
+                       flows: list[list[str]]) -> tuple[list[dict[str, Any]], Decimal, Decimal]:
+    if not flows or len(flows) > 40 or len(control.refs) != 1:
+        raise FinDataError("Use one reported interim control and one to forty component pairs.")
+    scope = (control.company, control.scope, control.unit)
+    used = set(control.refs)
+    start = _flow_start(control.end, control.window)
+    prior_start = _flow_start(control.prior, control.window)
+    parts = []
+    with localcontext() as ctx:
+        ctx.prec = 80
+        current = previous = Decimal(0)
+        for later, early in flows:
+            if later == early or {later, early} & used:
+                raise FinDataError("Control and component rows must be distinct. Do not count a row twice.")
+            used.update((later, early))
+            matches = []
+            for a in rows.get(later, []):
+                if (a.company, a.scope, a.unit) != scope or a.end != control.end or a.prior != control.prior or a.window == "at":
+                    continue
+                for b in rows.get(early, []):
+                    if (b.company, b.scope, b.unit) != scope or b.metric != a.metric or b.window == "at":
+                        continue
+                    if (_flow_start(a.end, a.window) == _flow_start(b.end, b.window)
+                            and _flow_start(a.prior, a.window) == _flow_start(b.prior, b.window)
+                            and _flow_start(b.end, b.window) + int(b.window[:-1]) == start
+                            and _flow_start(b.prior, b.window) + int(b.window[:-1]) == prior_start):
+                        matches.append((a, b))
+            if len(matches) != 1:
+                raise FinDataError(f"Need one matching flow for {later} and {early}. Check scope, metric, units and periods.")
+            a, b = matches[0]
+            now, then = a.current - b.current, a.previous - b.previous
+            current += now
+            previous += then
+            parts.append({"metric": a.metric, "refs": [later, early], "current": str(now),
+                          "prior": str(then), "change": str(now - then)})
+        gap, old_gap = control.current - current, control.previous - previous
+    return parts, gap, old_gap
+
+
+def component_line(control: Comparison, part: dict[str, Any]) -> str:
+    return (f"Signed component · {part['metric']} · {control.end} {control.money(Decimal(part['current']))} vs "
+            f"{control.prior} {control.money(Decimal(part['prior']))} · change {control.money(Decimal(part['change']))}. "
+            + " less ".join(part["refs"]))
+
+
+def _verify_bridge(text: str, candidates: list[Comparison], rows: list[Comparison]) -> list[str]:
+    lines = [line.strip() for line in text.splitlines() if line.strip().startswith("Signed component ·")]
+    if not lines:
+        return []
+    controls = [r for r in candidates if r.line() in text.splitlines()]
+    if len(controls) != 1 or len(lines) > 40:
+        raise FinDataError("Include one reported interim total with its component rows.")
+    flows = []
+    for line in lines:
+        match = re.search(r" ([\w.-]+:\d+) less ([\w.-]+:\d+)$", line, re.ASCII)
+        if not match:
+            raise FinDataError("Use the original interim calculation lines with both source rows.")
+        flows.append(list(match.groups()))
+    grouped: dict[str, list[Comparison]] = {}
+    for row in rows:
+        grouped.setdefault(row.refs[0], []).append(row)
+    parts, gap, old_gap = checked_components(controls[0], grouped, flows)
+    if gap or old_gap or lines != [component_line(controls[0], p) for p in parts]:
+        raise FinDataError("The interim components do not reconcile to the original records in both periods.")
+    return [ref for pair in flows for ref in pair]
+
+
 def comparisons(rows: list[Comparison]) -> list[Comparison]:
     """Compute free cash flow only from a signed net outflow in the same statement."""
     result = [r for r in rows if r.previous > 0]
@@ -159,13 +250,22 @@ def _matching(prefix: str, facts: list[Comparison], default_window: str) -> list
     return [r for end, size, r in matches if (end, size) == pos and (not window or r.window == window)]
 
 
+def confirmed_columns(manifest: dict[str, Any], journal: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
+    recorded: dict[str, dict[str, str]] = next((entry["statement_columns"] for entry in reversed(journal)
+                                              if entry.get("tool") == "statement_review.py" and "statement_columns" in entry), {})
+    if recorded != manifest.get("statement_columns", {}) or not isinstance(recorded, dict):
+        raise FinDataError("The statement column meanings changed. Check the original mapping before reuse.")
+    return recorded
+
+
 def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: list[dict[str, Any]],
-                 scales: dict[str, Decimal], period: str, currency: str) -> tuple[set[int], list[str], int]:
+                 scales: dict[str, Decimal], period: str, currency: str,
+                 mappings: dict[str, dict[str, str]] | None = None) -> tuple[set[int], list[str], int]:
     """Check generated lines exactly and simple comparative prose against its cited source cells."""
     rows: list[Comparison] = []
     known: set[str] = set()
     for path in sources:
-        locators, items = read_comparisons(path, scales)
+        locators, items = read_comparisons(path, scales, (mappings or {}).get(str(path)))
         known.update(locators)
         rows.extend(items)
     if not known:
@@ -181,11 +281,17 @@ def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: l
         return set(), ["Separate companies, scopes, currencies and period ends before comparing."], 0
     # Unqualified changes in a quarterly review inherit the named quarter.
     default = "3m" if re.search(r"\bquarter\b", text, re.I) else ""
+    component_refs = _verify_bridge(text, candidates, rows)
+    used.update(component_refs)
     offset = 0
     for raw in text.splitlines(keepends=True):
         line = raw.strip()
         line_money = [m for m in mentions if offset <= m["span"][0] < offset + len(raw)]
         offset += len(raw)
+        if component_refs and line.startswith("Signed component ·"):
+            covered.update(m["span"][0] for m in line_money)
+            checked += 1
+            continue
         if not ("%" in line or re.search(r"\bpercent\b", line, re.I) or line_money):
             continue
         exact = [r for r in candidates if line == r.line()]

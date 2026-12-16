@@ -95,6 +95,73 @@ ROLES = {
 ACTION_FIELDS = ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
 
 
+@dataclass(frozen=True)
+class Objective:
+    question: str
+    checks: tuple[str, ...]
+    verify: str
+    challenge: str
+
+
+def _examples() -> dict[str, Objective]:
+    rows = read_json(Path(__file__).resolve().parents[1] / "references" / "owner-questions.json")
+    result = {}
+    for key, row in rows.items():
+        checks = tuple(row["checks"])
+        if not checks or set(checks) - WORKSTREAMS.keys():
+            raise FinDataError(f"Check the example workstreams for {key}.")
+        result[key] = Objective(row["question"], checks, row["verify"], row["challenge"])
+    return result
+
+
+OBJECTIVES = _examples()
+
+
+def question_arguments(command: argparse.ArgumentParser) -> None:
+    command.add_argument("--question", help="Any owner question. Compose with selected checks or mapped inputs.")
+    command.add_argument("--challenge", help="What could disprove this interpretation?")
+    command.add_argument("--verify", help="Which later observation would establish the outcome?")
+
+
+def inquiry_fields(data: dict[str, Any]) -> dict[str, str] | None:
+    fields = {k: data.get(k) for k in ("question", "challenge", "verify")}
+    if all(value is None for value in fields.values()):
+        return None
+    if any(not isinstance(v, str) or not v.strip() or len(v) > 600 or not v.isprintable() for v in fields.values()):
+        raise FinDataError("Supply a short question, competing explanation and outcome test together.")
+    return {key: str(value).strip() for key, value in fields.items()}
+
+
+def selected_checks(objectives: list[str], modules: list[str]) -> list[str]:
+    return list(dict.fromkeys([name for key in objectives for name in OBJECTIVES[key].checks] + modules))
+
+
+def objective_review(questions: dict[str, Objective], result: dict[str, Any]) -> dict[str, Any]:
+    answers = {}
+    for key, obj in questions.items():
+        gaps = [item for name in obj.checks for item in result["attention"] if item["workstream"] == name]
+        ready = [name for name in obj.checks if result["workstreams"][name]["status"] in {"inputs_present", "checked"}]
+        lead = next((item for item in gaps if item.get("findings")), gaps[0] if gaps else {})
+        inputs = lead.get("missing") or lead.get("any_of") or []
+        review = {"question": obj.question, "verify": obj.verify, "challenge": obj.challenge,
+                  "checks": list(obj.checks), "available_checks": ready,
+                  "unresolved": len(gaps), "next_check": _next_check(lead) or obj.verify}
+        if lead:
+            name = lead["workstream"]
+            review["workstream"] = name
+            if result["status"] != "preview" and name not in result.get("task_errors", {}):
+                review["task_id"] = "finance-close-" + name
+            if inputs:
+                field = inputs[0].replace("_", " ")
+                review["next_input"] = field
+                scope = result["scope"]
+                review["internal_draft"] = (f"Subject · {field.capitalize()} for {scope['period']}\n\n"
+                                            f"Please share or confirm the {field} for {scope['entity_id']} "
+                                            f"for {scope['period']} so we can check this question.\n{obj.question}")
+        answers[key] = review
+    return answers
+
+
 def _role_questions() -> dict[str, dict[str, str]]:
     """The agent chooses the perspective. These prompts do not classify records or authorize actions."""
     guidance = read_json(Path(__file__).resolve().parents[1] / "references" / "role-questions.json")
@@ -205,12 +272,22 @@ def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, 
             "report_status": (result.get("report") or {}).get("status", "unavailable")}
 
 
-def department(close: FinanceClose, roles: list[str], selected: list[str], *, preview: bool) -> dict[str, Any]:
+def department(close: FinanceClose, roles: list[str], selected: list[str], *, preview: bool,
+               objectives: list[str] | None = None, inquiry: dict[str, str] | None = None) -> dict[str, Any]:
+    selected = selected_checks(objectives or [], selected)
     role_workstreams = {name for key in roles for name in ROLES[key].workstreams}
     role_ids = list(dict.fromkeys(roles)) if roles else [key for key, role in ROLES.items() if not selected or any(
         name in role.workstreams for name in selected
     )]
     chosen = selected or list(role_workstreams)
+    questions = {key: OBJECTIVES[key] for key in objectives or []}
+    if inquiry:
+        if not chosen:
+            chosen = list(close.modules)
+        if not chosen:
+            raise FinDataError("Supply a question, challenge, verification test and selected checks or mapped records.")
+        questions["custom"] = Objective(inquiry["question"], tuple(dict.fromkeys(chosen)),
+                                        inquiry["verify"], inquiry["challenge"])
     if roles and set(selected) - role_workstreams:
         raise FinDataError("Select a workstream belonging to one of the requested roles.")
     # A supplied cash plan unlocks Strategy's forecast. A narrow module request stays narrow.
@@ -274,6 +351,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
             result["attention"].insert(0, entry)
         else:
             result["attention"].append(entry)
+    if questions:
+        result["objectives"] = objective_review(questions, result)
     if not preview:
         pending_decisions = [row for row in result["decision_followthrough"]["items"] if row.get("compare_with")]
         result["needs_cfo_review"] = sorted({row["decision_id"] for row in pending_decisions})
@@ -286,6 +365,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         result["receipt"] = str(receipt)
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         append_journal_entry(close.case, {"action": "analysis", "tool": "finance_department.py",
+                                         "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
                                          "status": result["status"],
                                          "summary": f"Ran {len(workstreams)} finance workstreams. "
@@ -307,6 +387,7 @@ def _receipt_index(result: dict[str, Any]) -> dict[str, Any]:
     return {
         **{key: result[key] for key in ("company_id", "scope", "status", "receipt", "management_pack")},
         "preview_only": True,
+        **({"objectives": result["objectives"]} if "objectives" in result else {}),
         "roles": {key: role["workstreams"] for key, role in result["roles"].items()},
         "review_limits": {key: role["review_limit"] for key, role in result["roles"].items() if "review_limit" in role},
         "workstreams": {key: item.get("status", "see_receipt") for key, item in result["workstreams"].items()},
@@ -334,20 +415,26 @@ def main(argv: list[str] | None = None) -> int:
         command.add_argument("--plan", type=Path, help="Confirmed case evidence plan. Omit to surface workstream evidence gaps.")
         command.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
         command.add_argument("--module", action="append", choices=tuple(WORKSTREAMS), default=[])
+        command.add_argument("--objective", action="append", choices=tuple(OBJECTIVES), default=[])
         command.add_argument("--run-key", help=argparse.SUPPRESS)
+        question_arguments(command)
     listing.add_argument("--role", action="append", choices=tuple(ROLES), default=[])
+    listing.add_argument("--objectives", action="store_true", help="List owner questions and the checks they run.")
     listing.add_argument("--brief", action="store_true", help="Show goals only, plus trade-offs for selected roles.")
     args = parser.parse_args(argv)
     try:
         if args.command == "catalog":
             result = catalog(list(dict.fromkeys(args.role)), brief=args.brief)
+            if args.objectives:
+                result = {"objectives": {key: obj.question if args.brief else vars(obj) for key, obj in OBJECTIVES.items()}}
         elif args.command == "inspect":
             result = _inspect(args.case_dir, args.input)
         else:
             close = FinanceClose(args.case_dir, args.plan, run_key=args.run_key)
             if args.run_key and args.command == "run" and (close.directory / "department.json").exists():
                 raise FinDataError("This workflow revision has a saved receipt. Resume it through finance operations.")
-            result = department(close, args.role, args.module, preview=args.command == "plan")
+            result = department(close, args.role, args.module, preview=args.command == "plan", objectives=args.objective,
+                                inquiry=inquiry_fields(vars(args)))
             if args.command == "run" and args.brief:
                 result = _receipt_index(result)
         print(json.dumps(result, ensure_ascii=True))

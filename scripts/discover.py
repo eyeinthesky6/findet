@@ -37,6 +37,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from finmath import (  # noqa: E402
     FinDataError,
     atomic_write_text,
+    workspace_status,
     parse_optional_date,
     sha256_file,
     validate_unique_headers,
@@ -252,7 +253,8 @@ def _brief_sources(inputs: list[Path | str]) -> dict[str, Any]:
                 packet["deferred"] = "Could not read safely. Inspect separately."
         if capped:
             break
-    return {"scope": "First look only. Check one lead against the original rows and possible offsets. "
+    return {"workspace": workspace_status(),
+            "scope": "First look only. Check one lead against the original rows and possible offsets. "
             "Repeated numbers alone do not establish duplicate payments.",
             "compare": "discover.py compare --input <file> --row <example> --match <column> --show <column1,column2>. "
             "Count the header and blank rows. Choose a stable reference that can also find offsets. "

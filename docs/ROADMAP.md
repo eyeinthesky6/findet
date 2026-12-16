@@ -1,5 +1,13 @@
 # Execution plan and gates
 
+## Owner-led work across sessions
+
+Use the four priorities in the owner audit of 16 December 2026. Reuse the workspace index, taskboard and company register. Detect missing projections on read and repair them on authorized continuation. Carry the owner's request, alternatives, source handles and success criteria through the same handoff. Keep the startup response small. Let the agent compose checks for a new question without a code change. Retain the existing examples and signed workflow boundaries. Compare separate Hermes sessions with identical public records, then verify the calculations and authority independently.
+
+## Continuous owner review
+
+Reuse the case journal and taskboard as work history and the company store for decisions. Synchronize dependent tasks together. Resolve scope before limiting history, rank obligations across periods, verify source changes and return a bounded restart view. Preserve the full agenda and detailed resume for inspection. Connect a statement answer to a proposal without inventing a company identity or authorizing execution. Extend the existing role catalog and exact scenario tools for common owner decisions. Exercise a new company, a competing deadline, an interrupted review, a correction and a later period. Use the existing opt-in scheduler and provider controls.
+
 ## Statement comparisons and owner verification
 
 Reuse the evidence manifest, original source rows, exact arithmetic, case tasks and final report review. Bind each comparison to its metric, period columns, units and cited rows. Offer a compact preview and a single save command for agents working with dated statement tables. Keep the same review for hand-written answers, preserve existing case history, and withhold ambiguous comparisons. Test altered figures, dates, percentages and citations before repeating the isolated host trial. Defer unrestricted interpretation of arbitrary prose and new infrastructure.

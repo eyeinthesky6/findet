@@ -64,7 +64,7 @@ from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
-from statement_claims import check_claims  # noqa: E402
+from statement_claims import check_claims, confirmed_columns  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -1528,8 +1528,9 @@ def review_case_deliverables(
             try:
                 checked_spans, issues, comparison_count = check_claims(
                     summary_text, references, registered_sources, mentions, _SCALE_FACTORS,
-                    statement_scope.get("period", manifest.get("case_meta", {}).get("period", "")),
-                    statement_scope.get("currency", ""))
+                    manifest.get("case_meta", {}).get("statement_end") or statement_scope.get(
+                        "period", manifest.get("case_meta", {}).get("period", "")),
+                    statement_scope.get("currency", ""), confirmed_columns(manifest, journal))
             except (OSError, ValueError, FinDataError, DecimalException) as exc:
                 issues = [str(exc)]
             for issue in dict.fromkeys(issues):

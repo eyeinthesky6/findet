@@ -572,6 +572,15 @@ def configured_workspace() -> Path | None:
     return path.resolve()
 
 
+def workspace_status() -> dict[str, Any]:
+    """Expose the effective host binding before the agent chooses where to save."""
+    root = configured_workspace()
+    if root is None:
+        return {"status": "unset", "needed": "A private, persistent workspace authorized by the owner. Set FINDET_WORKSPACE before saving."}
+    return {"status": "configured", "path": str(root), "indexed": (root / ".findet-memory" / "index.sqlite3").is_file(),
+            "resume": "finance_operations.py next --brief"}
+
+
 def workspace_write_path(path: str | Path, *, within: str | Path | None = None) -> Path:
     """Resolve a write against every active boundary, including symlink targets."""
     target = Path(path).expanduser().resolve()

@@ -7,6 +7,7 @@ hypothesis>=6.177.1
 pytest>=9.2.0
 pytest-benchmark>=5.3.1
 pytest-cov>=7.1.0
+pytest-xdist>=3.9.0
 time-machine>=3.6.0
 # Run the Git hooks and validate their protected-file approval records.
 pre-commit>=4.7.0

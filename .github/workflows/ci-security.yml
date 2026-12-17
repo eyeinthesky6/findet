@@ -70,9 +70,15 @@ jobs:
       - name: Run Bandit static security check
         run: python tools/run_bandit.py --require-bandit
 
-      - name: Run pytest with coverage
+      - name: Run pytest in parallel (PR fast feedback)
+        if: github.event_name == 'pull_request'
         # The stdlib matrix measures the scaling budget without coverage overhead.
-        run: python -m pytest -q --benchmark-disable --cov=scripts --cov-report=term-missing -k "not test_scaling_5000_rows_under_budget"
+        run: python -m pytest -q -n auto --benchmark-disable -k "not test_scaling_5000_rows_under_budget"
+
+      - name: Run pytest with coverage
+        if: github.event_name != 'pull_request'
+        # Run coverage in parallel on push and manual dispatches while keeping PRs fast.
+        run: python -m pytest -q -n auto --benchmark-disable --cov=scripts --cov-report=term-missing -k "not test_scaling_5000_rows_under_budget"
 
   windows-recovery:
     name: Windows Case Recovery

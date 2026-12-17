@@ -595,3 +595,19 @@ def test_india_budget_discovery_through_evidence_backed_followup(tmp_path: Path,
     result, = _run("finance_decisions.py", "list", "--case-dir", may)["items"]
     assert result["decision_id"] == decision_id and result["status"] == "completed"
     assert result["outcome_review"]["evidence"][0]["evidence_id"] == evidence
+
+
+def test_in_process_runner_preserves_json_errors_and_sibling_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    import finance_close
+
+    case = _case(tmp_path, "2026-04")
+    resumed, code = finance_close._run("case_manager.py", "resume", "--case-dir", case, "--json")
+    assert code == 0 and resumed["case_id"] == "close-2026-04"
+
+    bad_cli, bad_code = finance_close._run("case_manager.py", "--unknown-flag")
+    assert bad_code == 2 and "error" in bad_cli
+
+    assert finance_close._in_process_main("nonexistent_script.py") is None
+    monkeypatch.setattr(sys.modules["case_manager"], "__file__", str(tmp_path / "other" / "case_manager.py"))
+    assert finance_close._in_process_main("case_manager.py") is None

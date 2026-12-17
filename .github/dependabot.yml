@@ -2,6 +2,11 @@ version: 2
 updates:
   - package-ecosystem: "github-actions"
     directory: "/"
+    groups:
+      release-artifacts:
+        patterns:
+          - "actions/upload-artifact"
+          - "actions/download-artifact"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5

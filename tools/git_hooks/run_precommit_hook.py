@@ -133,6 +133,9 @@ def main() -> int:
     ]
 
     env = os.environ.copy()
+    # Tests and the blind evaluator read UTF-8 from nested Python commands.
+    # Pass the mode through pre-commit to avoid the Windows legacy pipe encoding.
+    env["PYTHONUTF8"] = "1"
     python_dir = os.path.dirname(sys.executable)
     scripts_dir = os.path.join(python_dir, "Scripts")
     env["PATH"] = os.pathsep.join(part for part in (python_dir, scripts_dir, env.get("PATH", "")) if part)

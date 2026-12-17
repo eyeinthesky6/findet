@@ -107,11 +107,11 @@ jobs:
           - os: ubuntu-latest
             asset: osv-scanner_linux_amd64
             binary: osv-scanner
-            sha256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
+            sha256: 8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494
           - os: windows-latest
             asset: osv-scanner_windows_amd64.exe
             binary: osv-scanner.exe
-            sha256: 7121dcf420aefbbf89a7f0050c4d3094e079ff93afd334dfc96f16b02ec85800
+            sha256: ab2fb619a98d3288f99d275e4076054abf70d0acdc79b27a88c083533d2aed47
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -120,9 +120,10 @@ jobs:
         with:
           # The OCR trial's RapidOCR package supports Python 3.12.
           python-version: "3.12"
-      - name: Install verified OSV Scanner 2.7.1
+      - name: Install verified OSV Scanner
         shell: pwsh
         env:
+          FINDET_OSV_VERSION: v2.8.0
           FINDET_OSV_ASSET: ${{ matrix.asset }}
           FINDET_OSV_BINARY: ${{ matrix.binary }}
           FINDET_OSV_SHA256: ${{ matrix.sha256 }}
@@ -130,7 +131,7 @@ jobs:
           $scannerDir = Join-Path $env:RUNNER_TEMP "findet-osv"
           New-Item -ItemType Directory -Path $scannerDir | Out-Null
           $scanner = Join-Path $scannerDir $env:FINDET_OSV_BINARY
-          Invoke-WebRequest "https://github.com/google/osv-scanner/releases/download/v2.7.1/$env:FINDET_OSV_ASSET" -OutFile $scanner
+          Invoke-WebRequest "https://github.com/google/osv-scanner/releases/download/$env:FINDET_OSV_VERSION/$env:FINDET_OSV_ASSET" -OutFile $scanner
           if ((Get-FileHash $scanner -Algorithm SHA256).Hash -ne $env:FINDET_OSV_SHA256) {
             throw "OSV Scanner checksum mismatch"
           }

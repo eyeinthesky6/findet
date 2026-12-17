@@ -3,11 +3,12 @@
 ruff>=0.17.7
 mypy>=2.5.0
 bandit>=1.9.4
-hypothesis>=6.173.3
+hypothesis>=6.177.1
 pytest>=9.2.0
 pytest-benchmark>=5.3.1
 pytest-cov>=7.1.0
 time-machine>=3.6.0
-# Protected-file approval records are validated by the development hook.
-pydantic>=2,<3
-PyYAML>=6
+# Run the Git hooks and validate their protected-file approval records.
+pre-commit>=4.7.0
+pydantic>=2.14.4,<3
+PyYAML>=6.0.5

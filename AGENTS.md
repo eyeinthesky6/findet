@@ -6,6 +6,13 @@ Use [GitHub #32](https://github.com/eyeinthesky6/findet/issues/32) and the [road
 
 One virtual finance department uses shared cases, company memory, evidence and decisions. Keep roles and checks callable independently and composable across the loop from goal and discovery through analysis, action, outcome and refresh. Preserve proven checks, forensic capabilities, state formats, reports and history. When replacing capabilities, migrate callers, retain provenance and provide evidence and rollback.
 
+## Continue existing work
+
+- Start in the shared checkout. Check `git status -sb`, `git worktree list`, `git stash list` and `git branch -avv`. Refresh remote refs when available and check open PRs for the same objective. Never assume a clean checkout means the other worktrees are clean.
+- Compare the request with current `origin/main`, recent merges, the responsible code and its tests. Check for squash merges and later replacements before replaying a patch. Reuse the matching branch or PR. If the work already exists, verify it and address only the gap.
+- For new changes, start one short-lived branch from current `origin/main`. Use the existing checkout unless isolation is needed. Record unfinished work on the existing PR or in the relevant roadmap entry with its branch, tested commit and next step. Keep private case data out of Git.
+- Before merging, verify the actual PR diff and required checks on its current head. After an authorized merge, confirm the result on `origin/main` and check post-merge CI. Fast-forward a clean local `main`. Within authorized cleanup, retire only the merged task's branches and worktrees after checking their tips, open PRs, edits and ignored outputs. Preserve unique work and verify recovery before dropping any stash or removing a dirty checkout.
+
 ## Find the implementation
 
 Start with the [capability map](docs/ARCHITECTURE.md#capability-map) and the [installed skill](SKILL.md). Follow the relevant row to the playbook, script and focused tests. Use the [command guide](references/cli-routing.md) for arguments and the [evidence map](docs/EVIDENCE-AND-CAPABILITY-MAP.md) for source limitations.

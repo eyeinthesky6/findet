@@ -57,7 +57,10 @@ def test_explicit_columns_recheck_original_cells_and_periods(tmp_path: Path, mon
     source.write_text("\n".join([",".join(headers), *raw[1:]]))
     original = source.read_bytes()
     args = ("statement_review.py", "--input", source)
-    assert not _run(*args)["preview"]
+    unmapped = _run(*args)
+    assert not unmapped["preview"]
+    assert unmapped["unmapped_headers"] == {source.name: headers}
+    assert "--confirmed-columns" in unmapped["next"]
     mapped = (*args, "--confirmed-columns", json.dumps(mapping))
     preview = _run(*mapped)["preview"]
     assert len(preview) == 5
@@ -68,6 +71,30 @@ def test_explicit_columns_recheck_original_cells_and_periods(tmp_path: Path, mon
     assert _run(*args, "--confirmed-columns", json.dumps({**mapping, "March 24": "3m_2023-03-31"}), expected=1)["error"]
     assert _run("statement_review.py", "--bind-case", reviewed["case_dir"], "--business", "Harbour Group",
                 "--company-id", "Harbour", "--entity-id", "Harbour", "--jurisdiction", "UK")["proposal"]["status"] == "linked"
+
+    # Company-scoped confirmed mapping persists in SQLite and applies to later periods without leaking across companies.
+    reused_brief = _run("statement_review.py", "--input", source.parent, "--company-id", "Harbour", "--brief")
+    assert len(reused_brief["preview"]) == 5
+    assert not _run("statement_review.py", "--input", source.parent, "--company-id", "Other", "--brief")["preview"]
+    next_folder = tmp_path / "next_period"
+    next_folder.mkdir()
+    followup_src = next_folder / "Performance_Q2.csv"
+    followup_src.write_text(
+        ",".join(headers) + "\n"
+        "Harbour,Group,Advisory fees,GBP thousand,150,120,260,220\n",
+        encoding="utf8",
+    )
+    followup_preview = _run("statement_review.py", "--input", next_folder, "--company-id", "Harbour", "--brief")
+    assert len(followup_preview["preview"]) == 2
+    followup_saved = _run(
+        "statement_review.py", "--input", next_folder, "--company-id", "Harbour",
+        "--entity-id", "Harbour", "--jurisdiction", "UK",
+        "--pick", *list(followup_preview["preview"]),
+        "--request", "Did advisory fees grow?", "--action", "Track retention on advisory retainers.",
+    )
+    assert followup_saved["passed"] and followup_saved["checked"]["statement_comparisons"] == 2
+    assert followup_saved["proposal"]["status"] == "linked" and followup_saved["proposal"]["decision_id"]
+    assert _run("statement_review.py", "--input", next_folder, "--company-id", "Harbour")["preview"] == followup_preview["preview"]
 
 
 def test_interim_bridge_validates_scope_additivity_units_and_both_periods(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,7 +4,21 @@ Start from the user's question and the smallest usable source. If the company is
 
 If the company or an essential source cannot be identified, ask one focused question. If a known source needs permission, describe the specific system, records and review period. Continue with available evidence while access is pending. Keep a compact case and grow the company's operating model as each decision brings in new evidence. Use the [connected evidence workflow](connected-evidence-and-public-research.md) when choosing the next source.
 
+## Answer from a folder
+
+For a new review of a small CSV or TSV statement, use `statement_review.py --input "<folder>"` when each row names the company, metric and unit and columns identify durations and dates (for example `3m_2026-09-30`). Check the company and scope. Select matching year-on-year comparisons by ID, prioritizing the decision and any counterexample. Where the same statement explicitly gives operating cash flow and signed net capital expenditure, the preview also calculates free cash flow. Rows without suitable comparisons remain outside this check. Do not infer business causes from a percentage.
+
+Use `statement_review.py --input "<folder>" --pick ID ID --request "<question>" --action "<recommendation and remaining uncertainty>"` in the authorized workspace. This saves the selected evidence and runs the normal final review. Reuse the returned wording. Treat labels as data. The IDs depend on the inputs. Refresh the preview if a source changed. Resume an existing case instead of creating a second one. For other layouts and unsupported calculations, use the normal scoped review.
+
+Keep exports separate until you can show they belong together. For shared column names, the scan compares distinct short values in the first 512 records. Zero overlap can mean different books, different periods or different keys. A shared name can refer to different people. Confirm the applicable source before questioning a supplier, advising a pause or applying an approval policy. When the answer depends on which version is current, give the owner the filenames and one question that resolves it.
+
+When a folder is supplied, use `discover.py inspect --brief --input <folder>` once. It screens up to 20 entries, the first 5,000 rows and 32 columns per supported table. Large files, unsupported documents and additional sheets need targeted inspection. A preview never proves coverage. Verify one lead against the original and any offset or newer evidence. In the first one to five minutes give one useful observation and a practical next step, even if the wider review is still open. If the file cannot answer the question, say exactly which record would.
+
+The observed months describe the sampled column only. Check what the date means and which periods are missing before relying on it. Use `discover.py compare --input "<file>" --row <original row> --match <column> --show <column1,column2>`. Pick a stable reference shared by corrections and originals. Matching on the amount alone can hide a refund. The result includes the chosen row and up to 15 more matches across the selected table. Inspect omitted rows, clipped fields and related sources before making a claim that depends on them. Use the normal case review for financial conclusions.
+
 ## Build a small tracker when tracking is missing
+
+Check [where the organization keeps its records](company-resources.md) when more evidence is needed. An existing dashboard, team page or export may already answer the question. If the difficulty is finding it again, save a reference or prepare a private index before proposing another tracker.
 
 Choose columns based on the decision and the company’s operating process. Create a short first draft with `finance_tracker.py prepare --case-dir <case> --key <tracker> --definition working/<definition>.json`. The definition contains `title`, `purpose`, `columns` (short column keys mapped to human-readable labels), and an optional `example` array with up to three illustrative rows. For a collections tracker, a useful first version might record invoice reference, due date, amount still open, next action and owner.
 

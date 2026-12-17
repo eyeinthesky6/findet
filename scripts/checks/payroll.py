@@ -69,7 +69,7 @@ def _net_pay(row: dict[str, Any]) -> Decimal | None:
 
 
 def _gross_pay(row: dict[str, Any]) -> Decimal | None:
-    gross = first_supplied(row, "gross_pay", "gross_salary", "ctc", "salary", "total_earnings")
+    gross = first_supplied(row, "gross_pay", "gross_salary", "gross_earnings", "total_earnings", "ctc", "salary")
     return parse_decimal(gross, "gross_pay") if gross is not None else _net_pay(row)
 
 
@@ -103,7 +103,7 @@ def check_payroll_reconciliation(
     currency = require_single_currency(all_rows + ((statutory_challans or []) if indian_statutory_scope else []), default_currency)
     for record in all_rows:
         for field in ("net_pay", "net_salary", "payable_amount", "paid_amount", "gross_pay", "gross_salary",
-                      "ctc", "salary", "total_earnings", "fnf_payout", "notice_shortfall_amount", "notice_recovery_due",
+                      "ctc", "salary", "total_earnings", "gross_earnings", "total_deductions", "fnf_payout", "notice_shortfall_amount", "notice_recovery_due",
                       "salary_advance_balance", "advance_due", "unreturned_assets_value", "asset_recovery_due",
                       "recovery_deducted", "recoveries", "allowance", "overtime", "reimbursement"):
             if field in record:
@@ -120,7 +120,7 @@ def check_payroll_reconciliation(
     reg_by_key: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
     statutory_fields = {
-        "epf": ("epf", "pf", "pf_deduction"),
+        "epf": ("epf", "pf", "pf_deduction", "employee_pf"),
         "esic": ("esic", "esi"),
         "pt": ("pt", "professional_tax"),
         "tds": ("tds", "tds_24q"),
@@ -128,6 +128,9 @@ def check_payroll_reconciliation(
     statutory_deducted: dict[str, Decimal] = defaultdict(Decimal)
     statutory_rows: dict[str, list[dict[str, Any]]] = defaultdict(list)
 
+    net_total = Decimal("0")
+    missing_net = []
+    arithmetic_checked = 0
     for row in payroll_register:
         eid = _emp_id(row)
         bank = _emp_bank(row)
@@ -141,6 +144,28 @@ def check_payroll_reconciliation(
             reg_by_name[nname].append(row)
         reg_by_key[ekey].append(row)
 
+        stated_net = first_supplied(row, "net_pay", "net_salary", "payable_amount")
+        net = parse_decimal(stated_net, "net_pay") if stated_net is not None else None
+        if net is None:
+            missing_net.append(row)
+        else:
+            net_total += net
+        gross = first_supplied(row, "gross_pay", "gross_salary", "gross_earnings", "total_earnings")
+        deductions = first_supplied(row, "total_deductions")
+        if gross is not None and deductions is not None and net is not None:
+            arithmetic_checked += 1
+            expected = parse_decimal(gross, "gross earnings") - parse_decimal(deductions, "total deductions")
+            if net != expected:
+                findings.append({
+                    "kind": "payroll_gross_to_net_difference", "employee_key": ekey,
+                    "status": "verified_discrepancy", "evidence_confidence": "high",
+                    "currency": currency, "excess_amount": fmt_report_amount(abs(net - expected), currency),
+                    "calculation": f"For {ekey}, gross earnings less deductions give {currency} {fmt_report_amount(expected, currency)}. "
+                                   f"The register shows net pay of {currency} {fmt_report_amount(net, currency)}.",
+                    "alternative_explanations": ["Check separately paid adjustments, reimbursements and rounding."],
+                    "citations": [make_citation(row)],
+                })
+
         if indian_statutory_scope and statutory_challans is not None:
             for head, fields in statutory_fields.items():
                 raw = first_supplied(row, *fields)
@@ -149,6 +174,10 @@ def check_payroll_reconciliation(
                 if amount:
                     statutory_deducted[head] += amount
                     statutory_rows[head].append(row)
+
+    if missing_net:
+        coverage.append({"kind": "payroll_net_pay_missing", "detail": "Confirm missing net pay before totaling the register.",
+                         "citations": [make_citation(row) for row in missing_net[:5]]})
 
     # 1. Repeated entries for the same payroll component.
     for ekey, erows in sorted(reg_by_key.items()):
@@ -256,7 +285,7 @@ def check_payroll_reconciliation(
                 "citations": [make_citation(row, "Bank payout with unresolved employee identity") for row in unresolved_bank_rows],
             })
     else:
-        coverage.append({"kind": "bank_payments_missing", "detail": "No --bank-payments provided; payroll-to-bank tie-out skipped."})
+        coverage.append({"kind": "bank_payments_missing", "detail": "Get the salary bank export to check who was paid and how much."})
 
     # 3. Month-over-Month Payroll Variance
     if prior_payroll is not None and mom_min_amount is not None:
@@ -391,6 +420,8 @@ def check_payroll_reconciliation(
         },
         input_summary={
             "payroll_register_rows": len(payroll_register),
+            "net_pay_total": fmt_report_amount(net_total, currency) if payroll_register and not missing_net else None,
+            "gross_to_net_checked": arithmetic_checked,
             "bank_payments_rows": len(bank_payments or []),
             "prior_payroll_rows": len(prior_payroll or []),
             "statutory_challans_rows": len(statutory_challans or []),

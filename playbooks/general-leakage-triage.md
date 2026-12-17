@@ -31,7 +31,7 @@ python "<SKILL_DIR>/scripts/verify_checks.py" bank-activity --input "<case-dir>/
 
 Read the full-period result and the running balance result independently. When the statement supplies only a running balance, the first printed value can anchor checks from the second posting onward. If a running balance is missing, that breaks the row-by-row comparison at that point. If a transaction is excluded or disputed, resolve it before checking the statement balances. Report the first broken comparison and both source rows if available. A difference can come from an omitted row, wrong sign or order, an extraction problem, or the source itself. Confirm the original bank record before assigning a cause.
 
-When the same original statement prints total debits or credits, pass `--printed-debits` and/or `--printed-credits` with `--totals-row` if its locator is available. FinDet checks those gross amounts independently. Errors in both directions can cancel in the net balance. Preserve conflicting published figures and test any proposed correction on a separate working copy. [Public Indian company replays](../docs/REAL-WORLD-PILOT-AND-LESSONS.md#actual-indian-company-bank-exhibits)
+When the same original statement prints total debits or credits, pass `--printed-debits` and/or `--printed-credits` with `--totals-row` if its locator is available. FinDet checks those gross amounts independently. Errors in both directions can cancel in the net balance. Preserve conflicting published figures and test any proposed correction on a separate working copy.
 
 ### Follow the cash patterns that can change a decision
 

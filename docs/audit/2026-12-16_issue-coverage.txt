@@ -1,0 +1,1750 @@
+FinDet   /   GitHub requirement trace   /   16 December 2026
+
+Read with the product-intent architectural review. Line numbers count from the first line of the issue body or the linked comment, including blank lines. Sections group related lines. Separate entries identify each checkbox and selected scenarios. The assessment refers to the local build at 2298a7a. A tested slice is narrower than full product acceptance.
+
+#1    Body    closed
+https://github.com/eyeinthesky6/findet/issues/1
+
+Lines 1–24    Section    Keep
+Verification foundation
+Closed. Keep the five dimensions. Separate the checked figure from what a user infers from it.
+scripts/finverify.py
+
+Lines 25–58    Section    Tested slice
+Implementation and acceptance
+Finding-level verification and owner checks exist. Narrow comparisons do not establish causal claims.
+scripts/review_report.py
+
+#1    Comment 1    closed
+https://github.com/eyeinthesky6/findet/issues/1#issuecomment-7489089066
+
+Lines 1–2    Section    Research
+Learning from feedback
+Require a privately selected and independently scored evaluation set.
+scripts/feedback_transport.py
+
+#1    Comment 2    closed
+https://github.com/eyeinthesky6/findet/issues/1#issuecomment-7581046210
+
+Line 1    Section    Keep
+Integration checkpoint
+Preserve the implemented verification contract.
+scripts/finverify.py
+
+#22    Body    closed
+https://github.com/eyeinthesky6/findet/issues/22
+
+Lines 1–13    Section    Separate or deferred
+Optional local inference
+Closed by owner. Let the host provide models without adding an inference dependency.
+docs/ROADMAP.md
+
+#22    Comment 1    closed
+https://github.com/eyeinthesky6/findet/issues/22#issuecomment-7469772900
+
+Lines 1–5    Section    Separate or deferred
+Candidate model
+Conditional research only.
+docs/ROADMAP.md
+
+#22    Comment 2    closed
+https://github.com/eyeinthesky6/findet/issues/22#issuecomment-7580519034
+
+Line 1    Section    Separate or deferred
+Owner closure
+Runtime choice remains with the host.
+docs/ROADMAP.md
+
+#28    Body    open
+https://github.com/eyeinthesky6/findet/issues/28
+
+Lines 1–25    Section    Keep
+India before international expansion
+Prove recurring India outcomes before expanding the acceptance claim.
+docs/ROADMAP.md
+
+Lines 26–46    Section    Partial
+Professional use and jurisdiction references
+Check legal entity and applicable basis with a practitioner for each country.
+references/jurisdiction-packs.md
+
+Lines 47–62    Section    Partial
+Whole business discovery
+The role catalog covers many links but still relies on the agent to reconstruct a mixed business.
+scripts/finance_department.py
+
+Line 52    Scenario or requirement    Partial
+Sales and acquisition
+Price and contribution checks help. Prove channel returns after refunds and acquisition costs.
+scripts/checks/profitability.py
+
+Line 53    Scenario or requirement    Partial
+Revenue and receipts
+Trace delivery to invoice to actual receipt including exceptions.
+scripts/checks/collections.py
+
+Line 54    Scenario or requirement    Partial
+Procurement
+Test changed beneficiary and missing acceptance with counterevidence.
+scripts/checks/process_gaps.py
+
+Line 55    Scenario or requirement    Partial
+Operations and stock
+Verify quantities and unbilled output with independent records.
+scripts/checks/operational_review.py
+
+Line 56    Scenario or requirement    Partial
+Assets and working capital
+Trace idle assets and deferred obligations into a funding decision.
+scripts/checks/asset_continuity.py
+
+Line 57    Scenario or requirement    Partial
+People
+Show eligibility, attendance and settlement for an original pay run.
+scripts/checks/payroll.py
+
+Line 58    Scenario or requirement    Field proof
+Customer retention
+Show refunds, concessions and service cost through retained margin.
+scripts/checks/collections.py
+
+Line 59    Scenario or requirement    Field proof
+Corporate controls
+Prove group eliminations and filing support with original records.
+scripts/finance_close.py
+
+Lines 63–78    Section    Field proof
+Multiple models and mobility
+Validate shared assets, rates and customer-level economics without an industry switch.
+scripts/money_map.py
+
+Line 70    Scenario or requirement    Field proof
+Fleet and subscriptions
+Test vehicle economics, utilization, finance and leakage together.
+scripts/checks/asset_continuity.py
+
+Line 71    Scenario or requirement    Field proof
+Managed logistics
+Match contract, work completed and cash received on the same jobs.
+scripts/checks/operational_review.py
+
+Line 72    Scenario or requirement    Field proof
+Marketplace
+Prove gross versus net revenue and settlement offsets.
+scripts/checks/working_capital.py
+
+Line 73    Scenario or requirement    Field proof
+EV charging and swapping
+Prove metered usage through billing and collections.
+scripts/checks/operational_review.py
+
+Line 74    Scenario or requirement    Field proof
+Dealer and service economics
+Trace margin across inventory, warranty and finance.
+scripts/checks/profitability.py
+
+Line 75    Scenario or requirement    Field proof
+Mixed business models
+Demonstrate three business lines with distinct economics and shared costs.
+scripts/money_map.py
+
+Lines 79–87    Section    Field proof
+Pilot and rollout
+Do not infer overseas or mobility readiness from a single India filing.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Line 80    Checkbox    Partial
+Inventory existing code and identify exact India-specific and mobility-specific assumptions; reuse or generalize before adding.
+Record which assumptions are jurisdiction rules versus company mappings.
+references/jurisdiction-packs.md
+
+Line 81    Checkbox    Field proof
+Add modular UK/UAE/US country intelligence, official professional/regulatory listings and truthful capability coverage; verify representative records with jurisdiction-appropriate professionals before advertising validated statutory coverage.
+UK, UAE and US packs exist. Practitioner validation and professional scope need evidence.
+references/jurisdiction-packs.md
+
+Line 82    Checkbox    Partial
+Show one single-file free/read-only quick check and incremental deeper investigation using existing skill; no forced signup, subscription or paywall build in this issue. First handful of CA/CPA/design partners free, collect structured feedback.
+Single-file inspection works. Demonstrate the next investigation with no operator translation.
+scripts/discover.py
+
+Line 83    Checkbox    Field proof
+Demonstrate same agent discovering multiple simultaneous business models and composing the relevant checks, plus non-mobility portability; show coverage gaps rather than claiming universal detection.
+Mixed-model cases need one blind run with pooled costs and no double counting.
+docs/DEPARTMENT-REPLAY.md
+
+Line 84    Checkbox    Field proof
+Compare practitioner review and generic Claude/Codex on the same anonymized inputs: incremental true findings, false positives, evidence accuracy, repeat usage and effort saved. Retain Decimal/source citation/parity gates; use focused representative smoke/evidence checks and existing repo quality gates, not a new sprawling test framework.
+No matched comparison with an unassisted agent and a practitioner established.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Line 85    Checkbox    Partial
+Update existing SKILL.md/capabilities/product docs concisely, not a new documentation tree. Keep local-first/read-only default, authorization boundaries, privacy notice for model-hosted data, and existing investigative safeguards.
+Installed local skill and concise guide exist. Check where the actual host discovers it.
+SKILL.md
+
+#28    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/28#issuecomment-7489088128
+
+Lines 1–11    Section    Research
+Professional directories, workflow and research
+Use official sources for applicability. Compare unassisted and assisted agents with a reviewer. Keep raw company learning private.
+references/jurisdiction-packs.md
+
+#29    Body    open
+https://github.com/eyeinthesky6/findet/issues/29
+
+Lines 1–50    Section    Separate or deferred
+Engineering automation experiment
+Separate factory installation, upgrades and reviewer trials from customer-facing operations.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 7    Checkbox    Separate or deferred
+Read current Paperclip installation, CLI installation and release changelog. Check actual current stable release, host prerequisites, existing installations and available credentials before changing anything. Use stable, record exact versions; no canary/main build by default. Prefer Windows WSL2/Linux, normal non-root user, existing laptop and embedded PostgreSQL; no Docker, VPS or paid subscription prerequisite. Current docs list Node.js 24+ and pnpm. Check WSL/Node/pnpm/Git/gh/Python and actual Runner support; resolve missing prerequisites with owner where required. Official quickstart: `npx paperclipai onboard --yes` (defaults; use interactive onboarding if needed), local URL `http://localhost:3100`. Do not run as root/admin. Verify `paperclipai --version`, `paperclipai doctor`, local UI and restart. Install only on owner's authorized machine, not a temporary agent cloud environment.
+Development tooling experiment. No installation acceptance established.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 8    Checkbox    Separate or deferred
+Create one FinDet project/company with goal: improve validated financial-investigation capability and deliver a useful design-partner pilot. Set project's workspace to a clean authorized clone of this repository, base main. Use official GitHub workspace/PR recipe and connector setup. Prefer repo-scoped GitHub App or narrowly scoped token; only FinDet, no all-repo grant. Keep GitHub issues/PRs the durable project record, Paperclip the execution coordinator. Link tasks to existing issues and branches; use native integration if supported. No custom synchronization daemon. Credentials in existing approved secret storage, not repo, task text, logs, or public issues. Check available legitimate provider CLI auth/subscription/API credits; free open-source software is not free inference. Owner approves spend cap before autonomous runs; never assume account access or quota.
+A factory workspace is separate from customer company state.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 9    Checkbox    Separate or deferred
+Set up minimal roles using Paperclip's existing review/approval features: Research/PM, Developer, independent Reviewer. Start with manual task assignment and one bounded run, not a fleet of recurring heartbeats. Research role investigates insufficient issues, primary sources and current repo, checks prior decisions/PRs, records proposed work and acceptance evidence. Developer implements only the selected approved bounded item in an isolated worktree/branch, opens PR; reviewer checks actual results, changes and evidence. Owner approves merge/release. Avoid repetitive chatter; issue/PR and shared artifacts are handoffs. No self-modifying FinDet runtime, autonomous public release or payment/financial actions.
+Engineering role separation needs an independent review trial.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 10    Checkbox    Separate or deferred
+Open dashboard, demonstrate task/approval/review and mobile browser/PWA on supported host if useful. For initial local pilot no public exposure required. If mobile access needed, use authenticated private access; later consider experimental Dot connection or private MCP, with explicit owner approval, authenticated stable HTTPS endpoint, one-time pairing and narrow permissions. Dot keeps its own memory/apps and external billing; stopping Paperclip does not necessarily stop external assistant. Do not expose local unauthenticated server, install custom MCP or make cloud host a launch blocker.
+No verified factory dashboard or approval demonstration located.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 18    Checkbox    Separate or deferred
+Record matrix: harness/version, provider/model, local/remote execution, cost/access, workspace isolation, task execution, resume/reassign, PR, review and failure behavior. Compare same task and inputs, avoid duplicate write effects; changing model or harness may start fresh session. Persist exact task, research, branch/commit and outstanding work in durable artifacts so another harness can continue without reconstructing from chat. Test one interrupted/reassigned task with no duplicate commits/PRs or lost work. No claim of seamless state transfer/automatic cross-harness failover without proof.
+The finance host trials do not prove a software factory matrix.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 22    Checkbox    Separate or deferred
+Baseline existing repo before factory changes. Start with one narrow, useful part of #1 or #28: e.g. financial claim verifier checking source, period, currency/unit, accounting definition and formula, or a bounded multi-business/jurisdiction investigation case. Research first, avoid duplicating implemented checks, ask owner to select/approve scope if alternatives materially differ. Preserve Decimal math, source-row citations, mandatory report number-parity gate, read-only local files, local-first zero telemetry and user-reviewed opt-in sharing. Country statutory claims need primary sources, scope/effective period and qualified practitioner validation; do not label foreign rules supported prematurely.
+An engineering baseline is possible. Require a separate pilot record.
+docs/EVALUATION-RESULTS.md
+
+Line 23    Checkbox    Separate or deferred
+Use existing tests and blind synthetic fixtures, actual final artifacts and independent review (not fluent claims or tool success). Run documented suite `python -m unittest discover -s tests -v` and relevant existing blind eval `python eval/run_blind_eval.py --seed 20261123` as appropriate; verify current commands against repo. Compare baseline vs changed skill/harness on same inputs, include innocent lookalikes, false/missed findings, unsupported claims, exact evidence/amounts, privacy and actual case/report quality. No invented new large test platform. No private financial records, user conversations, case files or raw traces in GitHub/Paperclip shared logs; synthetic data only for this factory experiment.
+Existing blind financial tests are inputs to a factory test only.
+docs/EVALUATION-RESULTS.md
+
+Line 24    Checkbox    Separate or deferred
+Independent reviewer tests actual acceptance, requests corrections, verifies rerun; owner sees one concise recommendation, PR and evidence before release. Record time/number of human interventions, inference spend per accepted PR, research quality, defects detected and work completed. Compare manual Codex baseline. Do not confuse issue closure with product success. Keep next steps in owning issues; use existing issue #28 free CA pilot for business validation independent of factory. No outreach/price/paywall changes authorized here.
+No complete owner and independent reviewer cycle evidenced.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Line 27    Checkbox    Separate or deferred
+Document actual reproducible install/start/stop/restart/health checks, configured harnesses and dependencies, environment/auth prerequisites and upgrade notes in one short existing appropriate operational/contributor doc or linked issue record; no private paths/secret values or vendored Paperclip in skill package. Use native service commands only when ongoing local execution justified; laptop off/sleep means runs may stop. No background/auto-start service until approved.
+Product installation notes do not prove factory installation or restart.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Line 28    Checkbox    Separate or deferred
+Before update pause/drain active runs; record version/changelog and backup. Official CLI commands include `paperclipai db:backup`; database docs explain backups need separately preserved encryption key plus storage/uploads/workspace artifacts/config. Save outside Git, access-controlled. Verify restore to isolated instance; database migrations may make binary-only rollback insufficient. Use supported `paperclipai update` stable channel, `paperclipai doctor`, verify version and one task/approval after upgrade; test supported rollback/restore procedure without deleting existing data. Review release notes and adapter compatibility; no unattended upgrades. Use native skill check/update tools where useful, do not auto-publish global FinDet skills.
+Separate upgrade and restore rehearsal would be needed.
+.github/workflows/package-lifecycle.yml
+
+Line 29    Checkbox    Separate or deferred
+Maintain concise compatibility and incident notes: working version, failed experiment, actual cause, evidence, next action. If Paperclip cannot justify overhead, remove/stop it without altering FinDet's runtime or losing GitHub backlog.
+Keep compatibility and incident history with the actual experiment.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 44    Checkbox    Separate or deferred
+Compare Paperclip vs GitHub-only factory on setup/maintenance burden, research quality, approved issue-to-PR completion, review reliability, cost and required human effort. Standard public-repo GitHub-hosted runners may be free; AI inference, larger runners, external services and credentials have separate costs. For public repo, trusted maintainers' dispatch only initially, inspect external issue/PR content as untrusted, protect secrets and prevent unrestricted public comment-triggered agent runs. Verify CI triggers on bot PRs. No scheduled workflow/auto-merge/public release by default. Reuse existing GitHub CI and existing tests. No new platform unless measurable gap.
+No controlled comparison of factory cost and quality established.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 45    Checkbox    Separate or deferred
+After one successful research -> approved task -> PR -> independent evidence -> owner decision and restart/upgrade proof, recommend retain/adjust/replace factory. Only then consider India Risk Atlas (static content + already-generated source alerts; primary-source editorial checks) and Unseen (higher-risk deployed app/MCP/OAuth) separately; do not connect those repos in this pilot. Easier customer-facing agent/Auditor remains distinct; future sanitized product gap reports can feed factory through approved issues, no customer data transfer.
+Defer this adoption decision until that experiment succeeds.
+docs/OSS-EVALUATION-RESULTS.md
+
+#29    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/29#issuecomment-7516600045
+
+Lines 1–6    Section    Separate or deferred
+Freehand trial
+Optional substitute for a development harness. No finance release dependency.
+docs/OSS-EVALUATION-RESULTS.md
+
+#30    Body    open
+https://github.com/eyeinthesky6/findet/issues/30
+
+Lines 1–22    Section    Partial
+Current investigation baseline
+Core founder problem includes prevention even with no booked loss.
+tests/test_process_gaps_and_sqlite_state.py
+
+Lines 23–52    Section    Research
+Cases and detector research
+Prove traceability and incremental discovery over current checks. No default heavyweight dependency.
+references/process-control-library.md
+
+Lines 53–64    Section    Partial
+Observed process and conformance
+Preserve alternative explanations. Trace a deviation from original policy through correction and retest.
+scripts/checks/process_gaps.py
+
+Lines 65–82    Section    Partial
+Financially material processes
+See the individual control rows. A checklist does not prove automatic investigation.
+scripts/checks/operational_review.py
+
+Line 69    Scenario or requirement    Tested slice
+Supplier payment
+Payment, acceptance and control evidence have targeted tests. Field proof pending.
+scripts/checks/process_gaps.py
+
+Line 70    Scenario or requirement    Partial
+Vendor changes
+Beneficiary checks exist. Verify change authority and destination independently.
+scripts/checks/forensics.py
+
+Line 71    Scenario or requirement    Partial
+Expenses and cash
+Reconcile reimbursements, cards, receipts and exceptions.
+scripts/checks/bank_review.py
+
+Line 72    Scenario or requirement    Partial
+Order to cash
+Prove delivery to allocation and posted settlement through later adjustments.
+scripts/checks/collections.py
+
+Line 73    Scenario or requirement    Field proof
+Commission payouts
+Prove eligibility, rates and reversals from source terms without a custom calculation.
+scripts/checks/operational_review.py
+
+Line 74    Scenario or requirement    Partial
+Payroll and contractors
+Trace funding to individual credit, reversal and corrected payment.
+scripts/checks/payroll.py
+
+Line 75    Scenario or requirement    Partial
+Inventory and logistics
+Confirm quantity, ownership, utilization and disposition.
+scripts/checks/asset_continuity.py
+
+Line 76    Scenario or requirement    Partial
+Refunds, credits and write-offs
+Show original obligation, authority and settlement together.
+scripts/checks/collections.py
+
+Line 77    Scenario or requirement    Field proof
+Intermediaries and related entities
+Prove relationship, contract substance and independent service acceptance.
+scripts/checks/forensics.py
+
+Line 78    Scenario or requirement    Partial
+Independent review
+Prove access, change history and compensating review in a small team.
+scripts/checks/bank_close.py
+
+Line 79    Scenario or requirement    Partial
+Recurring spend
+Renewal screening exists. Check actual utilization and cancellation outcome.
+scripts/checks/bank_review.py
+
+Lines 83–100    Section    Partial
+Impact, citations and reporting
+Keep lost, recoverable, exposed and prevented value separate. Prove one incident across roles and periods.
+tests/test_department_coordination.py
+
+Line 91    Checkbox    Partial
+Research-backed fraud/control taxonomy and case library in skill references; source provenance and licence review. Include SME cases and practical India-first examples.
+Case taxonomy and examples exist. Extend provenance and evidence for material process variants.
+references/process-control-library.md
+
+Line 92    Checkbox    Partial
+Gap matrix versus existing checks and playbooks; only implement genuinely missing capability. Map all 73 OCP indicators to applicability/coverage, not necessarily implement all.
+Grouped indicator coverage does not demonstrate individual disposition of all 73 indicators.
+references/process-control-library.md
+
+Line 93    Checkbox    Research
+Cardinal proof of concept on an eligible example; measure runtime/package size/coverage and prove mapping and source traceability. Choose pinned default versus bundled on-demand integration based on results; verify local Windows Python 3.11+ installation and licence.
+Cardinal has a small recorded technical spike. Verify field mapping and incremental coverage first.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 94    Checkbox    Research
+PyOD and Splink incremental-value spikes; reuse scale extras and native skill integration where useful. No heavyweight compulsory ML stack.
+Optional dependencies assessed. No demonstrated lift on held-out company records.
+docs/OSS-EVALUATION-RESULTS.md
+
+Line 95    Checkbox    Partial
+Evidence-linked process reconstruction and conformance/gap review integrated into existing intake/triage/reporting, working from one file upward without a mandatory event log.
+Supplier evidence path exists. General process reconstruction needs unfamiliar workflows.
+scripts/checks/process_gaps.py
+
+Line 96    Checkbox    Partial
+Founder-friendly report separating control weaknesses, evidence gaps, verified discrepancies, suspicious patterns and independently confirmed losses. Recommendations tailored to small-team constraints.
+Evidence states and receipts exist. Prove the owner understands exposure versus loss.
+scripts/review_report.py
+
+Line 97    Checkbox    Partial
+Add targeted regression and blind synthetic cases to existing eval suite: confirmed missing receipt vs file not provided; one actor with approved compensating control; legitimate partial/batch payments; related vendor with documented legitimate relationship; service purchases with no physical GRN; source reconciliation contradiction; high anomaly score with benign explanation; one financial issue flagged by multiple rules without double-counted exposure. Test sparse bank-only inputs as well as richer evidence and measure false positives, recall on known seeded cases, coverage and runtime. Do not infer real-world fraud precision from synthetic cases.
+Several controlled failures are covered. Repeat through owner decision and later conformance.
+tests/test_process_gaps_and_sqlite_state.py
+
+Line 98    Checkbox    Tested slice
+Keep existing read-only, local-first, file:row and Decimal/report-parity guarantees. Update SKILL.md routing and references without a giant always-loaded instruction block. Record scope, limitations and benchmark results before merging.
+Preserve existing exact checks, local operation, row references and review.
+tests/test_process_gaps_and_sqlite_state.py
+
+#30    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/30#issuecomment-7540706061
+
+Lines 1–10    Section    Partial
+Discovery in the existing skill
+Keep the financial effect in scope. Ask about business practice only as needed.
+SKILL.md
+
+Lines 11–26    Section    Partial
+Discovery and control evidence
+Infer observed variants from sources and confirm alternative controls.
+scripts/checks/operational_review.py
+
+Lines 27–36    Section    Partial
+Three deliverables
+Keep findings, financial control gaps and targeted draft SOPs separate. Adoption requires its own authority.
+scripts/checks/process_gaps.py
+
+Lines 37–52    Section    Partial
+Version and re-audit
+Use approved history and record whether later transactions conform.
+scripts/finance_memory.py
+
+Line 43    Checkbox    Partial
+Main FinDet agent automatically invokes discovery when appropriate; starts from existing files, asks only evidence-driven questions and avoids unnecessary full-business interviews.
+Guidance for discovery exists. Test automatic selection from a vague concern.
+SKILL.md
+
+Line 44    Checkbox    Field proof
+Reconstructs an unfamiliar SME workflow without a predefined industry template or formal event log; distinguishes inferred, stated, observed, and approved process facts.
+Controlled review exists. Reconstruct an unseen process and record which steps are inferred.
+scripts/checks/operational_review.py
+
+Line 45    Checkbox    Tested slice
+Executes relevant existing checks against at least one identified control gap and reports what was/was not discovered.
+Supplier control tests compare acceptance and approval evidence.
+scripts/checks/process_gaps.py
+
+Line 46    Checkbox    Partial
+Separate process-gap register includes confirmed weaknesses even if no financial discrepancy is found; distinguishes missing data from missing control.
+Gap records exist. Prove a separate register even where no amount was lost.
+scripts/state_store.py
+
+Line 47    Checkbox    Partial
+Produces a usable, context-specific one-page draft SOP with control owner, approval/exception routing and evidence requirements; no fictitious thresholds or staffing.
+Proposals and references exist. Verify a business-specific one-page draft with owners and exceptions.
+references/process-control-library.md
+
+Line 48    Checkbox    Partial
+Saves approved company process knowledge privately and reuses it in a later audit, with changed-context revalidation and conformance review.
+History and policy tests exist. Prove adoption, re-audit and changed conditions on the same process.
+tests/test_finance_memory.py
+
+Line 49    Checkbox    Tested slice
+Existing single-file experience, optional libraries, Decimal, evidence citations and report review gates continue working. Evaluate sparse data, genuine benign exceptions, absent-vs-unobserved control and company-approved compensating controls.
+Core checks retained. Add blind process evaluation.
+tests/test_process_gaps_and_sqlite_state.py
+
+Line 50    Checkbox    Keep
+No mandatory standalone PM engine, workflow platform, event-log onboarding or rigid interview form.
+No generic process engine needed. Keep attention on financial consequences.
+docs/PRODUCT.md
+
+#30    Comment 2    open
+https://github.com/eyeinthesky6/findet/issues/30#issuecomment-7540738090
+
+Lines 1–7    Section    Observed gap
+Cross-session continuity obligation
+Persist meaningful progress even when the host forgets everything.
+scripts/workspace_memory.py
+
+Line 8    Section    Observed gap
+Resolve company and active objective
+The current lookup examines five recent cases before scope selection.
+scripts/finance_operations.py
+
+Line 9    Section    Observed gap
+Carry obligations to the next period
+The selected period can say no open tasks while the company has work.
+scripts/workspace_memory.py
+
+Line 10    Section    Observed gap
+Incremental saving before checkpoints
+A task write and the company projection can disagree until the next synchronization.
+scripts/case_manager.py
+
+Line 11    Section    Partial
+Reuse unchanged results
+Run cache exists. Test invalidation on policy, checker, mapping and source changes as one end-to-end flow.
+scripts/verify_checks.py
+
+Line 12    Section    Partial
+Incident history
+Continuity and correction ledgers exist. Verify one exposure and one owner across periods.
+scripts/state_store.py
+
+Line 13    Section    Partial
+Durable compact company history
+Scoped retrieval exists. Standalone quick cases miss the company link.
+scripts/finance_memory.py
+
+Lines 14–16    Section    Observed gap
+Resume summary
+Return completed, changed, due and waiting work together.
+scripts/finance_operations.py
+
+Line 17    Section    Observed gap
+Session interrupted before handoff
+Prove immediate recovery without requiring the user to identify a case.
+docs/audit/2026-12-16_follow-through.md
+
+Line 18    Section    Observed gap
+Next monthly case
+Keep the prior overdue task visible before lower-priority new work.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 19    Section    Partial
+Changed evidence
+Resume detected a changed source. Lookup alone did not flag the stale conclusion.
+scripts/verify_checks.py
+
+Line 20    Section    Observed gap
+No duplicate work
+Reversing identical selected IDs created another case. Do not infer duplicated financial impact from this test.
+scripts/statement_review.py
+
+Line 21    Section    Partial
+Scope and recovery
+Bound histories have isolation tests. Unbound company names did not prevent automatic case selection.
+tests/test_long_memory.py
+
+Lines 22–24    Section    Partial
+Save failures
+Explicit reindex state exists. Verify automatic recovery in approved locations and surface blocked repairs.
+scripts/workspace_memory.py
+
+#30    Comment 3    open
+https://github.com/eyeinthesky6/findet/issues/30#issuecomment-7613819088
+
+Lines 1–3    Section    Tested slice
+Supplier checkpoint
+Controlled supplier evidence and correction tests support this slice.
+tests/test_process_gaps_and_sqlite_state.py
+
+#31    Body    open
+https://github.com/eyeinthesky6/findet/issues/31
+
+Lines 1–24    Section    Field proof
+India assisted rollout and gates
+Historical CI issues are distinct from independent activation and update acceptance.
+.github/workflows/package-lifecycle.yml
+
+Lines 25–28    Section    Partial
+Independent installation baseline
+Verify from a released artifact in actual hosts.
+tests/test_instruction_contracts.py
+
+Lines 29–37    Section    Partial
+CI and dependency triage
+Test discovery fixed on the draft branch. Verify the exact deployable revision and outstanding dependencies.
+tests/test_instruction_contracts.py
+
+Line 32    Scenario or requirement    Tested slice
+Unittest dependency
+Local standard-library discovery fix exists on branch. Test the released revision.
+tests/test_instruction_contracts.py
+
+Line 33    Scenario or requirement    Tested slice
+Typing regression
+Historic typing blocker was corrected. Keep exact build checks.
+scripts/review_report.py
+
+Line 34    Scenario or requirement    Partial
+CI gates
+Previous branch revision passed. Current local revision is a distinct build.
+.github/workflows/package-lifecycle.yml
+
+Line 35    Scenario or requirement    Field proof
+Dependencies
+Dependency-by-dependency review was not part of this product audit.
+.github/workflows/package-lifecycle.yml
+
+Line 36    Scenario or requirement    Field proof
+Public claims
+Tie README counts to the published revision.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Lines 38–49    Section    Partial
+Reproducible distribution and trust
+Build and package machinery exists. No GitHub release listed during the audit.
+tools/build_skill_release.py
+
+Line 42    Scenario or requirement    Partial
+License and notices
+License exists. Verify archive and all applicable notices at release.
+tools/build_skill_release.py
+
+Line 43    Scenario or requirement    Partial
+Pinned build
+Rebuild from the chosen commit on each release platform.
+tools/build_skill_release.py
+
+Line 44    Scenario or requirement    Tested slice
+Archive links
+Contract tests cover release inventory and referenced guidance.
+tests/test_instruction_contracts.py
+
+Line 45    Scenario or requirement    Observed gap
+Published build
+GitHub release list was empty. No independent stable distribution shown.
+tools/build_skill_release.py
+
+Line 46    Scenario or requirement    Partial
+Install route
+Copy installer exists. Test from an unprepared supported machine.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Line 47    Scenario or requirement    Partial
+Sample and prompt
+Sample path exists. Prove use without developer help.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Line 48    Scenario or requirement    Partial
+Version and prerequisites
+Confirm the version and Python requirement on the distributed artifact.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Lines 50–61    Section    Field proof
+Independent customer validation
+Observe two or three founder or adviser users from activation through another close.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Line 54    Scenario or requirement    Field proof
+Pilot cohort
+Observe two or three authorized Indian founder or adviser pilots.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Line 55    Scenario or requirement    Field proof
+Independent activation
+Record installation friction without intervention.
+docs/INSTALL-SKILL-PACKAGE.md
+
+Line 56    Scenario or requirement    Field proof
+Broad question
+Measure selection, mapping and first decision from an unfamiliar export.
+tests/test_dumb_user_e2e.py
+
+Line 57    Scenario or requirement    Field proof
+Mixed documents
+Prove difficult inputs with original locators and solicited access.
+scripts/extract_optional.py
+
+Line 58    Scenario or requirement    Field proof
+Owner understanding
+Check ability to distinguish a loss, exposure and open evidence.
+scripts/review_report.py
+
+Line 59    Scenario or requirement    Observed gap
+Second close
+Reconcile old obligations and changed evidence at restart.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 60    Scenario or requirement    Field proof
+Outcome measures
+Collect time, repeated questions, false leads, action and result.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Lines 62–70    Section    Field proof
+Launch dependencies
+Require license, released build, actual update and recovery and independent use. Keep optional pilots apart.
+docs/ROADMAP.md
+
+#31    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/31#issuecomment-7540841013
+
+Lines 1–10    Section    Partial
+One trusted release source
+Demonstrate one approved version and independent client activation.
+scripts/install_skill.py
+
+Lines 11–17    Section    Partial
+Native updates with portable fallback
+Check-update is available. Prove it is called at the required time.
+scripts/install_skill.py
+
+Lines 18–23    Section    Partial
+Safe consent and activation
+Test pinning, failed update, in-progress work and explicit rollback.
+scripts/install_skill.py
+
+Lines 24–29    Section    Partial
+Preserving accumulated knowledge
+Recover the full workspace with live installation history.
+tests/test_long_memory.py
+
+Line 30    Section    Field proof
+Stable N to N plus one
+Observe a consenting nondeveloper receiving a compatible update.
+scripts/install_skill.py
+
+Line 31    Section    Field proof
+Interrupted upgrade
+Fail safely on an actual host during a running case.
+.github/workflows/package-lifecycle.yml
+
+Line 32    Section    Partial
+Release channels and rollback
+Verify notify, pin and rollback on the supported matrix.
+scripts/install_skill.py
+
+Line 33    Section    Field proof
+Post-update continuity
+Resume an actual company case and validate original evidence without losing approvals.
+tests/test_long_memory.py
+
+Lines 34–36    Section    Keep
+No surprise daemon
+Keep scheduling optional and verify the first wake.
+scripts/finance_operations.py
+
+#31    Comment 2    open
+https://github.com/eyeinthesky6/findet/issues/31#issuecomment-7613816985
+
+Lines 1–3    Section    Tested slice
+Windows package checkpoint
+Archive verification is narrower than automatic user activation.
+.github/workflows/package-lifecycle.yml
+
+#32    Body    open
+https://github.com/eyeinthesky6/findet/issues/32
+
+Lines 1–36    Section    Partial
+Virtual finance function
+The owner wants explanation, outlook and action. Retain the forensic foundation without taking over accounting or payments.
+docs/PRODUCT.md
+
+Lines 37–84    Section    Partial
+Positioning and capability gaps
+Specialist coverage exists. Prove one accountable recommendation and its follow-through.
+scripts/finance_department.py
+
+Lines 85–108    Section    Partial
+1. Add a company-level CFO financial model
+Snapshots and scoped KPIs exist. Reconcile one evolving company model across periods and tie it to the source systems.
+scripts/cfo_brief.py
+
+Lines 109–129    Section    Partial
+2. Upgrade cash forecast into rolling planning
+Cash forecasting and prior-bank comparison exist. Show assumptions, misses and a refreshed forecast across real closes.
+scripts/cfo_brief.py
+
+Lines 130–150    Section    Partial
+3. Add management performance / driver analysis
+Movement bridges exist. Trace a margin change to price, mix, volume and delivery cost without an invented cause.
+scripts/cfo_brief.py
+
+Lines 151–164    Section    Partial
+4. Add budget, actuals and rolling forecast
+Budget and next-month projection exist. Prove rolling revisions and actual-to-plan learning.
+scripts/finance_plan.py
+
+Lines 165–176    Section    Partial
+5. Make AR/AP actionable
+Ageing, capital and collections checks exist. Carry the owner and date through to confirmed receipt or payment.
+scripts/checks/working_capital.py
+
+Lines 177–199    Section    Partial
+6. Create the CFO decision interface
+An agent can choose specialist checks. Test all nine decisions with only a question and raw files.
+scripts/finance_department.py
+
+Line 182    Scenario or requirement    Partial
+Why did cash fall?
+Bridge bank movements, tax and working capital. Require evidence for causes.
+scripts/cfo_brief.py
+
+Line 183    Scenario or requirement    Partial
+Why did margin fall?
+Bridge revenue and costs, then trace the material product, mix or delivery shift.
+tests/test_cfo_brief_e2e.py
+
+Line 184    Scenario or requirement    Partial
+Which work earns money?
+Confirm allocation basis and unassigned costs before calling contribution profit.
+scripts/checks/profitability.py
+
+Line 185    Scenario or requirement    Partial
+Which costs increased and why?
+Budget and expense changes help. Link increases to source events before attribution.
+scripts/checks/fpa_marketplace.py
+
+Line 186    Scenario or requirement    Partial
+Can we afford a hire or capex?
+Use the dated cash schedule as well as scenario results and minimum buffers.
+scripts/finance_plan.py
+
+Line 187    Scenario or requirement    Partial
+How much must we collect?
+Match collectible cash and confirmed dates to the first binding commitment.
+scripts/checks/working_capital.py
+
+Line 188    Scenario or requirement    Tested slice
+What if sales fall by fifteen percent?
+Revenue sensitivity exists. Review the direct-cost assumption and test cash separately.
+tests/test_cfo_brief_e2e.py
+
+Line 189    Scenario or requirement    Partial
+Where can cash be released?
+Rank actionable receipts, stock and payable terms without unapproved deferrals.
+scripts/checks/working_capital.py
+
+Line 190    Scenario or requirement    Observed gap
+Which risks come first?
+Combine decisions and open exposures across periods. Current startup and inbox diverge.
+scripts/state_store.py
+
+Lines 200–214    Section    Partial
+7. Turn forensic findings into CFO economics
+Supplier credit and duplicate protection are tested. Reconcile exposure, recovery and realized savings across checks.
+tests/test_department_coordination.py
+
+Lines 215–233    Section    Partial
+8. Add recurring CFO brief / management pack
+The close generates a pack. Verify a concise decision-first version on two unprepared months.
+scripts/finance_close.py
+
+Lines 234–245    Section    Observed gap
+9. Persistence model: company memory + investigations
+The statement path can save work without a company key. Link the case to a verified company when known.
+scripts/workspace_memory.py
+
+Lines 246–354    Section    Partial
+10. CFO onboarding should remain “start with what you have”
+One file works. A second ordinary export layout defeated the shortcut. Prove fallback with no user mapping work.
+scripts/discover.py
+
+Line 267    Checkbox    Partial
+Add CFO intent/routing and one-page CFO briefing contract.
+Brief exists. Prove consistent owner priority on unseen evidence.
+scripts/cfo_brief.py
+
+Line 268    Checkbox    Tested slice
+Persist evidence-linked monthly company financial snapshots.
+Scoped snapshot versions and restarts covered.
+tests/test_cfo_brief_e2e.py
+
+Line 269    Checkbox    Tested slice
+Reuse existing 13-week cash flow and add forecast assumptions/versioning.
+Forecast assumptions, dated commitments and earlier versions covered.
+tests/test_cfo_brief_e2e.py
+
+Line 270    Checkbox    Partial
+Add period-over-period P&L/cash/AR/AP driver explanation.
+Tested bridges are narrower than complete P&L, cash and working-capital attribution.
+scripts/cfo_brief.py
+
+Line 271    Checkbox    Partial
+Integrate existing forensic findings into the CFO brief.
+Credit can be counted once. Reconcile all leakage classes in a CFO view.
+tests/test_department_coordination.py
+
+Line 272    Checkbox    Partial
+Support natural-language CFO questions over these facts.
+Generic prompt tested. The nine-question set still needs blind validation.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 273    Checkbox    Field proof
+Run on one synthetic/reference company across >=3 periods and one authorized real pilot.
+Prepared year replay is documented. No comparable consecutive original-record pilot established.
+tests/test_company_year.py
+
+Line 279    Checkbox    Tested slice
+Budget vs actual + variance explanation.
+Budget and actuals, explicit zeros and missing baselines exercised.
+tests/test_cfo_brief_e2e.py
+
+Line 280    Checkbox    Partial
+Rolling forecast.
+Next-month projection exists. Compare multiple successive revised horizons.
+scripts/finance_plan.py
+
+Line 281    Checkbox    Partial
+Customer/project/product/business-line profitability where dimensions exist.
+Business-line contribution with allocation controls. Prove reusable customer and project economics.
+scripts/checks/profitability.py
+
+Line 282    Checkbox    Partial
+DSO/DPO/working-capital trends.
+Capital bridges exist. Validate ageing, collections and supplier timing against real schedules.
+scripts/checks/working_capital.py
+
+Line 283    Checkbox    Partial
+Scenario planning for hiring, capex, pricing, revenue shocks and collection delays.
+Six planning inputs exist. Pricing, delays and capacity need dated, explicit assumptions.
+scripts/finance_plan.py
+
+Line 287    Checkbox    Observed gap
+Prior-period action tracking.
+Scoped decisions carry over, but an older case task fell out of the startup view.
+scripts/finance_operations.py
+
+Line 288    Checkbox    Partial
+Forecast accuracy / actual-vs-forecast learning.
+Earlier forecast and checked bank actuals compared. Prove learning changes the next forecast.
+tests/test_cfo_brief_e2e.py
+
+Line 289    Checkbox    Partial
+Recurring management pack.
+Generated on approved prepared plans. Prove an independently configured recurring close.
+tests/test_finance_operations.py
+
+Line 290    Checkbox    Partial
+Optional authorized connected evidence/refresh.
+Retrieval provenance and freshness exist. Verify a live connector refresh.
+scripts/finance_resources.py
+
+Line 291    Checkbox    Field proof
+Opt-in proactive monitoring/background runs only after release readiness and privacy model are proven.
+Timer and event contracts tested. Actual enrolled host availability and recovery need proof.
+tests/test_native_host.py
+
+Line 314    Checkbox    Tested slice
+reconcile/source its material financial numbers;
+Source, amount and formula checks exist for supported inputs. Preserve limited scope.
+scripts/review_report.py
+
+Line 315    Checkbox    Partial
+explain the largest P&L and cash movements with evidence;
+Bridge calculations help. Driver explanations must exclude unsupported causal claims.
+scripts/cfo_brief.py
+
+Line 316    Checkbox    Tested slice
+produce a usable 13-week forecast with explicit assumptions;
+Cash schedule and funding limits tested with supplied obligations. Check real assumptions.
+tests/test_cfo_brief_e2e.py
+
+Line 317    Checkbox    Field proof
+answer at least 5 management scenario/decision questions reproducibly;
+No same-company five-decision blind benchmark with independent scoring located.
+docs/DEPARTMENT-REPLAY.md
+
+Line 318    Checkbox    Partial
+identify/prioritize AR/AP and working-capital actions;
+Tools identify constraints. Prove prioritized collection or payment action to outcome.
+scripts/checks/working_capital.py
+
+Line 319    Checkbox    Partial
+incorporate leakage/control findings without double counting;
+Recovery and duplicate protections tested on selected cases. Extend across incident types.
+tests/test_department_coordination.py
+
+Line 320    Checkbox    Partial
+compare actuals with prior forecast once another period arrives;
+Forecast error shown on matching scope. Verify corrective action over later periods.
+tests/test_cfo_brief_e2e.py
+
+Line 321    Checkbox    Field proof
+produce a one-page management brief understandable by a non-finance founder;
+Concise answers observed. Comprehension and decisions by actual novices unmeasured.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 322    Checkbox    Partial
+allow drill-down from every material number/finding to evidence;
+Exact supported source references. Narrative claims need more than accessible rows.
+scripts/review_report.py
+
+Line 323    Checkbox    Partial
+clearly state missing evidence and refuse unsupported precision;
+Unsupported figures can be held. Qualitative explanations can still outrun the evidence.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 324    Checkbox    Field proof
+receive review from at least one finance owner/CA/CFO on decision usefulness, not merely arithmetic correctness.
+A useful business reaction is evidence of value. Independent longitudinal signoff missing.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Lines 355–387    Section    Partial
+11. Finance capability discovery / maturity map
+Resource and role catalogs help. Show a company-specific capability map derived from actual systems.
+scripts/finance_resources.py
+
+Lines 388–420    Section    Partial
+12. Zero-to-CFO mode: build missing basic financial infrastructure
+Tracker and planning tools exist. Build an initial budget, cash view and scorecard from sparse records together.
+scripts/finance_tracker.py
+
+Lines 421–447    Section    Partial
+13. Dashboards and reports become an output capability
+Dashboard checks and workpapers exist. Verify a repeatable management view using existing reports.
+scripts/checks/dashboard_review.py
+
+Lines 448–479    Section    Partial
+14. Finance-tool discovery, evaluation and recommendation
+Selection guidance exists. Capture current systems, operator skill, price and migration burden before choosing.
+playbooks/analysis-options.md
+
+Lines 480–496    Section    Partial
+15. FinDet should evaluate tools for the founder, not make the founder become a software analyst
+Local trials and capacity checks exist. Show an evaluated recommendation with a reversible decision.
+scripts/analysis_capacity.py
+
+Lines 497–517    Section    Partial
+16. Finance-stack integration / consolidated intelligence
+Directory and retrieval receipts exist. Reconcile conflicting source definitions and freshness in one company view.
+scripts/finance_resources.py
+
+Lines 518–543    Section    Partial
+17. Progressive finance transformation — never overwhelm the founder
+Simple-first guidance exists. Test whether the next improvement is chosen from demonstrated business impact.
+SKILL.md
+
+Lines 544–568    Section    Partial
+18. Finance-team / role awareness
+Fourteen finance roles share checks. Map them to the actual people, responsibilities and missing capacity.
+scripts/finance_department.py
+
+Lines 569–587    Section    Partial
+19. Actionability: FinDet should do the work when safe and possible
+Scoped drafts, claims and receipts exist. Prove authorized end-to-end follow-up and verification on new records.
+scripts/finance_tasks.py
+
+Lines 588–657    Section    Partial
+20. Finance capability roadmap is dynamic
+Goals, tasks and decisions persist. Show the next improvement being reprioritized when circumstances change.
+scripts/state_store.py
+
+Line 635    Checkbox    Partial
+infer the current finance capability/maturity map without a giant questionnaire;
+System and skill inventory exists. Need observed maturity inference without an interview.
+scripts/finance_resources.py
+
+Line 636    Checkbox    Partial
+identify the highest-impact immediate finance need;
+One management priority selected. Test when payroll, cash, tax and growth compete.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 637    Checkbox    Tested slice
+produce useful output before discussing the entire gap list;
+Three public runs delivered a checked first answer in under five minutes.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 638    Checkbox    Partial
+construct a baseline financial model with fact/derived/assumption provenance;
+Baseline facts and assumptions exist. Demonstrate complete model assembly from ordinary exports.
+scripts/cfo_brief.py
+
+Line 639    Checkbox    Partial
+create a first 13-week cash view;
+The tool exists. Measure acquisition of obligations from sparse starting data.
+tests/test_cfo_brief_e2e.py
+
+Line 640    Checkbox    Partial
+create a lightweight management scorecard/report;
+Pack and dashboard review exist. Validate a first scorecard without a prepared plan.
+scripts/finance_close.py
+
+Line 641    Checkbox    Partial
+propose/build an initial budget when enough evidence exists;
+Forecast and next-month plan exist. Build and revise the first budget from partial records.
+scripts/finance_plan.py
+
+Line 642    Checkbox    Partial
+identify the next 1–3 finance infrastructure improvements in impact order;
+Guidance exists. Verify improvements sequenced by expected impact and stage.
+references/role-questions.json
+
+Line 643    Checkbox    Partial
+reuse/upgrade existing spreadsheets/reports/tools when preferable;
+Directory and tracker tools exist. Prove adaptation of the existing company workbook.
+scripts/finance_resources.py
+
+Line 644    Checkbox    Partial
+recommend free/open-source/paid tooling only when justified by company context;
+Option guidance exists. Show a traceable comparison of cost and benefit.
+playbooks/analysis-options.md
+
+Line 645    Checkbox    Research
+assess whether the organization has the people/capability to operate the recommended tool;
+Hardware checks are separate from the team’s ability to maintain a tool.
+scripts/analysis_capacity.py
+
+Line 646    Checkbox    Tested slice
+perform safe setup/artifact work itself where supported;
+Isolated approved setup and preparation exercised. No general deployment guarantee.
+tests/test_finance_tasks.py
+
+Line 647    Checkbox    Tested slice
+stop for user registration/payment/credential/legal/financial authority boundaries;
+Boundaries exercised for budget, scope and provider actions. Retain approval checks.
+tests/test_finance_tasks.py
+
+Line 648    Checkbox    Observed gap
+consolidate resulting sources into the continuing CFO view;
+The trial case saved statements without linking a company store.
+scripts/statement_review.py
+
+Line 649    Checkbox    Field proof
+avoid overwhelming the founder with the full internal maturity map.
+Actual first-user comprehension and task completion still require field evaluation.
+tests/test_dumb_user_e2e.py
+
+Lines 658–678    Section    Keep
+21. Product boundary: Finance + Business Performance, not a general CEO assistant
+Keep operating knowledge limited to its financial effect unless the owner expands the remit.
+docs/PRODUCT.md
+
+Lines 679–705    Section    Partial
+22. Business Performance Intelligence / MIS
+Reported metrics can be compared. Trace operational changes to financial impact across source systems.
+scripts/checks/dashboard_review.py
+
+Lines 706–725    Section    Partial
+23. Metrics are monitored for decisions, not displayed for decoration
+Some anomalies propose decisions. Ensure every material metric can acquire an owner, threshold and recheck.
+scripts/finance_decisions.py
+
+Lines 726–752    Section    Partial
+24. Business Understanding + autonomous information acquisition
+Source inspection and resource lookup exist. Test retrieval before asking a non-specialist for a file.
+scripts/discover.py
+
+Lines 753–778    Section    Observed gap
+25. Information Need Queue — acquire the next most valuable evidence
+Information needs exist. The case and company inbox diverged. Rank by impact, uncertainty and acquisition effort.
+scripts/state_store.py
+
+Lines 779–803    Section    Partial
+26. Source registry + refresh policy
+Source metadata exists. Prove refresh due dates, coverage and changed access for each system.
+scripts/finance_resources.py
+
+Lines 804–817    Section    Observed gap
+27. Autonomous review loop
+Approved plans advance. Ordinary recommendations do not automatically create a continuing objective.
+scripts/finance_operations.py
+
+Lines 818–843    Section    Keep
+28. Skill-first architecture remains the default; infrastructure is earned by material gaps
+One skill and optional host execution fit the direction. Measure controller success separately.
+SKILL.md
+
+Lines 844–864    Section    Separate or deferred
+29. Architecture direction if/when earned
+Service extraction is conditional. Keep host-independent state and wait for a proven need.
+docs/ROADMAP.md
+
+Lines 865–931    Section    Partial
+30. Update discovery / user update notifications
+Version checks and snapshots exist. Demonstrate update notice, consent and activation on an actual host.
+scripts/install_skill.py
+
+Lines 932–958    Section    Keep
+31. Replace the assumed future hosted runtime with a local operating architecture
+SQLite and local files are real. Keep financial authority local even where a host supplies the timer.
+scripts/state_store.py
+
+Lines 959–993    Section    Partial
+32. Adopt SQLite as the default persistent organizational/financial state layer
+Company history exists. Some first-use cases never get a company store or key.
+scripts/state_store.py
+
+Lines 994–1009    Section    Partial
+33. Preserve existing case/evidence architecture through incremental migration
+Case journals and indexing coexist. Prove recovery after failure between case write and company sync.
+scripts/case_manager.py
+
+Lines 1010–1034    Section    Keep
+34. Agent does not freely mutate the database
+Supported commands mediate writes. Preserve authority, evidence and migration checks on new paths.
+scripts/state_store.py
+
+Lines 1035–1066    Section    Partial
+35. Local operations capability — use the user's machine as the runtime
+Polling and timer invocations exist. Show verified wake, catch-up and stop on a real enrolled machine.
+scripts/finance_operations.py
+
+Lines 1067–1085    Section    Partial
+36. Local operations registry
+Policies, runs and health exist. Surface overdue work without assuming an installed timer.
+scripts/finance_operations.py
+
+Lines 1086–1107    Section    Partial
+37. Agent-led local discovery and adaptation
+Explicit mappings work. Exercise acquisition and adaptation with opaque sources and changed exports.
+scripts/map_table.py
+
+Lines 1108–1130    Section    Partial
+38. Local dependency/capability manager
+Capacity checks and scoped setup exist. Verify consent, fallback and cleanup with a real optional tool.
+scripts/analysis_capacity.py
+
+Lines 1131–1145    Section    Partial
+39. Local-first privacy promise and disclosure
+Disclosure rules exist. Show what a host transmits in an independently observed deployment.
+SKILL.md
+
+Lines 1146–1161    Section    Partial
+40. Backup, portability and recovery
+Store restore and drift are tested. Recover case folders, approvals, originals and schedules together.
+tests/test_long_memory.py
+
+Lines 1162–1177    Section    Partial
+41. Local update system integrates with state migrations
+Rollback and schema checks exist. Demonstrate interrupted upgrade and then resume the same live company.
+scripts/install_skill.py
+
+Lines 1178–1196    Section    Partial
+42. Local agent improvisation: flexible implementation, stable financial contracts
+Local working copies allowed. Promote recurring calculations into reusable verified capabilities.
+SKILL.md
+
+Lines 1197–1219    Section    Separate or deferred
+43. Revised infrastructure escalation rule
+Extra infrastructure needs an identified bottleneck and explicit authority. No platform rebuild required.
+docs/ROADMAP.md
+
+Lines 1220–1241    Section    Partial
+44. Near-term implementation priority
+An approved monthly plan advances. Prove the full scenario from ordinary files through missed-wake recovery.
+tests/test_finance_operations.py
+
+Lines 1242–1273    Section    Observed gap
+45. Product control loop — the integration contract
+The quick path finishes the comparison. The recommended next investigation was absent on restart.
+scripts/statement_review.py
+
+Lines 1274–1309    Section    Partial
+46. Default "Just help me" mode
+Vague prompts worked on public statements. Test ambiguity, thin evidence and reopened priorities.
+SKILL.md
+
+Lines 1310–1337    Section    Partial
+47. Progressive user sophistication: Simple / Guided / Advanced
+Three modes exist. Compare comprehension, brevity and equal facts across all views of the same case.
+scripts/state_store.py
+
+Lines 1338–1356    Section    Partial
+48. Goal layer / management intent
+Goals are stored and influence decisions. Verify changing the goal changes acquisition and ranking.
+scripts/state_store.py
+
+Lines 1357–1398    Section    Partial
+49. Data Quality Repair layer — diagnose AND repair
+Safe normalization and repair records exist. Test an unseen messy export plus an original-preserving rerun.
+scripts/discover.py
+
+Lines 1399–1424    Section    Observed gap
+50. Unknown → acquisition → resolution objects
+Missing information can be stored. Verify failed retrieval, retry, source arrival and resolution across cases.
+scripts/state_store.py
+
+Lines 1425–1445    Section    Partial
+51. Business metric causality / driver graph
+Driver bridges exist. A plausible narrative is not a checked causal chain. Require evidence for each link.
+scripts/cfo_brief.py
+
+Lines 1446–1463    Section    Partial
+52. Decision & Action layer
+Proposals and decision outcomes exist. Link quick recommendations and new facts to the same decision.
+scripts/finance_decisions.py
+
+Lines 1464–1486    Section    Partial
+53. Graduated autonomy model
+Authority and receipt controls exist. Validate actual delivery, failure and non-repeat for each enabled action.
+scripts/finance_tasks.py
+
+Lines 1487–1503    Section    Observed gap
+54. One Decision Inbox
+Company inbox and current case disagree. Show one scoped owner view across finance obligations and actions.
+scripts/state_store.py
+
+Lines 1504–1527    Section    Partial
+55. Counterfactual / Action Simulator
+Bounded scenarios exist. Expand only with repeat demand for decisions outside the supported drivers.
+scripts/finance_plan.py
+
+Lines 1528–1551    Section    Partial
+56. Learning from decisions and outcomes
+Decision and outcome evidence can be recorded. Verify it changes a subsequent recommendation correctly.
+scripts/finance_memory.py
+
+Lines 1552–1567    Section    Partial
+57. Role-aware outputs
+Specialist guidance exists. Test founder, operations, bookkeeper and professional versions on the same evidence.
+references/role-questions.json
+
+Lines 1568–1582    Section    Partial
+58. Visible trust layer
+Claim checks cover supported comparisons. Disclose whether the explanation, scope and coverage were verified.
+scripts/review_report.py
+
+Lines 1583–1600    Section    Partial
+59. Value ledger — prove FinDet helped
+Credit recognition and deduplication work on tested examples. Verify continuing realized benefits independently.
+tests/test_department_coordination.py
+
+Lines 1601–1614    Section    Partial
+60. Backup / move / repair UX
+Store integrity and file drift checks exist. Prove a nontechnical recovery on another computer.
+tests/test_long_memory.py
+
+Lines 1615–1649    Section    Observed gap
+61. Autonomous discovery without context bloat
+Startup is compact but loses older work. The prescribed detailed resume expanded almost tenfold in the load probe.
+scripts/workspace_memory.py
+
+Lines 1650–1670    Section    Partial
+62. Capability registry / composition
+Role inputs, tools and goals exist. Add supported output, authority, applicability, cost and evidence limits to discovery.
+scripts/finance_department.py
+
+Lines 1671–1712    Section    Research
+63. Research program required before claiming broad product parity
+SME, competition, repair, MIS, autonomy, local operations and explanation studies need observable acceptance evidence.
+docs/USER-RESEARCH-AND-MEMORY.md
+
+Lines 1713–1744    Section    Field proof
+64. "Dumb-user" product evaluation becomes a release gate
+Scripted tests and one public owner question do not measure all four audiences, resumption or outcomes.
+tests/test_dumb_user_e2e.py
+
+Lines 1745–1775    Section    Observed gap
+65. P0 / P1 / P2 implementation order
+Several immediate requirements remain incomplete. Finish follow-through before deepening optional capabilities.
+docs/ROADMAP.md
+
+Line 1748    Checkbox    Tested slice
+SQLite/state foundations from prior section.
+Scoped history, old records and recovery have controlled proof.
+tests/test_long_memory.py
+
+Line 1749    Checkbox    Observed gap
+Just Help Me discovery controller.
+The host composes the first steps. Equivalent changed headers lost the fast path.
+scripts/discover.py
+
+Line 1750    Checkbox    Partial
+Simple/Guided/Advanced presentation.
+Several views exist. Ensure smooth transitions and equal grounding for different roles.
+tests/test_cfo_brief_e2e.py
+
+Line 1751    Checkbox    Partial
+Goal/management-intent state.
+Goal persistence and priority supported. Demonstrate changed selection after goals change.
+scripts/state_store.py
+
+Line 1752    Checkbox    Partial
+Data Health & Repair ledger + safe repairs.
+Repair and recording paths exist. Prove safe automatic handling across unknown layouts.
+scripts/discover.py
+
+Line 1753    Checkbox    Observed gap
+Information Need objects/acquisition loop.
+Missing-input records exist. A fresh pending task did not reach the inbox until resume.
+scripts/state_store.py
+
+Line 1754    Checkbox    Partial
+Common Decision object.
+Some streams propose decisions directly. A statement recommendation did not become one.
+scripts/finance_decisions.py
+
+Line 1755    Checkbox    Observed gap
+One Decision Inbox.
+Stale task state and earlier work hidden on restart were reproduced.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 1756    Checkbox    Partial
+Visible trust statuses integrated with #1.
+Five-dimension checks exist. Causation in free text is outside their proof.
+scripts/finverify.py
+
+Line 1757    Checkbox    Observed gap
+Progressive context loading.
+Small startup but expensive full resume and earlier obligations can disappear from view.
+scripts/workspace_memory.py
+
+Line 1758    Checkbox    Partial
+Capability registry/routing.
+Role contracts help. Machine-readable limits, versions and permission hints remain uneven.
+scripts/finance_department.py
+
+Line 1759    Checkbox    Field proof
+Dumb-user evaluation.
+Scripted novice coverage and public runs are not the four-persona acceptance gate.
+tests/test_dumb_user_e2e.py
+
+Line 1762    Checkbox    Partial
+Business-driver/MIS graph.
+Metric comparison exists. Trace an operational driver to the financial consequence.
+scripts/checks/dashboard_review.py
+
+Line 1763    Checkbox    Partial
+General scenario/action simulator.
+Bounded driver model. Validate affordability at due dates and simultaneous actions.
+scripts/finance_plan.py
+
+Line 1764    Checkbox    Partial
+Graduated autonomy + action-risk registry.
+Scoped actions and receipts exist. Test an actual provider failure and safe recovery.
+scripts/finance_tasks.py
+
+Line 1765    Checkbox    Partial
+Role-aware outputs.
+Roles have objectives. Measure owner versus professional understanding of the same facts.
+references/role-questions.json
+
+Line 1766    Checkbox    Partial
+Outcome learning.
+Outcomes stored. Prove next-period advice changes when the expected benefit fails.
+scripts/finance_memory.py
+
+Line 1767    Checkbox    Partial
+Value ledger.
+Supported benefit categories and deduplication. Prove realized impact over two periods.
+tests/test_department_coordination.py
+
+Line 1768    Checkbox    Partial
+backup/move/repair polished UX.
+SQLite recovery and missing-case warnings exist. Demonstrate a complete move and restore.
+tests/test_long_memory.py
+
+Line 1771    Checkbox    Separate or deferred
+richer vertical driver primitives;
+Prioritize vertical depth only after repeated gaps in existing workflows.
+docs/ROADMAP.md
+
+Line 1772    Checkbox    Separate or deferred
+additional safe execution integrations;
+Add external actions only with demand, scoped authority and outcome receipts.
+docs/ROADMAP.md
+
+Line 1773    Checkbox    Separate or deferred
+advanced causal/forecasting methods where deterministic/simple models fail;
+Require measured benefit over the deterministic baseline first.
+docs/ROADMAP.md
+
+Line 1774    Checkbox    Separate or deferred
+new dashboards/tools only where existing artifacts cannot serve users.
+Prefer existing reports until a repeated unmet reporting need is demonstrated.
+docs/ROADMAP.md
+
+Lines 1776–1797    Section    Keep
+66. Anti-bloat implementation rule
+Preserve standalone tools and case history. Extend existing owners and measure user benefit.
+docs/PRODUCT.md
+
+Lines 1798–1816    Section    Field proof
+67. Seamless experience acceptance
+A useful single-session result is demonstrated. Repeat with a novice and a consequential follow-up without coaching.
+docs/DEPARTMENT-REPLAY.md
+
+Lines 1817–1851    Section    Partial
+68. Financial semantic layer
+Company mappings exist. Verify definitions, accounting basis, effective dates and version changes across tools.
+scripts/state_store.py
+
+Lines 1852–1872    Section    Partial
+69. Generic source-adapter contract
+Local sources and retrieval receipts exist. Demonstrate the same contract across exports and authorized connectors.
+scripts/finance_resources.py
+
+Lines 1873–1891    Section    Partial
+70. Fact-level lineage and confidence
+Lineage works for selected facts. Check inherited uncertainty and causal wording in every downstream deliverable.
+scripts/review_report.py
+
+Lines 1892–1908    Section    Partial
+71. Minimum Viable Truth
+Roles list evidence needs. Establish the smallest reliable set and safe decision limits for each common question.
+scripts/finance_department.py
+
+Lines 1909–1921    Section    Partial
+72. Automatic model degradation
+Several reports withhold unsupported totals. Verify stale inputs lower precision throughout dependent outputs.
+scripts/cfo_brief.py
+
+Lines 1922–1937    Section    Research
+73. Learned reporting and attention model
+Preferences and history are building blocks. Test learning from actual usage without concealing a new material risk.
+scripts/finance_memory.py
+
+Lines 1938–1956    Section    Observed gap
+74. Explain -> Investigate -> Act continuity
+The answer can stop at a recommendation. Carry the cause, chosen action, owner, outcome and recheck together.
+scripts/statement_review.py
+
+Lines 1957–1970    Section    Partial
+75. Invisible maturity progression
+Maturity guidance exists. Demonstrate progressive improvement as a by-product of three real decisions.
+docs/ROADMAP.md
+
+Lines 1971–1987    Section    Separate or deferred
+76. Local semantic access for other agents — future option
+A local semantic API is optional. Demonstrate a need beyond the present CLI first.
+docs/ROADMAP.md
+
+Lines 1988–2012    Section    Keep
+77. Product-development research gate
+Require a real problem, evidence, existing alternatives and acceptance before adding infrastructure.
+docs/PRODUCT.md
+
+Lines 2013–2028    Section    Keep
+78. Patterns to deliberately reuse
+Reuse deterministic controls and existing tools. Do not make an optional benchmark a customer dependency.
+docs/OSS-EVALUATION-RESULTS.md
+
+Lines 2029–2041    Section    Keep
+79. Patterns to avoid
+Keep interpretation flexible and avoid a new ERP or workflow platform.
+docs/PRODUCT.md
+
+Lines 2042–2054    Section    Research
+80. Competitive/user-pain research should remain continuous but lightweight
+Refresh real pain evidence and compare outcomes against ordinary agent assistance.
+docs/USER-RESEARCH-AND-MEMORY.md
+
+Lines 2055–2083    Section    Observed gap
+81. Implementation sequencing from research
+Close immediate discovery, decision, context and repeat-period gaps. Validate deeper work with pilots.
+docs/ROADMAP.md
+
+Lines 2084–2100    Section    Keep
+82. Research-to-code acceptance rule
+Separate problem evidence, proposed work, tested behavior and observed use.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Lines 2101–2116    Section    Keep
+83. Execution doctrine — holistic discovery first, meaningful phases, preserve history
+Audit the full owner loop and preserve independently callable checks.
+docs/PRODUCT.md
+
+#32    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7611811520
+
+Lines 1–10    Section    Keep
+India-first acceptance order
+Shared foundation, supplier and bank, repeated finance close, then group and overseas. Release proof proceeds alongside.
+docs/ROADMAP.md
+
+#32    Comment 2    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7613818127
+
+Lines 1–3    Section    Partial
+Initial India close
+Prepared work exists. Prove automatic construction from ordinary inputs.
+scripts/finance_close.py
+
+#32    Comment 3    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7613957781
+
+Lines 1–3    Section    Partial
+Public planning replay
+Real public formats help. Validate budgets and actuals from an operating company.
+scripts/checks/fpa_marketplace.py
+
+#32    Comment 4    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7621803372
+
+Lines 1–3    Section    Tested slice
+Recurring close and planning
+Approved plans can run on later periods. Verify unattended refresh.
+tests/test_finance_operations.py
+
+#32    Comment 5    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7624302757
+
+Lines 1–3    Section    Partial
+Monthly close progress
+Prepared monthly evidence and continuity need operator validation.
+scripts/finance_close.py
+
+#32    Comment 6    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7625143704
+
+Lines 1–3    Section    Tested slice
+Role catalog checkpoint
+Roles and a common entry point exist. Verify that agents select and coordinate them without a prepared plan.
+scripts/finance_department.py
+
+#32    Comment 7    open
+https://github.com/eyeinthesky6/findet/issues/32#issuecomment-7626342421
+
+Lines 1–3    Section    Partial
+Collections checkpoint
+Working-capital changes are supported. Confirm later collection from actual settlement records.
+scripts/checks/working_capital.py
+
+#33    Body    open
+https://github.com/eyeinthesky6/findet/issues/33
+
+Lines 1–20    Section    Partial
+Foundation and scope
+Company profiles and mappings exist. Require actual adaptation when inputs change.
+scripts/map_table.py
+
+Lines 21–61    Section    Keep
+Who decides business meaning
+The agent interprets and proposes, the company owns its meaning, and tools enforce math, evidence and authority.
+SKILL.md
+
+Lines 62–97    Section    Observed gap
+Hardcoding audit
+Date syntax and unit arithmetic are justified. Fixed names, English aliases and fixed choice of comparable dates restrict new layouts.
+scripts/statement_claims.py
+
+Lines 98–136    Section    Partial
+Capability composition
+Catalog and independent checks exist. Bridge free discovery to a scoped reusable plan.
+scripts/finance_department.py
+
+Lines 137–164    Section    Observed gap
+Unknown schemas and local adaptation
+An opaque alternate schema missed the new shortcut. Require a confirmed mapping without source edits.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Lines 165–196    Section    Partial
+Semantic memory and compact loading
+Only company-bound cases get the full durable advantage. Preserve selectable details.
+scripts/state_store.py
+
+Lines 197–222    Section    Research
+Research and adversarial validation
+Measure mapping quality, false joins and user effort with multiple unseen sources.
+docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+
+Lines 223–264    Section    Partial
+Founder experience and acceptance
+Agent must adapt ordinary exports. Do not require a user to learn headers or choose modules.
+SKILL.md
+
+Line 248    Checkbox    Partial
+Audit separates semantic/routing hardcoding from legitimate invariants.
+Distinguish optional interpretation hints from hardcoded field and business assumptions.
+scripts/statement_claims.py
+
+Line 249    Checkbox    Tested slice
+No broad deletion of useful checks/playbooks/tests.
+Established checks remain callable. Keep regression coverage during integration.
+scripts/verify_checks.py
+
+Line 250    Checkbox    Observed gap
+Unknown-but-understandable schemas work without source-code edits.
+Changed labels disabled statement selection. Broader fallback still needs proof.
+docs/audit/2026-12-16_product-intent_architectural_review.md
+
+Line 251    Checkbox    Tested slice
+Company semantics persist locally rather than globally.
+Company-specific semantic storage and isolation exist where scope is bound.
+scripts/state_store.py
+
+Line 252    Checkbox    Tested slice
+Deterministic calculations remain reproducible/evidence-backed.
+Scoped verification and comparison replay pass on supported layouts.
+scripts/review_report.py
+
+Line 253    Checkbox    Partial
+Capability selection is agent-led rather than primarily filename/regex routed.
+Agent selection is possible. Some defaults and parser conventions still constrain discovery.
+scripts/finance_department.py
+
+Line 254    Checkbox    Partial
+Tests vary labels/layouts and include misleading similarities.
+Mapping guesses and scope traps tested. Repeat opaque labels and misleading variants end to end.
+tests/test_cfo_brief_e2e.py
+
+Line 255    Checkbox    Field proof
+Just Help Me works across several differently structured fixtures.
+Need blind repeated success on multiple layouts and company types.
+tests/test_dumb_user_e2e.py
+
+Line 256    Checkbox    Observed gap
+Remaining semantic regex/keyword heuristics are hints or justified invariants.
+Statement aliases and direction patterns remain in the review path. Require controlled mappings.
+scripts/statement_claims.py
+
+Line 257    Checkbox    Observed gap
+Context remains progressively loaded.
+Small lookup is followed by much larger resume and agenda outputs.
+scripts/workspace_memory.py
+
+#33    Comment 1    open
+https://github.com/eyeinthesky6/findet/issues/33#issuecomment-7613958944
+
+Lines 1–3    Section    Tested slice
+Mapping checkpoint
+Keep observed labels separate from confirmed mappings.
+scripts/map_table.py
+
+#47    Body    open
+https://github.com/eyeinthesky6/findet/issues/47
+
+Lines 1–10    Section    Separate or deferred
+Feedback delivery test
+Synthetic plumbing receipt only. Exclude it from finance demand and pilot counts.
+scripts/feedback_transport.py
+
+#52    Body    open
+https://github.com/eyeinthesky6/findet/issues/52
+
+Lines 1–51    Section    Research
+PDF intake experiment
+The issue requests a bounded comparison. Retain the current document controls and do not treat an experiment as shipped.
+scripts/extract_optional.py
+
+Lines 52–133    Section    Research
+Benchmark, safety and rollback
+Compare the current path with two scoped trial lanes on twenty frozen documents before changing defaults.
+scripts/extract_optional.py
+
+Line 84    Checkbox    Research
+No source document is modified.
+Freeze the corpus and compare original hashes before and after.
+scripts/extract_optional.py
+
+Line 85    Checkbox    Research
+No document content leaves the machine after installation.
+Measure outbound traffic after installation in both lanes.
+scripts/extract_optional.py
+
+Line 86    Checkbox    Research
+Page/file locators remain exact enough for FinDet's evidence output.
+Compare native and candidate file and page references.
+scripts/extract_optional.py
+
+Line 87    Checkbox    Research
+Mixed digital/scanned PDFs route safely without silent data loss.
+Test mixed text and scans for omissions and duplicates.
+scripts/extract_optional.py
+
+Line 88    Checkbox    Research
+Password, size, malformed-file and timeout failures are explicit and recoverable.
+Record explicit password, size, malformed input and timeout recovery.
+scripts/extract_optional.py
+
+Line 89    Checkbox    Research
+Accuracy is at least equal on born-digital files and materially better on at least one difficult class, or the implementation removes enough routing/dependency complexity to justify adoption.
+Measure baseline accuracy, hard-document lift and maintenance cost.
+scripts/extract_optional.py
+
+Line 90    Checkbox    Research
+Existing manifest and human-review gates remain unchanged.
+Prove unchanged evidence and human-review contracts.
+scripts/extract_optional.py
+
+Line 91    Checkbox    Research
+Package versions and artefact checksums are pinned for the pilot.
+Pin versions and trial artifacts before adoption.
+scripts/extract_optional.py
+
+Line 92    Checkbox    Research
+The assisted-pilot packaging and CI checks remain green.
+Exercise packaging only after the controlled comparison is ready.
+.github/workflows/package-lifecycle.yml

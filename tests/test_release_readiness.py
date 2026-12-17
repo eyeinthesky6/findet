@@ -22,6 +22,7 @@ if str(TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(TOOLS_DIR))
 
 import build_skill_release  # noqa: E402
+import skill_package
 
 LIFECYCLE_BASE = os.environ.get("FINDET_LIFECYCLE_BASE", "")
 LIFECYCLE_ARCHIVE = os.environ.get("FINDET_LIFECYCLE_ARCHIVE", "")
@@ -74,8 +75,31 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
         committed_install_doc = build_skill_release.git("show", "HEAD:docs/INSTALL-SKILL-PACKAGE.md")
         self.assertEqual(files["README.md"], committed_install_doc)
 
+    def test_historical_guide_inventory_accepts_only_literal_document_paths(self) -> None:
+        read = build_skill_release._revision_docs
+        self.assertEqual(read(b'RELEASE_DOCS = ("docs/OLD.md",)'), {"docs/OLD.md"})
+        for content in (b'RELEASE_DOCS = ("docs/../private.md",)', b'RELEASE_DOCS = get_docs()'):
+            with self.assertRaises(ValueError):
+                read(content)
+
     def test_packaged_markdown_relative_links_resolve_within_archive(self) -> None:
         files = build_skill_release.release_files("HEAD", "1.6.0-rc.1")
+        self._check_links(files)
+
+    def test_working_runtime_links_before_release(self) -> None:
+        files = {name: (REPO_ROOT / name).read_bytes() for name in
+                 (*build_skill_release.RELEASE_FILES, *build_skill_release.RELEASE_DOCS)}
+        install = skill_package.PACKAGED_README_SOURCE
+        files["README.md"] = files[install] = (REPO_ROOT / install).read_bytes()
+        for pattern in build_skill_release.RUNTIME_PATTERNS:
+            files.update({p.relative_to(REPO_ROOT).as_posix(): p.read_bytes() for p in REPO_ROOT.glob(pattern)})
+        tracked = [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docs").glob("*.md")]
+        skill_package.link_development_notes(files, tracked, "a" * 40)
+        self.assertIn("scripts/finance_memory.py", files)
+        self.assertIn("playbooks/company-history.md", files)
+        self._check_links(files)
+
+    def _check_links(self, files: dict[str, bytes]) -> None:
         link_re = re.compile(r"\[[^\]]+\]\(([^)#]+)(?:#[^)]+)?\)")
         missing: list[str] = []
         for rel_path, content in files.items():
@@ -127,6 +151,8 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
             # Tag installed v1 SKILL.md with a distinct marker version to prove overwrite + rollback
             skill_dest = codex_dir / "findet"
             skill_md = skill_dest / "SKILL.md"
+            # Simulate an older installation that predates local install records.
+            (skill_dest / "INSTALLATION.json").unlink()
             orig_skill = skill_md.read_text(encoding="utf-8")
             opening, fm, body = orig_skill.split("---\n", 2)
             self.assertEqual(opening, "")
@@ -154,9 +180,27 @@ print(git('rev-parse', 'HEAD').decode('ascii').strip())
             )
             out2 = json.loads(p2.stdout)
             self.assertTrue(out2["targets"][0]["rollback_snapshot_saved"])
+            self.assertEqual(list(codex_dir.rglob("SKILL.md")), [skill_md])
+            self.assertTrue((codex_dir / ".findet-rollback" / "findet" / "SKILL.md.saved").is_file())
             self.assertNotIn("1.5.9", skill_md.read_text(encoding="utf-8"))
 
             # 3. Rollback restores 1.5.9 cleanly while leaving case files byte-identical
+            backup = codex_dir / ".findet-rollback" / "findet"
+            for artifact in (backup / "SKILL.md.saved", backup / "INSTALLATION.json"):
+                original = artifact.read_bytes()
+                if artifact.name == "INSTALLATION.json":
+                    artifact.unlink()
+                else:
+                    artifact.write_bytes(original + b"\nchanged\n")
+                rejected = subprocess.run(
+                    [sys.executable, "-B", str(install_script), "--rollback", "--target", "codex", "--codex-dir", str(codex_dir)],
+                    capture_output=True, text=True, env=install_env, check=False,
+                )
+                self.assertEqual(rejected.returncode, 2)
+                self.assertIn("install record", rejected.stderr)
+                self.assertNotIn("1.5.9", skill_md.read_text(encoding="utf-8"))
+                self.assertEqual({p: p.read_bytes() for p in saved_case}, saved_case)
+                artifact.write_bytes(original)
             p_rb = subprocess.run(
                 [sys.executable, "-B", str(install_script), "--rollback", "--target", "codex", "--codex-dir", str(codex_dir), "--claude-dir", str(claude_dir)],
                 capture_output=True, text=True, env=install_env, check=True,
@@ -285,8 +329,11 @@ class TestPackageLifecycle(unittest.TestCase):
             saved: dict[Path, bytes] = {}
             for step, (package, revision) in (("install", base), ("update", candidate), ("rollback", base)):
                 with self.subTest(step=step, revision=revision):
-                    self._run(package / "scripts" / "install_skill.py", install_env, workspace,
-                              "--target", "all", "--copy", "--codex-dir", str(codex), "--claude-dir", str(claude))
+                    installer = candidate[0] if step == "rollback" else package
+                    action = "--rollback" if step == "rollback" else "--copy"
+                    receipt = self._run(installer / "scripts" / "install_skill.py", install_env, workspace,
+                                        "--target", "all", action, "--codex-dir", str(codex), "--claude-dir", str(claude))
+                    self.assertEqual(receipt["status"], "rolled_back" if step == "rollback" else "installed")
                     for destination in (codex, claude):
                         skill = destination / "findet"
                         self.assertIn(f'source-revision: "{revision}"', (skill / "SKILL.md").read_text(encoding="utf-8"))

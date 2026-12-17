@@ -1,0 +1,62 @@
+FinDet in Codex on Windows
+Agent capability and usability assessment, 16 December 2026
+
+Verdict
+
+A useful supervised pilot for repeated financial reviews. The main reliability gap is what the agent does between getting the right calculation and completing the owner's request. A human can read a polished answer and still have no durable follow-up.
+
+How the owner used it
+
+1. How is my business doing? What should I do first?
+2. February's numbers are in. Are things getting better? What still needs attention?
+3. March is in. Can we move on from the earlier problems? What should I do now?
+4. What did we decide? What's still open, and what should I say to my finance lead?
+
+Each question ran once per test step in a fresh Codex CLI 0.144.5 session using the existing login. The test disabled native memories, multi-agent delegation and the personal config. The terminal used workspace-write sandboxing. No prompt named FinDet, indicated which check to use, or supplied an expected answer. The agent could see the company folder, installed skill and work left in that folder. Runs were sequential. This tests the local CLI, not every desktop integration.
+
+The company was OME 2001 Mark Center, LLC. The three 2025 monthly packets contained structured extracts and filing details. All 12 files matched the prior Hermes inputs by hash. There were 86 bank postings and eight statements. The underlying public reports describe a restructuring and no full-time employees. This is not a test of payroll, raw PDF ingestion, live connectors or the current business.
+
+Results
+
+Run                   Seconds  Calls  Errors  New input   Output
+Catalog only              65      6       2      22124     2515
+First readable copy      220     26       3      36088     8654
+January                  167     22       4      26124     7090
+February                 117     16       5      32127     4733
+March                    135     14       3      29522     5174
+Owner follow-up           51      8       0      31571     1687
+March replay             123     14       3      37119     4411
+Follow-up replay          42      4       1      35114     1250
+
+Calls count started tool items. Errors count command results with nonzero exits, including corrected attempts. New input is the CLI's aggregate input count less cached input. These are observed token counts, not a bill. The monthly tests used roughly 26,000 to 32,000 uncached input tokens each. The last follow-up still used more than 35,000. Faster replies did not reliably mean lighter context.
+
+1. Discovery and access improved
+The installed skill appeared in the catalog. The sandbox could not read either copy. Codex proceeded and attributed a loss to interest without first testing the reported result. After the Windows staging fix, Codex read the skill and used its tools with the same sandbox. A second January attempt focused on cash and missed the income discrepancy.
+
+2. The monthly sequence recovered the important January issue
+After folder and preview changes, Codex found that January's stated loss of USD 264,126 differed by USD 533,543 from the USD 269,417 implied profit. It also described a USD 131,751 current asset understatement. The selected components differ by that amount. Classification and restrictions need checking before calling it an understatement. Some statements in chat went beyond the saved comparison.
+
+February's earnings arithmetic tied and closing cash fell. Codex correctly kept January open. It overstated the strength of the turnaround given the unreliable baseline. The first March response highlighted a one-dollar rounding difference and missed more material cumulative discrepancies. Four reviews were saved in one case. The initial follow-up drafted a message only in chat.
+
+3. Recovery under a restricted host worked
+On this machine the private SQLite index directory was inaccessible to the sandbox. The initial handoff returned pending reindex. A fresh March replay on the updated copy rebuilt a temporary SQLite view of the single accessible journal. The original private permissions remained intact. Codex then used all three operating reports and surfaced both differences. An authorized local recovery later restored the persistent SQLite index.
+
+March cumulative profit was USD 485,262 against USD 333,084 from the monthly figures, a positive difference of USD 152,178. Cumulative other taxes accrued were USD 220,526 against USD 224,526, a negative difference of USD 4,000. Both first appear in February. The differences carry forward. Do not add them as new March losses. Opening adjustments, amendments or changes in scope need investigation.
+
+4. Follow-through remains incomplete
+The last unaided follow-up opened the reports directly. It used the phrase “working decision” without a recorded approval, supplied usable wording in chat and left no separate saved draft. It also failed to report the size of the profit difference. No delivery occurred. Across the automatic sequence and replay the agent saved five reviews in the same case. It left the company and period metadata unconfirmed.
+
+A separate direct check after the blind runs saved a proposed recommendation, an unsent message and an open evidence task. A new process found the draft and task. This confirms that the installed workflow can do it. The agent did not do that step by itself.
+
+What to improve next
+
+Give the host a short, verifiable completion record that distinguishes the owner's response, checked facts, unsent draft and next task. For hosts with a suitable approved completion event, check these records at the end of the turn. Keep direct case intake for other hosts. Verify delivery separately. Do not infer approval from a task or from wording in chat. Measure repeated cold starts, wrong-period claims, missing drafts, unresolved decisions, context use and first useful response time before expanding the pilot.
+
+Evidence and limits
+
+The first two January attempts used separate workspaces. The four-question sequence used a third one. The final March and follow-up retests reused its saved case after an update. They are continuity tests, not independent replications or a model ranking. The host was able to inspect public extracts through a remote model. The local installation hash check did not authenticate a publisher. No commercial release, subscription, automatic capture, provider write or external message was requested or performed.
+
+Public filing sources in date order
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273403132580000000014.pdf
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273404112580000000025.pdf
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273405122580000000031.pdf

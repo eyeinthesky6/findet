@@ -28,7 +28,7 @@ from maker_feedback_inbox import Inbox
 from publish_hosted_feedback import HostedInbox, publish
 
 
-def _report(report_id: int, **overrides) -> bytes:
+def _report(report_id: int, **overrides: object) -> bytes:
     return json.dumps({
         "policy_version": 2, "report_id": f"{report_id:032x}", "release": "1.6.3", "area": "mapping",
         "change": "mapped_input", "reason": "new_source_format", "role": "finance", **overrides,
@@ -43,7 +43,7 @@ class FakeGitHub(GitHubIssues):
         self.accept_without_receipt = False
         self.reject = False
 
-    def _request(self, query="", payload=None):
+    def _request(self, query: str = "", payload: dict[str, str] | None = None) -> list[dict[str, Any]] | dict[str, Any]:
         if payload is None:
             assert "state=all" in query
             return list(reversed(self.issues))
@@ -62,7 +62,7 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_path = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
-    def test_public_issue_links_equivalent_reports_and_keeps_legacy_and_roles_private(self):
+    def test_public_issue_links_equivalent_reports_and_keeps_legacy_and_roles_private(self) -> None:
         tmp_path = self.tmp_path
         db = tmp_path / "maintainer.sqlite3"
         # Start from an inbox created before public issue delivery was introduced.
@@ -93,7 +93,7 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         assert [row["github"]["reports_in_group"] for row in review] == [2, 2, None]
 
 
-    def test_a_lost_github_receipt_is_recovered_without_posting_again(self):
+    def test_a_lost_github_receipt_is_recovered_without_posting_again(self) -> None:
         tmp_path = self.tmp_path
         db = tmp_path / "maintainer.sqlite3"
         inbox = Inbox(db)
@@ -107,7 +107,7 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         assert re.search(r"findet-feedback-delivery:[a-f0-9]{32}", github.issues[0]["body"])
 
 
-    def test_rejected_request_retries_and_publication_is_bounded_across_restarts(self):
+    def test_rejected_request_retries_and_publication_is_bounded_across_restarts(self) -> None:
         tmp_path = self.tmp_path
         db = tmp_path / "maintainer.sqlite3"
         inbox = Inbox(db)
@@ -122,7 +122,7 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         assert len(github.issues) == 5
 
 
-    def test_receiver_acks_intake_and_background_worker_links_the_issue(self):
+    def test_receiver_acks_intake_and_background_worker_links_the_issue(self) -> None:
         tmp_path = self.tmp_path
         inbox = Inbox(tmp_path / "maintainer.sqlite3")
         servers: Queue[ThreadingHTTPServer] = Queue()
@@ -131,17 +131,17 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         finished = Event()
 
         class TestServer(ThreadingHTTPServer):
-            def serve_forever(self, poll_interval=0.05):
+            def serve_forever(self, poll_interval: float = 0.05) -> None:
                 servers.put(self)
                 return super().serve_forever(poll_interval)
 
         class SignalledInbox(Inbox):
-            def _save_issue(self, group_key, url):
+            def _save_issue(self, group_key: str, url: str) -> None:
                 super()._save_issue(group_key, url)
                 linked.set()
                 release.wait(timeout=5)
 
-            def publish(self, *args, **kwargs):
+            def publish(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
                 try:
                     return super().publish(*args, **kwargs)
                 finally:
@@ -177,17 +177,17 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
         assert not receiver.is_alive() and finished.is_set()
 
 
-    def test_hosted_publisher_recovers_a_lost_receipt_on_its_next_wake(self):
+    def test_hosted_publisher_recovers_a_lost_receipt_on_its_next_wake(self) -> None:
         class CloudInbox(HostedInbox):
-            def __init__(self):
+            def __init__(self) -> None:
                 self.group = {
                     "group_key": "f" * 64, "marker": "a" * 32, "attempted_at": "2026-04-01T10:00:00Z",
                     "fields": {"release": "1.6.3", "area": "mapping", "change": "mapped_input", "reason": "new_source_format"},
                 }
                 self.state = "pending"
-                self.receipt = None
+                self.receipt: str | None = None
 
-            def request(self, route, payload=None, *, intake=False):
+            def request(self, route: str, payload: dict[str, Any] | None = None, *, intake: bool = False) -> dict[str, Any]:
                 if route == "confirming":
                     return {"groups": [self.group] if self.state == "confirming" else []}
                 assert route == "claim"
@@ -196,7 +196,7 @@ class TestMakerFeedbackGitHub(unittest.TestCase):
                     return {"group": self.group}
                 return {"group": None}
 
-            def save(self, group, state, issue_url):
+            def save(self, group: dict[str, Any], state: str, issue_url: str | None) -> None:
                 assert self.state == "confirming" and group["marker"] == self.group["marker"]
                 self.state = state
                 self.receipt = issue_url

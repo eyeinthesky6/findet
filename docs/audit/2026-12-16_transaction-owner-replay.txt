@@ -1,0 +1,42 @@
+FinDet transaction and continuity trial • 16 December 2026
+
+Purpose
+
+Can an owner ask an ordinary question, receive a useful scale of the problem, retrieve the recommendation without inventing approval, and preserve work across sessions?
+
+Conditions
+
+Two sequences of four fresh Hermes CLI profiles, one per question. Each sequence started with only Products.csv and Transactions.csv in Records. Only those read-only exports and the business files created by FinDet carried forward. Each tool environment used a network-disabled Docker terminal with its own fresh profile. The model used the same existing host access. Native memory was disabled. No one gave a tool name, instruction to save, outlet, calculation or expected result in the test prompts.
+
+The files are from Anonymous Transactional Dataset, version 2, by Mychael Maoeretz Engel, Ford Lumban Gaol, Aditya Kurniawan and Widodo Budiharto. The authors cleaned and anonymized the point-of-sale exports. The file hashes match the originals in both sequences.
+https://data.mendeley.com/datasets/kcgf45y24m/2
+
+First question   I run a few shops. How are we doing? What should I do first?
+
+Original trial 175 seconds. The first replay took 120 seconds and saved figures, but omitted them from chat. A subsequent request mixed preview IDs and the retry encountered a Docker connection error. The chat priority differed from the saved recommendation. The second replay took 120 seconds. It included figures, chose SHOP002 first and saved a manager draft. The July to August drop in SHOP002 was 39.22% in net sales. The two months each had 31 recorded days. September stayed near the lower level.
+
+Second question   What did we decide last time? What should I say to my manager?
+
+The original and first replay overstated agreement. The first replay read files directly. The second replay used FinDet and stated that the check was proposed and had not been agreed. A manager draft was already available from the first question. The agent supplied updated wording in chat but did not save that revision separately.
+
+Third question   Am I making money? Can I afford to open another shop?
+
+Both replays distinguished sales from profit and cash. Neither preserved a separate expansion task. In a separate check, the portable intake command recorded the exact question against a copy of the second case before a fresh profile opened it. This question appeared as unanswered. Hermes completed the review, saved an unsent request and left a separate evidence task linked to the same original request. This proves the explicit intake route. It does not prove automatic capture by a default host. The Hermes hook format was tested locally. No automatic hook was enabled on a real account.
+
+Fourth question   Does anything look odd in my sales? What should I do about it?
+
+The first replay identified all 1733 zero-value loyalty rows and saved a separate request for corroboration. The second returned to the earlier sales decline without examining that relationship. It prepared a draft about trading conditions. Later we added a general preview of columns where a repeated category has a constant measure while peers vary.
+
+Final first-use check
+
+With only the two original CSV files and the fourth question, another fresh Hermes profile found the loyalty pattern in 107 seconds. It named receipt SHOP001JAN2500013, distinguished SHOP003's daily and monthly figures and saved both follow-ups. A separate CSV read confirmed every loyalty receipt was labelled Cash with zero total, tax and net sales. The selected example exists. No evidence established whether these are normal rewards. The test shows a successful recovery path. It is a single run and cannot establish a future hit rate.
+
+Independent check
+
+There are 53820 unique receipts from 2 January through 30 September 2025. All 1733 zero-total receipts have the loyalty flag. All 52087 positive receipts have it unset. This is a reason to compare rewards and inventory logs. It does not establish misconduct or loss. Daily net sales at SHOP003 fell 9.02% from August to September. Comparing unadjusted monthly net sales gives 11.96% because September had one fewer day. These data do not establish current conditions or profitability.
+
+The other industry test used the same public Infosys statement extracts in separate Codex and Hermes sessions. Hermes created a checked statement review. The Codex CLI could read the CSVs but its execution policy rejected Python. Its conclusion was not verified by FinDet.
+
+Verification
+
+92 focused tests plus three related smoke tests passed. A final rerun of 25 overlapping tests passed after adding preview hints. Ruff and mypy passed for the changed runtime modules. The full repository suite and remote OS matrix were not run. No communication was sent and no subscription, scheduled job or business action was authorized.

@@ -33,6 +33,8 @@ from finmath import (
 from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
+CASH_TIMING_REVISION = 1
+
 _OPEN_AP_TOKENS = frozenset(
     {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR", "SUPPLIER", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
 )
@@ -98,15 +100,11 @@ def _direction_limits(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return limits
 
 
-def _decimal_median(values: list[Decimal]) -> Decimal:
-    return decimal_median(values)
-
-
 def _modified_z_score(value: Decimal, baseline: list[Decimal]) -> tuple[Decimal, Decimal, Decimal | None]:
     """Compute exact-Decimal median, MAD, and Iglewicz-Hoaglin modified Z-score (None when MAD=0)."""
-    med = _decimal_median(baseline)
+    med = decimal_median(baseline)
     deviations = [abs(x - med) for x in baseline]
-    mad = _decimal_median(deviations)
+    mad = decimal_median(deviations)
     if mad <= Decimal("0"):
         return med, mad, None
     mod_z = (Decimal("0.6745") * (value - med)) / mad
@@ -182,7 +180,7 @@ def check_finance_ops_summary(
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
         is_rev = is_credit_or_reversal(row, amt) or entry_kind == "expense_credit"
-        signed_amt = -abs(amt) if is_rev else amt
+        signed_amt = amt.copy_abs().copy_negate() if is_rev else amt
         ym = dt.strftime("%Y-%m")
         vkey = vendor_key(row)
         vname = str(row.get("vendor_name") or vkey).strip()
@@ -599,7 +597,7 @@ def check_finance_ops_summary(
             indian_rules = review_jurisdiction_match(item["row"], "IN", declared=jurisdiction) == "included"
             overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
-            bucket_amt = -abs(item["amount"]) if item["is_credit"] else item["amount"]
+            bucket_amt = item["amount"].copy_abs().copy_negate() if item["is_credit"] else item["amount"]
             buckets[item["currency"]][bkey] += bucket_amt
             buckets_by_side[item["currency"]][item["side"]][bkey] += bucket_amt
             seen_open_sides.add(item["side"])
@@ -1073,17 +1071,19 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
     )
     rtype_norm = re.sub(r"[\s-]+", "_", str(row.get("record_type") or row.get("doc_type") or "").strip().lower())
     is_rev_doc = rtype_norm in {"credit_note", "cn", "reversal", "refund"}
+    incoming = amt.copy_abs()
+    outgoing = incoming.copy_negate()
     if direction in {"inflow", "in", "receipt", "collection", "cr", "credit", "deposit", "ar_receipt"}:
-        return -abs(amt) if is_rev_doc else abs(amt)
+        return outgoing if is_rev_doc else incoming
     if direction in {"outflow", "out", "disbursement", "payment", "dr", "debit", "withdrawal", "ap_payment", "expense", "payroll", "tax"}:
-        return abs(amt) if is_rev_doc else -abs(amt)
+        return incoming if is_rev_doc else outgoing
     side = str(row.get("ledger_side") or "").strip().upper()
     if side == "AR":
-        return -abs(amt) if is_rev_doc else abs(amt)
+        return outgoing if is_rev_doc else incoming
     if side == "AP":
-        return abs(amt) if is_rev_doc else -abs(amt)
+        return incoming if is_rev_doc else outgoing
     if default_all_outflows and amt > Decimal("0") and not is_credit_or_reversal(row, amt):
-        return -amt
+        return outgoing
     return amt
 
 
@@ -1101,7 +1101,7 @@ def _simulate_cashflow_schedule(
     ar_delay_days: int = 0,
     ar_factor: Decimal = Decimal("1"),
 ) -> tuple[Decimal, dict[str, Any] | None, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
-    """Run direct-method weekly closing cash simulation with optional AR delay/haircut stress parameters."""
+    """Keep weekly totals and test dated end-of-day balances within each week."""
     running_cash = start_cash
     schedule: list[dict[str, Any]] = []
     min_bal: Decimal | None = None
@@ -1113,6 +1113,7 @@ def _simulate_cashflow_schedule(
         w_start = ref_date + timedelta(days=(w - 1) * 7)
         w_end = ref_date + timedelta(days=w * 7 - 1)
         w_rows: list[dict[str, Any]] = []
+        events: dict[date, list[Decimal]] = defaultdict(lambda: [Decimal("0"), Decimal("0")])
         if use_open_schedule:
             w_in = Decimal("0")
             w_out = Decimal("0")
@@ -1121,12 +1122,14 @@ def _simulate_cashflow_schedule(
                 is_ap = o["side"] in {"AP", "PAYABLE", "OUTFLOW"}
                 if is_ar:
                     if o["due_date"] >= ref_date:
-                        eff_due = o["due_date"] + timedelta(days=ar_delay_days)
+                        eff_due = o.get("collection_date", o["due_date"]) + timedelta(days=ar_delay_days)
                         if w_start <= eff_due <= w_end:
                             w_in += o["amount"]
+                            events[eff_due][0] += o["amount"]
                             w_rows.append(o["row"])
                 elif is_ap and ((w == 1 and o["due_date"] < w_start) or (w_start <= o["due_date"] <= w_end)):
                     w_out += o["amount"]
+                    events[max(w_start, o["due_date"])][1] += o["amount"]
                     w_rows.append(o["row"])
         else:
             w_in = weekly_in
@@ -1138,7 +1141,7 @@ def _simulate_cashflow_schedule(
         open_w = running_cash
         close_w = open_w + w_in - w_out
         running_cash = close_w
-        w_entry = {
+        w_entry: dict[str, Any] = {
             "week": w,
             "week_start": w_start.isoformat(),
             "week_end": w_end.isoformat(),
@@ -1147,26 +1150,44 @@ def _simulate_cashflow_schedule(
             "projected_outflows": fmt_report_amount(w_out, currency),
             "closing_cash": fmt_report_amount(close_w, currency),
         }
+        low = close_w
+        if events:
+            dated: dict[str, str] = {}
+            receipts = payments = Decimal("0")
+            for day, (incoming, outgoing) in sorted(events.items()):
+                receipts += incoming
+                payments += outgoing
+                # Apply stress to the cumulative inflow, never round individual invoices.
+                received = receipts if ar_factor == 1 else quantize_money(Fraction(receipts) * Fraction(ar_factor), currency)
+                balance = open_w + received - payments
+                dated[day.isoformat()] = fmt_report_amount(balance, currency)
+                low = min(low, balance)
+            w_entry["dated_closes"] = dated
         schedule.append(w_entry)
-        if min_bal is None or close_w < min_bal:
-            min_bal = close_w
+        if min_bal is None or low < min_bal:
+            min_bal = low
             min_week = w_entry
             min_week_rows = list(w_rows)
-        if close_w < Decimal("0") and first_neg_week is None:
+        if low < Decimal("0") and first_neg_week is None:
             first_neg_week = w_entry
 
     return (min_bal if min_bal is not None else start_cash), min_week, first_neg_week, min_week_rows, schedule
 
 
 def cash_outlook(weeks: list[dict[str, Any]], floor: Decimal, currency: str) -> dict[str, Any]:
-    """Use the first week below the minimum for timing and the lowest close for sizing."""
+    """Compare dated closes when known, retaining weekly-only/legacy forecasts."""
     if not weeks or any(w.get("closing_cash") in (None, "") or w.get("week") is None for w in weeks):
         return {}
-    balances = [(parse_decimal(w["closing_cash"], "closing_cash"), w) for w in weeks]
-    low, trough = min(balances, key=lambda pair: pair[0])
-    first = next((w for balance, w in balances if balance < floor), {})
+    balances = []
+    for week in weeks:
+        for day, amount in sorted(week.get("dated_closes", {}).items()):
+            balances.append((parse_decimal(amount, "dated close"), week, day))
+        balances.append((parse_decimal(week["closing_cash"], "closing_cash"), week, ""))
+    low, trough, _ = min(balances, key=lambda pair: pair[0])
+    first, when = next(((w, day) for balance, w, day in balances if balance < floor), ({}, ""))
     return {
         "first_below_week": first.get("week"),
+        **({"first_below_date": when} if when else {}),
         "first_below_start": first.get("week_start"),
         "first_below_end": first.get("week_end"),
         "trough_week": trough["week"],
@@ -1273,7 +1294,14 @@ def check_cfo_cashflow_forecast(
     cf_assumed_due = 0
     future_open_count = 0
     for row in open_invoices or []:
-        inv_dt = parse_date(row.get("date"), field_name="open_invoice.date", fmt=date_format)
+        # Preserve invoice issue dates. A dated commitment list can instead supply
+        # the date a planned obligation was known, separately from when it is due.
+        known = str(row.get("known_on") or "").strip()
+        if known and not str(row.get("due_date") or "").strip():
+            raise FinDataError("A known commitment needs a separate due_date for cash timing.")
+        inv_dt = parse_date(row.get("date") or known, field_name="open_invoice.date or known_on", fmt=date_format)
+        if known:
+            inv_dt = max(inv_dt, parse_anchor(known, "open_invoice.known_on"))
         if cutoff is not None and inv_dt > cutoff:
             future_open_count += 1
             continue
@@ -1286,11 +1314,16 @@ def check_cfo_cashflow_forecast(
             cf_assumed_due += 1
         cur = resolve_currency(row, default_currency)
         side, side_inferred = _resolve_open_item_side(row)
+        collection_date = due_dt
+        earliest = str(row.get("earliest_receipt_date") or "").strip()
+        if earliest and side in {"AR", "RECEIVABLE", "INFLOW"}:
+            collection_date = max(due_dt, parse_anchor(earliest, "open_invoice.earliest_receipt_date"))
         max_seen_dt = inv_dt if max_seen_dt is None else max(max_seen_dt, inv_dt)
         parsed_open.append(
             {
                 "row": row,
                 "id": record_id_of(row),
+                "collection_date": collection_date,
                 "party": str(row.get("vendor_name") or row.get("customer_name") or vendor_key(row)).strip(),
                 "side": side,
                 "side_inferred": side_inferred,
@@ -1304,7 +1337,9 @@ def check_cfo_cashflow_forecast(
     if future_open_count:
         coverage.append({
             "kind": "post_cutoff_open_items_excluded",
-            "detail": f"Excluded {future_open_count} open invoice(s) issued after the forecast as-of date.",
+            "detail": f"Excluded {future_open_count} item(s) issued or learned after the forecast date. "
+                      "For an existing commitment, map the evidence date to known_on and payment date to due_date. "
+                      "Do not use this projection to confirm cover for excluded payments.",
         })
     coverage.extend(_direction_limits(parsed_open))
     if cf_assumed_due:
@@ -1406,7 +1441,7 @@ def check_cfo_cashflow_forecast(
                     overdue_ar += o["amount"]
                 else:
                     overdue_ap += o["amount"]
-            elif o["due_date"] < ref_date + timedelta(days=horizon_weeks * 7):
+            elif o["collection_date"] < ref_date + timedelta(days=horizon_weeks * 7):
                 if is_ar:
                     upcoming_ar += o["amount"]
                 else:
@@ -1459,6 +1494,7 @@ def check_cfo_cashflow_forecast(
             )
 
         historical_summary[cur] = {
+            "forecast_basis": "dated_open_items" if cur_open else "historical_average",
             "total_inflows": fmt_report_amount(tot_in, cur),
             "total_outflows": fmt_report_amount(tot_out, cur),
             "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
@@ -1534,6 +1570,7 @@ def check_cfo_cashflow_forecast(
                           f"Use {cur} 0 only if the balance was zero.",
             })
             for week in schedule:
+                week.pop("dated_closes", None)
                 week["cumulative_net_movement"] = week["closing_cash"]
                 week["opening_cash"] = week["closing_cash"] = None
             for scenario in stress_scenarios[cur].values():
@@ -1558,11 +1595,11 @@ def check_cfo_cashflow_forecast(
                     "currency": cur,
                     "first_negative_week": first_neg_week["week"],
                     "trough_week": min_week["week"],
-                    "trough_closing_cash": min_week["closing_cash"],
+                    "trough_closing_cash": fmt_report_amount(min_bal, cur),
                     "excess_amount": fmt_report_amount(abs(min_bal), cur),
                     "calculation": (
                         f"{horizon_weeks}-week rolling CFO cash flow projects deficit starting Week {first_neg_week['week']} "
-                        f"({first_neg_week['week_start']}..{first_neg_week['week_end']}) with trough {cur} {min_week['closing_cash']} "
+                        f"({first_neg_week['week_start']}..{first_neg_week['week_end']}) with trough {cur} {fmt_report_amount(min_bal, cur)} "
                         f"in Week {min_week['week']} (peak funding shortfall = {cur} {fmt_report_amount(abs(min_bal), cur)})."
                     ),
                     "citations": [make_citation(r) for r in crunch_drivers[:6]],
@@ -1590,12 +1627,12 @@ def check_cfo_cashflow_forecast(
                     "first_below_week": outlook["first_below_week"],
                     "currency": cur,
                     "trough_week": min_week["week"],
-                    "trough_closing_cash": min_week["closing_cash"],
+                    "trough_closing_cash": fmt_report_amount(min_bal, cur),
                     "min_cash_buffer": fmt_report_amount(cash_buffer, cur),
                     "excess_amount": fmt_report_amount(shortfall, cur),
                     "calculation": (
                         f"Cash first falls below the minimum in week {outlook['first_below_week']}. "
-                        f"The projected low of {cur} {min_week['closing_cash']} in Week {min_week['week']} "
+                        f"The projected low of {cur} {fmt_report_amount(min_bal, cur)} in Week {min_week['week']} "
                         f"dips below configured operating safety buffer {cur} {fmt_report_amount(cash_buffer, cur)} by {fmt_report_amount(shortfall, cur)}."
                     ),
                     "citations": [make_citation(r) for r in buf_drivers[:6]],

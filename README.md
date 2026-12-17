@@ -19,12 +19,26 @@ You can also ask a narrower question, such as “Which customer receipts reached
 | Bank statement | Which large or recurring payments should I review? |
 | Supplier bills and payments | Which bills look duplicated, unpaid, or unmatched? |
 | Customer invoices and bank receipts | Which amounts have cleared, and which need follow-up? |
+| Agreement, board papers or accountant’s questions | What still needs confirmation from our CA or company secretary before we proceed? |
+| Product, customer or branch performance | Would stopping a loss-making line actually save money? |
 | Trial balance, P&L, or balance sheet | What moved this month, and which balances need reconciliation? |
 | Payroll and bank payments | Which payroll payments need a closer look? |
 | Indian purchase register and GSTR-2B | Which credits need reconciliation or supplier follow-up? |
 | Open receivables and payables | What could change my cash position over the next 13 weeks? |
 
 FinDet is built India-first. For the UK, UAE, and US, the jurisdiction guides show available checks and where local practitioner validation is still needed. [Country guides](references/jurisdiction-packs.md) · [Evaluation results](docs/EVALUATION-RESULTS.md)
+
+## Follow up on a decision
+
+> Find out why this invoice is still open. Draft the request for whoever can unblock it and remind me tomorrow afternoon to check again.
+
+FinDet can keep the next step with its owner, deadline and supporting records. On your return it checks what changed and what still needs action. You can approve a specific email or calendar event through a connected account. If the account is unavailable, FinDet can leave a draft.
+
+Ask “What should I say to the supplier?” or “Can I use this number in my meeting?” FinDet can prepare a [decision note, a conversation or a correction request](playbooks/from-finding-to-action.md). Ask for a quick look to get one action and the evidence behind it. You can save a reviewed answer as a plain text file and copy the suggested email. Sending needs separate approval.
+
+For an unfamiliar analysis FinDet first checks what your current systems can answer. You choose whether to install a tool, use a subscription or authorize another machine. [How FinDet chooses tools](playbooks/analysis-options.md)
+
+Local reminders and recurring checks are optional. They need an active computer and a running watcher or scheduled job. A saved task alone stays on your list. [Tasks and workflows](playbooks/tasks-and-workflows.md) · [Recurring finance checks](playbooks/recurring-finance-operations.md)
 
 ## Install FinDet
 
@@ -41,8 +55,10 @@ npx skills add eyeinthesky6/findet --skill findet --agent codex claude-code --co
 ```bash
 git clone https://github.com/eyeinthesky6/findet.git
 cd findet
-python scripts/install_skill.py
+python scripts/install_skill.py --copy
 ```
+
+The copy installer includes the operating guides and tools and leaves development notes and trial answers in the repository. To check existing copies without changing them, run `python scripts/install_skill.py --check-update --target all`. Compare each host’s `runtime_status` with the checkout. Restart the host after an update.
 
 CSV, XLSX, JSON, and other built-in formats are ready with the core install. If a later file needs a PDF reader, legacy spreadsheet support, large-file tools, or OCR, use the optional setup for that file. [Package and optional setup guide](docs/INSTALL-SKILL-PACKAGE.md)
 

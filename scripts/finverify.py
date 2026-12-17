@@ -9,15 +9,16 @@ Checks material financial claims across five dimensions:
 
 Produces per-dimension outcomes (`pass | fail | unknown | not_applicable`) and a
 fail-closed verdict (`verified | contradicted | insufficient_evidence`).
-Uses pure Python stdlib + Decimal only (no Z3 or external packages).
+Uses exact standard-library Decimal and Fraction arithmetic.
 """
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
-from finmath import FinDataError
+from finmath import FinDataError, parse_decimal, require_amount_currency, round_fraction
 
 VALID_CHECK_DIMENSIONS: tuple[str, ...] = ("period", "source", "units", "accounting", "formula")
 VALID_DIMENSION_OUTCOMES = frozenset({"pass", "fail", "unknown", "not_applicable"})
@@ -25,15 +26,18 @@ VALID_FINVERIFY_VERDICTS = frozenset({"verified", "contradicted", "insufficient_
 
 
 def _dec(val: Any) -> Decimal | None:
-    if val is None or isinstance(val, bool):
-        return None
-    txt = str(val).strip().replace(",", "")
-    if not txt:
+    if not isinstance(val, (str, int, Decimal)) or isinstance(val, bool):
         return None
     try:
-        return Decimal(txt)
-    except InvalidOperation:
+        # Formula operands must not shed an embedded unit during parsing.
+        require_amount_currency(val, "", "formula input")
+        number = parse_decimal(val)
+    except ValueError:
         return None
+    # Bound expansion before exact rational conversion of scientific notation.
+    if abs(number.adjusted()) > 1000 or len(number.as_tuple().digits) > 1000:
+        return None
+    return number
 
 
 def compute_verdict(checks: dict[str, str]) -> str:
@@ -64,7 +68,9 @@ def validate_evidence_verification(
     for dim in VALID_CHECK_DIMENSIONS:
         outcome = str(checks[dim] or "").strip().lower()
         if outcome not in VALID_DIMENSION_OUTCOMES:
-            raise FinDataError(f"evidence_verification.checks.{dim} has invalid outcome '{outcome}'.")
+            raise FinDataError(f"evidence_verification.checks.{dim} has invalid outcome '{outcome}'. "
+                               f"Choose from {', '.join(sorted(VALID_DIMENSION_OUTCOMES))}. "
+                               "Use verified only for the overall verdict.")
         norm_checks[dim] = outcome
 
     verdict = str(raw.get("verdict") or "").strip().lower()
@@ -122,12 +128,10 @@ def _row_decimal_set(row: dict[str, Any], cell_set: set[str] | None) -> set[Deci
         d = _dec(val)
         if d is not None:
             out.add(d)
-            out.add(abs(d))
     for tok in cell_set or ():
         d = _dec(tok)
         if d is not None:
             out.add(d)
-            out.add(abs(d))
     return out
 
 
@@ -137,11 +141,12 @@ def _formula_input_decimals(formula: dict[str, Any]) -> list[Decimal]:
         if k in formula:
             d = _dec(formula[k])
             if d is not None:
-                vals.append(abs(d))
-    for p in formula.get("parts") or []:
+                vals.append(d)
+    parts = formula.get("parts")
+    for p in parts if isinstance(parts, list) else ():
         d = _dec(p)
         if d is not None:
-            vals.append(abs(d))
+            vals.append(d)
     return vals
 
 
@@ -151,42 +156,48 @@ def _check_formula_dim(formula: dict[str, Any] | None) -> tuple[str, str]:
     if formula.get("definition_verified") is False:
         return "unknown", "unverified_formula_definition"
     op = str(formula.get("op") or "").strip().lower()
-    places = int(formula.get("places", 2))
-    quant = Decimal("1").scaleb(-places)
-
     if op == "sum_check":
-        parts = [_dec(p) for p in formula.get("parts") or []]
+        raw_parts = formula.get("parts")
+        if not isinstance(raw_parts, list):
+            return "unknown", "missing_sum_inputs"
+        parts = [_dec(p) for p in raw_parts]
         exp = _dec(formula.get("expected"))
         if not parts or any(p is None for p in parts) or exp is None:
             return "unknown", "missing_sum_inputs"
-        total = sum((p for p in parts if p is not None), Decimal("0"))
+        total = sum((Fraction(p) for p in parts if p is not None), Fraction())
         return ("pass", "ok") if total == exp else ("fail", f"sum_check:{total}!={exp}")
 
     if op == "diff_check":
         a, b, exp = _dec(formula.get("a")), _dec(formula.get("b")), _dec(formula.get("expected"))
         if a is None or b is None or exp is None:
             return "unknown", "missing_diff_inputs"
-        return ("pass", "ok") if (a - b) == exp else ("fail", f"diff_check:{a - b}!={exp}")
+        difference = Fraction(a) - Fraction(b)
+        return ("pass", "ok") if difference == exp else ("fail", f"diff_check:{difference}!={exp}")
+
+    precision = formula.get("places", 2)
+    if isinstance(precision, bool) or not isinstance(precision, (str, int)) or not str(precision).isdecimal() or len(str(precision)) > 3:
+        return "unknown", "invalid_formula_precision"
+    places = int(precision)
 
     if op == "gross_margin_pct":
         rev, cogs, claimed = _dec(formula.get("revenue")), _dec(formula.get("cogs")), _dec(formula.get("claimed_result"))
         if rev is None or cogs is None or rev == 0 or claimed is None:
             return "unknown", "missing_margin_inputs"
-        actual = (((rev - cogs) / rev) * Decimal("100")).quantize(quant, rounding=ROUND_HALF_UP)
+        actual = round_fraction((Fraction(rev) - Fraction(cogs)) * 100 / Fraction(rev), places)
         return ("pass", "ok") if actual == claimed else ("fail", f"gross_margin_pct:{actual}!={claimed}")
 
     if op == "budget_variance_pct":
         actual_val, budget, claimed = _dec(formula.get("actual")), _dec(formula.get("budget")), _dec(formula.get("claimed_result"))
         if actual_val is None or budget is None or budget == 0 or claimed is None:
             return "unknown", "missing_variance_inputs"
-        calc = (((actual_val - budget) / budget) * Decimal("100")).quantize(quant, rounding=ROUND_HALF_UP)
+        calc = round_fraction((Fraction(actual_val) - Fraction(budget)) * 100 / Fraction(budget), places)
         return ("pass", "ok") if calc == claimed else ("fail", f"budget_variance_pct:{calc}!={claimed}")
 
     if op == "ratio_pct":
         num, den, claimed = _dec(formula.get("numerator")), _dec(formula.get("denominator")), _dec(formula.get("claimed_result"))
         if num is None or den is None or den == 0 or claimed is None:
             return "unknown", "missing_ratio_inputs"
-        calc = ((num / den) * Decimal("100")).quantize(quant, rounding=ROUND_HALF_UP)
+        calc = round_fraction(Fraction(num) * 100 / Fraction(den), places)
         return ("pass", "ok") if calc == claimed else ("fail", f"ratio_pct:{calc}!={claimed}")
 
     return "unknown", f"unsupported_formula:{op}"
@@ -209,9 +220,9 @@ def verify_finding_against_sources(
         reasons.append("source:unlocated_or_missing_citations")
     else:
         grounded_nums: set[Decimal] = set()
-        for rdict, cset in zip(cited_row_dicts, cited_cell_sets, strict=False):
-            grounded_nums |= _row_decimal_set(rdict, cset)
-        for cset in cited_cell_sets[len(cited_row_dicts):]:
+        for rdict in cited_row_dicts:
+            grounded_nums |= _row_decimal_set(rdict, None)
+        for cset in cited_cell_sets:
             grounded_nums |= _row_decimal_set({}, cset)
         formula_inputs = _formula_input_decimals(ev.get("formula") or {})
         if formula_inputs and any(val not in grounded_nums for val in formula_inputs):
@@ -259,16 +270,19 @@ def verify_finding_against_sources(
         units_status = "fail"
         reasons.append("units:gross_vs_net_mismatch")
     elif cited_row_dicts:
-        row_curs = {str(r.get("currency") or "").strip().upper() for r in cited_row_dicts if str(r.get("currency") or "").strip()}
+        row_curs = {str(r[k]).strip().upper() for r in cited_row_dicts for k in ("currency", "currency_code")
+                    if str(r.get(k) or "").strip()}
         if acc_rule.get("kind") == "group_consolidation" and len(row_curs) > 1 and not acc_rule.get("fx_rate_supplied", False):
             units_status = "unknown"
             reasons.append("units:missing_fx_rate_for_multi_currency")
-        elif ev_cur and ev_cur != "PCT" and (len(row_curs) > 1 or (row_curs and ev_cur not in row_curs)):
+        elif len(row_curs) > 1 or (ev_cur and ev_cur != "PCT" and row_curs and ev_cur not in row_curs):
             units_status = "fail"
             reasons.append(f"units:currency_mismatch:{sorted(row_curs)}!={ev_cur}")
 
         if units_status == "pass" and ev_entity and ev_entity.lower() != "group":
-            row_ents = {str(r.get("entity") or r.get("company_name") or "").strip() for r in cited_row_dicts if str(r.get("entity") or r.get("company_name") or "").strip()}
+            row_ents = {str(r.get("entity") or r.get("company_name") or r.get("entity_id") or r.get("company_id") or "").strip()
+                        for r in cited_row_dicts}
+            row_ents.discard("")
             if row_ents and any(ent.casefold() != ev_entity.casefold() for ent in row_ents):
                 units_status = "fail"
                 reasons.append(f"units:entity_mismatch:{sorted(row_ents)}!={ev_entity}")

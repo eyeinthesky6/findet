@@ -1,0 +1,29 @@
+FinDet owner review • 16 December 2026
+
+What changed
+
+An owner can return to a financial question in a later month. The company handoff now brings back outstanding work, the active objective, supporting case IDs, deadlines, disputed decisions, changes to evidence and the latest recorded decision outcome. A completed check and a completed business decision have separate records. Approval to investigate never authorizes a payment, message or filing.
+
+What the local exercises established
+
+1. A January supplier credit was pending when payroll became urgent. FinDet ranked payroll first. A new session recovered the unsent request for the supplier credit. After February proof and a recorded disposition, the March handoff flagged the old draft for recheck. Changing the proof flagged the recorded outcome. The draft text and simulated approvals were test inputs. No message was sent.
+
+2. An older payroll prerequisite stayed visible after opening a later month. Removing projected task rows from a disposable company database did not lose the original case work. Explicit recovery rebuilt the projection. An unavailable case board raised a warning while independent work remained visible. Another business remained separate before paging results.
+
+3. All nine starting questions selected their expected checks. A collections discrepancy opened an investigation. Recording the review stopped that prompt until new evidence arrived. An approved recurring dashboard review processed the next month's files without another plan. Repeating the same tick produced no new work. A changed mapping was held.
+
+4. An order adding INR 200 of direct contribution left the business INR 250 short of its reserve on salary day. Collecting an existing invoice earlier removed the modeled breach and kept ending cash unchanged. Negative, overprecise, out-of-scope and repeated cash flows were rejected. These are conditional projections from fictional inputs.
+
+5. A fresh temporary copy processed the saved public Infosys tables through separate commands. It found 36 comparisons. Two selected comparisons were checked and saved. The recommendation appeared as provisional, then as one proposed decision after company confirmation. An unchanged recheck produced no change signal. An independent replay accepted the correct answer and rejected a changed amount, swapped periods, a wrong rate, a wrong citation and a nonexistent row.
+
+6. A company with 60 pending tasks produced a 2,280-byte brief handoff and a 69,922-byte full case resume. This measures output, not model tokens or elapsed time. The handoff still inspects indexed case files and checks relevant sources locally. Cost on a large active archive needs measurement.
+
+Limits
+
+The nine questions are reusable combinations of existing workstreams. An agent must interpret records, confirm ambiguous meanings, supply assumptions and test explanations. A matching export cannot establish approval, causation or recovery. The current coordinated close and recurring workflow require an India-scoped monthly case. A host must be running and authorized for unattended checks.
+
+These were local CLI and fixture exercises. No new comparison of live agents, client trial, permanent host installation, production schedule, real approval or external action was performed. Further end-to-end trials should measure how independently the agents recognize the relevant questions, especially margin attribution, contract terms, filing applicability and incomplete exports.
+
+Reproduction
+
+See tests/test_finance_handoff.py, tests/test_finance_options.py and tests/test_statement_claims.py. Agent usage and input examples are in playbooks/owner-decisions.md and playbooks/recurring-finance-operations.md. Prior audit documents describe the state before this work.

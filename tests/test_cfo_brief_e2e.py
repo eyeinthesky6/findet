@@ -12,6 +12,7 @@ from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -24,6 +25,50 @@ from state_store import FinDetStateStore  # noqa: E402
 
 
 class TestCfoBriefE2E(unittest.TestCase):
+
+    def test_dated_commitments_are_distinct_from_future_invoices(self) -> None:
+        forecast = partial(check_cfo_cashflow_forecast, [], as_of_date="2026-12-15", default_currency="INR",
+                           cash_balance="480000")
+        supplier = {"known_on": "2026-12-15", "due_date": "2026-12-16", "amount": "260000", "ledger_side": "AP"}
+        pay = {**supplier, "due_date": "2026-12-18", "amount": "340000"}
+        late = {"date": "2026-11-17", "due_date": "2026-12-17", "earliest_receipt_date": "2026-12-23",
+                "amount": "400000", "ledger_side": "AR"}
+        result = forecast(open_invoices=[supplier, pay, late, {**pay, "date": "2026-12-19"}])
+        summary = result["input_summary"]
+        self.assertEqual(summary["open_invoices_total"], 3)
+        self.assertEqual(summary["currency_summary"]["INR"]["forecast_basis"], "dated_open_items")
+        self.assertEqual(summary["currency_summary"]["INR"]["cash_outlook"]["projected_gap"], "120000.00")
+        self.assertEqual(summary["rolling_13_week_forecast"]["INR"][1]["closing_cash"], "280000.00")
+        self.assertTrue(any(gap["kind"] == "post_cutoff_open_items_excluded" for gap in result["coverage_limitations"]))
+        with self.assertRaisesRegex(ValueError, "due_date"):
+            forecast(open_invoices=[{**pay, "due_date": ""}])
+
+    def test_unavailable_receipt_cannot_fund_earlier_payment(self) -> None:
+        invoice = {"date": "2026-12-10", "due_date": "2026-12-16", "amount": "100", "ledger_side": "AR",
+                   "earliest_receipt_date": "2026-12-19", "_source_file": "events.csv", "_source_row": 2}
+        bill = {"date": "2026-12-11", "due_date": "2026-12-17", "amount": "90", "ledger_side": "AP",
+                "_source_file": "events.csv", "_source_row": 3}
+        forecast = partial(check_cfo_cashflow_forecast, [], as_of_date="2026-12-15", default_currency="INR")
+        result = forecast(open_invoices=[invoice, bill], cash_balance="20")
+        week = result["input_summary"]["rolling_13_week_forecast"]["INR"][0]
+        self.assertEqual(week["closing_cash"], "30.00")
+        outlook = result["input_summary"]["currency_summary"]["INR"]["cash_outlook"]
+        self.assertEqual(outlook["projected_gap"], "70.00")
+        self.assertEqual(outlook["first_below_date"], "2026-12-17")
+        self.assertEqual(result["findings"][0]["kind"], "projected_cash_crunch")
+        self.assertEqual(result["findings"][0]["excess_amount"], "70.00")
+        self.assertEqual(result["findings"][0]["basis"], "forecast")
+        brief = build_cfo_brief(company_id="a", entity="A", period="2026-12", currency="INR", cashflow_json=result)
+        self.assertIn("2026-12-17", brief["actions"][0]["action"])
+        self.assertEqual(brief["actions"][0]["impact"], "70.00")
+        unknown = forecast(open_invoices=[invoice, bill])
+        self.assertFalse(unknown["findings"])
+        self.assertNotIn("dated_closes", unknown["input_summary"]["rolling_13_week_forecast"]["INR"][0])
+        delayed = forecast(open_invoices=[bill, {**invoice, "earliest_receipt_date": "2026-12-22"}], cash_balance="20")
+        weeks = delayed["input_summary"]["rolling_13_week_forecast"]["INR"]
+        self.assertEqual([row["closing_cash"] for row in weeks[:2]], ["-70.00", "30.00"])
+        on_time = forecast(open_invoices=[bill, {**invoice, "earliest_receipt_date": "2026-12-16"}], cash_balance="20")
+        self.assertFalse(any(item["kind"] == "projected_cash_crunch" for item in on_time["findings"]))
 
     def test_unfunded_schedule_needs_an_opening_balance_per_currency(self) -> None:
         bill = {"date": "2026-04-15", "due_date": "2026-05-01", "amount": "100", "ledger_side": "AP"}
@@ -151,11 +196,12 @@ class TestCfoBriefE2E(unittest.TestCase):
             brief(cash_balance="USD 250", min_cash_buffer="300")
         with self.assertRaisesRegex(ValueError, "currency"):
             brief(cash_balance="250", min_cash_buffer="USD 300")
-        for inputs in ({"pnl_rows": [{"revenue": "USD 500", "cogs": "100", "opex": "200"}]},
-                       {"ar_ap_rows": [{"ledger_side": "AR", "balance": "USD 20"}]},
-                       {"pnl_rows": [{"Turnover": "USD 500"}], "column_map": {"revenue": "Turnover"}}):
-            with self.assertRaisesRegex(ValueError, "currency"):
-                brief(**inputs)
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(pnl_rows=[{"revenue": "USD 500", "cogs": "100", "opex": "200"}])
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(ar_ap_rows=[{"ledger_side": "AR", "balance": "USD 20"}])
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(pnl_rows=[{"Turnover": "USD 500"}], column_map={"revenue": "Turnover"})
         with self.assertRaisesRegex(ValueError, "currency"):
             simulate_scenario(baseline=brief(cash_balance="1000"), scenario_name="hire", new_hire_monthly_cost="USD 500")
         other = brief(cashflow_json={"summary": {"opening_cash": "100", "currency": "USD", "trough_cash": "-200"}})
@@ -249,7 +295,7 @@ class TestCfoBriefE2E(unittest.TestCase):
             open_item = {"entity_id": "INDIA", "currency": "INR", "ledger_side": "AR", "date": "2026-04-15",
                          "due_date": "2026-04-18", "amount": "100"}
 
-            def forecast(offset: str) -> dict:
+            def forecast(offset: str) -> dict[str, Any]:
                 return check_cfo_cashflow_forecast([], open_invoices=[open_item], cash_balance=offset,
                                                    default_currency="INR", as_of_date="2026-04-15")
 
@@ -516,15 +562,27 @@ class TestCfoBriefE2E(unittest.TestCase):
             env = {**os.environ, "FINDET_WORKSPACE": str(root)}
             proc = subprocess.run(
                 [
-                    sys.executable, "-B", str(SCRIPTS_DIR / "cfo_brief.py"),
+                    sys.executable, "-B", "-X", "utf8", str(SCRIPTS_DIR / "cfo_brief.py"),
                     "--company-id", "US-CO", "--entity", "US SaaS Inc", "--period", "2026-03",
                     "--pnl", str(pnl_csv), "--cash-balance", "120000.00", "--store-dir", str(root / "db"),
+                    "--out", str(root / "owner.md"),
                 ],
-                capture_output=True, text=True, env=env, check=True,
+                capture_output=True, encoding="utf-8", env=env, check=True,
             )
             out = json.loads(proc.stdout)
             self.assertEqual(out["kpis"]["currency"], "USD")
             self.assertEqual(out["kpis"]["gross_margin_pct"], "60.00")
+            self.assertEqual((root / "owner.md").read_text(encoding="utf-8"), out["markdown"])
+            advanced = subprocess.run([*proc.args[:-1], str(root / "scenario.md"), "--mode", "advanced",
+                                       "--simulate", "Hiring", "--new-hire-monthly", "15000"],
+                                      capture_output=True, encoding="utf-8", env=env, check=True)
+            scenario = (root / "scenario.md").read_text(encoding="utf-8")
+            self.assertIn("Hiring", scenario)
+            self.assertIn(json.loads(advanced.stdout)["simulation"]["projected"]["operating_profit"], scenario)
+            before = pnl_csv.read_bytes()
+            rejected = subprocess.run([*proc.args[:-1], str(pnl_csv)], capture_output=True, text=True, env=env)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertEqual(pnl_csv.read_bytes(), before)
 
     def test_budget_vs_actual_segment_margin_and_driver_bridge_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

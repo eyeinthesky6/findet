@@ -1,0 +1,61 @@
+FinDet from the executing agent's side
+16 December 2026    /    Fresh Codex desktop chat    /    Q1 operator trial
+
+The owner got a useful answer. The agent rebuilt the evidence for that answer, extracted the message from an internal note and created the follow-up separately. Fix those transitions first. Adding more finance questions would have done little for this request.
+
+The test
+
+“How are we doing so far this year? What needs my attention first? Get something ready for my finance lead and make sure we revisit it next week.”
+
+One new projectless chat received 12 public filing extracts for OME 2001 Mark Center, LLC, January to March 2025. It was asked to do the work, report friction and test a fresh process. The prompt pointed to the local skill directory and specified the reporting dates should come from the records. It supplied no product name, commands, expected findings or earlier assessment. This tests discovery inside a supplied package. Automatic host selection without a directory hint remains untested. A new process used saved state. A second independent model did not take over.
+
+Runtime fingerprint    2e46f922905b28c23d3f24f2a2be0f13d7773dcd4c0c8a60636c75758489cc20
+Trial chat            01a27fb1-6796-7691-9f6f-18a7971fdc61
+
+What the owner received
+
+The first priority was to get a ledger reconciliation before relying on the profit figure. January's reported USD 264,126 loss differed by USD 533,543 from the result implied by its listed components. The three reported monthly results totalled USD 333,084. March reported USD 485,262 cumulative, a separate USD 152,178 difference first seen in February. Adding the two discrepancies would be misleading. The agent also found a USD 4,000 cumulative tax accrual difference and investigated a USD 31,263.33 matched transfer separately from a same-amount debit. These are reconciliation questions. The filing extracts cannot establish the correct accounting treatment.
+
+The agent saved an owner note, a separate unsent message, detailed finance notes and a review task. The reviewer independently recomputed the reported totals and the two cumulative differences, tied 86 postings to eight account statements and confirmed all 12 copied inputs matched their originals. No original PDFs, ledger or revised filings were obtained. The additional finance notes and separately extracted message are agent-created files outside the checked owner answer.
+
+Observed effort
+
+  1 min 59 s    First checked comparison saved
+  5 min 36 s    Final short checked owner note saved
+  8 min 42 s    Entire trial including recovery, overdue simulation and self-review
+
+Times use chat start and file creation times. They measure saved results, not first words on screen. The trial included 113 shell command executions and 10 nonzero exits, with some commands running multiple tools. Four exits were rejected summary attempts, four were finding validation attempts, one was a combined calculation and one was PowerShell quoting. Some checks were deliberate experiments. These counts are not an ordinary session failure rate.
+
+Four saved restart responses used 27,884 bytes. The brief used 4,102, agenda 1,622, owner lookup 1,531 and full resume 20,629. All input records together used 16,870 bytes. These are file sizes, not model token counts. The agent went beyond the initial brief to locate the approved limits on its actions, checked output and timer status.
+
+Changes in priority order
+
+1. Carry checked facts into a concise answer.
+   scripts/transaction_claims.py reviewed_lines and scripts/review_report.py review_case_deliverables
+   The original answer passed eight checks. The prose rewrite initially matched none of its eight amounts. The agent registered three findings and restated numerical support. The original answer hash and replay protect the original text. Keep those checks and let the agent build a new answer from named facts with source, company, period, unit, sign, calculation and meaning. Check the final wording against those facts. A rephrasing should pass while a swapped period, different meaning, reversed sign or unsupported cause should fail. The saved owner note and unsent draft should be separate, retrievable files.
+
+2. Give the next agent one small, actionable handoff.
+   scripts/finance_handoff.py handoff, scripts/finance_tasks.py agenda and scripts/finance_operations.py next
+   The original question, open issues and lack of owner approval survived restart. The brief omitted the checked answer link and explicit no-send constraint. The draft link opened an internal note. A review due next week was ready but not due and the agenda said to continue. Return the exact restrictions, checked answer, clean draft, missing evidence, owner, next eligible action, review date and timer status together. Keep a prepared but unsent request separate from a request awaiting a reply. An independent review can become due while evidence is missing.
+
+   The agent chose 23 December 2026 at 10 am IST solely for this test. The overdue copy switched to due correctly. No live timer was enabled. No email or notice was sent.
+
+3. Recover the saved answer after a move.
+   scripts/review_report.py review_case_deliverables and scripts/workspace_memory.py _relative, _artifacts and recent
+   A copied case without its index recovered five items and the draft. The owner lookup returned found with zero runs until report review was repeated. Original evidence remained accessible at the old location. This does not demonstrate data loss or failure on an in-place rebuild. Independently replaying the artifact lookup with identical bytes returned one result at the original absolute location, zero at the moved location and one using a case-relative reference. Persist case-relative generated-file references with checksums. For older entries, revalidate inside the case before rebinding. Report missing or changed artifacts explicitly. Never search unrelated folders for a replacement.
+
+4. Remove the instructions conflict and avoid trial-and-error inputs.
+   playbooks/monthly-founder-review.md line 138 and scripts/finverify.py lines 23–24
+   The guide lists overall verdicts as individual check values. The actual check values are pass, fail, unknown and not_applicable. The overall verdict is verified, contradicted or insufficient_evidence. The trial encountered a rejected verified value. Provide a valid example from the validator and surface all missing fields together. Support reading draft text from a file to avoid shell quoting problems.
+
+5. Reduce intake and calculation work.
+   scripts/discover.py and scripts/transaction_review.py _case and run
+   The scan found 12 files but deferred the three identity and period descriptions. The agent registered nine supporting files separately, reconciled bank activity in PowerShell and constructed its own equations. Component and cumulative checks could not run together. The comparison path also disallows the periods filter used to label a new case. Separate scope metadata from calculation filters, propose the period using filing headers, distinguish identically named monthly files, and support related checks under one evidence selection. Let the agent decide which checks matter and which transfers are plausible.
+
+Next trial
+
+Use equivalent unseen records and the same ordinary question with a fresh profile. Supply no skill directory hint for a separate discovery test. Hand off to another fresh chat using only the company workspace. It should retrieve the checked answer, clean draft, actual restrictions, unsettled question, due date and notification state in one short response. Test changed evidence, a moved folder and a ledger arriving later. Measure time to the checked owner answer separately from the time spent evaluating the product.
+
+Sources and limits
+
+The public report URLs and extract limitations are in 2026-12-16_codex-agent-usability.txt. This trial did not use the earlier case, transcripts or answers as inputs. It covers one finance workflow in one host. It does not establish coverage of other departments, multiple companies or real delivery. No changes to the runtime were made in this assessment.

@@ -359,8 +359,16 @@ def load_gstr2b_records(path: str | Path) -> list[dict[str, Any]]:
     return rows
 
 
+def _supplier_registration(row: dict[str, Any]) -> str:
+    registrations = {str(row.get(key) or "").strip().upper() for key in ("supplier_gstin", "vendor_gstin", "ctin")}
+    registrations.discard("")
+    if len(registrations) > 1:
+        return ""
+    return next(iter(registrations), str(row.get("gstin") or "").strip().upper())
+
+
 def _normalize_gst_row(row: dict[str, Any], default_currency: str | None) -> dict[str, Any]:
-    gstin = str(row.get("supplier_gstin") or row.get("gstin") or row.get("ctin") or "").strip().upper()
+    gstin = _supplier_registration(row)
     inv_no = str(row.get("invoice_no") or row.get("inum") or row.get("ntnum") or row.get("invoice_id") or "").strip()
     taxable = parse_optional_decimal(first_supplied(row, "taxable_value", "txval"), "taxable_value")
     igst = parse_optional_decimal(row.get("igst"), "igst")
@@ -717,6 +725,29 @@ def _match_gst_pairs(
     return matches, used_right
 
 
+def _registration_questions(
+    books: list[dict[str, Any]], portal: list[dict[str, Any]], date_format: str,
+) -> dict[int, int]:
+    """Identify unique pairs for investigation only, never for an ITC match."""
+    def index(rows: list[dict[str, Any]]) -> dict[tuple[Any, ...], list[int]]:
+        candidates: dict[tuple[Any, ...], list[int]] = defaultdict(list)
+        for idx, row in enumerate(rows):
+            name = " ".join(row["vendor_name"].casefold().split())
+            if (not name or not row["gstin"] or row["rcm"] == "Y" or row["doc_type"] != "invoice"
+                    or row["is_amendment"] or row["taxable"] <= 0):
+                continue
+            issued = _try_parse_gst_date(row["raw_date"], date_format)
+            if issued:
+                key = (row["invoice_no"].upper(), name, issued, row["currency"], row["taxable"],
+                       row["igst"], row["cgst"], row["sgst"], row["cess"], row["total_tax"])
+                candidates[key].append(idx)
+        return candidates
+
+    left, right = index(books), index(portal)
+    return {ids[0]: right[key][0] for key, ids in left.items()
+            if len(ids) == 1 and len(right.get(key, [])) == 1 and books[ids[0]]["gstin"] != portal[right[key][0]]["gstin"]}
+
+
 def _format_currency_dict(d: dict[str, Decimal]) -> str:
     if not d:
         return "0.00"
@@ -767,7 +798,7 @@ def _record_followup(
 
 def _receipt_invoice_key(row: dict[str, Any], date_format: str) -> tuple[str, str, str, date] | None:
     recipient = str(row.get("recipient_gstin") or "").strip().upper()
-    supplier = str(row.get("supplier_gstin") or row.get("gstin") or "").strip().upper()
+    supplier = _supplier_registration(row)
     invoice = str(row.get("invoice_no") or "").strip().upper()
     issued = _try_parse_gst_date(row.get("invoice_date") or row.get("date"), date_format)
     if recipient and supplier and invoice and issued is not None:
@@ -1010,6 +1041,8 @@ def check_gst_itc_reconciliation(
     g_cn = [r for r in g_usable if r["doc_type"] == "credit_note"]
 
     reg_matches, matched_g = _match_gst_pairs(b_regular, g_regular, tolerance, date_format=date_format)
+    questions = _registration_questions(b_regular, g_regular, date_format)
+    questioned_portal: set[int] = set()
     exact_matches = 0
     matched_tax_at_risk = Decimal("0")
     matched_tax_at_risk_by_cur: dict[str, Decimal] = defaultdict(Decimal)
@@ -1066,6 +1099,28 @@ def check_gst_itc_reconciliation(
                 )
                 continue
             if invoice_key(b_item) in unresolved_keys["gstr2b"]:
+                continue
+            candidate = questions.get(b_idx)
+            if (candidate is not None and candidate not in matched_g and id(b_item) in b_usable_ids
+                    and invoice_key(b_item) not in unresolved_keys["purchase_register"]):
+                counterpart = g_regular[candidate]
+                questioned_portal.add(candidate)
+                finding_seq += 1
+                findings.append({
+                    "id": f"GST-{finding_seq:03d}", "kind": "gst_supplier_registration_difference",
+                    "status": "unexplained_anomaly", "evidence_confidence": "medium",
+                    "invoice_no": b_item["invoice_no"], "vendor_name": b_item["vendor_name"],
+                    "gstin": b_item["gstin"], "portal_gstin": counterpart["gstin"],
+                    "currency": b_item["currency"], "excess_amount": None,
+                    "calculation": f"Invoice {b_item['invoice_no']} has the same supplier name, date and amounts but different "
+                                   f"registrations in books ({b_item['gstin']}) and GSTR-2B ({counterpart['gstin']}).",
+                    "citations": [make_citation(row) for row in [*b_item["rows"], *counterpart["rows"]]],
+                    "alternative_explanations": ["Different supplier branches or a registration entry error."],
+                    "missing_evidence": ["Check the supplier registration on the original invoice before treating these records as a match."],
+                })
+                _record_followup(vendor_followup, gstin=b_item["gstin"], vendor_name=b_item["vendor_name"],
+                                 doc_no=b_item["invoice_no"], issue_type="gst_supplier_registration_difference",
+                                 itc_at_risk=Decimal("0"), currency=b_item["currency"])
                 continue
             missing_in_2b_tax += b_item["total_tax"]
             missing_in_2b_by_cur[b_item["currency"]] += b_item["total_tax"]
@@ -1339,7 +1394,7 @@ def check_gst_itc_reconciliation(
                 )
 
     for idx, g_item in enumerate(g_regular):
-        if idx in matched_g or invoice_key(g_item) in unresolved_keys["purchase_register"]:
+        if idx in matched_g or idx in questioned_portal or invoice_key(g_item) in unresolved_keys["purchase_register"]:
             continue
         missing_in_books_tax += g_item["total_tax"]
         missing_in_books_by_cur[g_item["currency"]] += g_item["total_tax"]
@@ -1747,7 +1802,7 @@ def check_gst_itc_reconciliation(
             if p_dt is not None:
                 max_seen_dt = p_dt if max_seen_dt is None else max(max_seen_dt, p_dt)
             p_inv = str(prow.get("invoice_ref") or prow.get("invoice_no") or prow.get("invoice_id") or prow.get("ref_no") or "").strip()
-            p_gstin = str(prow.get("supplier_gstin") or prow.get("gstin") or prow.get("ctin") or "").strip().upper()
+            p_gstin = _supplier_registration(prow)
             p_vnorm = normalize_name(str(prow.get("vendor_name") or ""))
             tds = parse_optional_decimal(prow.get("tds_amount"), "payment.tds_amount") if p_inv else Decimal("0")
             if tds < Decimal("0"):
@@ -2030,6 +2085,7 @@ def check_gst_itc_reconciliation(
             "books_rows": len(books),
             "gstr2b_rows": len(gstr2b),
             "exact_matches": exact_matches,
+            "supplier_registration_questions": len(questioned_portal),
             "mismatches_count": sum(1 for f in findings if f["kind"] == "gst_value_or_tax_mismatch"),
             "tax_head_mismatches_count": sum(1 for f in findings if f["kind"] == "gst_tax_head_mismatch"),
             "in_books_missing_in_gstr2b_count": sum(1 for f in findings if f["kind"] == "in_books_missing_in_gstr2b"),

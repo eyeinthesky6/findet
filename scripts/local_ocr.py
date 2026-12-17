@@ -15,16 +15,16 @@ from typing import Any
 
 from finmath import FinDataError, clean_text_cell
 from security_guard import validate_safe_input_file
+from skill_package import dependency_command
 
 MAX_IMAGE_FRAMES = 50
 
 
 def _ocr_missing(subject: str, packages: str, exc: BaseException) -> FinDataError:
-    installer = (Path(__file__).resolve().parent / "install_skill.py").resolve()
     requirements = (Path(__file__).resolve().parent.parent / "requirements-ocr-trial.txt").resolve()
     return FinDataError(
         f"[OCR_TRIAL_MISSING] Trial local OCR for {subject} requires {packages} ({exc}). "
-        f'Ask the user for approval, then run: python "{installer}" --with-ocr-trial '
+        f'After approval, run outside the investigation session: {dependency_command("--with-ocr-trial")} '
         f'(or python -m pip install -r "{requirements}").'
     )
 
@@ -32,11 +32,13 @@ def _ocr_missing(subject: str, packages: str, exc: BaseException) -> FinDataErro
 def load_ocr_engine(subject: str, *, needs_pdfium: bool = False) -> Any:
     """Return the RapidOCR engine, or explain exactly which optional packages are missing."""
     try:
-        import numpy  # noqa: F401
+        from importlib import import_module
+
+        import_module("numpy")
         from rapidocr_onnxruntime import RapidOCR  # pyright: ignore[reportMissingImports]
 
         if needs_pdfium:
-            import pypdfium2  # noqa: F401
+            import_module("pypdfium2")
     except ImportError as exc:
         packages = (
             "pypdfium2, rapidocr-onnxruntime, pillow, and numpy" if needs_pdfium else "pillow, rapidocr-onnxruntime, and numpy"

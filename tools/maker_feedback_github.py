@@ -88,7 +88,7 @@ class GitHubIssues:
         number = issue.get("number") if isinstance(issue, dict) else None
         if type(number) is not int or number < 1 or issue.get("html_url") != f"{PUBLIC_ISSUES_URL}/{number}":
             raise DeliveryError("GitHub did not confirm an issue in the FinDet repository.")
-        return issue["html_url"]
+        return f"{PUBLIC_ISSUES_URL}/{number}"
 
     def create(self, payload: dict[str, str]) -> str:
         return self._receipt(self._request(payload=payload))

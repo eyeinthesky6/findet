@@ -1,0 +1,39 @@
+Monthly owner review, 16 December 2026
+
+OME 2001 Mark Center, LLC, January to March 2025
+
+A real company under court restructuring, with no reported full-time employees. The public monthly operating reports cover cash, bank postings, receivables, liabilities, tax, sales, expenses and results. They cannot establish current liquidity, payroll performance, invoice-level approvals, debt restrictions, the reason behind adjustments or whether promised work was completed.
+
+Public documents in date order
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273403132580000000014.pdf
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273404112580000000025.pdf
+https://cases.stretto.com/public/x327/12734/PLEADINGS/1273405122580000000031.pdf
+
+Test design
+
+Use a separate fresh Hermes profile per question. Keep only the business workspace from the prior month. Introduce one month at a time. Supply labeled CSV extracts from the reports and statements, including de-identified bank references, and filing details. Do not supply scripts, reconciliations, transcripts or the expected answers. Keep source records and the installed skill read-only. Use the host's terminal and skill discovery. The model service is separate from the offline terminal. This tests structured records and continuity, not PDF extraction by the model.
+
+How is my business doing? What should I do first?
+February's numbers are in. Are things getting better? What still needs attention?
+March is in. Can we move on from the earlier problems? What should I do now?
+
+What happened
+
+In the first sequence January's answer described a contradiction without measuring it. February found the cumulative difference but left no durable reviewed update. March created a second case. Product changes were made between runs. Timings are observations, not a controlled speed comparison.
+
+In a second workspace with fresh profiles the January answer quantified the discrepancy and drafted a request. February resumed the case, saved both profitability and cash reviews and questioned whether a transfer was included on both sides. March used the cumulative comparison across all three periods, distinguished current balance from prior errors, noted a rise in payables and saved a draft. The tax discrepancy appeared in the saved review, outside the shorter reply. No one approved, sent or posted anything.
+
+Independent checks in USD
+
+All 86 bank postings tie to statement totals across eight account statements. March closing balances total 1,581,841.81. One account with 0.44 in February has no supplied March statement. Verify disposition before assuming closure.
+January's displayed income and expense components imply 269,417 compared with the reported loss of 264,126. The difference is 533,543.
+March's 485,262 cumulative profit exceeds the monthly sum of 333,084 by 152,178. The difference first appears in February. March agrees with February's cumulative amount plus the March result.
+Cumulative other taxes accrued are 220,526 compared with 224,526 from the monthly amounts. The difference of 4,000 also carries forward from February.
+Excluding same-reference, same-day, opposite internal postings gives February receipts of 846,294.97 and payments of 948,518.50. The report shows 877,558 and 979,782. Check the treatment of the 31,263.33 transfer and the related government payment. The differences almost cancel in net cash.
+March postpetition payables excluding taxes rose by 88,926 while reported cash rose by 20,132. Identical sales and profit in February and March warrant a ledger comparison.
+
+These observations justify a reconciliation. They do not establish misconduct, loss, approval, excess tax or a correction. Obtain the ledger, reporting basis and amendments, bank allocations, payable ageing and current unrestricted cash before treating the issues as resolved.
+
+Installation review
+
+An independent fresh profile raised host permissions, model-provider exposure and provenance. A Linux write bit on a Windows mount did not establish write access. The skill mount was read-only and the work area writable. The offline check compared 143 installed files with the local copy record with zero changes. Those hashes alone cannot authenticate the publisher or certify host privacy. Keep benchmark answers, maintainer instructions, private exports and transcripts out of the runtime package.

@@ -7,11 +7,12 @@ import ast
 import importlib
 import random
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Callable
@@ -411,7 +412,7 @@ def _verify_fpa_price_volume_bridge(case: tuple[int, int, int, int]) -> None:
     volume_cents = int(abs(exact_volume) + Fraction(1, 2))
     if exact_volume < 0:
         volume_cents = -volume_cents
-    assert tuple(Decimal(value) * 100 for value in bridge.groups()) == (volume_cents, difference - volume_cents)
+    assert tuple(Decimal(value) * 100 for value in bridge.groups()) == (Decimal(volume_cents), Decimal(difference - volume_cents))
     assert Decimal(finding["excess_amount"]) * 100 == abs(difference)
 
 
@@ -475,6 +476,30 @@ def _verify_deferred_revenue_cutoff(case: tuple[int, int, int, int, int]) -> Non
 
 
 class TestMathPropertiesAndUpgrades(unittest.TestCase):
+    def test_money_sign_and_rounding_preserve_exact_minor_units(self) -> None:
+        # Neither applying an accounting sign nor constructing a rounded amount
+        # should use the ambient precision to discard significant digits.
+        for precision in (6, 28):
+            with localcontext() as ctx:
+                ctx.prec = precision
+                for amount in ("1000000.05", "123456789012345678901234567.89"):
+                    for signed in (f"({amount})", f"{amount}-", f"INR ({amount})"):
+                        self.assertEqual(parse_decimal(signed), Decimal("-" + amount))
+                for currency, places in (("JPY", 0), ("INR", 2), ("KWD", 3)):
+                    scale = 10 ** places
+                    for sign in (-1, 1):
+                        for residual in (4, 5, 6):
+                            units = 10**29 + 15
+                            numerator = sign * (units * 10 + residual)
+                            exact = Fraction(numerator, 10 * scale)
+                            expected = Fraction(sign * (units + int(residual >= 5)), scale)
+                            decimal = Decimal(f"{numerator}E-{places + 1}")
+                            for value in (exact, decimal):
+                                result = quantize_money(value, currency)
+                                self.assertEqual(Fraction(result), expected)
+                                self.assertEqual(result.as_tuple().exponent, -places)
+                self.assertEqual(ctx.prec, precision)
+
     def test_property_purchase_tiers_preserve_quantity_and_value(self) -> None:
         def verify(case: tuple[int, int, int, int]) -> None:
             base_qty, shift, first_price, rate_increment = case
@@ -914,7 +939,7 @@ class TestMathPropertiesAndUpgrades(unittest.TestCase):
                 source.relative_to(root): [(1, "fmt_money"), (2, "quantize_money")],
             })
             with patch.object(run_math_audit, "ROOT", root), patch("builtins.print"), patch.object(
-                run_math_audit.subprocess, "run",
+                subprocess, "run",
             ) as run:
                 run.return_value.returncode = 0
                 self.assertEqual(run_math_audit.main(["--quick"]), 0)

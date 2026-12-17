@@ -1198,8 +1198,6 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=default_cur or "USD",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
         )
-    if args.command == "us-discover":
-        return _discover_us_inputs(args.input, focus=args.focus)
     if getattr(args, "discovery_jurisdiction", None):
         return _discover_country_inputs(args.input, jurisdiction=args.discovery_jurisdiction, focus=args.focus)
     if args.command == "jurisdiction-plan":
@@ -1373,10 +1371,6 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         finding["review_scope"] = scope
     result["coverage_limitations"].extend({**limitation, "review_scope": scope} for limitation in limitations)
     return result
-
-
-def _discover_us_inputs(paths: list[str], *, focus: str) -> dict[str, Any]:
-    return _discover_country_inputs(paths, jurisdiction="US", focus=focus)
 
 
 def _discover_country_inputs(paths: list[str], *, jurisdiction: str, focus: str) -> dict[str, Any]:

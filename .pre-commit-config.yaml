@@ -17,9 +17,11 @@ repos:
         pass_filenames: false
 
       - id: findet-capability-guard
-        name: FinDet Capability Change Guard
-        entry: python tools/check_capability_guard.py --staged
+        name: FinDet Protected File Deletion and Emptying Guard
+        # Import the entry point so an emptied guard cannot exit successfully.
+        entry: python -c "from tools.check_capability_guard import main; raise SystemExit(main())" --staged
         language: system
+        always_run: true
         pass_filenames: false
 
       - id: findet-circular-imports

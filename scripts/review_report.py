@@ -383,11 +383,6 @@ def _is_amount_grounded(mention: dict[str, Any], grounded: set[Decimal]) -> bool
     return False
 
 
-def _is_tracked_file(file_ref: str, tracked_paths: set[str], tracked_names: set[str]) -> bool:
-    ref = file_ref.strip().replace("\\", "/").lower()
-    return ref in tracked_paths or Path(ref).name in tracked_names
-
-
 def _resolve_citation(file_ref: str, tracked: dict[str, set[Path]]) -> tuple[Path, str] | None:
     norm = _norm_path_token(file_ref)
     parts = file_ref.strip().split("#")

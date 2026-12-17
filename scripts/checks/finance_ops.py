@@ -100,15 +100,11 @@ def _direction_limits(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return limits
 
 
-def _decimal_median(values: list[Decimal]) -> Decimal:
-    return decimal_median(values)
-
-
 def _modified_z_score(value: Decimal, baseline: list[Decimal]) -> tuple[Decimal, Decimal, Decimal | None]:
     """Compute exact-Decimal median, MAD, and Iglewicz-Hoaglin modified Z-score (None when MAD=0)."""
-    med = _decimal_median(baseline)
+    med = decimal_median(baseline)
     deviations = [abs(x - med) for x in baseline]
-    mad = _decimal_median(deviations)
+    mad = decimal_median(deviations)
     if mad <= Decimal("0"):
         return med, mad, None
     mod_z = (Decimal("0.6745") * (value - med)) / mad

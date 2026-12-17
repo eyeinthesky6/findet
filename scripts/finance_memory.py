@@ -27,11 +27,6 @@ def _topic(value: str) -> str:
     return value
 
 
-def _freshness(event: dict[str, Any]) -> str:
-    """Apply the same evidence checks to recalled history and pending decisions."""
-    return evidence_status(event)
-
-
 def _process_steps(args: argparse.Namespace, event: dict[str, Any]) -> None:
     if not getattr(args, "step", None):
         return
@@ -156,7 +151,7 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
     for row in rows:
         event = row["event"]
         _locate_proposal(row, args.brief)
-        row["source_status"] = _freshness(event)
+        row["source_status"] = evidence_status(event)
         row["review_due"] = bool(event.get("review_on") and event["review_on"] <= as_of.isoformat())
         row["revalidate"] = (row["review_due"] or row["source_status"] in {"stale", "recheck_access"}
                              or row.get("document_status") == "review_required")
@@ -173,7 +168,7 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
                 "sha256": before["sha256"],
                 "from": {"case_id": row["from_case"], "revision": row["from_revision"], "evidence_id": before["evidence_id"]},
                 "to": {"case_id": row["case_id"], "revision": row["revision"], "evidence_id": after["evidence_id"]},
-                "source_status": _freshness({"evidence": [before, after]}),
+                "source_status": evidence_status({"evidence": [before, after]}),
             })
         result["related_topics"] = links
         result["link_limit"] = "Shared file content only. Check the rows, dates and terms before linking transactions."
@@ -187,7 +182,7 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
         decisions = case.store.applicable_history(case.company, scope, topic, as_of.isoformat())
         if decisions:
             event = decisions["event"]
-            source = _freshness(event)
+            source = evidence_status(event)
             expired = bool(event.get("expires") and event["expires"] < as_of.isoformat())
             due = bool(event.get("review_on") and event["review_on"] <= as_of.isoformat())
             status = ("withdrawn" if event["kind"] == "withdrawn" else "expired" if expired else

@@ -208,10 +208,6 @@ _norm_email = normalize_email
 _norm_address = normalize_address
 
 
-def _safe_parse_optional_date(value: Any, *, field_name: str, fmt: str) -> date | None:
-    return parse_optional_date(value, field_name=field_name, fmt=fmt)
-
-
 _BRANCH_QUALIFIER_TOKENS = {
     "branch",
     "unit",
@@ -557,7 +553,7 @@ def check_forensic_red_flags(
         vkey = vendor_key(row)
         onboarded_date = None
         for dfld in ("onboarded_date", "created_date", "registration_date", "opened_date"):
-            onboarded_date = _safe_parse_optional_date(
+            onboarded_date = parse_optional_date(
                 row.get(dfld), field_name=f"vendor.{dfld}", fmt=date_format
             )
             if onboarded_date is not None:
@@ -861,7 +857,7 @@ def check_forensic_red_flags(
                 emp_id, emp_name, emp_norm, emp_bank = _employee_identity_fields(erow)
                 exit_dt = None
                 for dfld in ("exit_date", "termination_date", "resignation_date", "last_working_day", "lwd", "relieving_date"):
-                    exit_dt = _safe_parse_optional_date(erow.get(dfld), field_name=f"employee.{dfld}", fmt=date_format)
+                    exit_dt = parse_optional_date(erow.get(dfld), field_name=f"employee.{dfld}", fmt=date_format)
                     if exit_dt is not None:
                         break
                 status_tok = str(erow.get("status") or erow.get("employment_status") or "").strip().lower()
@@ -1867,8 +1863,6 @@ def check_forensic_red_flags(
         all_manual_jes: list[dict[str, Any]] = []
         any_journal_has_narration = False
 
-        _norm_je_actor = normalize_actor
-
         for idx_j, row in enumerate(journal_rows):
             jid = str(row.get("journal_id") or row.get("entry_id") or row.get("voucher_no") or row.get("je_id") or "").strip()
             cur = resolve_currency(row, default_currency)
@@ -1943,9 +1937,9 @@ def check_forensic_red_flags(
             if dr != cr:
                 je_grp["account_movements"][acct_tok] += dr - cr
             if maker_tok:
-                je_grp["makers"].add((_norm_je_actor(maker_tok), maker_tok))
+                je_grp["makers"].add((normalize_actor(maker_tok), maker_tok))
             if checker_tok:
-                je_grp["checkers"].add((_norm_je_actor(checker_tok), checker_tok))
+                je_grp["checkers"].add((normalize_actor(checker_tok), checker_tok))
             je_grp["rows"].append(row)
 
         for _, je_grp in sorted(je_groups.items()):

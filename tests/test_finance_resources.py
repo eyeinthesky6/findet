@@ -129,6 +129,6 @@ def test_directory_upgrade_preserves_existing_state(tmp_path: Path, monkeypatch:
     assert "resume" in _directory(case, "find", expected=2)["error"]
     assert store.schema_version() == 8
     _run("case_manager.py", "resume", "--case-dir", case, "--json")
-    assert store.schema_version() == 11
+    assert store.schema_version() == 12
     assert store.load_control_context("IN-MAKER")["company"]["name"] == "Test maker"
     assert _directory(case, "find")["items"] == []

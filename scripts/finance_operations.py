@@ -26,6 +26,8 @@ from case_manager import (
     append_journal_entry,
     check_safe_private_dir,
     read_json,
+    source_schema_fingerprint,
+    source_schema_headers,
     task_continuation,
 )
 from checks.finance_ops import CASH_TIMING_REVISION
@@ -35,7 +37,7 @@ from finance_department import OBJECTIVES, ROLES, inquiry_fields, question_argum
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
-from state_store import stable_hash
+from state_store import FinDetStateStore, stable_hash
 from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, recent, recover_index, review_topics
 from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
@@ -254,6 +256,86 @@ def _input_plan(folder: Path, policy: dict[str, Any], cached: dict[str, Any],
             raise FinDataError("Use a separate retrieval receipt file for the inbox input.")
         _local(folder / path, folder)
     return pack, fingerprints, observations
+
+
+def _store_if_present(root: Path, policy: dict[str, Any]) -> FinDetStateStore | None:
+    store_dir = _local(root / policy["store"], root)
+    if (store_dir / "findet_state.sqlite3").is_file():
+        return FinDetStateStore(store_dir)
+    return None
+
+
+def _assess_source_controls(
+    *,
+    store: FinDetStateStore | None,
+    company_id: str,
+    folder: Path,
+    files: dict[str, str | None],
+    receipts: dict[str, dict[str, str]],
+    gaps: dict[str, str],
+) -> set[str]:
+    """Check access revocation and schema drift in company memory, preserving former snapshots."""
+    blocked: set[str] = set()
+    if store is None:
+        return blocked
+    try:
+        all_sources = store.list_sources(company_id)
+    except FinDataError:
+        return blocked
+    for relative, digest in files.items():
+        if digest is None:
+            continue
+        receipt = receipts.get(relative)
+        prior: dict[str, Any] | None = None
+        if receipt:
+            prior = store.connected_source_state(
+                company_id=company_id,
+                system=receipt["system"],
+                workspace=receipt["workspace"],
+                source_locator=receipt["source_locator"],
+            )
+            if prior and prior["access_state"] in {"revoked", "needs_reauth"}:
+                blocked.add(relative)
+                gaps[relative] = (
+                    prior["last_error"]
+                    or f"Access to {receipt['system']} ({receipt['source_locator']}) is {prior['access_state']}; refresh stopped and former snapshot preserved."
+                )
+                continue
+        if prior is None:
+            fname = Path(relative).name
+            prior = next(
+                (
+                    row for row in all_sources
+                    if Path(row["file_path"]).name == fname and row["schema_fingerprint"]
+                ),
+                None,
+            )
+        if not prior:
+            continue
+        if prior["access_state"] in {"revoked", "needs_reauth"} and not receipt:
+            blocked.add(relative)
+            gaps[relative] = prior["last_error"] or f"Access to {relative} is {prior['access_state']}; refresh stopped and former snapshot preserved."
+            continue
+        prior_fp = str(prior.get("schema_fingerprint") or "")
+        if not prior_fp or prior.get("sha256") == digest:
+            continue
+        source_path = _local(folder / relative, folder)
+        new_fp = source_schema_fingerprint(source_path)
+        if not new_fp or new_fp == prior_fp:
+            continue
+        headers = source_schema_headers(source_path)
+        if store.confirmed_column_map_covers(company_id, headers):
+            continue
+        blocked.add(relative)
+        msg = f"Column schema changed for {relative} since the prior verified snapshot; inspect and confirm column mapping before continuing."
+        gaps[relative] = msg
+        store.mark_source_drift(
+            company_id=company_id,
+            case_id=str(prior["case_id"]),
+            source_id=str(prior["source_id"]),
+            reason=msg,
+        )
+    return blocked
 
 
 def _intake_retrievals(case: Path, folder: Path, declared: dict[str, str],
@@ -704,14 +786,16 @@ class FinanceOperations:
         return changes
 
     def _execute(self, case: Path, folder: Path, plan: dict[str, Any], files: dict[str, str | None], key: str,
-                 policy: dict[str, Any], *, receipts: dict[str, dict[str, str]], intake_gaps: dict[str, str]) -> dict[str, Any]:
+                 policy: dict[str, Any], *, receipts: dict[str, dict[str, str]], intake_gaps: dict[str, str],
+                 blocked_sources: set[str] | None = None) -> dict[str, Any]:
         revision = workspace_write_path(case / "working" / "operations-intake" / key, within=case)
+        blocked = blocked_sources or set()
         paths = {}
         for relative, digest in files.items():
             source = _local(folder / relative, folder)
             receipt = receipts.get(relative)
             destination = _local(revision / "missing" / relative, case)
-            if digest is not None and (relative not in intake_gaps or receipt is not None):
+            if digest is not None and relative not in blocked and (relative not in intake_gaps or receipt is not None):
                 version = stable_hash({"content": digest, "retrieval": receipt}) if receipt else digest
                 snapshot = case / "working" / "operations-intake" / "evidence" / version / relative
                 registered = _local(snapshot, case)
@@ -821,7 +905,22 @@ class FinanceOperations:
                 declared = plan.pop("retrieval_receipts", {})
                 receipt_case = self._case_for_period(row["id"], policy, period) if declared else None
                 receipts, intake_gaps = _intake_retrievals(receipt_case, folder, declared) if receipt_case else ({}, {})
-                lineage = {"retrievals": receipts, "intake_gaps": intake_gaps} if declared else {}
+                store = _store_if_present(self.root, policy)
+                blocked_sources = _assess_source_controls(
+                    store=store,
+                    company_id=policy["company_id"],
+                    folder=folder,
+                    files=files,
+                    receipts=receipts,
+                    gaps=intake_gaps,
+                )
+                lineage: dict[str, Any] = {}
+                if declared:
+                    lineage.update({"retrievals": receipts, "intake_gaps": intake_gaps})
+                elif intake_gaps:
+                    lineage["intake_gaps"] = intake_gaps
+                if blocked_sources:
+                    lineage["blocked_sources"] = sorted(blocked_sources)
                 timing = ({"cash_timing_revision": CASH_TIMING_REVISION}
                           if "forecast" in _selected(policy["roles"], policy["modules"]) else {})
                 if policy.get("objectives"):
@@ -853,7 +952,10 @@ class FinanceOperations:
                     continue
                 executions += 1
                 case = receipt_case or self._case_for_period(row["id"], policy, period)
-                result = self._execute(case, folder, plan, files, fingerprint, policy, receipts=receipts, intake_gaps=intake_gaps)
+                result = self._execute(
+                    case, folder, plan, files, fingerprint, policy,
+                    receipts=receipts, intake_gaps=intake_gaps, blocked_sources=blocked_sources,
+                )
                 self._finish_approvals(conn, row["id"], case, result)
             except (FinDataError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
                 last_error = conn.execute("SELECT attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",

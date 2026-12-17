@@ -30,9 +30,10 @@ from finmath import (FinDataError, atomic_write_text, parse_decimal, parse_optio
                      require_amount_currency, sha256_file, workspace_write_path)
 
 DB_FILENAME = "findet_state.sqlite3"
-CURRENT_SCHEMA_VERSION = 11
+CURRENT_SCHEMA_VERSION = 12
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
+_VALID_ACCESS_STATES = frozenset({"authorized", "needs_reauth", "revoked"})
 _VALID_ISSUE_STATUS = frozenset({
     "observed", "reported", "inferred", "confirmed", "dismissed", "unresolved", "remediated", "not_assessable",
 })
@@ -195,6 +196,17 @@ class FinDetStateStore:
                     conn.execute("ALTER TABLE financial_facts ADD COLUMN jurisdiction TEXT NOT NULL DEFAULT ''")
                     conn.execute("ALTER TABLE financial_facts ADD COLUMN registration_id TEXT NOT NULL DEFAULT ''")
                     conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)", (11, _utc_now()))
+                if current < 12:
+                    existing_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(sources);").fetchall()}
+                    for col_name, col_ddl in (
+                        ("retrieval_json", "TEXT NOT NULL DEFAULT '{}'"),
+                        ("access_state", "TEXT NOT NULL DEFAULT 'authorized'"),
+                        ("schema_fingerprint", "TEXT NOT NULL DEFAULT ''"),
+                        ("last_error", "TEXT NOT NULL DEFAULT ''"),
+                    ):
+                        if col_name not in existing_cols:
+                            conn.execute(f"ALTER TABLE sources ADD COLUMN {col_name} {col_ddl};")
+                    conn.execute("INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);", (12, _utc_now()))
 
     def _apply_v3(self, conn: sqlite3.Connection) -> None:
         conn.executescript(
@@ -545,21 +557,86 @@ class FinDetStateStore:
         independence: str = "",
         period: str = "",
         freshness_status: str = "fresh",
+        retrieval: dict[str, Any] | None = None,
+        access_state: str | None = None,
+        schema_fingerprint: str = "",
+        schema_confirmed: bool = False,
+        last_error: str | None = None,
     ) -> dict[str, Any]:
         now = _utc_now()
+        if access_state is not None and access_state not in _VALID_ACCESS_STATES:
+            raise FinDataError(f"Invalid access_state '{access_state}'.")
+        retrieval_clean = {k: str(v).strip() for k, v in (retrieval or {}).items() if str(v or "").strip()}
+        sys_name = retrieval_clean.get("system", "")
+        ws_name = retrieval_clean.get("workspace", "")
+        loc_name = retrieval_clean.get("source_locator", "")
+        fp_norm = str(schema_fingerprint or "").strip()
         with self._connect() as conn:
             existing = conn.execute(
-                "SELECT registered_at, sha256 FROM sources WHERE company_id = ? AND case_id = ? AND source_id = ?;",
+                "SELECT registered_at, sha256, retrieval_json, access_state, schema_fingerprint, last_error "
+                "FROM sources WHERE company_id = ? AND case_id = ? AND source_id = ?;",
                 (company_id, case_id, source_id),
             ).fetchone()
+            locator_prior = None
+            if sys_name and loc_name:
+                locator_prior = conn.execute(
+                    """
+                    SELECT access_state, schema_fingerprint, last_error FROM sources
+                    WHERE company_id = ?
+                      AND json_extract(retrieval_json, '$.system') = ?
+                      AND COALESCE(json_extract(retrieval_json, '$.workspace'), '') = ?
+                      AND json_extract(retrieval_json, '$.source_locator') = ?
+                    ORDER BY (access_state != 'authorized') DESC, last_verified_at DESC LIMIT 1;
+                    """,
+                    (company_id, sys_name, ws_name, loc_name),
+                ).fetchone()
             registered_at = str(existing["registered_at"]) if existing else now
             hash_changed = bool(existing and str(existing["sha256"]) != sha256)
+            prior_fp = (
+                str(existing["schema_fingerprint"]) if existing and existing["schema_fingerprint"]
+                else (str(locator_prior["schema_fingerprint"]) if locator_prior and locator_prior["schema_fingerprint"] else "")
+            )
+            schema_drifted = bool(fp_norm and prior_fp and fp_norm != prior_fp and not schema_confirmed)
+            eff_fp = fp_norm or prior_fp
+            eff_retrieval_json = (
+                json.dumps(retrieval_clean, sort_keys=True, ensure_ascii=False)
+                if retrieval_clean
+                else (str(existing["retrieval_json"]) if existing else "{}")
+            )
+            if access_state is not None:
+                eff_access = access_state
+            elif existing and str(existing["access_state"]) != "authorized":
+                eff_access = str(existing["access_state"])
+            elif locator_prior and str(locator_prior["access_state"]) != "authorized":
+                eff_access = str(locator_prior["access_state"])
+            else:
+                eff_access = "authorized"
+            eff_freshness = freshness_status
+            if eff_access == "revoked":
+                eff_freshness = "access_revoked"
+            elif eff_access == "needs_reauth":
+                eff_freshness = "access_needs_reauth"
+            elif schema_drifted and eff_freshness == "fresh":
+                eff_freshness = "mapping_drift"
+            if last_error is not None:
+                eff_error = last_error.strip()
+            elif eff_access != "authorized":
+                eff_error = str(
+                    (existing["last_error"] if existing and existing["last_error"] else "")
+                    or (locator_prior["last_error"] if locator_prior and locator_prior["last_error"] else "")
+                )
+            elif schema_drifted:
+                eff_error = "Column schema changed since the previous export; confirm mapping before relying on metrics."
+            else:
+                eff_error = ""
             conn.execute(
                 """
                 INSERT INTO sources (
                     source_id, company_id, case_id, file_path, sha256,
-                    source_owner, independence, period, freshness_status, registered_at, last_verified_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    source_owner, independence, period, freshness_status,
+                    retrieval_json, access_state, schema_fingerprint, last_error,
+                    registered_at, last_verified_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(company_id, case_id, source_id) DO UPDATE SET
                     file_path = excluded.file_path,
                     sha256 = excluded.sha256,
@@ -567,20 +644,242 @@ class FinDetStateStore:
                     independence = excluded.independence,
                     period = excluded.period,
                     freshness_status = excluded.freshness_status,
+                    retrieval_json = excluded.retrieval_json,
+                    access_state = excluded.access_state,
+                    schema_fingerprint = excluded.schema_fingerprint,
+                    last_error = excluded.last_error,
                     last_verified_at = excluded.last_verified_at;
                 """,
                 (
                     source_id, company_id, case_id, str(file_path), sha256,
-                    source_owner, independence, period, freshness_status, registered_at, now,
+                    source_owner, independence, period, eff_freshness,
+                    eff_retrieval_json, eff_access, eff_fp, eff_error,
+                    registered_at, now,
                 ),
             )
-            if hash_changed:
-                # Invalidate cached check runs in this case that depended on any changed source hash
+            if hash_changed or schema_drifted:
+                # Invalidate cached check runs in this case that depended on any changed source hash or schema
                 conn.execute(
                     "UPDATE check_runs SET status = 'stale_source_changed' WHERE company_id = ? AND case_id = ?;",
                     (company_id, case_id),
                 )
-        return {"source_id": source_id, "sha256": sha256, "hash_changed": hash_changed}
+            if schema_confirmed and sys_name and loc_name:
+                conn.execute(
+                    """
+                    UPDATE sources SET freshness_status = 'fresh', last_error = '', schema_fingerprint = ?
+                    WHERE company_id = ? AND freshness_status = 'mapping_drift'
+                      AND json_extract(retrieval_json, '$.system') = ?
+                      AND COALESCE(json_extract(retrieval_json, '$.workspace'), '') = ?
+                      AND json_extract(retrieval_json, '$.source_locator') = ?;
+                    """,
+                    (eff_fp, company_id, sys_name, ws_name, loc_name),
+                )
+        return {
+            "source_id": source_id,
+            "sha256": sha256,
+            "hash_changed": hash_changed,
+            "schema_drifted": schema_drifted,
+            "access_state": eff_access,
+            "freshness_status": eff_freshness,
+        }
+
+    def set_source_access(
+        self,
+        *,
+        company_id: str,
+        access_state: str,
+        case_id: str = "",
+        source_id: str = "",
+        system: str = "",
+        workspace: str = "",
+        source_locator: str = "",
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Update access_state for matching registered source(s), preserving existing snapshots."""
+        state = str(access_state or "").strip().lower()
+        if state not in _VALID_ACCESS_STATES:
+            raise FinDataError(f"Invalid access_state '{access_state}'. Choose from: {', '.join(sorted(_VALID_ACCESS_STATES))}.")
+        cid = company_id.strip()
+        case_f = case_id.strip()
+        src_f = source_id.strip()
+        sys_f = system.strip()
+        ws_f = workspace.strip()
+        loc_f = source_locator.strip()
+        if not ((case_f and src_f) or (sys_f and loc_f)):
+            raise FinDataError("Specify either (--case-id and --source-id) or (--system and --source-locator).")
+        now = _utc_now()
+        reason_clean = reason.strip()
+        with self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM companies WHERE company_id = ?;", (cid,)).fetchone():
+                raise FinDataError(f"Unknown company_id '{cid}'.")
+            if sys_f and loc_f:
+                rows = conn.execute(
+                    """
+                    SELECT case_id, source_id, freshness_status FROM sources
+                    WHERE company_id = ?
+                      AND json_extract(retrieval_json, '$.system') = ?
+                      AND (? = '' OR COALESCE(json_extract(retrieval_json, '$.workspace'), '') = ?)
+                      AND json_extract(retrieval_json, '$.source_locator') = ?;
+                    """,
+                    (cid, sys_f, ws_f, ws_f, loc_f),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT case_id, source_id, freshness_status FROM sources WHERE company_id = ? AND case_id = ? AND source_id = ?;",
+                    (cid, case_f, src_f),
+                ).fetchall()
+            if not rows:
+                raise FinDataError("No registered sources matched that case/source or connected locator.")
+            updated: list[dict[str, str]] = []
+            for r in rows:
+                cur_fresh = str(r["freshness_status"])
+                if state == "revoked":
+                    new_fresh = "access_revoked"
+                elif state == "needs_reauth":
+                    new_fresh = "access_needs_reauth"
+                elif cur_fresh in {"access_revoked", "access_needs_reauth"}:
+                    new_fresh = "fresh"
+                else:
+                    new_fresh = cur_fresh
+                conn.execute(
+                    """
+                    UPDATE sources SET access_state = ?, freshness_status = ?, last_error = ?, last_verified_at = ?
+                    WHERE company_id = ? AND case_id = ? AND source_id = ?;
+                    """,
+                    (state, new_fresh, reason_clean, now, cid, str(r["case_id"]), str(r["source_id"])),
+                )
+                updated.append({"case_id": str(r["case_id"]), "source_id": str(r["source_id"]), "freshness_status": new_fresh})
+        return {"company_id": cid, "access_state": state, "updated": updated}
+
+    def mark_source_drift(
+        self,
+        *,
+        company_id: str,
+        case_id: str,
+        source_id: str,
+        reason: str = "Export schema changed since the prior verified snapshot.",
+    ) -> dict[str, Any]:
+        """Flag an existing source row as mapping_drift while preserving its prior snapshot and hash."""
+        now = _utc_now()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE sources SET freshness_status = 'mapping_drift', last_error = ?, last_verified_at = ?
+                WHERE company_id = ? AND case_id = ? AND source_id = ? AND access_state = 'authorized';
+                """,
+                (reason.strip(), now, company_id, case_id, source_id),
+            )
+        return {"updated": int(cur.rowcount or 0), "freshness_status": "mapping_drift"}
+
+    def confirmed_column_map_covers(self, company_id: str, headers: list[str]) -> bool:
+        """Return True when a user-confirmed column_map in company memory covers the file's headers."""
+        if not headers:
+            return False
+        header_set = set(headers)
+        for row in self.get_semantic_mappings(company_id, mapping_kind="column_map", confirmed_only=True):
+            cfg = row.get("mapping")
+            if not isinstance(cfg, dict):
+                continue
+            raw_cols = cfg.get("columns")
+            cols_cfg: dict[str, Any] = raw_cols if isinstance(raw_cols, dict) else cfg
+            mapped = {
+                " ".join(str(v).strip().lower().split())
+                for v in cols_cfg.values()
+                if isinstance(v, str) and v.strip()
+            }
+            if mapped and mapped <= header_set:
+                return True
+        return False
+
+    def connected_source_state(
+        self,
+        *,
+        company_id: str,
+        system: str,
+        workspace: str,
+        source_locator: str,
+        case_id: str = "",
+        source_id: str = "",
+    ) -> dict[str, Any] | None:
+        """Look up latest registered state for a connected source across cases or within one case."""
+        sys_f = system.strip()
+        ws_f = workspace.strip()
+        loc_f = source_locator.strip()
+        with self._connect() as conn:
+            row = None
+            if sys_f and loc_f:
+                row = conn.execute(
+                    """
+                    SELECT source_id, case_id, file_path, sha256, freshness_status, retrieval_json,
+                           access_state, schema_fingerprint, last_error, last_verified_at
+                    FROM sources
+                    WHERE company_id = ?
+                      AND json_extract(retrieval_json, '$.system') = ?
+                      AND COALESCE(json_extract(retrieval_json, '$.workspace'), '') = ?
+                      AND json_extract(retrieval_json, '$.source_locator') = ?
+                    ORDER BY (access_state != 'authorized') DESC, last_verified_at DESC LIMIT 1;
+                    """,
+                    (company_id, sys_f, ws_f, loc_f),
+                ).fetchone()
+            if row is None and case_id and source_id:
+                row = conn.execute(
+                    """
+                    SELECT source_id, case_id, file_path, sha256, freshness_status, retrieval_json,
+                           access_state, schema_fingerprint, last_error, last_verified_at
+                    FROM sources WHERE company_id = ? AND case_id = ? AND source_id = ?;
+                    """,
+                    (company_id, case_id, source_id),
+                ).fetchone()
+        if row is None:
+            return None
+        return {
+            "source_id": str(row["source_id"]),
+            "case_id": str(row["case_id"]),
+            "file_path": str(row["file_path"]),
+            "sha256": str(row["sha256"]),
+            "freshness_status": str(row["freshness_status"]),
+            "retrieval": json.loads(row["retrieval_json"] or "{}"),
+            "access_state": str(row["access_state"]),
+            "schema_fingerprint": str(row["schema_fingerprint"]),
+            "last_error": str(row["last_error"]),
+            "last_verified_at": str(row["last_verified_at"]),
+        }
+
+    def list_sources(self, company_id: str, *, case_id: str = "") -> list[dict[str, Any]]:
+        """List registered sources with provenance, access state, and schema fingerprint."""
+        with self._connect() as conn:
+            if not conn.execute("SELECT 1 FROM companies WHERE company_id = ?;", (company_id,)).fetchone():
+                raise FinDataError(f"Unknown company_id '{company_id}'.")
+            rows = conn.execute(
+                """
+                SELECT source_id, case_id, file_path, sha256, source_owner, independence, period,
+                       freshness_status, retrieval_json, access_state, schema_fingerprint, last_error,
+                       registered_at, last_verified_at
+                FROM sources
+                WHERE company_id = ? AND (? = '' OR case_id = ?)
+                ORDER BY last_verified_at DESC, source_id;
+                """,
+                (company_id, case_id, case_id),
+            ).fetchall()
+        return [
+            {
+                "source_id": str(r["source_id"]),
+                "case_id": str(r["case_id"]),
+                "file_path": str(r["file_path"]),
+                "sha256": str(r["sha256"]),
+                "source_owner": str(r["source_owner"]),
+                "independence": str(r["independence"]),
+                "period": str(r["period"]),
+                "freshness_status": str(r["freshness_status"]),
+                "retrieval": json.loads(r["retrieval_json"] or "{}"),
+                "access_state": str(r["access_state"]),
+                "schema_fingerprint": str(r["schema_fingerprint"]),
+                "last_error": str(r["last_error"]),
+                "registered_at": str(r["registered_at"]),
+                "last_verified_at": str(r["last_verified_at"]),
+            }
+            for r in rows
+        ]
 
     def record_check_run(
         self,
@@ -1903,7 +2202,7 @@ class FinDetStateStore:
                 (company_id,),
             ).fetchall()]
             stale_sources = [dict(r) for r in conn.execute(
-                "SELECT source_id, case_id, file_path, freshness_status, last_verified_at "
+                "SELECT source_id, case_id, file_path, freshness_status, retrieval_json, access_state, last_error, last_verified_at "
                 "FROM sources WHERE company_id = ? AND freshness_status != 'fresh';",
                 (company_id,),
             ).fetchall()]
@@ -2049,19 +2348,33 @@ class FinDetStateStore:
 
         for s in stale_sources:
             aligned = _goal_alignment("stale_source", {"compliance", "controls"})
+            fstatus = str(s["freshness_status"])
+            retrieval_meta = json.loads(s.get("retrieval_json") or "{}")
+            src_label = Path(str(s["file_path"])).name
+            if fstatus in {"access_revoked", "access_needs_reauth"}:
+                sys_desc = retrieval_meta.get("system") or src_label
+                loc_desc = retrieval_meta.get("source_locator") or str(s["file_path"])
+                rec_action = f"Re-authorize {sys_desc} ({loc_desc}) before refreshing; former snapshot remains preserved."
+                why_msg = s.get("last_error") or f"Access status is '{s.get('access_state') or fstatus}'; refresh stopped."
+            elif fstatus == "mapping_drift":
+                rec_action = f"Inspect {src_label} headers and confirm updated column mapping before relying on metrics."
+                why_msg = s.get("last_error") or "Export headers changed since the prior verified snapshot."
+            else:
+                rec_action = f"Verify or re-register updated file at {s['file_path']}."
+                why_msg = f"Source status is '{fstatus}'; dependent metrics degrade until re-verified."
             raw_items.append({
                 "inbox_id": f"STALE-{s['case_id']}-{s['source_id']}",
                 "source_kind": "stale_source",
                 "source_id": str(s["source_id"]),
                 "case_id": str(s.get("case_id") or ""),
                 "state": "waiting_for_info",
-                "title": f"Refresh stale source {s['source_id']} ({Path(str(s['file_path'])).name})",
-                "why_it_matters": f"Source status is '{s['freshness_status']}'; dependent metrics degrade until re-verified.",
+                "title": f"Refresh stale source {s['source_id']} ({src_label})",
+                "why_it_matters": why_msg,
                 "impact_amount": None,
                 "currency": str(comp["default_currency"]),
                 "trust_status": "stale",
                 "authority_level": "prepare",
-                "recommended_action": f"Verify or re-register updated file at {s['file_path']}.",
+                "recommended_action": rec_action,
                 "goal_aligned": aligned,
                 "citations": [],
                 "_rank_priority": 1,
@@ -2510,6 +2823,22 @@ def main(argv: list[str] | None = None) -> int:
     p_in.add_argument("--mode", default="simple", choices=sorted(_VALID_INTERACTION_MODES))
     p_in.add_argument("--limit", type=int, default=0)
 
+    p_sa = sub.add_parser("source-access", help="Update access_state for connected or case-registered sources without deleting snapshots.")
+    p_sa.add_argument("--store-dir", required=True)
+    p_sa.add_argument("--company-id", required=True)
+    p_sa.add_argument("--access-state", required=True, choices=sorted(_VALID_ACCESS_STATES))
+    p_sa.add_argument("--case-id", default="")
+    p_sa.add_argument("--source-id", default="")
+    p_sa.add_argument("--system", default="")
+    p_sa.add_argument("--workspace", default="")
+    p_sa.add_argument("--source-locator", default="")
+    p_sa.add_argument("--reason", default="")
+
+    p_ls = sub.add_parser("sources", help="List company registered sources with provenance and access status.")
+    p_ls.add_argument("--store-dir", required=True)
+    p_ls.add_argument("--company-id", required=True)
+    p_ls.add_argument("--case-id", default="")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "backup":
@@ -2585,6 +2914,24 @@ def main(argv: list[str] | None = None) -> int:
                 mode=args.mode,
                 limit=args.limit or None,
             )
+        elif args.command == "source-access":
+            res = FinDetStateStore(args.store_dir).set_source_access(
+                company_id=args.company_id,
+                access_state=args.access_state,
+                case_id=args.case_id,
+                source_id=args.source_id,
+                system=args.system,
+                workspace=args.workspace,
+                source_locator=args.source_locator,
+                reason=args.reason,
+            )
+        elif args.command == "sources":
+            res = {
+                "company_id": args.company_id,
+                "sources": FinDetStateStore(args.store_dir).list_sources(
+                    args.company_id, case_id=args.case_id,
+                ),
+            }
         else:
             raise FinDataError(f"Unsupported command: {args.command}")
     except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:

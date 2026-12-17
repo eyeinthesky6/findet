@@ -248,7 +248,7 @@ def test_older_store_migration_and_scoped_recall(tmp_path: Path, monkeypatch: py
         conn.execute("ALTER TABLE financial_facts DROP COLUMN jurisdiction")
         conn.execute("DELETE FROM schema_migrations WHERE version>=7")
     assert _inbox(case)[0]["trust_status"] == "unknown"
-    assert store.schema_version() == 11
+    assert store.schema_version() == 12
     scope = _scope("2026-04")
     assert store.recall("IN-MAKER", scope)
     assert not store.recall("another", scope)

@@ -393,6 +393,66 @@ def _locations_summary(
     return info
 
 
+def source_schema_headers(path: Path) -> list[str]:
+    """Extract sorted normalized column headers for tabular files without altering originals."""
+    suffix = path.suffix.lower()
+    cols: set[str] = set()
+    try:
+        if suffix in {".csv", ".tsv"}:
+            text, _ = read_text_auto(path)
+            reader = csv.reader(io.StringIO(text, newline=""), delimiter="\t" if suffix == ".tsv" else ",")
+            for row in reader:
+                cleaned = {" ".join(str(cell).strip().lower().split()) for cell in row if str(cell).strip()}
+                if cleaned:
+                    cols = cleaned
+                    break
+        elif suffix in {".jsonl", ".ndjson"}:
+            text, _ = read_text_auto(path)
+            for item in iter_jsonl_lines(text):
+                if isinstance(item, dict):
+                    cols = {
+                        " ".join(str(k).strip().lower().split())
+                        for k in item
+                        if str(k).strip() and not str(k).startswith("_source_") and str(k) != "_sheet"
+                    }
+                    break
+        elif suffix == ".json":
+            text, _ = read_text_auto(path)
+            data = json.loads(text)
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict):
+                        cols = {
+                            " ".join(str(k).strip().lower().split())
+                            for k in item
+                            if str(k).strip() and not str(k).startswith("_source_") and str(k) != "_sheet"
+                        }
+                        break
+        elif suffix in {".xlsx", ".xlsm", ".ods"} and path.stat().st_size <= 4 * 1024 * 1024:
+            rows = load_records(path)
+            if rows and isinstance(rows[0], dict):
+                cols = {
+                    " ".join(str(k).strip().lower().split())
+                    for k in rows[0]
+                    if str(k).strip() and not str(k).startswith("_source_") and str(k) != "_sheet"
+                }
+    except (FinDataError, OSError, UnicodeDecodeError, json.JSONDecodeError, csv.Error, ValueError):
+        return []
+    return sorted(cols)
+
+
+def source_schema_fingerprint(path: Path) -> str:
+    """Return a deterministic schema fingerprint for tabular evidence, or empty string otherwise."""
+    headers = source_schema_headers(path)
+    if not headers:
+        return ""
+    payload = json.dumps(
+        {"columns": headers, "ext": path.suffix.lower()},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:24]
+
+
 def _count_rows(path: Path) -> int | None:
     suffix = path.suffix.lower()
     try:
@@ -738,6 +798,7 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
         sha256 = sha256_file(resolved)
         stat = resolved.stat()
         row_count = _count_rows(resolved)
+        schema_fp = source_schema_fingerprint(resolved)
         now = _utc_now()
 
         evidence_list: list[dict[str, Any]] = manifest.get("evidence", [])
@@ -836,6 +897,8 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
             entry["supersedes_credit_evidence"] = replacements
         if retrieval:
             entry["retrieval"] = retrieval
+        if schema_fp:
+            entry["schema_fingerprint"] = schema_fp
         authorized_root = new_root or (existing or {}).get("authorized_root")
         if authorized_root:
             entry["authorized_root"] = authorized_root
@@ -3675,16 +3738,26 @@ def sync_case_to_state_store(
     for ev in manifest.get("evidence", []):
         eid = str(ev.get("evidence_id") or "")
         fresh = "fresh" if integrity_map.get(eid) == "ok" else f"stale_{integrity_map.get(eid, 'unknown')}"
+        ev_path = str(ev.get("resolved_path") or ev.get("filename") or "")
+        schema_fp = str(ev.get("schema_fingerprint") or "")
+        headers: list[str] = []
+        if integrity_map.get(eid) == "ok" and ev_path:
+            headers = source_schema_headers(Path(ev_path))
+            if not schema_fp:
+                schema_fp = source_schema_fingerprint(Path(ev_path))
         store.register_source(
             company_id=resolved_company,
             case_id=case_id,
             source_id=eid,
-            file_path=str(ev.get("resolved_path") or ev.get("filename") or ""),
+            file_path=ev_path,
             sha256=str(ev.get("sha256") or ""),
             source_owner=str(ev.get("source_owner") or ""),
             independence=str(ev.get("independence") or ""),
             period=str(ev.get("period") or ""),
             freshness_status=fresh,
+            retrieval=ev.get("retrieval"),
+            schema_fingerprint=schema_fp,
+            schema_confirmed=store.confirmed_column_map_covers(resolved_company, headers),
         )
 
     synced_findings = 0

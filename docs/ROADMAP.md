@@ -2,7 +2,7 @@
 
 ## Owner outcomes and repeatability
 
-Follow the [founder trial plan](FOUNDER-SIMULATIONS.md) on `codex/finance-simulator-plan` (base `c1dd572`). Codex plays the owner. External simulators supply records only in development. Next, freeze one installed build and check the Business Bench reference and empty runs before testing FinDet on the invoice backlog.
+The [Business Bench founder trial](audit/2026-12-17_business-bench.md) on `codex/finance-simulator-plan` tested FinDet `fa3e980`. Codex played the founder across three invoice deliveries and a read-only return. Repeat on an unseen seed with private storage from the start, explicit date sources and measured retries. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
 
 Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
 

@@ -5,6 +5,10 @@
 
 ---
 
+## Business Bench · 17 December 2026
+
+Keep the simulator for development only. In the [first founder trial](audit/2026-12-17_business-bench.md), FinDet matched the reference on all 202 document decisions and preserved earlier work. Three weekend checklist dates used inbox arrival instead of the reference invoice date. The trial also exposed a workspace setup failure and six internal review retries. Repeat on a fresh seed before drawing broader conclusions.
+
 ## Finance team coordination and approvals
 
 Research update, 15 December 2026. This extends the [department coordination audit](audit/2026-12-15_department-coordination_architectural_review.md) on the local checkout based on `73dfb0c`. The older reconciliation and forensic evaluations continue below.

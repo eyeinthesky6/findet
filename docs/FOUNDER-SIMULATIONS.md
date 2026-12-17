@@ -2,7 +2,7 @@
 
 Can an owner ask a simple question, act on the answer and come back later to find out what changed? Test that with records supplied by a simulator. Start with [Business Bench](https://github.com/erphq/business-bench). Keep every simulator and grader in development only.
 
-**Status · 17 December 2026.** This is a trial plan. No external simulation has been run for this plan. The [eight-business exercise](audit/2026-12-17_business-months.txt) used predetermined monthly extracts and changing builds. Keep it as a regression check. It cannot tell us whether a different decision would have changed the next month's records.
+**Status · 17 December 2026.** The [first Business Bench trial](audit/2026-12-17_business-bench.md) tests the supplier invoice backlog. Keep the [eight-business exercise](audit/2026-12-17_business-months.txt) as a regression check. Both use scheduled evidence. Neither demonstrates what would have happened if the owner had made a different decision.
 
 ## Who does what
 
@@ -59,6 +59,8 @@ Before each run, the evaluator lists material issues, innocent lookalikes, accep
 Keep the original failure when retesting a fix. Record a sanitized summary in [OSS evaluation results](OSS-EVALUATION-RESULTS.md) with the tested revisions, commands, counts, limitations and decision. Real business value still requires owner-confirmed closes.
 
 ## Development boundary
+
+Before the first question, give FinDet a private, persistent company directory outside Git and synced storage. An ignored folder inside a worktree still triggers the [private directory check](../scripts/case_manager.py). Keep simulation code and grading material separate. Verify that FinDet can save private work without an exception before collecting a timed result.
 
 Follow [ADR-009](ADR-009-SELF-CONTAINED-SKILL.md) and the [OSS evaluation protocol](OSS-EVALUATION.md). Check code and data terms, dependencies, network use and costs at the pinned version before running. Use synthetic data only. No real credentials, accounts, payments, messages, postings or schedules.
 

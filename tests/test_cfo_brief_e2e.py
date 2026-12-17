@@ -12,6 +12,7 @@ from decimal import Decimal
 from functools import partial
 from pathlib import Path
 from unittest.mock import patch
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -195,11 +196,12 @@ class TestCfoBriefE2E(unittest.TestCase):
             brief(cash_balance="USD 250", min_cash_buffer="300")
         with self.assertRaisesRegex(ValueError, "currency"):
             brief(cash_balance="250", min_cash_buffer="USD 300")
-        for inputs in ({"pnl_rows": [{"revenue": "USD 500", "cogs": "100", "opex": "200"}]},
-                       {"ar_ap_rows": [{"ledger_side": "AR", "balance": "USD 20"}]},
-                       {"pnl_rows": [{"Turnover": "USD 500"}], "column_map": {"revenue": "Turnover"}}):
-            with self.assertRaisesRegex(ValueError, "currency"):
-                brief(**inputs)
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(pnl_rows=[{"revenue": "USD 500", "cogs": "100", "opex": "200"}])
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(ar_ap_rows=[{"ledger_side": "AR", "balance": "USD 20"}])
+        with self.assertRaisesRegex(ValueError, "currency"):
+            brief(pnl_rows=[{"Turnover": "USD 500"}], column_map={"revenue": "Turnover"})
         with self.assertRaisesRegex(ValueError, "currency"):
             simulate_scenario(baseline=brief(cash_balance="1000"), scenario_name="hire", new_hire_monthly_cost="USD 500")
         other = brief(cashflow_json={"summary": {"opening_cash": "100", "currency": "USD", "trough_cash": "-200"}})
@@ -293,7 +295,7 @@ class TestCfoBriefE2E(unittest.TestCase):
             open_item = {"entity_id": "INDIA", "currency": "INR", "ledger_side": "AR", "date": "2026-04-15",
                          "due_date": "2026-04-18", "amount": "100"}
 
-            def forecast(offset: str) -> dict:
+            def forecast(offset: str) -> dict[str, Any]:
                 return check_cfo_cashflow_forecast([], open_invoices=[open_item], cash_balance=offset,
                                                    default_currency="INR", as_of_date="2026-04-15")
 

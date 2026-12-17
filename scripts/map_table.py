@@ -50,7 +50,7 @@ from finmath import (
     sha256_file,
 )
 from local_ocr import group_ocr_lines, load_ocr_engine, ocr_notice, ocr_rows, read_image_ocr_trial
-from pdf_access import add_pdf_password_options, resolve_pdf_password
+from pdf_access import add_pdf_password_options, prefer_pdf_tables, resolve_pdf_password
 from security_guard import (
     compile_safe_regex,
     reject_unsafe_xml_declarations,
@@ -745,11 +745,7 @@ def _read_pdf_rows(
                 table_pages += 1
 
     multi_col_rows = sum(1 for _, r in table_rows if len([c for c in r if c]) >= 2)
-    sparse_box_only = (
-        len(line_rows) > max(len(table_rows) * 2, 6)
-        and (len(table_rows) <= 4 or table_pages * 2 <= text_pages)
-    )
-    if len(table_rows) >= 2 and multi_col_rows >= 2 and not sparse_box_only:
+    if prefer_pdf_tables(len(table_rows), multi_col_rows, len(line_rows), table_pages, text_pages):
         return "pdf_tables", table_rows
     if line_rows:
         return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows

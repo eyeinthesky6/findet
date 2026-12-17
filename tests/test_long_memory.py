@@ -4,6 +4,10 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
@@ -11,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from state_store import FinDetStateStore
 
 
-def _finding(case, period, reference):
+def _finding(case: Path, period: str, reference: str) -> str:
     source = _write(case / "bank.json", [{**_scope(period), "payment_id": reference, "amount": "1000"}])
     eid = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", source,
                "--source-owner", "Bank", "--period", period, "--independence", "independent_financial")["evidence_id"]
@@ -20,10 +24,12 @@ def _finding(case, period, reference):
          "--impact", "1000.00", "--currency", "INR", "--summary", f"Duplicate {reference}",
          "--citations-json", json.dumps([{"file": source, "row": 1, "field": "payment_id", "value": reference}]),
          "--calculations-json", '["1000.00 * 1 = 1000.00"]', "--alternatives-json", '["Reversal or duplicate export."]')
-    return eid
+    value = eid
+    assert isinstance(value, str)
+    return value
 
 
-def test_same_finding_number_different_decades(tmp_path, monkeypatch):
+def test_same_finding_number_different_decades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     old = _case(tmp_path, "2016-01")
     new = _case(tmp_path, "2025-12")
@@ -45,14 +51,14 @@ def test_same_finding_number_different_decades(tmp_path, monkeypatch):
     assert remaining["source_id"] == items[1]["source_id"]
 
 
-def test_sync_preserves_company_defaults_and_explicit_changes(tmp_path, monkeypatch):
+def test_sync_preserves_company_defaults_and_explicit_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2025-12")
     store = FinDetStateStore(tmp_path / "state")
     store.upsert_company(company_id="IN-MAKER", name="Maker Group", default_currency="USD",
                          entities=[{"entity_id": "IN-MAKER"}], jurisdictions=["IN"],
                          business_lines=["Components"], interaction_mode="advanced")
-    def sync(*args):
+    def sync(*args: str) -> dict[str, Any]:
         _run("case_manager.py", "state-sync", "--case-dir", case, "--company-id", "IN-MAKER",
              "--store-dir", tmp_path / "state", *args)
         with store._connect() as conn:
@@ -66,7 +72,7 @@ def test_sync_preserves_company_defaults_and_explicit_changes(tmp_path, monkeypa
     assert json.loads(changed["jurisdictions_json"]) == ["IN"]
 
 
-def test_legacy_decision_keeps_its_case_and_history(tmp_path, monkeypatch):
+def test_legacy_decision_keeps_its_case_and_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     old = _case(tmp_path, "2016-01")
     _finding(old, old.name, "P1")
@@ -90,7 +96,7 @@ def test_legacy_decision_keeps_its_case_and_history(tmp_path, monkeypatch):
     assert active["case_id"] == "close-2025-12"
 
 
-def test_decade_of_history_selects_shared_source_without_crossing_scope(tmp_path, monkeypatch):
+def test_decade_of_history_selects_shared_source_without_crossing_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     old = _case(tmp_path, "2016-01")
     current = _case(tmp_path, "2025-12")
@@ -103,7 +109,7 @@ def test_decade_of_history_selects_shared_source_without_crossing_scope(tmp_path
                                 review_scope=_scope(period), period=period)
         store.remember("IN-MAKER", case_id, _scope(period), "reviews/monthly", {"kind": "lesson", "text": period})
 
-    def note(case, topic, content):
+    def note(case: Path, topic: str, content: str) -> Path:
         source = case / f"{topic}.txt"
         source.write_text(content, encoding="utf-8")
         eid = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", source,
@@ -112,8 +118,10 @@ def test_decade_of_history_selects_shared_source_without_crossing_scope(tmp_path
              "--text", "Supply review", "--evidence-id", eid)
         return source
 
-    def related(case, topic):
-        return _run("finance_memory.py", "recall", "--case-dir", case, "--topic", topic, "--related")["related_topics"]
+    def related(case: Path, topic: str) -> list[dict[str, Any]]:
+        value = _run("finance_memory.py", "recall", "--case-dir", case, "--topic", topic, "--related")["related_topics"]
+        assert isinstance(value, list)
+        return value
 
     original = note(old, "terms", "Contract 42, signed terms")
     note(current, "unrelated", "Contract 24, signed terms")
@@ -137,7 +145,7 @@ def test_decade_of_history_selects_shared_source_without_crossing_scope(tmp_path
     assert len(restored.related_history("IN-MAKER", scope, "terms", 10)) == 1
 
 
-def test_recovery_rejects_unverified_or_live_targets_and_reports_case_drift(tmp_path, monkeypatch):
+def test_recovery_rejects_unverified_or_live_targets_and_reports_case_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _finding(case, "2026-04", "B-10")
@@ -167,7 +175,7 @@ def test_recovery_rejects_unverified_or_live_targets_and_reports_case_drift(tmp_
     assert result["changed_source_files"][0]["file_path"] == str(case / "bank.json")
 
 
-def test_previous_figures_and_settings_survive_upgrade_and_restart(tmp_path, monkeypatch):
+def test_previous_figures_and_settings_survive_upgrade_and_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     may = _case(tmp_path, "2026-05")
@@ -189,8 +197,10 @@ def test_previous_figures_and_settings_survive_upgrade_and_restart(tmp_path, mon
         store.record_financial_fact(**params, value_decimal="80.00", source_locator="credit:2")
     params["trust_status"] = "verified"
     store.record_financial_fact(**params, value_decimal="80.00", source_locator="credit:2")
-    def versions(case, *args):
-        return _run("finance_memory.py", "versions", "--case-dir", case, *args)["items"]
+    def versions(case: Path, *args: str | Path) -> list[dict[str, Any]]:
+        value = _run("finance_memory.py", "versions", "--case-dir", case, *args)["items"]
+        assert isinstance(value, list)
+        return value
     assert versions(april, "--metric", "cost") == []
     current, previous, first = versions(april, "--metric", "cost", "--unscoped")
     assert current["trust_status"] == "verified" and current["current"]

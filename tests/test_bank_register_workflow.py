@@ -7,6 +7,7 @@ import subprocess
 import sys
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from pytest_support import pytest
 
@@ -23,13 +24,15 @@ def _csv(path: Path, rows: list[dict[str, str]]) -> Path:
     return path
 
 
-def _run(script: str, *args: str | Path, expected: int = 0) -> dict:
+def _run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
     result = subprocess.run(
         [sys.executable, "-B", "-X", "utf8", str(_SCRIPTS / script), *map(str, args)],
         capture_output=True, encoding="utf-8",
     )
     assert result.returncode == expected, result.stdout or result.stderr
-    return json.loads(result.stdout or result.stderr)
+    response = json.loads(result.stdout or result.stderr)
+    assert isinstance(response, dict)
+    return response
 
 
 def _posted(account: str, ref: str, day: str, amount: str, **evidence: str) -> dict[str, str]:
@@ -40,7 +43,7 @@ def _posted(account: str, ref: str, day: str, amount: str, **evidence: str) -> d
 def test_register_feeds_forecast_and_bills_with_provenance(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         return _run(script, *args, "--case-dir", case, expected=expected)
 
     run("case_manager.py", "init", "--case-id", "register", "--title", "Synthetic bank review",
@@ -339,7 +342,8 @@ def test_bank_card_pdf_overlay_does_not_double_text(tmp_path: Path) -> None:
 
 def test_pdf_password_prompt_reused_only_for_one_mapping_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import map_table
-    import pdf_access
+    import getpass
+    from finmath import FinDataError
 
     inputs = [tmp_path / "month-one.pdf", tmp_path / "month-two.pdf"]
     for path in inputs:
@@ -357,8 +361,8 @@ def test_pdf_password_prompt_reused_only_for_one_mapping_run(tmp_path: Path, mon
         opened.append(path)
         return "pdf_tables", [(1, ["Amount"]), (2, ["1.00"])]
 
-    monkeypatch.setattr(pdf_access.sys.stdin, "isatty", lambda: True)
-    monkeypatch.setattr(pdf_access.getpass, "getpass", prompt)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(getpass, "getpass", prompt)
     monkeypatch.setattr(map_table, "_read_pdf_rows", read_pdf)
     output = tmp_path / "mapped.csv"
     args = map_table.build_parser().parse_args([
@@ -370,6 +374,6 @@ def test_pdf_password_prompt_reused_only_for_one_mapping_run(tmp_path: Path, mon
     assert opened == inputs
     assert password not in (json.dumps(result) + output.read_text(encoding="utf-8"))
     assert not args.pdf_password
-    monkeypatch.setattr(pdf_access.sys.stdin, "isatty", lambda: False)
-    with pytest.raises(map_table.FinDataError, match="local terminal is required"):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(FinDataError, match="local terminal is required"):
         map_table.cmd_map(args)

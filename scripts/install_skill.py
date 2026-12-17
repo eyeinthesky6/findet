@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -35,6 +36,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 def _verify_runtime_source() -> None:
     local_names(REPO_ROOT)
+    if verify_snapshot(REPO_ROOT)["status"] not in {"matches_install_record", "no_install_record"}:
+        raise RuntimeError("The source differs from its installation record. Use a verified package.")
 
 
 def _resolve_targets(
@@ -203,6 +206,7 @@ def _swap_staged_into_dest(staged: Path, dest: Path, *, keep_rollback: bool = Fa
     rollback_saved = False
     rollback_dir = _rollback_dir_for(dest)
     old_rollback: Path | None = None
+    legacy_receipt = False
     try:
         if _is_reparse_or_junction(dest):
             _remove_existing(dest)
@@ -221,6 +225,12 @@ def _swap_staged_into_dest(staged: Path, dest: Path, *, keep_rollback: bool = Fa
                     os.rename(rollback_dir, old_rollback)
                 os.rename(dest, rollback_dir)
                 rollback_saved = True
+                # Capture older copies before hiding the marker. Never replace an existing receipt.
+                if (rollback_dir / "SKILL.md").is_file() and not (rollback_dir / INSTALL_RECEIPT).exists():
+                    record = {"source": {"kind": "legacy_backup"}, "files": snapshot_files(rollback_dir)}
+                    with (rollback_dir / INSTALL_RECEIPT).open("x", encoding="utf8") as stream:
+                        legacy_receipt = True
+                        json.dump(record, stream, sort_keys=True)
                 # Recursive host discovery must not register the previous version too.
                 if (rollback_dir / "SKILL.md").is_file():
                     os.rename(rollback_dir / "SKILL.md", rollback_dir / "SKILL.md.saved")
@@ -231,6 +241,8 @@ def _swap_staged_into_dest(staged: Path, dest: Path, *, keep_rollback: bool = Fa
         os.rename(staged, dest)
     except Exception:
         if rollback_saved and rollback_dir.exists() and not dest.exists():
+            if legacy_receipt:
+                (rollback_dir / INSTALL_RECEIPT).unlink()
             if (rollback_dir / "SKILL.md.saved").exists():
                 os.rename(rollback_dir / "SKILL.md.saved", rollback_dir / "SKILL.md")
             os.rename(rollback_dir, dest)
@@ -261,15 +273,30 @@ def _assert_safe_dest(dest: Path) -> None:
         )
 
 
+def _runtime_stage(dest: Path) -> Path:
+    """Stage only packaged code and guides under the host's trusted skills directory."""
+    if os.name != "nt":
+        return Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=str(dest.parent)))
+    # On Windows mkdtemp's 0700 ACL survives rename and can lock out the host's
+    # restricted reader. Inherit the skills directory policy without editing ACLs.
+    # Keep the temporary name short. Windows can open a long script path yet
+    # fail to import its sibling modules during the staged package self-check.
+    stage = dest.parent / f".fd-{secrets.token_urlsafe(9)}"
+    stage.mkdir(exist_ok=False)
+    return stage
+
+
 def _install_copy(dest: Path) -> bool:
     _assert_safe_dest(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-staging-", dir=str(dest.parent)))
+    staging = _runtime_stage(dest)
     try:
         _populate_copy(staging)
         if verify_snapshot(staging)["status"] != "matches_install_record":
             raise RuntimeError("The staged skill changed before its self-check.")
         _self_check(staging)
+        if verify_snapshot(staging)["status"] != "matches_install_record":
+            raise RuntimeError("The staged skill changed during its self-check.")
         return _swap_staged_into_dest(staging, dest, keep_rollback=True)
     finally:
         if staging.exists():
@@ -284,15 +311,17 @@ def _rollback_dest(dest: Path) -> dict[str, Any]:
     if _is_reparse_or_junction(rb_dir.parent):
         raise RuntimeError("The rollback directory must not be redirected.")
     _check_existing_copy(rb_dir)
-    staging = Path(tempfile.mkdtemp(prefix=f".{dest.name}-rbstage-", dir=str(dest.parent)))
+    staging = _runtime_stage(dest)
     try:
         shutil.copytree(rb_dir, staging, dirs_exist_ok=True, ignore=_ignore_pycache)
         if (staging / "SKILL.md.saved").is_file():
             os.rename(staging / "SKILL.md.saved", staging / "SKILL.md")
         integrity = verify_snapshot(staging)
-        if integrity["status"] not in {"matches_install_record", "no_install_record"}:
-            raise RuntimeError("Rollback copy differs from the install record. Restore a trusted package instead.")
+        if integrity["status"] != "matches_install_record":
+            raise RuntimeError("Rollback copy differs from the install record or lacks one. Restore a trusted package instead.")
         _self_check(staging)
+        if verify_snapshot(staging)["status"] != "matches_install_record":
+            raise RuntimeError("The rollback copy changed during its self-check.")
         _swap_staged_into_dest(staging, dest, keep_rollback=False)
     finally:
         if staging.exists():

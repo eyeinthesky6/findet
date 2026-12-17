@@ -16,6 +16,25 @@ from state_store import stable_hash
 
 MAX_ROWS = 200_000
 MAX_GROUPS = 2000
+_BOUNDARIES = frozenset({"currency", "company", "company_id", "entity_id", "registration_id",
+                         "jurisdiction", "scope", "unit", "scale"})
+
+
+def _dimension(field: str) -> str:
+    name = field.strip().lower()
+    return "currency" if name == "currency_code" else name
+
+
+def _scope(record: dict[str, Any]) -> dict[str, str]:
+    """Keep explicit identifiers and units consistent across both calculation paths."""
+    scope: dict[str, str] = {}
+    for field, value in record.items():
+        name = _dimension(field)
+        if name in _BOUNDARIES:
+            label = _label(value)
+            if scope.setdefault(name, label) != label:
+                raise FinDataError(f"Conflicting {name} in this record.")
+    return scope
 
 
 def _label(value: Any) -> str:
@@ -35,9 +54,13 @@ def _number(value: Any, column: str) -> Decimal:
     return d
 
 
-def _fmt(value: Decimal) -> str:
+def _fmt(value: Decimal, *, exact: bool = False) -> str:
     digits = Decimal(".01") if abs(value) >= 1 or not value else Decimal(1).scaleb(value.adjusted() - 3)
-    return format(value.quantize(digits, rounding=ROUND_HALF_UP), "f").removesuffix(".00")
+    shown = value.quantize(digits, rounding=ROUND_HALF_UP)
+    if exact and shown != value:
+        # A source total may have three-decimal currency or finer quantity units.
+        return format(value.normalize(), "f")
+    return format(shown, "f").removesuffix(".00")
 
 
 def _metrics(rows: list[dict[str, Any]], q: dict[str, Any]) -> dict[str, Decimal]:
@@ -93,7 +116,7 @@ def _contrasts(buckets: dict[tuple[str, ...], dict[str, list[dict[str, Any]]]],
             if fixed and None in values.values():
                 leads.append({"group_by": field, "measure": measure, "repeated_rows": max(fixed),
                               "check": "One category has a constant value while peers vary. Compare groups and check the definition."})
-    return sorted(leads, key=lambda lead: -int(lead["repeated_rows"]))[:3]
+    return sorted(leads, key=lambda lead: -int(lead["repeated_rows"]))
 
 
 def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[str, Any]:
@@ -120,8 +143,8 @@ def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[s
         if _label(field) != field or field.startswith("_") or field not in rows[0]:
             raise FinDataError(f"Select an original column. Check the spelling of {field!r}.")
     buckets: dict[tuple[str, ...], dict[str, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
-    boundary = [k for k in rows[0] if k.lower() in {"currency", "currency_code", "entity_id", "unit", "scale"}]
-    by_scope: dict[tuple[str, ...], set[tuple[str, ...]]] = defaultdict(set)
+    boundary = [k for k in rows[0] if _dimension(k) in _BOUNDARIES]
+    by_scope: dict[tuple[str, ...], dict[str, str]] = {}
     coverage: list[str] = []
     sizes: dict[str, int] = defaultdict(int)
     for row in rows:
@@ -142,8 +165,8 @@ def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[s
         key = tuple(_label(row[k]) for k in groups)
         if col := q["split_zero"]:
             key += ("zero" if _number(row[col], col) == 0 else "nonzero",)
-        by_scope[key].add(tuple(_label(row[k]) for k in boundary))
-        if len(by_scope[key]) > 1:
+        row_scope = _scope(row)
+        if by_scope.setdefault(key, row_scope) != row_scope:
             raise FinDataError("Mixed scopes. Filter or group by " + ", ".join(boundary))
         buckets[key][period].append(row)
         sizes[period] += 1
@@ -153,6 +176,7 @@ def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[s
         raise FinDataError("No rows matched. Check the dates and filters.")
     facts: dict[str, str] = {}
     omitted = []
+    exact_totals = {f"total {column}" for column in q["sum"]}
     scope = ", ".join(map(_label, q["where"]))
     if coverage and not periods:
         scope = ", ".join(filter(None, [scope, f"{min(coverage)} to {max(coverage)}"]))
@@ -170,24 +194,25 @@ def calculate(path: Path, q: dict[str, Any], *, explore: bool = False) -> dict[s
             data = [_metrics(partitions[p], q) for p in (periods or [""])]
             for name, value in data[-1].items():
                 prefix = " · ".join(filter(None, [label, name]))
+                exact = name in exact_totals
                 if periods:
                     prior = data[0][name]
                     change = ""
                     if prior > 0:
                         pct = (value - prior) * 100 / prior
                         change = f" ({pct:+.2f}%)"
-                    line = f"{prefix} · {periods[0]} {_fmt(prior)} to {periods[1]} {_fmt(value)}{change}"
+                    line = f"{prefix} · {periods[0]} {_fmt(prior, exact=exact)} to {periods[1]} {_fmt(value, exact=exact)}{change}"
                 else:
                     share = f" of {sizes['']} matching rows ({value * 100 / sizes['']:.2f}%)" if name == "rows" and key else ""
-                    line = f"{prefix} · {_fmt(value)}{share}"
+                    line = f"{prefix} · {_fmt(value, exact=exact)}{share}"
                 token = stable_hash([digest, q, key, name, line])[:12]
                 facts[token] = line
     return {"sha256": digest, "facts": facts, "matched": sum(sizes.values()),
-            **({"leads": _contrasts(buckets, q)} if explore else {}),
+            **({"leads": _contrasts(buckets, q), "_unpaired": omitted} if explore else {}),
             "unpaired": len(omitted), "unpaired_examples": omitted[:3]}
 
 
-def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -> tuple[dict[str, str], int]:
+def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -> tuple[dict[str, tuple[str, str]], int]:
     """Match additive lines by their confirmed keys, even when their order changes."""
     if len(tables) < 2 or not 3 <= len(columns) <= 6:
         raise FinDataError("For --roll-forward supply ordered files and column letters for activity, cumulative and one to four keys.")
@@ -218,7 +243,7 @@ def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -
             if alias in group:
                 raise FinDataError("Repeated roll-forward key. Include another identifying column.")
             group[alias] = n
-    equation_labels: dict[str, str] = {}
+    equation_labels: dict[str, tuple[str, str]] = {}
     names = list(tables)
     for key, group in matched.items():
         if len(group) != len(names):
@@ -228,7 +253,8 @@ def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -
                 base = names[start]
                 rhs = [f"{base}.{cumulative}{group[base]}"]
                 rhs.extend(f"{a}.{current}{group[a]}" for a in names[start + 1:i + 1])
-                equation_labels[f"{alias}.{cumulative}{group[alias]}=" + "+".join(rhs)] = " / ".join(key)
+                formula = f"{alias}.{cumulative}{group[alias]}=" + "+".join(rhs)
+                equation_labels[formula] = (" / ".join(key), f"A.{current}{group['A']}")
                 if len(equation_labels) > MAX_GROUPS:
                     raise FinDataError("Too many comparisons. Select a smaller set of periods or use --tie.")
     if not equation_labels:
@@ -236,10 +262,86 @@ def _carry_checks(tables: dict[str, dict[int, list[str]]], columns: list[str]) -
     return equation_labels, excluded
 
 
-def tie_cells(paths: list[Path], equations: list[str], *, carry: list[str] | None = None) -> dict[str, Any]:
+def _component_leads(tables: dict[str, dict[int, list[str]]], columns: list[str],
+                     cells: list[str]) -> list[dict[str, str]]:
+    """Suggest signed ties only when the same adjacent rows balance in every later report."""
+    activity, cumulative, *keys = [p[1] for c in columns if (p := _parse_cell_coord(c.upper() + "1"))]
+    header = tables["A"][1]
+    leads = []
+    for cell in cells:
+        coord = _parse_cell_coord(cell.split(".")[1])
+        if not coord:
+            continue
+        end = coord[0]
+        target = tables["A"][end]
+        scope = None
+        block: list[list[Decimal]] = []
+        with localcontext() as ctx:
+            ctx.prec = 70
+            for n in range(end, max(1, end - 13), -1):
+                row = tables["A"].get(n)
+                if not row or any(row[k] != target[k] for k in keys[:-1]):
+                    break
+                rows = [table.get(n, []) for table in tables.values()]
+                if any(not other or any(other[k] != row[k] for k in keys)
+                       or (n != end and other[cumulative].strip()) for other in rows):
+                    break
+                try:
+                    scopes = [_scope(dict(zip(header, other, strict=True))) for other in rows]
+                    if scope is None:
+                        scope = scopes[0]
+                    if any(other_scope != scope for other_scope in scopes):
+                        break
+                    block.append([_number(other[activity], cell) for other in rows])
+                except FinDataError:
+                    break  # A missing component cannot invalidate an unrelated explicit comparison.
+                if len(block) < 3:
+                    continue
+                terms = list(zip(*block, strict=True))
+                if any(sum(bool(v) for v in values[1:]) < 2 for values in terms[1:]):
+                    continue
+                for sign in (1, -1):
+                    gaps = [values[0] - (values[-1] + sign * sum(values[1:-1])) for values in terms]
+                    if not gaps[0] or any(gaps[1:]):
+                        continue
+                    op = "+" if sign == 1 else "-"
+                    rhs = op.join(f"A.{columns[0].upper()}{r}" for r in range(n, end))
+                    leads.append({"proposed_tie": f"{cell}={rhs}", "gap_if_applicable": format(gaps[0], "f"),
+                                  "unit": " ".join(dict.fromkeys(scope[k] for k in ("currency", "unit", "scale") if k in scope))})
+                    break
+                else:
+                    continue
+                break
+    return leads
+
+
+def _starting_rows(table: dict[int, list[str]], columns: list[str], cells: list[str]) -> dict[str, dict[str, str]]:
+    """Show nearby original activity without guessing whether rows add, subtract or overlap."""
+    indexes = [_parse_cell_coord(c.upper() + "1") for c in columns]
+    activity, cumulative, *keys = [coord[1] for coord in indexes if coord]
+    samples: dict[str, dict[str, str]] = {}
+    for ref in cells[:3]:
+        coord = _parse_cell_coord(ref.split(".")[1])
+        if not coord:
+            continue
+        line = coord[0]
+        for n in range(max(2, line - 12), line + 1):
+            row = table.get(n)
+            if not row or (n != line and row[cumulative].strip()):
+                continue
+            if any(row[k] != table[line][k] for k in keys[:-1]):
+                continue
+            value = row[activity] if len(row[activity]) <= 60 else "See original cell"
+            samples[f"A.{columns[0].upper()}{n}"] = {"label": row[keys[-1]][:100], "activity": value}
+    return samples
+
+
+def tie_cells(paths: list[Path], equations: list[str], *, carry: list[str] | None = None,
+              selected: list[str] | None = None, readable: dict[str, str] | None = None,
+              plain: dict[str, str] | None = None) -> dict[str, Any]:
     """Compare signed CSV cells across reports. No expression interpreter or implicit constants."""
     if (not 1 <= len(paths) <= 8 or len(set(paths)) != len(paths) or len(equations) > 16
-            or bool(equations) == bool(carry)):
+            or not (equations or carry)):
         raise FinDataError("Use one to eight distinct CSV files and up to sixteen comparisons.")
     tables = {}
     hashes = []
@@ -261,7 +363,12 @@ def tie_cells(paths: list[Path], equations: list[str], *, carry: list[str] | Non
     descriptions, excluded = _carry_checks(tables, carry) if carry else ({}, 0)
     facts = {}
     differences = {}
-    for raw in equations or list(descriptions):
+    opening: dict[str, str] = {}
+    component_checks: set[str] = set()
+    largest: dict[tuple[tuple[str, str], ...], tuple[Decimal, str]] = {}
+    used: set[str] = set()
+    cross_file = False
+    for raw in dict.fromkeys([*equations, *descriptions]):
         formula = raw.strip().upper()
         cell = r"(?:[A-H]\.)?[A-Z]{1,3}[1-9]\d{0,6}"
         expr = rf"[+-]?{cell}(?:[+-]{cell})*"
@@ -282,40 +389,115 @@ def tie_cells(paths: list[Path], equations: list[str], *, carry: list[str] | Non
                     n, col = coord
                     table = tables[key]
                     header, row = table[1], table.get(n, [])
-                    if n == 1 or len(row) != len(header) or col >= len(row) or (key, n, col) in seen:
-                        raise FinDataError(f"Missing, repeated or malformed source cell {key}.{address}.")
+                    if (key, n, col) in seen:
+                        raise FinDataError(f"Repeated cell {key}.{address} in {formula}. Verify the total column and each component.")
+                    if n == 1 or len(row) != len(header) or col >= len(row):
+                        raise FinDataError(f"Missing or malformed cell {key}.{address}. Count the header as line one and check the original CSV.")
+                    row_scope = _scope(dict(zip(header, row, strict=True)))
+                    if seen and row_scope != scope:
+                        conflict = next(k for k in sorted(row_scope.keys() | scope.keys())
+                                        if scope.get(k) != row_scope.get(k))
+                        raise FinDataError(f"Conflicting {conflict} in this comparison.")
+                    scope = row_scope
                     seen.add((key, n, col))
-                    for field, value in zip(header, row):
-                        name = field.strip().lower()
-                        if (name in {"currency", "entity_id", "company", "scope", "unit", "scale", "registration_id"}
-                                and scope.setdefault(name, _label(value)) != _label(value)):
-                            raise FinDataError(f"Conflicting {name} in this comparison.")
                     total += _number(row[col], address) * (-1 if sign == "-" else 1)
                 totals.append(total)
             left, right = totals
             unit = " ".join(dict.fromkeys(scope[k] for k in ("currency", "unit", "scale") if k in scope))
             values = " vs ".join(format(amount, "f") for amount in totals)
             line = f"{formula} · {unit} {values} · left minus right {left - right:f}"
-            if carry:
-                line = descriptions[formula] + " · " + line
+            if formula in descriptions:
+                line = descriptions[formula][0] + " · " + line
             fact_id = stable_hash([hashes, labels, line])[:12]
             facts[fact_id] = line
-            if carry and left != right:
+            if plain is not None and selected and fact_id in selected:
+                prefix = unit + " " if unit else ""
+                label = descriptions[formula][0] + " · " if formula in descriptions else ""
+                if left == right:
+                    plain[fact_id] = f"{label}Both amounts were {prefix}{left:,f}."
+                else:
+                    direction = "higher" if left > right else "lower"
+                    plain[fact_id] = (f"{label}{prefix}{left:,f} compared with {prefix}{right:,f}. "
+                                      f"The first amount was {prefix}{abs(left - right):,f} {direction}.")
+            if readable is not None and selected and fact_id in selected:
+                names = []
+                for side in formula.split("="):
+                    match = re.fullmatch(r"(?:([A-H])\.)?([A-Z]+\d+)", side)
+                    coord = _parse_cell_coord(match[2]) if match else None
+                    if match and coord:
+                        name = tables[match[1] or "A"][1][coord[1]]
+                        names.append(name if name.isprintable() and 0 < len(name) <= 80 else side)
+                    else:
+                        names.append("calculated amount")
+                prefix = unit + " " if unit else ""
+                label = descriptions[formula][0] + " · " if formula in descriptions else ""
+                readable[fact_id] = (f"{label}{names[0]} {prefix}{left:,f} compared with {names[1]} {prefix}{right:,f}. "
+                                     f"Difference {prefix}{left - right:,f} ({formula})")
+            aliases = {ref[0] for ref in seen}
+            if formula in descriptions and left != right:
+                label, first_cell = descriptions[formula]
+                opening[first_cell] = label
+            if not selected or fact_id in selected:
+                used.update(aliases)
+                cross_file |= len(aliases) > 1
+                if formula not in descriptions and aliases == {"A"}:
+                    target = formula.split("=")[0].removeprefix("A.")
+                    component_checks.add("A." + target)
+            if left != right:
                 differences[fact_id] = line
+            if unit and left != right:
+                boundary = tuple(sorted(scope.items()))
+                magnitude = (left - right).copy_abs()
+                if boundary not in largest or magnitude > largest[boundary][0]:
+                    largest[boundary] = magnitude, fact_id
+    result: dict[str, Any] = {"sha256": hashes[0], "hashes": hashes, "tables": labels,
+                              "facts": {**differences, **facts} if carry else facts,
+                              "_exceptions": list(differences)}
+    if len(tables) > 1:
+        unused = sorted(set(tables) - used)
+        result["coverage"] = {"used": sorted(used), "unused": unused, "cross_file": cross_file}
+        if unused or not cross_file:
+            result["coverage_note"] = (
+                ("Tables outside the calculation: " + ", ".join(unused) + ". " if unused else "")
+                + ("Only separate checks within individual files. " if not cross_file else "")
+                + "Check related periods directly before relying on a trend.")
     if carry:
-        return {"sha256": hashes[0], "hashes": hashes, "tables": labels, "facts": {**differences, **facts},
-                "comparisons": len(facts), "differences": len(differences), "rows_without_cumulative": excluded}
-    return {"sha256": hashes[0], "hashes": hashes, "tables": labels, "facts": facts}
+        result.update(comparisons=len(facts), differences=len(differences), rows_without_cumulative=excluded)
+        if opening:
+            result["starting_activity"] = dict(list(opening.items())[:8])
+            result["starting_activity_count"] = len(opening)
+            uncovered = [cell for cell in opening if cell not in component_checks]
+            if uncovered:
+                result["coverage_note"] = (result.get("coverage_note", "") + " The starting period still needs "
+                                           "a separate check against the underlying figures.").strip()
+                leads = _component_leads(tables, carry, uncovered)
+                if leads:
+                    result["unverified_patterns"] = leads
+                    result["verify_pattern"] = (
+                        "These equations fit the same rows in later reports only. Check labels, overlap and signs. "
+                        "If the business meaning fits, rerun with --tie for each proposed_tie and select the new IDs. "
+                        "Never report a pattern as a verified amount.")
+                if not selected:
+                    result["nearby_source_rows"] = _starting_rows(tables["A"], carry, uncovered)
+            result["check_basis"] = (
+                "A roll-forward takes the first cumulative figure as given. For each material exception, "
+                "check the starting activity against its components with a signed --tie in the same run. "
+                "Nearby rows are leads only. Confirm signs, scope and subtotals. A repeating gap may reflect one adjustment.")
+    if largest:
+        result["largest_gap_ids_by_scope"] = [key for _, key in largest.values()]
+    return result
 
 
-def replay(receipt: dict[str, Any], manifest: dict[str, Any]) -> list[str]:
+def replay(receipt: dict[str, Any], manifest: dict[str, Any], *,
+           readable: dict[str, str] | None = None) -> list[str]:
     source = next((e for e in manifest["evidence"] if e["evidence_id"] == receipt["evidence_id"]), None)
     if not source or source["sha256"] != receipt["sha256"]:
         raise FinDataError("The original transaction evidence is no longer registered.")
     if "ties" in receipt["query"]:
         originals = {e["evidence_id"]: e for e in manifest["evidence"]}
         paths = [Path(originals[k]["resolved_path"]) for k in receipt["sources"]]
-        result = tie_cells(paths, receipt["query"]["ties"], carry=receipt["query"].get("carry"))
+        result = tie_cells(paths, receipt["query"]["ties"], carry=receipt["query"].get("carry"),
+                           selected=receipt["keys"], readable=readable)
         if result["hashes"] != receipt["hashes"] or result["tables"] != receipt["tables"]:
             raise FinDataError("The cells or source versions changed. Repeat the comparison.")
     else:
@@ -323,6 +505,112 @@ def replay(receipt: dict[str, Any], manifest: dict[str, Any]) -> list[str]:
     if result["sha256"] != receipt["sha256"] or any(k not in result["facts"] for k in receipt["keys"]):
         raise FinDataError("Transaction figures changed. Repeat the comparison before relying on it.")
     return [result["facts"][k] for k in receipt["keys"]]
+
+
+def fact_scope(manifest: dict[str, Any], sources: list[str]) -> str:
+    meta = manifest["case_meta"]
+    records = {ev["evidence_id"]: ev for ev in manifest["evidence"]}
+    return stable_hash([manifest["case_id"], manifest.get("company_id"), meta.get("business"),
+                        meta.get("review_scope"), meta.get("period"),
+                        [(key, records[key]["sha256"], records[key]["period"], records[key].get("role"),
+                          records[key].get("coverage_gaps")) for key in sources]])
+
+
+def reusable_facts(case: Path, manifest: dict[str, Any], journal: list[dict[str, Any]],
+                   ids: list[str] | None = None, *, offset: int = 0) -> dict[str, str]:
+    """Recalculate only the requested, previously issued facts. Never match by amount alone."""
+    from workspace_memory import owner_answer_path
+    from case_manager import _is_within_roots
+
+    if ids is not None and (not 1 <= len(ids) <= 8 or len(set(ids)) != len(ids)):
+        raise FinDataError("Select one to eight distinct facts from this case.")
+    issued = {r["owner_sha256"]: r for r in journal if r.get("action") == "review_report"
+              and r.get("passed") is True and r.get("owner_file") and r.get("owner_sha256")}
+    index: dict[str, tuple[dict[str, Any], str, str]] = {}
+    for entry in reversed(journal):
+        receipt = entry.get("calculation")
+        digest = entry.get("answer_hash")
+        if (entry.get("tool") != "transaction_review.py" or not receipt or not isinstance(digest, str) or digest not in issued
+                or entry.get("action") != "analysis"):
+            continue
+        sources = receipt.get("sources") or [receipt["evidence_id"]]
+        scope = fact_scope(manifest, sources)
+        if receipt.get("scope", scope) != scope:
+            continue
+        for key in receipt["keys"]:
+            ref = stable_hash([scope, key])[:16]
+            index.setdefault(ref, (receipt, key, digest))
+    chosen = ids if ids is not None else list(index)[offset:offset + 9]
+    records = {ev["evidence_id"]: ev for ev in manifest["evidence"]}
+    checked: dict[str, dict[str, str]] = {}
+    result = {}
+    for ref in chosen:
+        if ref not in index:
+            raise FinDataError("Unknown fact or changed scope. List current --facts in the original case.")
+        receipt, key, digest = index[ref]
+        if digest not in checked:
+            path = owner_answer_path(case, issued[digest])
+            if (not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 32768
+                    or sha256_file(path) != digest):
+                raise FinDataError("Recover the original checked answer before using its facts.")
+            for source_id in receipt.get("sources") or [receipt["evidence_id"]]:
+                original = Path(records[source_id]["resolved_path"])
+                if (original.resolve() != original or not original.is_file() or original.stat().st_nlink != 1
+                        or not _is_within_roots(original, manifest["authorized_roots"])):
+                    raise FinDataError("Check access to the original records before reusing facts.")
+            readable: dict[str, str] = {}
+            lines = replay(receipt, manifest, readable=readable)
+            if not path.read_bytes().decode("utf8").endswith("\n" + "\n".join(lines)):
+                raise FinDataError("The selected facts no longer match the checked answer.")
+            checked[digest] = {**dict(zip(receipt["keys"], lines, strict=True)), **readable}
+        sources = receipt.get("sources") or [receipt["evidence_id"]]
+        labels = []
+        for i, source in enumerate(sources):
+            ev = records[source]
+            labels.append(f"{chr(65 + i)} = {ev['filename']} ({ev['period']}, {source})")
+        context = " · ".join([manifest["case_meta"]["business"], *labels])
+        if not context.isprintable():
+            raise FinDataError("Check the business, source and period labels before reuse.")
+        result[ref] = checked[digest][key] + " · " + context
+    return result
+
+
+def fact_paragraphs(case: Path, text: str, manifest: dict[str, Any],
+                    journal: list[dict[str, Any]], *, bindings: dict[str, str]) -> tuple[str, str, list[str]]:
+    """Bind only standalone generated paragraphs. The remaining prose must still pass all checks."""
+    lines = text.splitlines(keepends=True)
+    markers = [line.strip() for line in lines if "{{fact:" in line]
+    if markers:
+        if any(not re.fullmatch(r"\{\{fact:[0-9a-f]{16}\}\}", token) for token in markers):
+            raise FinDataError("Put each {{fact:ID}} on its own line and keep explanations separate.")
+        ids = [token[7:-2] for token in markers]
+    else:
+        digest = hashlib.sha256(text.encode()).hexdigest()
+        ids = next((entry["reused_fact_ids"] for entry in reversed(journal) if entry.get("reused_fact_ids")
+                    and (entry.get("answer_hash") == digest or entry.get("owner_sha256") == digest)), [])
+    if not ids:
+        # A rewritten paragraph may retain an intact previously issued fact line.
+        hashes = {hashlib.sha256(line.strip().encode()).hexdigest() for line in lines}
+        issued = {digest: ref for row in journal if row.get("action") == "review_report"
+                  and row.get("passed") is True and row.get("owner_sha256")
+                  for digest, ref in row.get("fact_line_ids", {}).items() if digest in hashes}
+        ids = list(issued.values())
+        if not ids:
+            return text, text, []
+    facts = reusable_facts(case, manifest, journal, ids)
+    bindings.update({hashlib.sha256(value.encode()).hexdigest(): key for key, value in facts.items()})
+    replacements = {("{{fact:" + key + "}}" if markers else value): value for key, value in facts.items()}
+    output, prose = [], []
+    for line in lines:
+        if line.strip() in replacements:
+            output.append(replacements.pop(line.strip()) + line[len(line.rstrip("\r\n")):])
+            prose.append("\n")
+        else:
+            output.append(line)
+            prose.append(line)
+    if replacements:
+        raise FinDataError("The reused facts no longer match the checked sources.")
+    return "".join(output), "".join(prose), ids
 
 
 def reviewed_lines(text: str, manifest: dict[str, Any], journal: list[dict[str, Any]]) -> tuple[str, int]:
@@ -359,6 +647,9 @@ def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
         text = re.sub(r"[+-]?\d+(?:\.\d+)?\s*(?:%|percent\b)", "", text, flags=re.I)
     if business and any(c.isalpha() for c in business):
         text = re.sub(r"(?<!\w)" + re.escape(business) + r"(?!\w)", "", text, flags=re.I)
+    # A requested planning horizon is a scope, not evidence of actual runway or age.
+    text = re.sub(r"\b(?:obtain|request|review|check|forecast|show|list)\s+"
+                  r"(?:the\s+)?next\s+[1-9]\d{0,2}\s+(?:days?|weeks?|months?)\b", "", text, flags=re.I)
     text = re.sub(r"\b(?:part|page|section|row|column)\s+#?\d+\b", "", text, flags=re.I)
     text = re.sub(r"\b\d{4}-\d\d(?:-\d\d)?\b", "", text)
     month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"

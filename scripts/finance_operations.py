@@ -37,7 +37,9 @@ from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import stable_hash
 from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, recent, recover_index, review_topics
+from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
+from transaction_claims import fact_scope
 
 PURPOSE = "indian-finance-operations"
 MAX_PLAN = 1024 * 1024
@@ -159,6 +161,17 @@ def _user_approval(case: Path, approval_ref: str) -> dict[str, Any]:
         if entry.get("id") == approval_ref and entry.get("kind") == "approval" and entry.get("source") == "user":
             return entry
     raise FinDataError("Use a recorded user approval for this case and recurring workflow.")
+
+
+def _later_workflow_input(journal: list[dict[str, Any]], case: str, previous: str, current: str) -> bool:
+    """Resolve tied timestamps only when the same case recorded both inputs in order."""
+    prefix = case + ":"
+    if not previous.startswith(prefix):
+        return False
+    prior = previous[len(prefix):]
+    order = [r.get("input_id") for r in journal if r.get("action") == "record_input"
+             and r.get("kind") == "approval" and r.get("input_id") in (prior, current)]
+    return order == [prior, current]
 
 
 def _plain_relative(value: Any) -> str:
@@ -376,7 +389,12 @@ class FinanceOperations:
             approval = f"{policy['case']}:{approval_ref}"
             if old and old["enabled"] and old["approval"] == approval:
                 return {"status": "enabled", "workflow_id": workflow}
-            if old and entry["timestamp"] <= old["decision_at"]:
+            # Timestamps have second precision. Journal order can never override a pause.
+            if old and (entry["timestamp"] < old["decision_at"] or (
+                entry["timestamp"] == old["decision_at"] and (
+                    not old["enabled"] or not _later_workflow_input(journal, policy["case"], old["approval"], approval_ref)
+                )
+            )):
                 raise FinDataError("Record a new user approval after the previous workflow decision.")
             conn.execute("DELETE FROM host_checks WHERE workflow=?", (workflow,))
             conn.execute("""INSERT INTO workflows VALUES (?, ?, ?, ?, 1, 0)
@@ -546,34 +564,58 @@ class FinanceOperations:
             if active is None:
                 raise FinDataError("The approved case is missing from this scope. Recover its index before continuing.")
             result["handoff"] = handoff(self.root, directory, active, offset, recover=recover)
+            view = result["handoff"]
+            latest = latest_checked_answer(self.root, active["path"])
+            answer_scope = latest.pop("answer_scope", None) if latest else None
             if not brief and recover and result["handoff"]["projection"]["repaired"]:
                 memory = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
                 memory["active_case"] = selected_case
                 result["workspace_memory"] = memory
-            fields = {"id", "case_id", "question", "decision_id", "task_id", "status", "recommendation"}
+            fields = {"id", "case_id", "question", "decision_id", "task_id", "status", "recommendation",
+                      "impact", "answer_status", "supporting_check", "request_ref"}
             questions = []
-            if any(t.get("facts") for t in topics[:3]):
-                current = read_json(_local(case / "evidence-manifest.json", case))
+            if answer_scope or any(t.get("source_version") for t in topics[:3]):
+                active_dir = _local(self.root / active["path"], self.root)
+                current = read_json(_local(active_dir / "evidence-manifest.json", active_dir))
                 version = stable_hash([(e["evidence_id"], e["sha256"]) for e in current["evidence"]])
+                if answer_scope and answer_scope != fact_scope(current, [e["evidence_id"] for e in current["evidence"]]):
+                    view["active_sources_changed"] = True
             else:
                 version = ""
+            if latest and view["active_sources_changed"]:
+                latest = {k: v for k, v in latest.items() if k in {"file", "at"}}
+                latest["status"] = "recheck_sources" if "file" in latest else "review_required"
+            view["latest_checked_answer"] = latest
             for topic in topics[:3]:
-                item = {k: v[:240] if isinstance(v, str) and k not in {"id", "case_id", "task_id", "decision_id"} else v
-                        for k, v in topic.items() if k in fields or (focus and k not in {"facts", "source_version"})}
-                if topic.get("facts"):
-                    if (topic["case_id"] == active["case_id"] and not result["handoff"]["evidence_alerts"]
-                            and version == topic.get("source_version")):
-                        item["facts"] = [str(line)[:240] for line in topic["facts"][:3]]
+                item = {k: v[:240] if not focus and isinstance(v, str) and len(v) > 240 else v
+                        for k, v in topic.items() if k in fields or (focus and k not in {
+                            "facts", "fact_ids", "source_version", "owner_file", "unverified_patterns", "verify_pattern"})}
+                if topic.get("source_version"):
+                    if (topic["case_id"] == active["case_id"] and not view["active_sources_changed"]
+                            and version == topic["source_version"] and not topic.get("answer_status")):
+                        facts = topic.get("facts", [])
+                        if topic.get("fact_ids"):
+                            item["fact_ids"] = topic["fact_ids"]
+                        item["facts"] = facts if focus else [line for line in facts[:3] if len(line) <= 240]
+                        if len(facts) > len(item["facts"]):
+                            item["fact_count"] = len(facts)
+                        if topic.get("owner_file"):
+                            item["owner_file"] = topic["owner_file"]
+                        if topic.get("unverified_patterns"):
+                            item["unverified_patterns"] = topic["unverified_patterns"]
+                            item["verify_pattern"] = topic["verify_pattern"]
                     else:
                         item["recheck_sources"] = True
                         item.pop("recommendation", None)
+                        item.pop("impact", None)
                 questions.append(item)
             result["handoff"]["questions"] = questions
             result["handoff"]["next_topic_offset"] = topic_offset + 3 if len(topics) > 3 else None
             if focus:
+                result["handoff"]["original_objective"] = result["handoff"]["objective"]
                 result["handoff"]["objective"] = topics[0]["question"][:240]
             result["handoff"]["revision"] = stable_hash([
-                result["handoff"]["revision"], active["case_id"], topics,
+                result["handoff"]["revision"], active["case_id"], topics, latest,
                 [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])
             result["handoff"]["wake"] = [w["host"]["state"] for w in workflows] or ["no_workflow"]
             if brief:
@@ -668,23 +710,24 @@ class FinanceOperations:
         for relative, digest in files.items():
             source = _local(folder / relative, folder)
             receipt = receipts.get(relative)
+            destination = _local(revision / "missing" / relative, case)
             if digest is not None and (relative not in intake_gaps or receipt is not None):
                 version = stable_hash({"content": digest, "retrieval": receipt}) if receipt else digest
                 snapshot = case / "working" / "operations-intake" / "evidence" / version / relative
-                destination = _local(snapshot, case)
-                _snapshot(source, destination, digest)
+                registered = _local(snapshot, case)
+                _snapshot(source, registered, digest)
                 retrieval_args: list[str | Path] = []
                 if receipt:
                     sidecar = _local(revision / "retrievals" / f"{stable_hash(relative)}.json", case)
                     atomic_write_text(sidecar, json.dumps(receipt, ensure_ascii=False, indent=2))
                     retrieval_args = ["--retrieval-json-file", sidecar]
                 owner = receipt["system"] if receipt else "Approved local export inbox"
-                _call("case_manager.py", "add-evidence", "--case-dir", case, "--file", destination,
+                _call("case_manager.py", "add-evidence", "--case-dir", case, "--file", registered,
                       "--description", f"Snapshot of the approved monthly inbox export {relative}. SHA-256: {digest}.",
                       f"--source-owner={owner}", "--period", folder.name, "--independence", "unverified",
                       "--authorize-root", *retrieval_args)
-            if digest is None or relative in intake_gaps:
-                destination = _local(revision / "missing" / relative, case)
+                if relative not in intake_gaps:
+                    destination = registered
             paths[relative] = str(destination)
 
         def bind(inputs: dict[str, Any]) -> None:
@@ -905,7 +948,7 @@ class FinanceOperations:
         return bool(notice and (not previous or previous["last_notice"] != notice))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, help="Authorized private workspace for a native scheduler action.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -947,7 +990,7 @@ def main() -> int:
     tick.add_argument("--signal-only", action="store_true")
     watch = sub.add_parser("watch", help="Run due work continuously while a local or host supervisor is active.")
     watch.add_argument("--poll-seconds", type=int, choices=range(5, 61), default=30, metavar="5..60")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         root = configured_workspace()
         if args.workspace is not None:
@@ -972,9 +1015,22 @@ def main() -> int:
                 restored = recover_index(root, default_cases(root))
                 if restored["status"] != "indexed":
                     raise FinDataError("Unable to recover all case indexes. Check the workspace before proceeding.")
-            result = operations.context(args.company_id, args.workflow_id, case_id=args.case_id,
-                                        offset=args.offset, brief=args.brief, recover=args.recover or args.resume,
-                                        focus=args.focus, topic_offset=args.topic_offset)
+            if not (args.recover or args.advance or args.workflow_id) and (
+                    not index_directory_readable(root) or (args.brief and single_unindexed_case(root))):
+                candidates = default_cases(root)
+                if len(candidates) != 1:
+                    raise FinDataError("Private index unavailable. Inspect the intended case with case_manager.py resume "
+                                       "or recover the index from an authorized host before combining cases.")
+                with journal_view(root, candidates):
+                    result = operations.context(args.company_id, case_id=args.case_id, offset=args.offset,
+                                                brief=args.brief, focus=args.focus, topic_offset=args.topic_offset)
+                result["index_status"] = "temporary_from_journal"
+                result["coverage"] = ("Private index unavailable. Read the single accessible case from its journal. "
+                                      "Restore the persistent index on an authorized host with next --recover.")
+            else:
+                result = operations.context(args.company_id, args.workflow_id, case_id=args.case_id,
+                                            offset=args.offset, brief=args.brief, recover=args.recover or args.resume,
+                                            focus=args.focus, topic_offset=args.topic_offset)
             if args.advance:
                 progress = operations.tick(args.workflow_id)
                 result = operations.context(args.company_id, args.workflow_id, offset=args.offset, brief=args.brief,

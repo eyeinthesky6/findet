@@ -1,8 +1,14 @@
 """Fresh CLI sessions over one private workspace. No chat state or implicit consent."""
+from __future__ import annotations
+
 import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _collection_inputs, _run, _write
 from test_finance_operations import _approve, _dashboard
@@ -10,11 +16,11 @@ from test_finance_tasks import _task
 from test_statement_claims import _preview, _save
 
 
-def _next(*flags):
+def _next(*flags: str | Path) -> dict[str, Any]:
     return _run("finance_operations.py", "next", "--brief", *flags)
 
 
-def test_older_payroll_dependency_remains_visible_and_clears(tmp_path, monkeypatch):
+def test_older_payroll_dependency_remains_visible_and_clears(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     jan = _case(tmp_path, "2026-01")
     _task(jan, "bank", "--handling", "agent")
@@ -46,7 +52,7 @@ def test_older_payroll_dependency_remains_visible_and_clears(tmp_path, monkeypat
     assert _next()["handoff"]["status"] == "clear"
 
 
-def test_statement_link_replay_and_correction(tmp_path, monkeypatch):
+def test_statement_link_replay_and_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source, keys = _preview(tmp_path, monkeypatch)
     review = _save(source, keys[:2])
     assert "Resume" in _save(source, keys[:2][::-1], 1)["error"]
@@ -69,7 +75,7 @@ def test_statement_link_replay_and_correction(tmp_path, monkeypatch):
     assert view["items"][1]["requires_refresh"]
 
 
-def test_preapproved_inbox_sees_new_month_without_new_plan(tmp_path, monkeypatch):
+def test_preapproved_inbox_sees_new_month_without_new_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     inbox = tmp_path / "inbox"
@@ -98,7 +104,7 @@ def test_preapproved_inbox_sees_new_month_without_new_plan(tmp_path, monkeypatch
     assert "template" not in json.dumps(_next())
 
 
-def test_owner_questions_use_real_modules_and_open_an_investigation(tmp_path, monkeypatch):
+def test_owner_questions_use_real_modules_and_open_an_investigation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     catalog = _run("finance_department.py", "catalog", "--objectives")["objectives"]
@@ -124,7 +130,7 @@ def test_owner_questions_use_real_modules_and_open_an_investigation(tmp_path, mo
     assert _next()["handoff"]["next_authorized_review"]["step"] == "review_new_evidence"
 
 
-def test_entity_choice_precedes_paging_and_older_work_survives(tmp_path, monkeypatch):
+def test_entity_choice_precedes_paging_and_older_work_survives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     jan = _case(tmp_path, "2026-01")
     for number in range(7):
@@ -147,7 +153,7 @@ def test_entity_choice_precedes_paging_and_older_work_survives(tmp_path, monkeyp
     assert degraded["next_authorized_review"]["case_id"] == "close-2026-01"
 
 
-def test_unlisted_question_recovered_outside_latest_month(tmp_path, monkeypatch):
+def test_unlisted_question_recovered_outside_latest_month(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     args = ("finance_department.py", "run", "--case-dir", case, "--module", "collections",
@@ -169,19 +175,21 @@ def test_unlisted_question_recovered_outside_latest_month(tmp_path, monkeypatch)
     assert _run("finance_operations.py", "next", "--company-id", "OTHER", "--focus", topic["id"], expected=2)["error"]
 
 
-def test_decision_outcome_follows_the_company_across_months(tmp_path, monkeypatch):
+def test_decision_outcome_follows_the_company_across_months(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     original = _case(tmp_path, "2026-01")
-    def proof(case, note):
+    def proof(case: Path, note: str) -> str:
         path = tmp_path / (case.name + ".txt")
         path.write_text(note)
-        return _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path,
+        value = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path,
                     "--source-owner", "Bank", "--period", case.name, "--independence", "independent_financial")["evidence_id"]
+        assert isinstance(value, str)
+        return value
     ref = proof(original, "Supplier credit pending")
     chosen = _run("finance_decisions.py", "propose", "--case-dir", original, "--key", "return",
                   "--title", "Supplier credit", "--action", "Match the refund to the bank",
                   "--owner-role", "Payables", "--due-date", "2026-02-10", "--evidence-id", ref)
-    def update(case, status, note, evidence):
+    def update(case: Path, status: str, note: str, evidence: list[str]) -> None:
         payload = {"status": status, "note": note, "decision_id": chosen["decision_id"], "evidence_ids": evidence}
         approval = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval",
                         "--source", "user", "--text", json.dumps(payload))

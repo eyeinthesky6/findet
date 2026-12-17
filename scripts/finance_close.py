@@ -391,7 +391,10 @@ class FinanceClose:
         result = read_json(self.completed["cash"])
         if result["coverage_limitations"] or not result["cash_register_review"].get("verified_statements"):
             return None
-        return result["cash_register_review"]["bank_closing_by_currency"].get(self.scope["currency"])
+        closing = result["cash_register_review"]["bank_closing_by_currency"].get(self.scope["currency"])
+        if closing is not None and not isinstance(closing, str):
+            raise FinDataError("Recheck the bank closing balance in the selected currency.")
+        return closing
 
     def bank_liquidity(self, result: dict[str, Any]) -> dict[str, Any] | None:
         """Link a forecast to the same checked bank accounts at this close."""
@@ -652,8 +655,9 @@ class FinanceClose:
             if impact["entry_count"]:
                 pack["impact"] = impact
         except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+            decisions = []
             pack["task_errors"]["decision_followthrough"] = {"status": "error", "reason": str(exc)}
-            pack["decision_followthrough"] = {"status": "error", "items": []}
+            pack["decision_followthrough"] = {"status": "error", "items": decisions}
 
         triage_failure: dict[str, Any] | None = None
         if self.receipts:
@@ -686,14 +690,17 @@ class FinanceClose:
                 result, code = _run("review_report.py", *self.case_args, "--report", report, "--markdown-only", "--allow-open-tasks")
             pack["report"] = {"status": "failed" if code else "reviewed", "file": str(report) if report.is_file() else None,
                               "review": result}
-        report_passed = pack.get("report", {}).get("status") == "reviewed"
+        report_result = pack.get("report", {})
+        report_review = report_result.get("review")
+        report_passed = (report_result.get("status") == "reviewed" and isinstance(report_review, dict)
+                         and report_review.get("passed") is True)
         all_modules_checked = not selected and all(m["status"] in {"checked", "not_applicable"} for m in pack["modules"].values())
         findings = read_json(self.case / "findings.json").get("findings", [])
         pack["open_findings"] = sum(1 for finding in findings if active_finding(finding))
         pack["status"] = "ready_for_finance_review" if (
-            report_passed and not pack["report"]["review"].get("warnings") and not pack["task_errors"]
+            report_passed and not report_review.get("warnings") and not pack["task_errors"]
             and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
-            and not any(item.get("compare_with") for item in pack["decision_followthrough"]["items"])
+            and not any(item.get("compare_with") for item in decisions)
             and all_modules_checked and not pack["open_findings"] and pack["cfo_brief"]["status"] == "checked"
         ) else "open"
         management = self.directory / "management-pack.md"

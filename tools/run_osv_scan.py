@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -19,7 +20,12 @@ LOCKFILES = (
 )
 
 
-def _resolved_requirements(manifest: Path, snapshot: Path) -> None:
+def _pin(name: str, version: str) -> str:
+    # PyPA name normalization. Some OSV parsers silently skip dotted names.
+    return re.sub(r"[-_.]+", "-", name).lower() + "==" + version
+
+
+def _resolved_requirements(manifest: Path, snapshot: Path) -> set[str]:
     report_path = snapshot.with_suffix(".json")
     subprocess.run(
         [sys.executable, "-m", "pip", "install", "--dry-run", "--ignore-installed",
@@ -31,11 +37,26 @@ def _resolved_requirements(manifest: Path, snapshot: Path) -> None:
     if report.get("version") != "1" or not report.get("install"):
         raise ValueError(f"No usable pip resolution for {manifest.name}.")
     pins = sorted(
-        f"{item['metadata']['name']}=={item['metadata']['version']}"
+        _pin(item["metadata"]["name"], item["metadata"]["version"])
         for item in report["install"]
     )
     snapshot.write_text("\n".join(pins) + "\n", encoding="utf-8")
     print(f"Resolved {len(pins)} packages for {manifest.name}.", flush=True)
+    return set(pins)
+
+
+def _check_coverage(expected: dict[str, set[str]], output: bytes) -> None:
+    seen: dict[str, set[str]] = {}
+    for result in json.loads(output)["results"]:
+        filename = Path(result["source"]["path"]).name
+        for entry in result["packages"]:
+            package = entry["package"]
+            if package["ecosystem"] == "PyPI":
+                seen.setdefault(filename, set()).add(_pin(package["name"], package["version"]))
+    for filename, pins in expected.items():
+        missing = pins - seen.get(filename, set())
+        if missing:
+            raise ValueError(f"OSV omitted packages in {filename}: {', '.join(sorted(missing))}")
 
 
 def run_osv_scan(
@@ -66,13 +87,21 @@ def run_osv_scan(
     with tempfile.TemporaryDirectory(prefix="findet-osv-") as directory:
         snapshots = Path(directory)
         flags = []
+        expected = {}
         for manifest in manifests:
             snapshot = snapshots / manifest.name
-            _resolved_requirements(manifest, snapshot)
+            expected[manifest.name] = _resolved_requirements(manifest, snapshot)
             flags.append(f"--lockfile=requirements.txt:{snapshot.name}")
-        return subprocess.run(
-            [osv_bin, "scan", "source", "--no-resolve", *flags], cwd=snapshots, check=False,
-        ).returncode
+        scan = subprocess.run(
+            [osv_bin, "scan", "source", "--no-resolve", "--format=json", "--all-packages", *flags],
+            cwd=snapshots, check=False, stdout=subprocess.PIPE,
+        )
+        if scan.returncode:
+            print(scan.stdout.decode("utf-8", errors="replace"))
+            return scan.returncode
+        _check_coverage(expected, scan.stdout)
+        print("OSV checked all resolved packages. No issues found.")
+        return 0
 
 
 def build_parser() -> argparse.ArgumentParser:

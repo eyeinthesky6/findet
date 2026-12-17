@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from case_manager import CaseError, append_journal_entry, read_json
+import finance_review
 from discover import inspect_sources
 from finance_close import ON_DEMAND, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file
 from finmath import FinDataError, atomic_write_text, sha256_file, workspace_output_path
@@ -165,9 +166,11 @@ def objective_review(questions: dict[str, Objective], result: dict[str, Any]) ->
 def _role_questions() -> dict[str, dict[str, str]]:
     """The agent chooses the perspective. These prompts do not classify records or authorize actions."""
     guidance = read_json(Path(__file__).resolve().parents[1] / "references" / "role-questions.json")
+    if not isinstance(guidance, dict):
+        raise FinDataError("Check the installed role-questions.json.")
     fields = ("goal", "tradeoff", "question", "investigate", "challenge", "follow_up", *ACTION_FIELDS)
     for key in ROLES:
-        row = guidance.get(key) if isinstance(guidance, dict) else None
+        row = guidance.get(key)
         if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip() for k in fields):
             raise FinDataError(f"Incomplete finance guidance for {key}. Check the installed role-questions.json.")
     return guidance
@@ -297,6 +300,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     with_brief = "cfo" in roles or (not selected and not roles) or (
         "draft_outlook" in close.plan and "budget" in close.workstreams(chosen)
     )
+    previous: dict[str, Any] = {}
+    guidance: dict[str, dict[str, str]] = {}
     if preview:
         workstreams: dict[str, Any] = {}
         for name in close.workstreams(chosen):
@@ -334,13 +339,18 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                   "cfo_brief": pack["cfo_brief"], "decision_followthrough": pack["decision_followthrough"]}
         if "draft_outlook" in pack:
             result["draft_outlook"] = pack["draft_outlook"]
-    result["roles"] = {key: {"title": ROLES[key].title,
-                             "workstreams": [name for name in workstreams if name in ROLES[key].workstreams
-                                             or (key == "strategy" and name == "cash" and "forecast" in workstreams)],
-                             "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams]}
-                       for key in role_ids}
+    role_details: dict[str, dict[str, Any]] = {
+        key: {
+            "title": ROLES[key].title,
+            "workstreams": [name for name in workstreams if name in ROLES[key].workstreams
+                            or (key == "strategy" and name == "cash" and "forecast" in workstreams)],
+            "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams],
+        }
+        for key in role_ids
+    }
+    result["roles"] = role_details
     result["workstreams"] = workstreams
-    for key, role in result["roles"].items():
+    for key, role in role_details.items():
         if ROLES[key].review_limit:
             role["review_limit"] = ROLES[key].review_limit
     result["attention"] = _gaps(workstreams)
@@ -358,13 +368,20 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         result["needs_cfo_review"] = sorted({row["decision_id"] for row in pending_decisions})
         if pending_decisions:
             result["status"] = "open"
-        for key, role in result["roles"].items():
+        for key, role in role_details.items():
             role["owner_review"] = _owner_review(role["workstreams"], result, previous, guidance[key],
                                                   include_brief=key == "cfo")
         receipt = close.directory / "department.json"
+        manifest = read_json(close.case / "evidence-manifest.json")
+        ids = [e["evidence_id"] for e in manifest["evidence"]]
+        leads = [finance_review.lead("department", gap, manifest, ids, task="finance-close-" + gap["workstream"])
+                 for gap in result["attention"]]
+        if review := finance_review.advice({"open": len(leads)}, conflicts=len(result["needs_cfo_review"])):
+            result["cfo_review"] = review
         result["receipt"] = str(receipt)
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         append_journal_entry(close.case, {"action": "analysis", "tool": "finance_department.py",
+                                         "review_events": leads,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
                                          "status": result["status"],
@@ -393,6 +410,7 @@ def _receipt_index(result: dict[str, Any]) -> dict[str, Any]:
         "workstreams": {key: item.get("status", "see_receipt") for key, item in result["workstreams"].items()},
         "attention_by_workstream": attention,
         "options_to_compare": len(result["needs_cfo_review"]),
+        **({"cfo_review": result["cfo_review"]} if "cfo_review" in result else {}),
         "task_error_count": len(result["task_errors"]),
         "report_status": report.get("status", "unavailable"),
         "review_passed": review.get("passed"),

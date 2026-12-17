@@ -1,5 +1,7 @@
 # OCR, `.xlsb`, & Document Extraction Strategy (Tiered Architecture)
 
+For a digital PDF, `extract_optional.py pdf-extract --input <file> --out <rows.json>` chooses tables or text lines using the inspection rules. Read the returned mode and check pages without rows. For a fixed schema specify `--mode tables` or `--mode lines`. An empty table result means that extraction method did not recover rows. Try lines before considering OCR. Match the original page, column, scale and sign before relying on any number.
+
 FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-team installs stay fast and portable. Heavy multi-GB vision models are **never bundled**. Instead, FinDet uses a four-tier extraction escalation ladder and asks explicit user permission before installing optional libraries or sending files to external tools.
 
 ---

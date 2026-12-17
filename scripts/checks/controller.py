@@ -111,7 +111,7 @@ def _add_account_balance(
     row: dict[str, Any], account_type: str, net_debit: Decimal,
 ) -> None:
     key = _account_key(row)
-    account = accounts.get(key)
+    account: dict[str, Any] | None = accounts.get(key)
     if account is None:
         account = {"rows": [], "name": _account_name(row), "types": set(), "net_dr": Decimal("0")}
         accounts[key] = account
@@ -344,7 +344,7 @@ def check_controller_audit(
     for row in trial_balance:
         dr, cr, net_dr = _parse_current_dr_cr(row)
         scope_key = ledger_scope(row)
-        subtotal = trial_by_scope.get(scope_key)
+        subtotal: dict[str, Any] | None = trial_by_scope.get(scope_key)
         if subtotal is None:
             subtotal = {"debit": Decimal("0"), "credit": Decimal("0"), "row": row}
             trial_by_scope[scope_key] = subtotal

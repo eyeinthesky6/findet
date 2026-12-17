@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Could not complete the precision scan: {exc}", file=sys.stderr)
         failures.append("Precision scan")
 
-    steps = [
+    steps: list[tuple[str, tuple[str, ...]]] = [
         ("Static safety checks", ("tools/check_code_safety.py", "--all")),
         ("Financial tests", ("-m", "pytest", "-q", "--benchmark-disable", *(FOCUSED_TESTS if args.quick else ()))),
     ]

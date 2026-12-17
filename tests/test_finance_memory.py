@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 from test_finance_tasks import _approve, _task, _tasks
@@ -11,7 +15,7 @@ from state_store import FinDetStateStore  # noqa: E402
 from checks.process_gaps import check_process_gaps
 
 
-def test_receipt_reference_alone_or_different_supplier_cannot_prove_delivery():
+def test_receipt_reference_alone_or_different_supplier_cannot_prove_delivery() -> None:
     payment = {**_scope("2026-04"), "payment_id": "P", "invoice_id": "I", "supplier_id": "S",
                "amount": "5000", "item_type": "service"}
     proof = {**_scope("2026-04"), "invoice_id": "I", "supplier_id": "S"}
@@ -24,7 +28,7 @@ def test_receipt_reference_alone_or_different_supplier_cannot_prove_delivery():
     assert good["control_coverage"]["receipt_verified"] == 1
 
 
-def test_conflicting_approval_rows_do_not_clear_payment_or_hide_a_late_self_approval():
+def test_conflicting_approval_rows_do_not_clear_payment_or_hide_a_late_self_approval() -> None:
     payment = {"payment_id": "P1", "amount": "1000", "currency": "INR", "date": "2026-04-10", "released_by": "Sam"}
     early = {"payment_id": "P1", "approved_date": "2026-04-08", "approved_by": "Pat", "currency": "INR"}
     late = {**early, "approved_date": "2026-04-11", "approved_by": "Sam"}
@@ -41,7 +45,7 @@ def test_conflicting_approval_rows_do_not_clear_payment_or_hide_a_late_self_appr
     assert check_process_gaps(payments=[payment], approvals=[early])["control_coverage"]["approval_verified"] == 1
 
 
-def test_independent_service_coverage_across_two_closes():
+def test_independent_service_coverage_across_two_closes() -> None:
     for month, total in (("2026-04", 10), ("2026-05", 12)):
         payments = [{**_scope(month), "payment_id": f"P{i}", "invoice_id": f"I{i}", "assigned_by": "Dispatcher",
                      "amount": "2000", "item_type": "service"} for i in range(1, total + 1)]
@@ -62,12 +66,14 @@ def test_independent_service_coverage_across_two_closes():
             assert check_process_gaps(payments=payments, receipts=proof)["control_coverage"]["receipt_verified"] == 10
 
 
-def _inbox(case: Path, mode="advanced"):
+def _inbox(case: Path, mode: str = "advanced") -> list[dict[str, Any]]:
     _run("case_manager.py", "resume", "--case-dir", case, "--json")
-    return _run("case_manager.py", "inbox", "--case-dir", case, "--mode", mode)["items"]
+    value = _run("case_manager.py", "inbox", "--case-dir", case, "--mode", mode)["items"]
+    assert isinstance(value, list)
+    return value
 
 
-def _check(case, payment="P-1", approved=False, complete=True):
+def _check(case: Path, payment: str = "P-1", approved: bool = False, complete: bool = True) -> None:
     scope = _scope("2026-04")
     p = _write(case / "working/payments.json", [{**scope, "payment_id": payment, "date": "2026-04-10", "amount": "1000"}])
     a = _write(case / "working/approval.json", [{**scope, "payment_id": payment if approved else "other",
@@ -80,7 +86,7 @@ def _check(case, payment="P-1", approved=False, complete=True):
     _run("triage.py", "--input", out, "--case-dir", case)
 
 
-def test_uncertain_approval_and_correction(tmp_path, monkeypatch):
+def test_uncertain_approval_and_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _check(case)
@@ -97,7 +103,7 @@ def test_uncertain_approval_and_correction(tmp_path, monkeypatch):
     assert _inbox(case)[0]["trust_status"] == "unknown"
 
 
-def test_resume_keeps_owner_review(tmp_path, monkeypatch):
+def test_resume_keeps_owner_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _check(case)
@@ -116,7 +122,7 @@ def test_resume_keeps_owner_review(tmp_path, monkeypatch):
     assert "owner_baseline" not in recalled
 
 
-def test_inbox_follows_task_agenda(tmp_path, monkeypatch):
+def test_inbox_follows_task_agenda(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _task(case, "salary-return", "--owner", "Payroll", "--due-at", "2020-01-01T10:00+05:30")
@@ -131,11 +137,11 @@ def test_inbox_follows_task_agenda(tmp_path, monkeypatch):
     assert _inbox(case)[0]["state"] == "needs_you"
 
 
-def _memory(case, command, *args, expected=0):
+def _memory(case: Path, command: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
     return _run("finance_memory.py", command, "--case-dir", case, *args, expected=expected)
 
 
-def test_strategy_advice_is_not_an_outcome_or_owner_direction(tmp_path, monkeypatch):
+def test_strategy_advice_is_not_an_outcome_or_owner_direction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     topic = ("--topic", "growth/distribution")
@@ -165,7 +171,7 @@ def test_strategy_advice_is_not_an_outcome_or_owner_direction(tmp_path, monkeypa
     assert later["history"][0]["basis"] == "hypothesis" and not later["execution_authorized"]
 
 
-def test_scoped_control_pages_beyond_startup_preview(tmp_path, monkeypatch):
+def test_scoped_control_pages_beyond_startup_preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     store = FinDetStateStore(tmp_path / "state")
@@ -187,7 +193,7 @@ def test_scoped_control_pages_beyond_startup_preview(tmp_path, monkeypatch):
     assert "error" in _memory(april, "recall", "--controls", "--limit", "-1", expected=2)
 
 
-def test_decisions_across_two_closes_and_changed_evidence(tmp_path, monkeypatch):
+def test_decisions_across_two_closes_and_changed_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     topic = ("--topic", "supplier/trips")
@@ -196,7 +202,7 @@ def test_decisions_across_two_closes_and_changed_evidence(tmp_path, monkeypatch)
     evidence = _run("case_manager.py", "add-evidence", "--case-dir", april, "--file", doc,
                     "--source-owner", "Owner", "--period", "2026-04", "--independence", "internal_accounting")["evidence_id"]
     assert _memory(april, "note", *topic, "--kind", "proposal", "--text", "Check each trip")["revision"] == 1
-    def confirm(case, data):
+    def confirm(case: Path, data: dict[str, Any]) -> dict[str, Any]:
         ref = _approve(case, data)
         return _memory(case, "confirm", "--approval-ref", ref)
     declined = _memory(april, "prepare", *topic, "--kind", "declined", "--text", "Daily review is not feasible")
@@ -226,7 +232,7 @@ def test_decisions_across_two_closes_and_changed_evidence(tmp_path, monkeypatch)
     assert len(_memory(april, "recall", *topic)["history"]) == 3
 
 
-def test_older_store_migration_and_scoped_recall(tmp_path, monkeypatch):
+def test_older_store_migration_and_scoped_recall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     store = FinDetStateStore(tmp_path / "state")
@@ -253,7 +259,7 @@ def test_older_store_migration_and_scoped_recall(tmp_path, monkeypatch):
     assert FinDetStateStore(tmp_path / "restored").recall("IN-MAKER", scope) == store.recall("IN-MAKER", scope)
 
 
-def test_late_response_cannot_replace_newer_decision_or_revive_expired_rule(tmp_path, monkeypatch):
+def test_late_response_cannot_replace_newer_decision_or_revive_expired_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     key = ("--topic", "collections/credits")

@@ -1684,6 +1684,7 @@ def main(argv: list[str] | None = None) -> int:
                         cached_text = cached_file.read_text(encoding="utf-8")
                         cached_obj = json.loads(cached_text)
                     except (OSError, json.JSONDecodeError, ValueError):
+                        cached_text = ""
                         cached_obj = None
                     if isinstance(cached_obj, dict):
                         if out_path.resolve() != cached_file.resolve():

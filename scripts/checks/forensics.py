@@ -7,6 +7,7 @@ import calendar
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from itertools import combinations
 import math
 import re
@@ -17,7 +18,7 @@ from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
     first_supplied,
-    fmt_money, fmt_report_amount,
+    fmt_report_amount,
     is_credit_or_reversal,
     is_petty_cash,
     ledger_scope,
@@ -1175,6 +1176,9 @@ def check_forensic_red_flags(
         )
 
     # 4d. Nigrini Relative Size Factor (RSF) outlier analysis (Mark Nigrini, Forensic Analytics, Ch. 10)
+    threshold = Fraction(rsf_threshold)
+    if threshold <= 0:
+        raise ValueError("Use a positive relative size factor threshold.")
     for (vkey, cur), txns in sorted(vendor_txns.items()):
         if not vkey or len(txns) < 2:
             continue
@@ -1186,8 +1190,10 @@ def check_forensic_red_flags(
         floor = large_floor(cur)
         if floor is None or m2 <= Decimal("0") or m1 < floor:
             continue
-        rsf_val = (m1 / m2).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-        if rsf_val >= rsf_threshold:
+        # Rounding for display must never create a flag or upgrade its confidence.
+        ratio = Fraction(m1) / Fraction(m2)
+        if ratio >= threshold:
+            rsf_val = (m1 / m2).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
             finding_seq += 1
             vname = m1_item["vendor_name"] or vkey
             findings.append(
@@ -1195,7 +1201,7 @@ def check_forensic_red_flags(
                     "id": f"FRD-{finding_seq:03d}",
                     "kind": "relative_size_factor_anomaly",
                     "status": "unexplained_anomaly",
-                    "evidence_confidence": "high" if rsf_val >= (rsf_threshold * Decimal("2")) else "medium",
+                    "evidence_confidence": "high" if ratio >= threshold * 2 else "medium",
                     "vendor_key": vkey,
                     "vendor_name": vname,
                     "currency": cur,
@@ -1670,9 +1676,11 @@ def check_forensic_red_flags(
     else:
         amounts = sorted(p["amount"] for p in benford_eligible)
         min_amt = amounts[0]
-        p05_amt = amounts[int(len(amounts) * 0.05)]
-        p15_amt = amounts[int(len(amounts) * 0.15)]
-        p95_amt = amounts[min(len(amounts) - 1, int(len(amounts) * 0.95))]
+        p05_amt = amounts[len(amounts) * 5 // 100]
+        p15_amt = amounts[len(amounts) * 15 // 100]
+        p95_amt = amounts[len(amounts) * 95 // 100]
+        currencies = {p["currency"] for p in benford_eligible}
+        sample_currency = next(iter(currencies)) if len(currencies) == 1 else ""
         orders = _orders_of_magnitude(p05_amt, p95_amt)
         counts = dict.fromkeys(range(1, 10), 0)
         for amt in amounts:
@@ -1695,20 +1703,23 @@ def check_forensic_red_flags(
                     "kind": "benford_narrow_range",
                     "orders_of_magnitude": orders,
                     "detail": (
-                        f"Payments p05..p95 span {orders} order(s) of magnitude ({fmt_money(p05_amt)} to {fmt_money(p95_amt)}); "
+                        f"Payments p05..p95 span {orders} order(s) of magnitude "
+                        f"({fmt_report_amount(p05_amt, sample_currency)} to {fmt_report_amount(p95_amt, sample_currency)}); "
                         "Benford requires >= 2 orders of magnitude."
                     ),
                 }
             )
         elif floor_truncated:
+            min_text = fmt_report_amount(min_amt, sample_currency)
+            p15_text = fmt_report_amount(p15_amt, sample_currency)
             coverage.append(
                 {
                     "kind": "benford_floor_truncated_dataset",
-                    "min_amount": fmt_money(min_amt),
-                    "p15_amount": fmt_money(p15_amt),
+                    "min_amount": min_text,
+                    "p15_amount": p15_text,
                     "digit_1_share": format(digit1_share.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP), "f"),
                     "detail": (
-                        f"Dataset appears threshold-truncated (min={fmt_money(min_amt)}, 15th pct={fmt_money(p15_amt)} "
+                        f"Dataset appears threshold-truncated (min={min_text}, 15th pct={p15_text} "
                         f"with leading digit {p15_digit}, digit-1 share {digit1_share * Decimal('100'):.1f}% < 30.1% Benford expectation); "
                         "Benford first-digit test skipped to prevent threshold false positives."
                     ),
@@ -1903,7 +1914,7 @@ def check_forensic_red_flags(
                 movement["cr"] += cr
                 movement["rows"].append(row)
             gkey = (jid or f"__UNKEYED_ROW_{idx_j}", cur, jdate.isoformat() if jdate else "", entity, book)
-            je_grp = je_groups.get(gkey)
+            je_grp: dict[str, Any] | None = je_groups.get(gkey)
             if je_grp is None:
                 je_grp = {
                     "journal_id": jid or record_id_of(row),

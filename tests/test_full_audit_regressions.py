@@ -5,11 +5,15 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
-def _invoke(tmp_path: Path, command: str, *, extra: tuple[str, ...] = (), **tables: list[dict]) -> subprocess.CompletedProcess[str]:
+def _invoke(tmp_path: Path, command: str, *, extra: tuple[str, ...] = (), **tables: list[dict[str, Any]]) -> subprocess.CompletedProcess[str]:
     args = [sys.executable, "-B", str(SCRIPTS / "verify_checks.py"), command, "--default-currency", "INR", *extra]
     for name, rows in tables.items():
         path = tmp_path / f"{name}.json"
@@ -18,10 +22,12 @@ def _invoke(tmp_path: Path, command: str, *, extra: tuple[str, ...] = (), **tabl
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8")
 
 
-def _check(tmp_path: Path, command: str, *, extra: tuple[str, ...] = (), **tables: list[dict]) -> dict:
+def _check(tmp_path: Path, command: str, *, extra: tuple[str, ...] = (), **tables: list[dict[str, Any]]) -> dict[str, Any]:
     result = _invoke(tmp_path, command, extra=extra, **tables)
     assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 
 def test_zero_nrv_is_a_value_but_missing_nrv_is_a_coverage_gap(tmp_path: Path) -> None:
@@ -168,11 +174,13 @@ def test_india_discovery_prepares_local_checks_and_rejects_conflicting_country_f
 
 
 def test_scoped_operational_check_keeps_cross_country_invoice_ids_apart(tmp_path: Path) -> None:
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         process = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
                                  capture_output=True, text=True, encoding="utf-8")
         assert process.returncode == expected, process.stderr or process.stdout
-        return json.loads(process.stdout or process.stderr)
+        response = json.loads(process.stdout or process.stderr)
+        assert isinstance(response, dict)
+        return response
 
     case = tmp_path / "case"
     run("case_manager.py", "init", "--case-dir", case, "--case-id", "mixed-group", "--title", "Review group payments",
@@ -222,24 +230,26 @@ def test_scoped_operational_check_keeps_cross_country_invoice_ids_apart(tmp_path
     assert run("review_report.py", "--case-dir", case, "--markdown-only")["passed"]
 
 
-def test_india_payment_follow_up_survives_triage_and_reconsiders_the_same_finding(tmp_path: Path, monkeypatch) -> None:
+def test_india_payment_follow_up_survives_triage_and_reconsiders_the_same_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     scope = {"entity_id": "INDIA-SME", "jurisdiction": "IN", "period": "2026-04", "currency": "INR"}
     case = tmp_path / "case"
     store = tmp_path / "company"
 
-    def run(script: str, *args: str | Path) -> dict:
+    def run(script: str, *args: str | Path) -> dict[str, Any]:
         proc = subprocess.run([sys.executable, "-B", str(SCRIPTS / script), *map(str, args)],
                               capture_output=True, text=True, encoding="utf-8")
         assert proc.returncode == 0, proc.stderr or proc.stdout
-        return json.loads(proc.stdout)
+        response = json.loads(proc.stdout)
+        assert isinstance(response, dict)
+        return response
 
     run("case_manager.py", "init", "--case-dir", case, "--case-id", "india-april", "--title", "Review April payments",
         "--concern", "Check how suppliers were paid", "--period", scope["period"], "--business", "Small manufacturer",
         "--objective", "Verify supplier approvals", "--authorized-root", tmp_path, "--scope-json", json.dumps(scope),
         "--company-id", "SME", "--store-dir", store)
 
-    def source(name: str, row: dict, independence: str) -> Path:
+    def source(name: str, row: dict[str, Any], independence: str) -> Path:
         path = tmp_path / name
         path.write_text(json.dumps([{**scope, **row}]), encoding="utf-8")
         run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", "Finance",
@@ -249,7 +259,7 @@ def test_india_payment_follow_up_survives_triage_and_reconsiders_the_same_findin
     payment = source("bank.json", {"payment_id": "PAY-17", "amount": "38500", "date": "2026-04-15"}, "independent_financial")
     approvals = source("approvals.json", {"payment_id": "PAY-18"}, "internal_accounting")
 
-    def investigate(*extra: str | Path) -> dict:
+    def investigate(*extra: str | Path) -> dict[str, Any]:
         output = case / "working" / "process.json"
         run("verify_checks.py", "process-gaps", "--case-dir", case, "--scope-json", json.dumps(scope),
             "--payments", payment, "--approvals", approvals, "--out", output, *extra)
@@ -257,7 +267,9 @@ def test_india_payment_follow_up_survives_triage_and_reconsiders_the_same_findin
         findings = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
         matches = [f for f in findings if f["check_kind"] == "process_gap_unapproved_disbursement"]
         assert len(matches) == 1
-        return matches[0]
+        response = matches[0]
+        assert isinstance(response, dict)
+        return response
 
     first = investigate()
     assert first["gap_type"] == "evidence_incomplete" and first["financial_impact"] is None
@@ -355,7 +367,7 @@ def test_four_country_finance_workflows_keep_records_and_claims_in_scope(tmp_pat
     def exercise(country: str, currency: str) -> None:
         scope = {"entity_id": f"Entity-{country}", "jurisdiction": country, "currency": currency, "period": "2026-04"}
 
-        def run(command: str, *, flags: tuple[str, ...] = (), periods: list[str] | None = None, **inputs: list[dict]) -> dict:
+        def run(command: str, *, flags: tuple[str, ...] = (), periods: list[str] | None = None, **inputs: list[dict[str, Any]]) -> dict[str, Any]:
             specification = {**scope, "history_periods": periods} if periods else scope
             tables = {
                 name: [
@@ -372,7 +384,7 @@ def test_four_country_finance_workflows_keep_records_and_claims_in_scope(tmp_pat
             assert all(f["review_scope"] == scope for f in result["findings"])
             return result
 
-        def impact(result: dict, kind: str) -> str:
+        def impact(result: dict[str, Any], kind: str) -> str:
             [finding] = [row for row in result["findings"] if row["kind"] == kind]
             assert finding["currency"] == currency and finding["citations"]
             return str(finding["excess_amount"])
@@ -590,8 +602,8 @@ def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_term
            for key in ("entity_id", "bank_account_id", "currency", "movement_id")},
     }
 
-    def check(rows: list[dict], terms: list[dict], owners: list[dict] | None = None, *,
-              case_args: tuple[str, ...] = ()) -> dict:
+    def check(rows: list[dict[str, Any]], terms: list[dict[str, Any]], owners: list[dict[str, Any]] | None = None, *,
+              case_args: tuple[str, ...] = ()) -> dict[str, Any]:
         activity = tmp_path / "bank-posted.json"
         activity.write_text(json.dumps(rows), encoding="utf-8")
         return _check(tmp_path, "cross-border-transfers", extra=(
@@ -619,19 +631,21 @@ def test_cross_border_transfer_requires_both_owned_posted_legs_and_dated_fx_term
         assert gap in {limitation["kind"] for limitation in result["coverage_limitations"]}
 
 
-def test_cross_border_report_shows_follow_up_and_verified_fx_sources(tmp_path: Path, monkeypatch) -> None:
+def test_cross_border_report_shows_follow_up_and_verified_fx_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     case = tmp_path / "case"
     case_args = ("--case-dir", str(case))
 
-    def case_command(command: str, *args: str) -> dict:
+    def case_command(command: str, *args: str) -> dict[str, Any]:
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPTS / "case_manager.py"), command, *case_args, *args],
             capture_output=True, text=True, encoding="utf-8",
         )
         assert result.returncode == 0, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     case_command("init", "--case-id", "fx", "--title", "FX trace", "--concern", "Confirm a transfer",
                  "--period", "2026-04", "--business", "Trial", "--objective", "Cross-border cash",
@@ -730,12 +744,14 @@ def test_us_first_pass_routes_and_checks_one_bank_export(tmp_path: Path) -> None
     unreadable.write_text("[]\n", encoding="utf-8")
     env = {**os.environ, "FINDET_WORKSPACE": str(tmp_path)}
 
-    def run(script: str, *args: str) -> dict:
+    def run(script: str, *args: str) -> dict[str, Any]:
         result = subprocess.run(
             [sys.executable, "-B", str(SCRIPTS / script), *args], capture_output=True, text=True, env=env,
         )
         assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     plan = run("verify_checks.py", "us-discover", "--input", str(unreadable), "--input", str(export), "--input", str(export))
     assert plan["critical_question"] is None

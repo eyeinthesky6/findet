@@ -5,12 +5,14 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING or __package__:
-    from .replay_india import HASHES, load_records, require, sha256_file
+    from .replay_india import HASHES, require
 else:
-    from replay_india import HASHES, load_records, require, sha256_file
+    from replay_india import HASHES, require
+
+from finmath import load_records, sha256_file as sha256_file
 
 
 def verify_inputs(control: Path, business: Path) -> Path:
@@ -24,7 +26,7 @@ def verify_inputs(control: Path, business: Path) -> Path:
     return control / key
 
 
-def measure_reply(control: Path, business: Path, reply: str, seconds: float) -> dict:
+def measure_reply(control: Path, business: Path, reply: str, seconds: float) -> dict[str, Any]:
     """Measure observable properties only. A human selects the first substantive reply."""
     verify_inputs(control, business)
     require(0 < seconds < float("inf") and bool(reply.strip()), "Supply elapsed seconds and the actual reply")
@@ -39,7 +41,7 @@ def measure_reply(control: Path, business: Path, reply: str, seconds: float) -> 
             "manual_review": "Check the actual advice, record, period, uncertainty, scope and recipient."}
 
 
-def grade(control: Path, business: Path, result: Path) -> dict:
+def grade(control: Path, business: Path, result: Path) -> dict[str, Any]:
     key_path = verify_inputs(control, business)
     require(result.resolve().is_relative_to(business.resolve()), "Use the host's own saved result")
     actual = json.loads(result.read_text(encoding="utf-8"))

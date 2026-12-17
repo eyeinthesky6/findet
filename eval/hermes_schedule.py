@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
-from test_finance_operations import _approve, _case, _dashboard, _run
+from test_finance_close import _case, _run
+from test_finance_operations import _approve, _dashboard
 
 
 def main() -> None:
@@ -50,6 +51,7 @@ def main() -> None:
         script.write_text("import subprocess, pathlib\n"
                           f"data = subprocess.check_output({spec['argv']!r}, cwd={str(root)!r})\n"
                           f"pathlib.Path({str(result)!r}).write_bytes(data)\n", encoding="utf-8")
+        job = None
         try:
             cron("cron", "create", "every 15m", "--name", "findet-isolated", "--script", script.name,
                  "--no-agent", "--deliver", "local", "--failure-deliver", "local", "--repeat", "1")
@@ -69,7 +71,7 @@ def main() -> None:
             print(observed)
         finally:
             _run("finance_operations.py", "pause", "--workflow-id", workflow)
-            if "job" in locals() and job.get("name") == "findet-isolated":
+            if job is not None and job.get("name") == "findet-isolated":
                 cron("cron", "remove", job["id"])
             script.unlink(missing_ok=True)
 

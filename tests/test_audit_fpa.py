@@ -18,7 +18,9 @@ def _fpa(tmp_path: Path, *flags: str, **inputs: list[dict[str, Any]]) -> dict[st
         args.extend((f"--{name}", str(path)))
     result = subprocess.run(args, capture_output=True, text=True, encoding="utf-8")
     assert result.returncode == 0, result.stderr or result.stdout
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 
 def test_marketplace_keeps_explicit_zero_and_reports_legacy_scope(tmp_path: Path) -> None:

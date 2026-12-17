@@ -1,5 +1,27 @@
 # Execution plan and gates
 
+## Owner outcomes and repeatability
+
+Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
+
+Use the case journal and its rebuildable SQLite index to retain omitted comparisons, agent observations, dispositions and private deliverables. Extend the saved review and restart paths with proportionate CFO checks, competing evidence and outcome ownership. Keep assessment and materiality with the agent. Blind successive-month trials must score the actual answer, supporting work, continuity and authority separately, including misses and adverse changes. Keep test keys outside the business workspace and product package. Recheck fixes with a fresh agent.
+
+## Continuity and decision acceptance
+
+Extend the existing review receipts to reuse selected facts across new wording. Preserve the final review gate, original scope and source checks. Use the existing SQLite index and case journal for a single compact restart view, including moved answers, authority limits, draft and reminder status. Test the published check vocabulary against the validator and distinguish work that can start from alerts that are due. Keep scheduling with the authorized host.
+
+See the [Windows and agent trial results](audit/2026-12-16_priority-acceptance.txt) for tested behaviour and remaining release checks.
+
+Reuse the case journal and SQLite index to recover complete checked reviews on demand. Keep prioritisation with the agent and make the quantities, reasoning, evidence and unsent message easy to carry forward. Extend the existing decision and memory records for competing proposals, outcome checks and practical process changes. Test with unfamiliar records, exercise package replacement and recovery in isolated installs, and measure optional capabilities before adopting dependencies. Keep hosted OS validation and independent review separate from local results.
+
+## Candidate verification
+
+Run both configured type checkers over the same runtime, tools, tests and evaluation scripts. Reuse the existing release checks, case journal, financial tests and GitHub requirement trace. Repair confirmed defects in their owning modules, keep access and money checks intact and retest the affected journeys. Distinguish local proof from external sign-off, public release and provider execution.
+
+## Agent access and changes in host tools
+
+Exercise the installed skill under a restricted host using the monthly owner questions. Reuse the copy installer, case intake, checked reviews and handoff. Verify that the host can actually read the runtime and use its tools. Preserve workspace permissions, retain rollback and avoid depending on a hook to capture work. Keep upgrades separate from finance runs. Test loss of a capability and restoration without assuming permission or rerunning an uncertain action.
+
 ## Monthly operations and installed trust
 
 Use separate monthly source exports and a fresh host per period. Retain prior work in the same private case. Keep benchmark answers and maintainer operations outside the installed runtime, preserve repository evidence and verify both archive and copy installation. Reuse the existing review, task and handoff contracts. Keep missing explanations open and test host discovery without supplying an answer key. No new hosted service or automatic grant of access.

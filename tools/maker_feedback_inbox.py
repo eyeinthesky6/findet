@@ -171,7 +171,7 @@ def serve(inbox: Inbox, port: int, *, github: GitHubIssues | None = None, interv
     class Receiver(BaseHTTPRequestHandler):
         timeout = 8
 
-        def log_message(self, _format: str, *args: Any) -> None:
+        def log_message(self, format: str, *args: Any) -> None:
             # Keep IP addresses, paths and headers outside the product feedback inbox.
             return
 

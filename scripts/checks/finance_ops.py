@@ -184,7 +184,7 @@ def check_finance_ops_summary(
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
         is_rev = is_credit_or_reversal(row, amt) or entry_kind == "expense_credit"
-        signed_amt = -abs(amt) if is_rev else amt
+        signed_amt = amt.copy_abs().copy_negate() if is_rev else amt
         ym = dt.strftime("%Y-%m")
         vkey = vendor_key(row)
         vname = str(row.get("vendor_name") or vkey).strip()
@@ -601,7 +601,7 @@ def check_finance_ops_summary(
             indian_rules = review_jurisdiction_match(item["row"], "IN", declared=jurisdiction) == "included"
             overdue = (ref_date - item["anchor_date"]).days
             bkey = "current" if overdue <= 0 else ("1_30" if overdue <= 30 else ("31_60" if overdue <= 60 else ("61_90" if overdue <= 90 else "90_plus")))
-            bucket_amt = -abs(item["amount"]) if item["is_credit"] else item["amount"]
+            bucket_amt = item["amount"].copy_abs().copy_negate() if item["is_credit"] else item["amount"]
             buckets[item["currency"]][bkey] += bucket_amt
             buckets_by_side[item["currency"]][item["side"]][bkey] += bucket_amt
             seen_open_sides.add(item["side"])
@@ -1075,17 +1075,19 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
     )
     rtype_norm = re.sub(r"[\s-]+", "_", str(row.get("record_type") or row.get("doc_type") or "").strip().lower())
     is_rev_doc = rtype_norm in {"credit_note", "cn", "reversal", "refund"}
+    incoming = amt.copy_abs()
+    outgoing = incoming.copy_negate()
     if direction in {"inflow", "in", "receipt", "collection", "cr", "credit", "deposit", "ar_receipt"}:
-        return -abs(amt) if is_rev_doc else abs(amt)
+        return outgoing if is_rev_doc else incoming
     if direction in {"outflow", "out", "disbursement", "payment", "dr", "debit", "withdrawal", "ap_payment", "expense", "payroll", "tax"}:
-        return abs(amt) if is_rev_doc else -abs(amt)
+        return incoming if is_rev_doc else outgoing
     side = str(row.get("ledger_side") or "").strip().upper()
     if side == "AR":
-        return -abs(amt) if is_rev_doc else abs(amt)
+        return outgoing if is_rev_doc else incoming
     if side == "AP":
-        return abs(amt) if is_rev_doc else -abs(amt)
+        return incoming if is_rev_doc else outgoing
     if default_all_outflows and amt > Decimal("0") and not is_credit_or_reversal(row, amt):
-        return -amt
+        return outgoing
     return amt
 
 

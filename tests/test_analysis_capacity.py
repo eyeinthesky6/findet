@@ -1,6 +1,8 @@
 """Local trials use synthetic records, never a network or a live cloud account."""
 
+from pathlib import Path
 import json
+import shutil
 import sys
 from types import SimpleNamespace
 
@@ -14,7 +16,7 @@ import extract_optional
 from finmath import FinDataError
 
 
-def test_low_memory_disk_unknown_and_oversized_jobs_are_held(tmp_path, monkeypatch):
+def test_low_memory_disk_unknown_and_oversized_jobs_are_held(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     source = tmp_path / "large.csv"
     with source.open("wb") as stream:
@@ -36,13 +38,13 @@ def test_low_memory_disk_unknown_and_oversized_jobs_are_held(tmp_path, monkeypat
         resources.capacity([], ceiling={"threads": 0})
     with pytest.raises(FinDataError, match="headroom"):
         resources.check_intake([], ocr=True)
-    monkeypatch.setattr(resources.shutil, "disk_usage", lambda _: SimpleNamespace(free=200 * resources.MIB))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=200 * resources.MIB))
     assert "disk" in resources.capacity([])["reasons"][0]
-    monkeypatch.setattr(resources.shutil, "disk_usage", lambda _: SimpleNamespace(free=1024 * resources.MIB))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=1024 * resources.MIB))
     assert resources.capacity([source] * 10)["status"] == "hold"
 
 
-def test_duckdb_executes_with_limits_and_preserves_totals(tmp_path, monkeypatch):
+def test_duckdb_executes_with_limits_and_preserves_totals(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     duckdb = pytest.importorskip("duckdb")
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     source = tmp_path / "ledger.csv"
@@ -70,7 +72,7 @@ def test_duckdb_executes_with_limits_and_preserves_totals(tmp_path, monkeypatch)
     assert "too large" in error["error"] and path.read_bytes() == original
 
 
-def test_deadline_interrupts_job_and_closes_engine(monkeypatch):
+def test_deadline_interrupts_job_and_closes_engine(monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
     interrupted = threading.Event()

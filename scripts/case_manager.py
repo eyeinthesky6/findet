@@ -32,7 +32,10 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from state_store import FinDetStateStore
 from uuid import uuid4
 
 if sys.platform == "win32":
@@ -173,8 +176,22 @@ _LOCK_TLS = threading.local()
 @contextmanager
 def dir_lock(target_dir: Path, timeout_sec: float = 10.0) -> Iterator[None]:
     """Cross-process advisory directory lock with thread-local reentrancy."""
-    with workspace_write_scope(target_dir) as resolved, _dir_lock(resolved, timeout_sec):
-        yield
+    resolved = workspace_write_path(target_dir)
+    with _dir_lock(resolved, timeout_sec):
+        # Case writes stay confined to the case. Flush journal projections only
+        # after leaving that narrower scope, still under the outer case lock.
+        outer = getattr(_LOCK_TLS, "index_queue", None) is None
+        if outer:
+            _LOCK_TLS.index_queue = {}
+        try:
+            with workspace_write_scope(resolved):
+                yield
+        finally:
+            if outer:
+                pending = _LOCK_TLS.index_queue
+                del _LOCK_TLS.index_queue
+                for case, (manifest, entries) in pending.items():
+                    record_workspace_memory(case, manifest, entries)
 
 
 @contextmanager
@@ -328,7 +345,9 @@ def _check_non_accusatory(text: str, field_name: str) -> None:
     if match:
         raise CaseError(
             f"Disallowed accusatory phrasing '{match.group(0)}' in {field_name}. "
-            "Describe observable record facts and evidence statuses without accusing individuals."
+            "Describe observable record facts and evidence statuses without accusing individuals. "
+            "If the term is part of a business name, keep the exact name in the business field "
+            "and attribute the observation to the source record in the narrative."
         )
 
 
@@ -491,7 +510,11 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
             manifest = _read_json(case_dir / "evidence-manifest.json")
         except (OSError, ValueError):
             return  # A committed case journal can be indexed after the manifest is repaired.
-        record_workspace_memory(case_dir, manifest, [entry])
+        pending = getattr(_LOCK_TLS, "index_queue", None)
+        if pending is None:
+            record_workspace_memory(case_dir, manifest, [entry])
+        else:
+            pending.setdefault(case_dir, (manifest, []))[1].append(entry)
 
 
 def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
@@ -1125,9 +1148,10 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
                     or any(not isinstance(c, dict) or not c.get("file") or not c.get("row") for c in resolution_citations)
                     or len({c["file"] for c in resolution_citations}) < 2):
                 raise FinDataError("A resolution requires at least two distinct source files and a current review date.")
-            out["resolution"] = {"decision": resolution_decision, "citations": resolution_citations}
+            resolved: dict[str, Any] = {"decision": resolution_decision, "citations": resolution_citations}
             if resolution.get("reason") == "outside_lookahead":
-                out["resolution"]["reason"] = "outside_lookahead"
+                resolved["reason"] = "outside_lookahead"
+            out["resolution"] = resolved
         if "evidence_verification" in raw and raw["evidence_verification"] is not None:
             out["evidence_verification"] = validate_evidence_verification(
                 raw["evidence_verification"],
@@ -1319,7 +1343,7 @@ def supplier_credit_rows(
     missing = {row["evidence_id"] for row in integrity_rows if row["integrity"] != "ok"}
     rows = []
     for scope, entry in sorted(latest.items()):
-        result = entry["assessment"]
+        result: dict[str, Any] = entry["assessment"]
         if entry["evidence_scope"] != evidence or missing.intersection(evidence):
             result = {
                 **result, "state": "needs_recheck", "issued": "", "invoice_offsets": "", "bank_refunds": "",
@@ -1943,7 +1967,10 @@ def _load_tasks_doc(case_dir: Path, case_id: str) -> dict[str, Any]:
     tasks_path = case_dir / "tasks.json"
     if not tasks_path.exists():
         return {"schema_version": SCHEMA_VERSION, "case_id": case_id, "tasks": []}
-    return _read_json(tasks_path)
+    document = _read_json(tasks_path)
+    if not isinstance(document, dict) or not isinstance(document.get("tasks"), list) or document.get("case_id") != case_id:
+        raise CaseError("Recover the matching task list for this case before continuing.")
+    return document
 
 
 def case_taskboard_rows(tasks: list[dict[str, Any]], waiting: dict[str, list[str]]) -> list[list[str]]:
@@ -2009,6 +2036,33 @@ def unmet_task_dependencies(tasks: list[dict[str, Any]]) -> dict[str, list[str]]
     return waiting
 
 
+def link_review_sources(case_dir: Path, task_id: str, request: str, selected: list[dict[str, Any]]) -> None:
+    """Share explicitly selected originals with this review, retaining their earlier task links."""
+    with dir_lock(case_dir):
+        manifest = _read_json(case_dir / "evidence-manifest.json")
+        board = _load_tasks_doc(case_dir, manifest["case_id"])
+        if not any(t["id"] == task_id and t.get("request_ref") == request for t in board["tasks"]):
+            raise CaseError("Check the request and review task before linking records.")
+        by_id = {e["evidence_id"]: e for e in manifest["evidence"]}
+        linked = []
+        for source in selected:
+            key = source["evidence_id"]
+            row = by_id.get(key)
+            if not row or any(row.get(k) != source.get(k) for k in source if k != "task_ids"):
+                raise CaseError("The selected source changed. Review its current version first.")
+            if row.get("task_ids") and task_id not in row["task_ids"]:
+                if (not _is_within_roots(Path(row["resolved_path"]), manifest["authorized_roots"])
+                        or _verify_evidence_integrity({"evidence": [row]})[0]["integrity"] != "ok"):
+                    raise CaseError("Recheck access and the original before sharing it with a review.")
+                row["task_ids"] = sorted({*row["task_ids"], task_id})
+                linked.append(key)
+        if linked:
+            _atomic_write_json(case_dir / "evidence-manifest.json", manifest)
+            _append_jsonl(case_dir / "investigation-log.jsonl",
+                          {"action": "link_review_sources", "task_id": task_id, "evidence_ids": linked,
+                           "request_ref": request})
+
+
 def _dependent_task_ids(tasks: list[dict[str, Any]], task_id: str) -> set[str]:
     children: dict[str, list[str]] = {}
     for task in tasks:
@@ -2035,6 +2089,13 @@ def task_time(value: str) -> datetime:
 
 
 _EMPTY_INPUTS = hashlib.sha256(b"[]").hexdigest()
+
+
+def task_timing(task: dict[str, Any], now: datetime) -> str:
+    """A deadline controls reminder timing. Independent preparation can start earlier."""
+    if not task.get("due_at"):
+        return "unscheduled"
+    return "due" if task_time(task["due_at"]) <= now else "not_due"
 
 
 def task_handoffs(doc: dict[str, Any]) -> dict[str, str]:
@@ -2272,10 +2333,12 @@ def upsert_task_record(
         if requeued:
             waiting = unmet_task_dependencies(tasks)
         handoffs = task_handoffs(tasks_doc)
+        readiness_time = datetime.now(timezone.utc)
         newly_ready = [
             task["id"] for task in tasks
             if task["status"] in {"pending", "in_progress"} and not waiting[task["id"]]
             and task["id"] not in handoffs
+            and task_timing(task, readiness_time) != "not_due"
             and (previous_waiting.get(task["id"]) or task["id"] in requeued_ids)
         ]
 
@@ -2578,6 +2641,9 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
     ]
     waiting = gap_summary["unmet_task_dependencies"]
     handoffs = task_handoffs(tasks_doc)
+    now = datetime.now(timezone.utc)
+    preparable = [t for t in tasks if t["status"] in {"pending", "in_progress"}
+                  and t["id"] not in waiting and t["id"] not in handoffs]
 
     payload = {
         "case_id": manifest["case_id"],
@@ -2597,8 +2663,8 @@ def cmd_resume(args: argparse.Namespace) -> dict[str, Any]:
         "tasks_by_status": gap_summary["tasks_by_status"],
         "pending_tasks": [t for t in tasks if t["status"] in {"pending", "in_progress"}],
         "blocked_tasks": [t for t in tasks if t["status"] in {"blocked", "insufficient_evidence"}],
-        "ready_tasks": [t for t in tasks if t["status"] in {"pending", "in_progress"}
-                        and t["id"] not in waiting and t["id"] not in handoffs],
+        "ready_tasks": [t for t in preparable if task_timing(t, now) != "not_due"],
+        "upcoming_tasks": [t for t in preparable if task_timing(t, now) == "not_due"],
         "waiting_on_tasks": [
             {**t, "unmet_dependencies": waiting[t["id"]]}
             for t in tasks if t["id"] in waiting and t["status"] != "insufficient_evidence"
@@ -3127,7 +3193,7 @@ def cmd_feedback(args: argparse.Namespace) -> dict[str, Any]:
             "feedback_explanation": args.explanation,
             "feedback_basis": args.verification_basis,
         }
-        previous = next((review for review in reversed(case_feedback_history(case_dir, find_doc))
+        previous: dict[str, Any] | None = next((review for review in reversed(case_feedback_history(case_dir, find_doc))
                          if review.get("finding_id") == args.finding_id), None)
         if (previous and all(previous.get(key) == value for key, value in entry.items())
                 and finding.get("feedback_updated_at") == previous.get("timestamp")
@@ -3764,7 +3830,7 @@ def cmd_control_context(args: argparse.Namespace) -> dict[str, Any]:
     return store.load_control_context(args.company_id)
 
 
-def _resolve_store_and_company(args: argparse.Namespace) -> tuple[Any, str]:
+def _resolve_store_and_company(args: argparse.Namespace) -> tuple[FinDetStateStore, str]:
     from state_store import FinDetStateStore  # noqa: E402
 
     manifest: dict[str, Any] = {}

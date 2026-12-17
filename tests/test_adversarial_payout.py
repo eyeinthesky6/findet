@@ -30,7 +30,9 @@ def _run(script: str, *args: str | Path) -> subprocess.CompletedProcess[str]:
 def _json(script: str, *args: str | Path) -> dict[str, Any]:
     result = _run(script, *args)
     assert result.returncode == 0, result.stderr or result.stdout
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 
 def _case(tmp_path: Path) -> Path:

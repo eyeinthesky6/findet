@@ -1,30 +1,35 @@
 """Check the operational instructions against the shipped parsers and package."""
 
+from __future__ import annotations
 import argparse
 import importlib
 import json
 import re
 import subprocess
 import sys
-import pytest
 from functools import cache
 from pathlib import Path
 from unittest.mock import patch
+
+from pytest_support import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import finance_department  # noqa: E402
+from finance_close import WORKSTREAMS
 import install_skill  # noqa: E402
 import security_guard  # noqa: E402
 import skill_package  # noqa: E402
 
 
 @cache
-def _parser(name):
+def _parser(name: str) -> argparse.ArgumentParser:
     module = importlib.import_module(name[:-3])
     if hasattr(module, "build_parser"):
-        return module.build_parser()
+        value = module.build_parser()
+        assert isinstance(value, argparse.ArgumentParser)
+        return value
 
     class Collected(Exception):
         pass
@@ -34,11 +39,13 @@ def _parser(name):
         try:
             module.main()
         except Collected:
-            return parse.call_args.args[0]
+            value = parse.call_args.args[0]
+            assert isinstance(value, argparse.ArgumentParser)
+            return value
     raise AssertionError(name)
 
 
-def _check_example(example):
+def _check_example(example: str) -> list[str]:
     match = re.search(r"\b([a-z_]+\.py)[\x22']?\s+([a-z][a-z0-9-]*|--[\w-]+)", example)
     if not match:
         return []
@@ -65,13 +72,29 @@ def _check_example(example):
     return [f"{name} {command} has no {flag}" for flag in sorted(flags - parser._option_string_actions.keys())]
 
 
-def test_global_and_command_options_are_both_checked():
+def test_playbook_check_and_verdict_options_match_runtime() -> None:
+    from finverify import (VALID_CHECK_DIMENSIONS, VALID_DIMENSION_OUTCOMES, VALID_FINVERIFY_VERDICTS,
+                           validate_evidence_verification)
+
+    guide = (ROOT / "playbooks" / "monthly-founder-review.md").read_text(encoding="utf8")
+    checks, verdicts = guide.split("Give each check one of ", 1)[1].split(". Use ", 1)
+    assert set(re.findall(r"`(\w+)`", checks)) == VALID_DIMENSION_OUTCOMES
+    assert set(re.findall(r"`(\w+)`", verdicts.split(" only for", 1)[0])) == VALID_FINVERIFY_VERDICTS
+    payload = {"checks": dict.fromkeys(VALID_CHECK_DIMENSIONS, "pass"), "verdict": "verified"}
+    assert validate_evidence_verification(payload, finding_status="verified_discrepancy",
+                                          finding_currency="INR")["verdict"] == "verified"
+    with pytest.raises(ValueError, match="pass"):
+        validate_evidence_verification(dict(payload, checks=dict.fromkeys(VALID_CHECK_DIMENSIONS, "verified")),
+                                       finding_status="verified_discrepancy", finding_currency="INR")
+
+
+def test_global_and_command_options_are_both_checked() -> None:
     assert not _check_example("finance_operations.py --workspace <dir> next --brief")
     assert _check_example("finance_operations.py --workspace <dir> next --unknown")
     assert _check_example("finance_operations.py --unknown <dir> next --brief")
 
 
-def test_runtime_examples_and_roles_use_real_commands():
+def test_runtime_examples_and_roles_use_real_commands() -> None:
     failures = []
     paths = [ROOT / "SKILL.md", *ROOT.glob("playbooks/*.md"), *ROOT.glob("references/*.md")]
     for path in paths:
@@ -85,7 +108,7 @@ def test_runtime_examples_and_roles_use_real_commands():
     guidance = json.loads((ROOT / "references/role-questions.json").read_text(encoding="utf-8"))
     assert guidance.keys() == finance_department.ROLES.keys()
     for role, item in finance_department.ROLES.items():
-        assert set(item.workstreams) <= finance_department.WORKSTREAMS.keys()
+        assert set(item.workstreams) <= WORKSTREAMS.keys()
         assert all((ROOT / "playbooks" / filename).is_file() for filename in item.playbooks)
         for command in item.tools:
             assert _parser(command.split()[0]).prog
@@ -93,7 +116,22 @@ def test_runtime_examples_and_roles_use_real_commands():
     assert not failures, "\n".join(failures)
 
 
-def test_copy_installation_uses_release_inventory(tmp_path):
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory ACL inheritance")
+def test_runtime_stage_inherits_host_read_policy(tmp_path: Path) -> None:
+    ordinary = tmp_path / "ordinary"
+    ordinary.mkdir()
+    stage = install_skill._runtime_stage(tmp_path / "findet")
+
+    def access_policy(directory: Path) -> str:
+        return subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "[IO.Directory]::GetAccessControl([Environment]::CurrentDirectory).GetSecurityDescriptorSddlForm('Access')"],
+            cwd=directory, text=True)
+
+    assert stage.parent == tmp_path and access_policy(stage) == access_policy(ordinary)
+
+
+def test_copy_installation_uses_release_inventory(tmp_path: Path) -> None:
     target = tmp_path / "findet"
     install_skill._populate_copy(target)
     files = {p.relative_to(target).as_posix() for p in target.rglob("*") if p.is_file()}
@@ -124,7 +162,7 @@ def test_copy_installation_uses_release_inventory(tmp_path):
     assert not issues, "\n".join(issues)
 
 
-def test_installed_receipt_detects_drift_without_claiming_publisher_trust(tmp_path):
+def test_installed_receipt_detects_drift_without_claiming_publisher_trust(tmp_path: Path) -> None:
     target = tmp_path / "findet"
     install_skill._populate_copy(target)
     original = security_guard.verify_snapshot(target)
@@ -139,7 +177,7 @@ def test_installed_receipt_detects_drift_without_claiming_publisher_trust(tmp_pa
     assert result.returncode and "installation_drift" in result.stdout
 
 
-def test_rollback_rejects_changed_scripts_before_executing_them(tmp_path):
+def test_rollback_rejects_changed_scripts_before_executing_them(tmp_path: Path) -> None:
     dest = tmp_path / "findet"
     rollback = install_skill._rollback_dir_for(dest)
     rollback.parent.mkdir()
@@ -153,7 +191,7 @@ def test_rollback_rejects_changed_scripts_before_executing_them(tmp_path):
     assert (rollback / "SKILL.md.saved").is_file() and not dest.exists()
 
 
-def test_update_refuses_unknown_directories_and_nested_company_files(tmp_path):
+def test_update_refuses_unknown_directories_and_nested_company_files(tmp_path: Path) -> None:
     dest = tmp_path / "findet"
     dest.mkdir()
     note = dest / "private.txt"
@@ -167,7 +205,7 @@ def test_update_refuses_unknown_directories_and_nested_company_files(tmp_path):
         install_skill._check_existing_copy(dest)
 
 
-def test_default_install_uses_snapshot_and_dry_run_cannot_rollback(monkeypatch, tmp_path):
+def test_default_install_uses_snapshot_and_dry_run_cannot_rollback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     flags = ["--target", "codex", "--codex-dir", str(tmp_path)]
     with patch.object(install_skill, "_install_link_or_copy", return_value=("copied", False)) as stage:
@@ -180,7 +218,7 @@ def test_default_install_uses_snapshot_and_dry_run_cannot_rollback(monkeypatch, 
         rollback.assert_not_called()
 
 
-def test_approved_package_setup_does_not_change_skills(monkeypatch, capsys):
+def test_approved_package_setup_does_not_change_skills(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     with patch.object(install_skill, "_install_req_file", return_value={"status": "installed"}) as install, \
             patch.object(install_skill, "_install_link_or_copy") as replace:
@@ -196,7 +234,7 @@ def test_approved_package_setup_does_not_change_skills(monkeypatch, capsys):
         assert install.call_count == 1
 
 
-def test_update_status_tracks_each_host_and_cache_inputs(tmp_path):
+def test_update_status_tracks_each_host_and_cache_inputs(tmp_path: Path) -> None:
     release = tmp_path / "release.json"
     release.write_text('{"tag_name":"v2.0.0"}', encoding="utf-8")
     args = install_skill.build_parser().parse_args([

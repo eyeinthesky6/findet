@@ -1,5 +1,8 @@
 """Decisions that cross roles, sessions, evidence revisions and legal scopes."""
+from __future__ import annotations
+from pathlib import Path
 import json
+from typing import Any
 
 from pytest_support import pytest
 
@@ -9,27 +12,29 @@ from test_company_year import _plan
 
 
 @pytest.fixture
-def april(tmp_path, monkeypatch):
+def april(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     return _case(tmp_path, "2026-04")
 
 
-def _source(case, name, *flags):
+def _source(case: Path, name: str, *flags: str | Path) -> str:
     doc = case.parent / name
     doc.write_text(name, encoding="utf-8")
-    return _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", doc,
+    value = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", doc,
                 "--source-owner", "Supplier", "--independence", "unverified", "--period", "2026-04", *flags)["evidence_id"]
+    assert isinstance(value, str)
+    return value
 
 
 @pytest.mark.parametrize("change", ["none", "other_task", "brief", "source", "new_record", "linked"])
-def test_recheck_before_supplier_contact(april, change):
+def test_recheck_before_supplier_contact(april: Path, change: str) -> None:
     _task(april, "send", "--owner", "Payables")
     eid = _source(april, "supplier")
     data = {"observation": "Credit appears open.", "recommendation": "Check allocation.",
             "alternative": "Wait for the statement.", "audience": "Supplier", "draft": "Please confirm receipt.",
             "follow_up": "Trace the posting.", "evidence_ids": [eid]}
 
-    def brief(role):
+    def brief(role: str) -> None:
         _tasks(april, "brief", "--role", role, "--task-id", "send", "--payload-file",
                _write(april / "working" / "note.json", data))
 
@@ -60,17 +65,17 @@ def test_recheck_before_supplier_contact(april, change):
         assert not _tasks(april, "agenda")["handoffs"]
 
 
-def _propose(case, owner, action, due, evidence, *flags):
+def _propose(case: Path, owner: str, action: str, due: str, evidence: str, *flags: str | Path) -> dict[str, Any]:
     return _run("finance_decisions.py", "propose", "--case-dir", case, "--key", "pune", "--title", "Pune branch",
                 "--action", action, "--owner-role", owner, "--due-date", due, "--evidence-id", evidence, *flags)
 
 
-def _record(case, choice, status, note, expected=0):
+def _record(case: Path, choice: dict[str, Any], status: str, note: str, expected: int = 0) -> dict[str, Any]:
     ref = _approve(case, {"decision_id": choice["decision_id"], "status": status, "note": note})
     return _run("finance_decisions.py", "record", "--case-dir", case, "--approval-ref", ref, expected=expected)
 
 
-def test_brief_keeps_decision_on_resume_even_without_prepare_flag(april):
+def test_brief_keeps_decision_on_resume_even_without_prepare_flag(april: Path) -> None:
     _task(april, "send", "--owner", "Commercial")
     eid = _source(april, "terms")
     choice = _propose(april, "Commercial", "Ask for the breakdown", "2026-05-01", eid)
@@ -95,7 +100,7 @@ def test_brief_keeps_decision_on_resume_even_without_prepare_flag(april):
     assert not _tasks(april, "agenda")["handoffs"]
 
 
-def test_new_treasury_objection_stops_approved_strategy_handoff(april):
+def test_new_treasury_objection_stops_approved_strategy_handoff(april: Path) -> None:
     _task(april, "send", "--owner", "Strategy")
     decision = _propose(april, "Strategy", "Request terms", "2026-05-01", _source(april, "request"))
     _record(april, decision, "accepted", "Request a quote only")
@@ -115,8 +120,42 @@ def test_new_treasury_objection_stops_approved_strategy_handoff(april):
     assert "decision" in _tasks(april, "claim", "--approval-ref", ref, expected=2)["error"]
 
 
+def test_returnable_assets_control_proposal_survives_new_close(april: Path) -> None:
+    record = april.parent / "returns.csv"
+    record.write_text("crate,returned,refund\nC17,yes,pending\nC18,no,paid\n", encoding="utf-8")
+    source = _run("case_manager.py", "add-evidence", "--case-dir", april, "--file", record,
+                  "--source-owner", "Depot", "--period", "2026-04", "--independence", "internal_accounting")["evidence_id"]
+    topic = ("--topic", "depot/refunds")
+    cmd = ("finance_memory.py", "note", "--case-dir", april, *topic, "--kind", "proposal",
+           "--text", "Refunds may be released before return confirmation.", "--owner", "Depot lead",
+           "--evidence-id", source, "--step", source, "C18 shows paid with no return recorded.",
+           "--step", "reported", "Drivers hand the crates back at the dock.",
+           "--step", "inferred", "The dock log may arrive after the refund.",
+           "--step", "control", "Match the signed return to the crate before releasing the deposit.",
+           "--step", "exception", "Escalate missing signatures to the depot lead.",
+           "--next-check", "Compare unmatched paid refunds at the next close.")
+    assert "error" in _run(*cmd, "--step", "invalid", "Invented step", expected=2)
+    proposal = _run(*cmd)
+    assert _run(*cmd) == proposal and not proposal["execution_authorized"]
+    doc = Path(proposal["document"])
+    text = doc.read_text(encoding="utf-8")
+    assert all(word in text for word in ("C18", "Reported", "To verify", "If the check fails", "returns.csv", "Depot lead"))
+    may = _case(april.parent, "2026-05")
+    recall = ("finance_memory.py", "recall", "--case-dir", may, *topic)
+    full = _run(*recall)
+    assert "owner_baseline" not in full and full["history"][0]["event"]["document"] == doc.relative_to(april).as_posix()
+    assert full["history"][0]["document_file"] == str(doc)
+    assert _run(*recall, "--brief")["history"][0]["process_steps"] == 5
+    doc.write_text("local change", encoding="utf-8")
+    changed = _run(*recall)["history"][0]
+    assert changed["revalidate"] and changed["document_status"] == "review_required" and "document_file" not in changed
+    assert "changed" in _run(*cmd, expected=2)["error"]
+    record.write_text("revised", encoding="utf-8")
+    assert _run(*recall)["history"][0]["revalidate"]
+
+
 @pytest.mark.parametrize("reverse", [True, False])
-def test_owner_can_compare_opposing_views_across_restart(april, reverse):
+def test_owner_can_compare_opposing_views_across_restart(april: Path, reverse: bool) -> None:
     for category, title in [("controls", "Check vendor details"), ("growth", "Open Pune")]:
         _run("case_manager.py", "set-goal", "--case-dir", april, "--goal-id", category,
              "--category", category, "--title", title)
@@ -126,6 +165,11 @@ def test_owner_can_compare_opposing_views_across_restart(april, reverse):
         options.reverse()
     one, two = [_propose(april, *option) for option in options]
     assert two["compare_with"] == [one["decision_id"]]
+    compare = ("finance_decisions.py", "compare", "--case-dir", april, "--decision-id")
+    assert "error" in _run(*compare, "unknown", expected=2)
+    options_view = _run(*compare, one["decision_id"])
+    assert set(options_view["unresolved_options"]) == {one["decision_id"], two["decision_id"]}
+    assert not options_view["execution_authorized"]
     assert _propose(april, *options[0])["decision_id"] == one["decision_id"]
     listing = _run("finance_decisions.py", "list", "--case-dir", april)["items"]
     assert len(listing) == 2 and len({r["citations"][0]["evidence_id"] for r in listing}) == 2
@@ -135,6 +179,9 @@ def test_owner_can_compare_opposing_views_across_restart(april, reverse):
     assert "competing" in _record(april, listing[1], "accepted", "Try", 2)["error"]
     _record(april, listing[0], "rejected", "Paid trial covers the reserve")
     _record(april, listing[1], "accepted", "Only after signed trial")
+    resolved = _run(*compare, one["decision_id"])
+    assert resolved["unresolved_options"] == []
+    assert {item["history"][0]["status"] for item in resolved["items"]} == {"accepted", "rejected"}
     inbox = _run("case_manager.py", "resume", "--case-dir", april, "--json")["inbox_summary"]
     accepted, = inbox["top_items"]
     assert accepted["decision_status"] == "accepted" and accepted["owner_response"] == "Only after signed trial"
@@ -147,21 +194,21 @@ def test_owner_can_compare_opposing_views_across_restart(april, reverse):
     assert all("Compare the alternatives" in row["recommended_action"] for row in resumed["open_decisions"])
 
 
-def test_commercial_credit_counted_once_only_after_proven_outcome(april):
+def test_commercial_credit_counted_once_only_after_proven_outcome(april: Path) -> None:
     agreement = _source(april, "rebate-terms")
     statement = april.parent / "credit-statement.txt"
     statement.write_text("Supplier statement V1, CN42 applied INR 90.50", encoding="utf-8")
     receipt = _run("case_manager.py", "add-evidence", "--case-dir", april, "--file", statement, "--period", "2026-04",
                    "--source-owner", "Supplier", "--independence", "independent_operational")["evidence_id"]
-    def summary():
+    def summary() -> dict[str, Any]:
         return _run("state_store.py", "value-summary", "--store-dir", april.parent / "state", "--company-id", "IN-MAKER")
 
-    def propose(key):
+    def propose(key: str) -> dict[str, Any]:
         return _run("finance_decisions.py", "propose", "--case-dir", april, "--key", key, "--title", "Check rebate",
                     "--action", "Reconcile CN42", "--owner-role", "Commercial", "--due-date", "2026-05-01",
                     "--evidence-id", agreement)
 
-    def apply(choice, status="completed", expected=0, **changes):
+    def apply(choice: dict[str, Any], status: str = "completed", expected: int = 0, **changes: object) -> tuple[dict[str, Any], str]:
         benefit = {"event_ref": "V1/CN42", "category": "actual_realized", "amount": "90.50", "currency": "INR",
                    "evidence_id": receipt, **changes}
         ref = _approve(april, {"decision_id": choice["decision_id"], "status": status, "note": "Offset applied",
@@ -182,7 +229,6 @@ def test_commercial_credit_counted_once_only_after_proven_outcome(april):
     _record(april, duplicate, "accepted", "Recheck the commercial terms")
     assert "already recorded" in apply(duplicate, expected=2, event_ref=" v1/cn42 ")[0]["error"]
     assert summary()["totals_by_currency"] == {"INR": {"actual_realized": "90.50"}}
-    from pathlib import Path
     from test_finance_close import _profitability_inputs
     plan = _write(april.parent / "plan.json", {"modules": {"profitability": {
         "inputs": _profitability_inputs(april.parent, "2026-04")}}})
@@ -192,7 +238,10 @@ def test_commercial_credit_counted_once_only_after_proven_outcome(april):
     listing = _run("finance_decisions.py", "list", "--case-dir", april)["items"]
     assert {item["key"]: item["status"] for item in listing if item["key"].startswith("review/")} == {
         "review/rebate": "completed", "review/renewal": "accepted"}
+    compare = ("finance_decisions.py", "compare", "--case-dir", april, "--decision-id", choice["decision_id"])
+    assert _run(*compare)["items"][0]["recorded_benefit"]["amount"] == "90.50"
     statement.write_text("Credit reversed", encoding="utf-8")
+    assert _run(*compare)["items"][0]["recheck_benefit"]
     assert not summary()["totals_by_currency"]
     assert summary()["excluded_from_totals"][0]["reason"] == "recheck_outcome_evidence"
     statement.write_text("Supplier statement V1, CN42 applied INR 90.50", encoding="utf-8")
@@ -207,15 +256,18 @@ def test_commercial_credit_counted_once_only_after_proven_outcome(april):
     for _ in range(2):
         assert _run("finance_decisions.py", "record", "--case-dir", may, "--approval-ref", ref)["status"] == "reversed"
     for case, label in ((april, "completed"), (may, "reversed")):
+        latest = _run(*compare)["items"][0]
+        assert [entry["status"] for entry in latest["history"]] == ["accepted", "completed", "reversed"]
+        assert latest["status"] == "reversed" and "recorded_benefit" not in latest
         history = _run("finance_decisions.py", "list", "--case-dir", case)["items"]
         assert next(row["status"] for row in history if row["decision_id"] == choice["decision_id"]) == label
     assert not summary()["totals_by_currency"]
     assert summary()["excluded_from_totals"][0]["reason"] == "reversed"
 
 
-def test_registration_bound_financial_history_and_plan(tmp_path, monkeypatch):
+def test_registration_bound_financial_history_and_plan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
-    def branch(period, reg, country="IN"):
+    def branch(period: str, reg: str, country: str = "IN") -> Path:
         case = tmp_path / f"{country}-{reg}-{period}"
         scope = {**_scope(period), "jurisdiction": country, "registration_id": reg}
         _run("case_manager.py", "init", "--case-dir", case, "--case-id", case.name, "--title", case.name,
@@ -224,7 +276,7 @@ def test_registration_bound_financial_history_and_plan(tmp_path, monkeypatch):
              "--scope-json", json.dumps(scope))
         return case
 
-    def close(case, period, amounts):
+    def close(case: Path, period: str, amounts: list[tuple[str, str, str]]) -> dict[str, Any]:
         rows = [{**_scope(period), "jurisdiction": country, "filing_registration_id": reg, "revenue": value,
                  "cogs": "20", "opex": "10"} for country, reg, value in amounts]
         return _run("cfo_brief.py", "--case-dir", case, "--company-id", "IN-MAKER", "--entity", "IN-MAKER",
@@ -252,7 +304,7 @@ def test_registration_bound_financial_history_and_plan(tmp_path, monkeypatch):
     assert "registration" in preview["workstreams"]["purchase_gst"]["reason"]
 
 
-def test_filing_registration_isolates_decisions_including_resume(tmp_path, monkeypatch):
+def test_filing_registration_isolates_decisions_including_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     east, west = tmp_path / "east", tmp_path / "west"
     for case in (east, west):
@@ -269,7 +321,7 @@ def test_filing_registration_isolates_decisions_including_resume(tmp_path, monke
     assert _record(east, choice, "accepted", "Review with CA")["status"] == "accepted"
 
 
-def test_strategy_does_not_reopen_treasurys_forecast(april):
+def test_strategy_does_not_reopen_treasurys_forecast(april: Path) -> None:
     plan = _plan(april.parent, april, 10_000_000, 40_000_000, "")
     for role in ("treasury", "strategy"):
         result = _run("finance_department.py", "run", "--case-dir", april, "--plan", plan, "--role", role)
@@ -281,8 +333,8 @@ def test_strategy_does_not_reopen_treasurys_forecast(april):
     assert [t["status"] for t in tasks if t["id"] == "finance-close-forecast"] == ["done"]
 
 
-def test_late_policy_entry_preserves_the_rule_applicable_on_each_date(april):
-    def memory(command, *flags):
+def test_late_policy_entry_preserves_the_rule_applicable_on_each_date(april: Path) -> None:
+    def memory(command: str, *flags: str | Path) -> dict[str, Any]:
         return _run("finance_memory.py", command, "--case-dir", april, *flags)
     for day, text, flags in [("20", "Two reviewers", ()), ("01", "One reviewer", ("--expires", "2026-04-19"))]:
         payload = memory("prepare", "--topic", "purchase/check", "--kind", "accepted", "--owner", "Finance",
@@ -294,7 +346,7 @@ def test_late_policy_entry_preserves_the_rule_applicable_on_each_date(april):
         assert result["owner_baseline"]["status"] == "accepted"
 
 
-def test_simple_inbox_keeps_earliest_decision_visible(april):
+def test_simple_inbox_keeps_earliest_decision_visible(april: Path) -> None:
     evidence = _source(april, "contracts")
     for i in range(8):
         _run("finance_decisions.py", "propose", "--case-dir", april, "--key", f"option-{i}",
@@ -305,8 +357,8 @@ def test_simple_inbox_keeps_earliest_decision_visible(april):
     assert simple["items"][0]["title"] == "Offer 6"
 
 
-def test_materiality_can_follow_company_policy_without_inventing_a_cause(april):
-    def brief(period, cost, *flags):
+def test_materiality_can_follow_company_policy_without_inventing_a_cause(april: Path) -> None:
+    def brief(period: str, cost: str, *flags: str) -> dict[str, Any]:
         doc = _write(april / (period + ".json"), [{**_scope(period), "revenue": "1000000",
                                                    "cogs": cost, "opex": "200000"}])
         return _run("cfo_brief.py", "--entity", "IN-MAKER", "--company-id", "IN-MAKER", "--currency", "INR",
@@ -318,7 +370,7 @@ def test_materiality_can_follow_company_policy_without_inventing_a_cause(april):
     assert brief("2026-04", "520000", "--margin-drop-pp", "2")["actions"][0]["impact"] == "20000.00"
 
 
-def test_maintenance_can_include_goods_or_services(april):
+def test_maintenance_can_include_goods_or_services(april: Path) -> None:
     receipt = _write(april / "receipts.json", [{"grn_id": "R", "vendor_id": "V", "po_id": "other"}])
     for role in ("", "goods", "service"):
         invoices = _write(april / "bill.json", [{"invoice_id": "I", "po_id": "P", "category": "maintenance",

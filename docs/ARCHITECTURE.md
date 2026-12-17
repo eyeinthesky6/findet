@@ -36,6 +36,7 @@ Use `finance_department.py catalog --brief` to compare the goals of fourteen rol
 
 | What needs to survive | Where it lives | How to retrieve it |
 | --- | --- | --- |
+| Unselected differences, hypotheses, judgments and private outputs | Case journal, versioned working files and the rebuildable SQLite review index | [finance_review.py](../scripts/finance_review.py) `show` or `show --history` with [review guidance](../playbooks/transaction-review.md#carry-the-work-forward). A lead or private file does not establish a checked claim or owner approval. |
 | Where the business keeps reports, policies and tools | [Company resource directory](../playbooks/company-resources.md) in `findet_state.sqlite3` | [finance_resources.py](../scripts/finance_resources.py) `find` searches current locations. Open one key for its source, or use `dashboard` for an offline snapshot. |
 | Evidence, findings, drafts, tasks and receipts | [Case files](#local-case-layout-implemented) and the original records at their authorized locations | [case_manager.py](../scripts/case_manager.py) `resume` restores the case context. Use [finance_tasks.py](../scripts/finance_tasks.py) `agenda` for deadlines, dependencies and unresolved actions. |
 | Reusable company settings and mappings | Saved [profiles](../scripts/profile_manager.py) and the configured [company store](../scripts/state_store.py) `findet_state.sqlite3` | Check the entity and applicable period. Use [finance_memory.py](../scripts/finance_memory.py) `versions` for recorded changes to settings or metrics. |
@@ -53,6 +54,8 @@ Use `finance_department.py catalog --brief` to compare the goals of fourteen rol
 | Use more computing power | Run `extract_optional.py capacity` for a [local resource check](../scripts/analysis_capacity.py). Compare [analysis options](../playbooks/analysis-options.md) before installing or renting anything. | Prefer existing tools. For a new paid instance, use `finance_tasks.py prepare --kind compute` with a cost ceiling, stop time and cleanup plan. The approved setup covers synthetic data only. |
 
 ### Change hosts
+
+If the host cannot read the private SQLite index, `finance_operations.py next --brief` can rebuild a temporary view of one accessible case from its original journal. The result reports `temporary_from_journal`. Saved work stays in the case. The temporary view disappears when the command exits. It cannot recreate credentials, schedules or missing records. Keep the private permissions intact. Use `finance_operations.py next --recover` from an authorized host to refresh the persistent index. Select a case directly when several cases are present and the index is unavailable.
 
 Keep one active host at a time. A fresh agent should be able to answer “What did we decide last month, and what is still due?” from the workspace even with an empty conversation history.
 

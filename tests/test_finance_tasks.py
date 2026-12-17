@@ -1,10 +1,12 @@
 """Exercise the installed interfaces with a local clock and simulated provider receipts."""
 
+from __future__ import annotations
 import json
 import subprocess
 import sys
 import venv
 from pathlib import Path
+from typing import Any
 
 from pytest_support import pytest
 
@@ -12,32 +14,44 @@ from test_finance_close import SCRIPTS, _case, _run, _write
 
 
 @pytest.fixture
-def case(tmp_path, monkeypatch):
+def case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     return _case(tmp_path, "2026-05")
 
 
-def _tasks(case, command, *args, expected=0):
+def _tasks(case: Path, command: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
     return _run("finance_tasks.py", command, "--case-dir", case, *args, expected=expected)
 
 
-def _task(case, name, *flags, status="pending", expected=0):
+def _task(case: Path, name: str, *flags: str | Path, status: str = "pending", expected: int = 0) -> dict[str, Any]:
     return _run("case_manager.py", "upsert-task", "--case-dir", case, "--id", name, "--title", name,
                 "--status", status, *flags, expected=expected)
 
 
-def _approve(case, proposal, source="user"):
-    return _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval",
+def _approve(case: Path, proposal: dict[str, Any], source: str = "user") -> str:
+    value = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval",
                 "--source", source, "--text", json.dumps(proposal))["id"]
+    assert isinstance(value, str)
+    return value
 
 
-def _draft(case, task="send"):
+def _draft(case: Path, task: str = "send") -> dict[str, Any]:
     return _tasks(case, "prepare", "--kind", "email", "--task-id", task, "--payload-file",
                   _write(case / "working" / "email.json", {"account": "finance@example.org", "to": "client@example.org",
                                                            "subject": "Acceptance", "body": "Please confirm receipt."}))
 
 
-def test_separate_adviser_requests_survive_restart_and_refresh_independently(case):
+def test_wrong_case_board_cannot_accept_new_tasks(case: Path) -> None:
+    _task(case, "original")
+    board = case / "tasks.json"
+    other = json.loads(board.read_text(encoding="utf-8"))
+    other["case_id"] = "someone-else"
+    board.write_text(json.dumps(other), encoding="utf-8")
+    assert "matching task list" in _task(case, "new", expected=2)["error"]
+    assert json.loads(board.read_text(encoding="utf-8")) == other
+
+
+def test_separate_adviser_requests_survive_restart_and_refresh_independently(case: Path) -> None:
     for name, adviser, evidence, request in (
         ("books", "CA", "Credit recorded as borrowing", "Please confirm classification and supporting terms."),
         ("authority", "CS", "Draft resolution only", "Please confirm whether authority exists and share the executed record."),
@@ -66,13 +80,13 @@ def test_separate_adviser_requests_survive_restart_and_refresh_independently(cas
     assert items["books"]["file"] and items["books"]["role"] == "ca-cs"
 
 
-def test_private_brief_uses_live_evidence_and_preserves_revisions(case):
+def test_private_brief_uses_live_evidence_and_preserves_revisions(case: Path) -> None:
     _task(case, "recover", "--owner", "Payables")
     source = case.parent / "supplier.txt"
     source.write_text("Supplier confirms unapplied credit.", encoding="utf-8")
     _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", source, "--period", "2026-05",
          "--source-owner", "Supplier", "--independence", "unverified")
-    data: dict = {"observation": "Supplier confirms a credit.", "recommendation": "Request a refund before account closure.",
+    data: dict[str, Any] = {"observation": "Supplier confirms a credit.", "recommendation": "Request a refund before account closure.",
             "alternative": "Apply credit only if a new order is agreed.", "audience": "Supplier accounts",
             "subject": "Confirm the refund date", "draft": "Please confirm the refund date and reference.", "follow_up": "Match the bank credit to the ledger.",
             "evidence_ids": ["EV-001"]}
@@ -106,18 +120,20 @@ def test_private_brief_uses_live_evidence_and_preserves_revisions(case):
     assert "changed" in _tasks(case, *args, expected=2)["error"]
 
 
-def test_isolated_setup_prepares_one_selected_tool_only_after_approval(case):
+def test_isolated_setup_prepares_one_selected_tool_only_after_approval(case: Path) -> None:
     env = case.parent / "clean-python"
     venv.EnvBuilder(with_pip=False).create(env)
     python = env / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     _task(case, "profile")
     draft = case / "working" / "tool.json"
 
-    def run(*args, expected=0):
+    def run(*args: str | Path, expected: int = 0) -> dict[str, Any]:
         call = subprocess.run([str(python), "-I", "-B", str(SCRIPTS / "finance_tasks.py"), *args,
                                "--case-dir", str(case)], capture_output=True, encoding="utf-8")
         assert call.returncode == expected, call.stderr or call.stdout
-        return json.loads(call.stdout or call.stderr)
+        response = json.loads(call.stdout or call.stderr)
+        assert isinstance(response, dict)
+        return response
 
     flags = ("prepare", "--task-id", "profile", "--kind", "local-tool", "--payload-file", str(draft))
     _write(draft, {"tool": "unlisted"})
@@ -137,7 +153,7 @@ def test_isolated_setup_prepares_one_selected_tool_only_after_approval(case):
     assert "used" in run("claim", "--approval-ref", ref, expected=2)["error"]
 
 
-def test_compute_requires_budget_expiry_and_separate_upload_authority(case):
+def test_compute_requires_budget_expiry_and_separate_upload_authority(case: Path) -> None:
     _task(case, "analysis")
     path = case / "working" / "machine.json"
     draft = {"account": "demo", "provider": "example", "machine": "small", "region": "test-region", "image": "base",
@@ -158,7 +174,7 @@ def test_compute_requires_budget_expiry_and_separate_upload_authority(case):
     assert "used" in _tasks(case, "claim", "--approval-ref", ref, expected=2)["error"]
 
 
-def test_continue_past_waiting_items_and_follow_the_earliest_dependency(case):
+def test_continue_past_waiting_items_and_follow_the_earliest_dependency(case: Path) -> None:
     for i in range(4):
         _task(case, f"blocked-{i}", "--blocker", "Waiting for the original", "--due-at",
               "2026-04-01T09:00Z", status="blocked")
@@ -166,8 +182,10 @@ def test_continue_past_waiting_items_and_follow_the_earliest_dependency(case):
     _task(case, "verify")
     _task(case, "match", "--depends-on", "verify")
     _task(case, "prepare", "--depends-on", "match", "--due-at", "2026-05-01T09:00+05:30")
-    def resume():
-        return _run("finance_operations.py", "next")["workspace_memory"]["task_overview"]["continuation"]
+    def resume() -> dict[str, Any]:
+        response = _run("finance_operations.py", "next")["workspace_memory"]["task_overview"]["continuation"]
+        assert isinstance(response, dict)
+        return response
     plan = resume()
     assert [r["id"] for r in plan["next"]] == ["verify", "independent"]
     assert plan["next"][0]["needed_by"] == "2026-05-01T09:00:00+05:30"
@@ -189,7 +207,7 @@ def test_continue_past_waiting_items_and_follow_the_earliest_dependency(case):
     assert resume()["status"] == "waiting"
 
 
-def test_reviewed_outcome_records_only_checked_task_evidence(case):
+def test_reviewed_outcome_records_only_checked_task_evidence(case: Path) -> None:
     _task(case, "match")
     _task(case, "separate")
     _task(case, "note", "--depends-on", "match")
@@ -203,7 +221,7 @@ def test_reviewed_outcome_records_only_checked_task_evidence(case):
     assert "outcome" in _task(case, "match", *flags, expected=2)["error"]
     assert "registered" in _task(case, "separate", *flags, *outcome, expected=2)["error"]
     _task(case, "match", "--linked-id", "EV-001", status="in_progress")
-    def uninspected():
+    def uninspected() -> set[str]:
         return {g["id"] for g in _run("case_manager.py", "check-gaps", "--case-dir", case, "--json")["gaps"]
                 if g["kind"] == "uninspected_evidence"}
     assert uninspected() == {"EV-001", "EV-002"}
@@ -217,20 +235,31 @@ def test_reviewed_outcome_records_only_checked_task_evidence(case):
     assert not uninspected()
 
 
-def test_due_across_restart_dependencies_pause_and_resume(case):
+def test_due_across_restart_dependencies_pause_and_resume(case: Path) -> None:
     assert "offset" in _task(case, "bad", "--due-at", "2026-04-30T12:00", expected=2)["error"]
     _task(case, "verify")
     _task(case, "ask", "--owner", "Collections", "--due-at", "2020-01-01T12:00+05:30", "--depends-on", "verify")
     _task(case, "later", "--due-at", "2099-01-01T12:00-08:00")
+    agenda = _tasks(case, "agenda")
+    future = next(row for row in agenda["items"] if row["id"] == "later")
+    assert not future["ready"] and future["can_prepare"] and future["reminder"] == "not_due"
+    assert agenda["notifications"]["status"] == "disabled"
+    resume = _run("case_manager.py", "resume", "--case-dir", case, "--json")
+    assert [row["id"] for row in resume["upcoming_tasks"]] == ["later"]
+    assert all(row["id"] != "later" for row in resume["ready_tasks"])
     assert _tasks(case, "tick") == {"status": "paused", "alerts": []}
     policy = _tasks(case, "prepare", "--kind", "reminders")
     ref = _approve(case, policy)
     schedule = _tasks(case, "claim", "--approval-ref", ref)
     assert schedule["interval_seconds"] == 60 and schedule["argv"][-1] == str(case)
+    policy_view = _tasks(case, "agenda")
+    assert policy_view["notifications"]["host"] == "unconfirmed"
+    assert policy_view["items"][0]["reminder"] == "due_on_next_tick"
     assert _tasks(case, "tick")["alerts"] == ["A due FinDet task is waiting for input."]
     assert not _tasks(case, "tick")["alerts"]
     top = _tasks(case, "agenda")["items"][0]
     assert top["due"] and not top["ready"] and top["waiting_for"] == ["verify"]
+    assert top["reminder"] == "local_alert_raised"
     assert "prerequisites" in _tasks(case, "prepare", "--kind", "email", "--task-id", "ask", expected=2)["error"]
     assert "ask" in _task(case, "verify", status="done")["newly_ready_task_ids"]
     assert _tasks(case, "tick")["alerts"] == ["A FinDet task is due."]
@@ -251,7 +280,7 @@ def test_due_across_restart_dependencies_pause_and_resume(case):
     assert not _tasks(case, "tick")["alerts"]
 
 
-def test_email_single_use_survives_unknown_result(case):
+def test_email_single_use_survives_unknown_result(case: Path) -> None:
     _task(case, "send")
     proposal = _draft(case)
     ref = _approve(case, proposal)
@@ -280,7 +309,7 @@ def test_email_single_use_survives_unknown_result(case):
     assert "already" in _tasks(case, "claim", "--approval-ref", _approve(case, _draft(case)), expected=2)["error"]
 
 
-def test_calendar_requires_exact_task_and_date_and_supports_confirmed_failure(case):
+def test_calendar_requires_exact_task_and_date_and_supports_confirmed_failure(case: Path) -> None:
     _task(case, "review")
     body = {"calendar": "private", "account": "owner@example.org", "title": "Review collections",
             "start": "2026-12-16T10:00+05:30", "end": "2026-12-16T03:00Z"}
@@ -302,7 +331,7 @@ def test_calendar_requires_exact_task_and_date_and_supports_confirmed_failure(ca
     assert _tasks(case, "claim", "--approval-ref", _approve(case, proposal))["status"] == "claimed"
 
 
-def test_action_rejects_injected_recipients_foreign_scope_and_outside_files(case):
+def test_action_rejects_injected_recipients_foreign_scope_and_outside_files(case: Path) -> None:
     _task(case, "send")
     proposal = _draft(case)
     path = case / "working" / "email.json"

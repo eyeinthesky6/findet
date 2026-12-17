@@ -16,7 +16,7 @@ from jurisdictions import normalize_review_scope
 from state_store import stable_hash
 from review_report import _SCALE_FACTORS, review_case_deliverables
 from statement_claims import Comparison, checked_components, comparisons, component_line, confirmed_columns, read_comparisons
-from workspace_memory import case_directory
+from workspace_memory import case_directory, owner_answer_path, record_case as record_workspace_memory
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--store-dir", type=Path)
     parser.add_argument("--business", help="Confirm the business name printed in the statement.")
     parser.add_argument("--offset", type=int, default=0, help="Skip this many comparisons in the preview")
+    parser.add_argument("--brief", action="store_true", help="Read-only preview of up to eight comparisons.")
     parser.add_argument("--pick", nargs="+", help="Comparison IDs from preview, in owner priority order")
     parser.add_argument("--bridge", help="Check a reported flow ID against signed cumulative differences.")
     parser.add_argument("--bridge-case", type=Path, help="Save the reconciled lines through the existing case review.")
@@ -149,6 +150,7 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
         raise FinDataError("Select the private workspace first.")
     case = workspace_write_path(case, within=workspace)
     cases._ensure_case_exists(case)
+    proposal_entry = None
     with cases.dir_lock(case):
         manifest = cases.read_json(case / "evidence-manifest.json")
         meta = manifest["case_meta"]
@@ -160,7 +162,7 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
                         and (not original or r.get("owner_sha256") == original)), None)
         if not receipt:
             raise FinDataError("Finish the statement review before linking a decision.")
-        answer = workspace_write_path(receipt["owner_file"], within=case / "reports")
+        answer = workspace_write_path(owner_answer_path(case, receipt), within=case / "reports")
         if sha256_file(answer) != receipt["owner_sha256"] or answer.stat().st_nlink != 1:
             raise FinDataError("The reviewed answer changed. Review it again.")
         lines = answer.read_text(encoding="utf-8").strip().rsplit("\n\n", 2)
@@ -199,11 +201,11 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
                 raise FinDataError("Supply the original company binding to retry.")
             manifest["statement_proposal"] = proposal
             cases.atomic_write_json(case / "evidence-manifest.json", manifest)
-            entry = cases._append_jsonl(case / "investigation-log.jsonl", {
+            proposal_entry = cases._append_jsonl(case / "investigation-log.jsonl", {
                 "action": "analysis", "tool": "statement_review.py", "objectives": {"statement": review},
                 "status": "unbound", "summary": "Saved the proposed next investigation with its owner question."})
-    if not args.company_id:
-        cases.record_workspace_memory(case, manifest, [entry])
+    if proposal_entry is not None:
+        record_workspace_memory(case, manifest, [proposal_entry])
         return proposal
     known = {workspace / c["store"] for c in case_directory(workspace, args.company_id) if c.get("store")}
     if len(known) > 1 and not args.store_dir:
@@ -223,6 +225,8 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
                 manifest.get("store_dir") != str(store) or meta.get("review_scope") != scope):
             raise FinDataError("This review already belongs to another company or scope.")
         existing = manifest.get("statement_proposal", {})
+        if not isinstance(existing, dict):
+            raise FinDataError("Recover the saved statement proposal before linking a decision.")
         if existing.get("status") == "linked":
             if existing.get("answer_sha256") != proposal["answer_sha256"]:
                 raise FinDataError("The linked recommendation changed. Review the original decision first.")
@@ -247,7 +251,7 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
                                       "objectives": {"statement": {**review, "decision_id": decision}},
                                       "summary": "Linked the statement recommendation to the company decision register.",
                                       "decision_id": decision})
-    cases.record_workspace_memory(case, manifest)
+    record_workspace_memory(case, manifest)
     return proposal
 
 
@@ -286,7 +290,7 @@ def _draft(case: Path, args: argparse.Namespace, proposal: dict[str, Any]) -> di
                 "summary": "Saved an unsent internal follow-up.", "status": "draft",
                 "outputs": {"out_file": str(path), "out_sha256": link["sha256"]}})
     if entry:
-        cases.record_workspace_memory(case, manifest, [entry])
+        record_workspace_memory(case, manifest, [entry])
     return {"status": "unsent", "file": str(path)}
 
 
@@ -368,6 +372,9 @@ def save(args: argparse.Namespace, choices: dict[str, Comparison]) -> dict[str, 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.brief and (not args.input or args.bridge is not None or args.bridge_case or args.flow
+                           or args.pick or args.request or args.draft or args.action or args.company_id):
+            raise FinDataError("Use --brief for a read-only statement preview. Omit it when saving or reconciling.")
         if args.bridge is not None or args.flow or args.bridge_case:
             if (not args.input or not args.bridge or not args.flow or args.pick or args.confirmed_columns
                     or args.draft or args.company_id or bool(args.action) != bool(args.bridge_case)):
@@ -408,14 +415,20 @@ def main(argv: list[str] | None = None) -> int:
             result = save(args, choices)
         else:
             start = max(0, args.offset)
-            page = list(choices.items())[start:start + 60]
-            result = {"preview": {k: f"{r.company} {r.scope} | {r.line()}" for k, r in page},
-                      "next_offset": start + 60 if len(choices) > start + 60 else None,
+            limit = 8 if args.brief else 60
+            page = list(choices.items())[start:start + limit]
+            preview_result: dict[str, Any] = {"preview": {k: f"{r.company} {r.scope} | {r.line()}" for k, r in page},
+                      "next_offset": start + limit if len(choices) > start + limit else None,
                       "next": "Select a lead and counterpoint. Repeat with --pick ID ID --request QUESTION --action "
                               "RECOMMENDATION. Use qualitative wording. Optional --challenge and --verify capture "
                               "what might change the decision. --draft saves your internal request as unsent text. "
                               "For cumulative periods see --bridge and --flow to reconcile an interim total."
-                              if choices else "No supported pairs. Use the normal case workflow."}
+                              if choices else "No supported dated pairs. For row-based CSV reports, inspect the full layout "
+                              "and use transaction_review.py --tie for signed totals or --roll-forward for cumulative amounts. "
+                              "Otherwise use the normal case workflow."}
+            if args.brief:
+                preview_result["next"] = "Read-only preview. Omit --brief when saving. " + preview_result["next"]
+            result = preview_result
         result["workspace"] = workspace_status()
         result["not_fully_compared"] = omitted
         print(json.dumps(result, ensure_ascii=True))

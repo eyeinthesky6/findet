@@ -404,7 +404,8 @@ def _storage_status(path: Path) -> dict[str, Any]:
     try:
         mode = path.stat().st_mode
         query = getattr(os, "statvfs", None)
-        readonly = bool(query(path).f_flag & os.ST_RDONLY) if query and hasattr(os, "ST_RDONLY") else None
+        readonly_flag = getattr(os, "ST_RDONLY", None)
+        readonly = bool(query(path).f_flag & readonly_flag) if query and readonly_flag is not None else None
         return {"mount_read_only": readonly, "posix_other_write_bit": bool(mode & stat.S_IWOTH) if os.name == "posix" else None,
                 "host_access_verified": False}
     except OSError:

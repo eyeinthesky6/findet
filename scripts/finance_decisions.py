@@ -13,9 +13,24 @@ from pathlib import Path
 from typing import Any
 
 from case_manager import CaseError, _read_jsonl, _verify_evidence_integrity, append_journal_entry, read_json, resolve_case_store_settings
-from finmath import FinDataError, parse_decimal, workspace_output_path
+from finmath import FinDataError, configured_workspace, parse_decimal, sha256_file, workspace_output_path, workspace_write_path
 from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore, stable_hash
+
+
+def evidence_status(event: dict[str, Any]) -> str:
+    if not event.get("evidence"):
+        return "unverified"
+    for item in event["evidence"]:
+        try:
+            if not configured_workspace() or not item.get("source_file") or not item.get("sha256"):
+                return "recheck_access"
+            source = workspace_write_path(item["source_file"])
+            if not source.is_file() or sha256_file(source) != item["sha256"]:
+                return "stale"
+        except (OSError, FinDataError):
+            return "recheck_access"
+    return "unchanged"
 
 
 def cash_review_key(accounts: list[str]) -> str:
@@ -165,6 +180,26 @@ class FinanceDecisions:
             benefit=benefit,
         )
 
+    def compare(self, decision_id: str) -> dict[str, Any]:
+        """Show the latest position, including closed alternatives and reversals, without granting authority."""
+        if not decision_id.strip():
+            raise FinDataError("Select a decision to compare.")
+        items = self.store.finance_followups(self.company, self.scope, date.today().isoformat(),
+                                             live=True, related_to=decision_id)
+        for item in items:
+            item["source_status"] = evidence_status({"evidence": item["citations"]})
+            for update in item["history"]:
+                update["source_status"] = evidence_status(update)
+            if item["status"] == "completed" and item["outcome_review"].get("benefit"):
+                if item["history"][-1]["source_status"] == "unchanged":
+                    item["recorded_benefit"] = item["outcome_review"]["benefit"]
+                else:
+                    item["recheck_benefit"] = True
+        return {"view": "latest_across_periods", "items": items, "execution_authorized": False,
+                "unresolved_options": [r["decision_id"] for r in items if r.get("compare_with")],
+                "guidance": "Compare the trade-offs with the owner's goals. History includes superseded choices. "
+                            "Use only current recorded benefits with unchanged proof and check the category."}
+
     def snapshot(self, *, live: bool = False) -> list[dict[str, Any]]:
         return self.store.finance_followups(self.company, self.scope, self.month_end.isoformat(), live=live)
 
@@ -175,7 +210,9 @@ def main(argv: list[str] | None = None) -> int:
     listing = sub.add_parser("list", help="Show open proposals and the outcomes recorded in this close month.")
     propose = sub.add_parser("propose", help="Prepare a recommendation from registered evidence for review.")
     record = sub.add_parser("record", help="Apply a user-approved decision update to company memory.")
-    for command in (listing, propose, record):
+    comparison = sub.add_parser("compare", help="Review competing options and owner responses through the latest outcome.")
+    comparison.add_argument("--decision-id", required=True)
+    for command in (listing, propose, record, comparison):
         command.add_argument("--case-dir", type=Path, required=True)
     for field in ("key", "title", "action", "owner-role", "due-date"):
         propose.add_argument("--" + field, required=True)
@@ -184,9 +221,11 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--approval-ref", required=True)
     args = parser.parse_args(argv)
     try:
-        decisions = FinanceDecisions(args.case_dir)
+        decisions = FinanceDecisions(args.case_dir, read_only=args.command == "compare")
         result: dict[str, Any]
-        if args.command == "record":
+        if args.command == "compare":
+            result = decisions.compare(args.decision_id)
+        elif args.command == "record":
             result = decisions.record(args.approval_ref)
         elif args.command == "propose":
             decision_id = decisions.propose(key="review/" + args.key, title=args.title, action=args.action, owner=args.owner_role,

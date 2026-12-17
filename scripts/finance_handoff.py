@@ -2,11 +2,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
 
-from case_manager import _is_within_roots, _read_jsonl, project_tasks, read_json, task_continuation, task_projection, unmet_task_dependencies
+from case_manager import _is_within_roots, _read_jsonl, project_tasks, read_json, task_continuation, task_projection, task_timing, unmet_task_dependencies
 from finance_decisions import FinanceDecisions
+import finance_review
+from workspace_memory import changed_journals, review_events
 from incidents import active_finding
 from finmath import FinDataError, sha256_file, workspace_write_path
 from state_store import FinDetStateStore, stable_hash
@@ -31,13 +34,21 @@ def review_inputs(manifest: dict[str, Any], task_id: str, ids: list[str]) -> str
     ))
 
 
+def message_intact(case: Path, link: dict[str, Any]) -> bool:
+    if "message_path" not in link:
+        return "message_sha256" not in link  # Older briefs had no separate message.
+    path = case / link["message_path"]
+    return (workspace_write_path(path, within=case / "working") == path and path.is_file()
+            and path.stat().st_nlink == 1 and sha256_file(path) == link.get("message_sha256"))
+
+
 def brief_status(case: Path, manifest: dict[str, Any], tid: str, link: dict[str, Any],
                  versions: dict[str, str]) -> str:
     if (binding := link.get("decision")) and versions.get(binding["decision_id"]) != binding["decision_version"]:
         return "recheck_decision"
     target = case / link["path"]
     if (workspace_write_path(target, within=case / "working") != target or not target.is_file()
-            or target.stat().st_nlink != 1 or sha256_file(target) != link["sha256"]):
+            or target.stat().st_nlink != 1 or sha256_file(target) != link["sha256"] or not message_intact(case, link)):
         return "missing_or_changed"
     if link.get("review_inputs") != review_inputs(manifest, tid, link["evidence_ids"]):
         return "refresh_brief"
@@ -47,13 +58,17 @@ def brief_status(case: Path, manifest: dict[str, Any], tid: str, link: dict[str,
 def _read(path: Path, root: Path) -> dict[str, Any]:
     if workspace_write_path(path, within=root) != path or not path.is_file() or path.stat().st_nlink != 1:
         raise FinDataError("Recover the original local case files before continuing.")
-    return read_json(path)
+    document = read_json(path)
+    if not isinstance(document, dict):
+        raise FinDataError("Recover the original local case files before continuing.")
+    return document
 
 
 def _priority(row: dict[str, Any]) -> tuple[int, float, int]:
     due = row.get("needed_by")
     when = datetime.fromisoformat(due) if due else None
-    return (0 if row["step"] in {"check_provider_without_retry", "refresh_evidence"} else 1,
+    return (0 if row["step"] in {"check_provider_without_retry", "refresh_evidence"}
+            else 2 if row["step"] == "review_leads" and not row.get("material") else 1,
             (when.replace(tzinfo=timezone.utc) if when and not when.tzinfo else when).timestamp()
             if when else float("inf"), int(row.get("state") == "waiting_for_info"))
 
@@ -77,15 +92,57 @@ def _freshness(manifest: dict[str, Any], root: Path, cache: dict[Path, str]) -> 
     return alerts
 
 
+def reminder_proposal(case: Path, manifest: dict[str, Any]) -> dict[str, Any]:
+    return {"case": str(case), "case_id": manifest["case_id"], "company_id": manifest.get("company_id"),
+            "review_scope": manifest.get("case_meta", {}).get("review_scope"), "operation": "reminders",
+            "interval_seconds": 60, "destination": "local case and terminal only"}
+
+
+def reminder_policy(case: Path, manifest: dict[str, Any], state: dict[str, Any],
+                    inputs: list[dict[str, Any]]) -> dict[str, Any]:
+    approval = state.get("enabled")
+    if not approval:
+        return {"status": "disabled"}
+    entry = next((e for e in inputs if e.get("id") == approval and e.get("kind") == "approval"
+                  and e.get("source") == "user"), None)
+    try:
+        if not entry or json.loads(entry["text"]) != reminder_proposal(case, manifest):
+            return {"status": "recheck_approval"}
+    except (KeyError, TypeError, ValueError):
+        return {"status": "recheck_approval"}
+    return {"status": "local_enabled", "last_timer": state.get("last_timer"),
+            "host": "tick_observed" if state.get("last_timer") else "unconfirmed"}
+
+
+def reminder_status(task: dict[str, Any], now: datetime, policy: dict[str, Any],
+                    state: dict[str, Any], ready: bool) -> str:
+    timing = task_timing(task, now)
+    if timing != "due":
+        return timing
+    if policy["status"] != "local_enabled":
+        return "due_" + str(policy["status"])
+    key = stable_hash([task["id"], task["due_at"], ready])
+    return "local_alert_raised" if key in state.get("alerts", {}) else "due_on_next_tick"
+
+
 def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any], offset: int,
             *, recover: bool = False) -> dict[str, Any]:
     """Never use the five most recent runs as a proxy for the outstanding obligations."""
     queue: list[dict[str, Any]] = []
+    reviews: dict[str, Any] = {}
+    # A prior host may have saved a case while its index was unavailable.
+    # Never display an incomplete decision history on a read-only restart.
+    dirty = {r["path"] for r in changed_journals(root, directory)}
+    constraints = []
+    now = datetime.now(timezone.utc)
+    active_policy: dict[str, Any] = {"status": "unavailable"}
+    messages: dict[str, dict[str, Any]] = {}
     hashes: dict[Path, str] = {}
     closed = None
     resolution = None
     source_versions = {}
     projected = None
+    store: FinDetStateStore | None = None
     goals = []
     stale_count = 0
     drift, repaired = [], []
@@ -145,7 +202,7 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                 or (row["store"] and str(root / row["store"]) != manifest.get("store_dir"))):
             raise FinDataError("Case identity changed. Reindex the workspace before continuing.")
         board = _read(case / "tasks.json", case)
-        if projected is not None:
+        if store is not None and projected is not None:
             desired = {t["task_id"]: (t["title"], t["blocker"] or t["title"], t["task"])
                        for t in task_projection(board, manifest) if t["status"] != "done"}
             if desired != projected.get(cid, {}):
@@ -174,12 +231,21 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                               "blocker": " / ".join(map(str, missing))[:240], "status": finding["status"]})
         refs = {task.get("request_ref") for task in tasks}
         requests = case / "user-inputs.jsonl"
+        inputs = []
         if requests.is_file() and requests.resolve() == requests and requests.stat().st_nlink == 1:
-            for entry in _read_jsonl(requests):
+            inputs = _read_jsonl(requests)
+            for entry in inputs:
+                if row == active and entry.get("kind") == "constraint" and entry.get("source") == "user":
+                    constraints.append({"id": entry["id"], "text": entry["text"][:240],
+                                        "truncated": len(entry["text"]) > 240})
                 if entry.get("kind") in {"request", "follow_up"} and entry["id"] not in refs:
                     queue.append({"case_id": cid, "step": "review_request", "state": "findet_handling",
                                   "id": entry["id"], "request_ref": entry["id"], "title": entry["text"][:180],
-                                  "next_action": "Review this unanswered request. Link the answer with its request reference."})
+                                  "next_action": "Review this unanswered request. For a transaction review use --case-dir and --request-ref. Otherwise link the task by reference."})
+        workflow = board.get("workflow", {})
+        policy = reminder_policy(case, manifest, workflow, inputs)
+        if row == active:
+            active_policy = policy
         waiting = unmet_task_dependencies(tasks)
         links = {t["id"]: board["briefs"][t["id"]] for t in tasks
                  if t["status"] != "done" and t["id"] in board.get("briefs", {})}
@@ -193,7 +259,26 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
         steps = {opt["id"]: opt for opt in candidates["next"]}
         proposal = manifest.get("statement_proposal", {})
         check = row == active or candidates["open"] or cid in outstanding or proposal.get("status") == "unbound"
+        stream = finance_review.events(case) if row["path"] in dirty else review_events(root, row["path"])
+        check = check or bool(stream)
         stale = _freshness(manifest, root, hashes) if check else []
+        if stream:
+            review = finance_review.overview(case, manifest, stream, stale=bool(stale))
+            reviews[cid] = review
+            if review["open"] and not stale:
+                leads, _, _ = finance_review.project(stream, manifest)
+                assigned = {task["id"] for task in tasks}
+                pending = [lead for lead in leads.values() if lead["status"] not in finance_review.CLOSED
+                           and lead.get("task") not in assigned
+                           and (not lead.get("selected") or lead["status"] != "unresolved")]
+                if pending:
+                    waiting_only = all(lead["status"] == "needs_evidence" for lead in pending)
+                    queue.append({"case_id": cid, "id": "leads-" + cid, "step": "review_leads",
+                                  "state": "waiting_for_info" if waiting_only else "findet_handling",
+                                  "title": "Review unresolved financial leads, including omissions and overlap.",
+                                  "count": len(pending), "case": str(case),
+                                  "material": any(r["status"] == "material" for r in pending),
+                                  "next_action": "finance_review.py show --case-dir <case>. Check evidence before relying on any lead."})
         if row == active and (note := manifest.get("statement_draft")):
             path = case / "working" / note["file"]
             if (not stale and Path(note["file"]).name == note["file"] and path.resolve() == path
@@ -228,14 +313,19 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                               "outcome": task["outcome"][:240]}
                 continue
             opt = steps.get(task["id"])
+            can_work = (not waiting[task["id"]] and task["status"] in {"pending", "in_progress"}
+                        and not (opt and opt["step"].endswith("_without_retry")))
+            timing = reminder_status(task, now, policy, workflow, can_work)
             if not opt and waiting[task["id"]]:
                 queue.append({"case_id": cid, "state": "waiting_for_info", "id": task["id"],
+                              "owner": task.get("owner"), "reminder": timing,
                               "step": "await_prerequisite", "title": task["title"][:180],
                               "waiting_for": waiting[task["id"]][:3], "needed_by": task.get("due_at")})
                 continue
             state = ("waiting_for_info" if not opt else "findet_handling"
                      if task.get("handling") == "agent" or opt["step"] != "continue_task" else "needs_you")
             item = {"case_id": cid, "state": state, "owner": task.get("owner"),
+                    "reminder": timing,
                     **({"request_ref": task["request_ref"]} if task.get("request_ref") else {}),
                     "evidence_ids": [ev["evidence_id"] for ev in manifest.get("evidence", [])
                                      if task["id"] in ev.get("task_ids", [])][:3],
@@ -243,8 +333,15 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
                                "needed_by": task.get("due_at"), "blocker": task.get("blocker", "")[:240]})}
             if task["id"] in links:
                 state = proposals[task["id"]]
-                item["draft"] = ({"status": "unsent", "file": str(case / links[task["id"]]["path"])}
+                link = links[task["id"]]
+                item["draft"] = ({"status": "unsent", "file": str(case / link["path"]),
+                                  **({"message_file": str(case / link["message_path"])} if "message_path" in link else {})}
                                  if not stale and state == "draft_recheck_sources" else {"status": "review_required"})
+                if row == active and "message_path" in link:
+                    message = {"task_id": task["id"], "status": item["draft"]["status"]}
+                    if item["draft"].get("message_file"):
+                        message["file"] = item["draft"]["message_file"]
+                    messages[task["id"]] = message
             queue.append(item)
     for item in queue:
         if item.get("case_id") and item["case_id"] not in by_id:
@@ -253,16 +350,33 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
             item["requires_refresh"] = True
         if item.get("needed_by"):
             deadline = datetime.fromisoformat(item["needed_by"])
-            item["due"] = deadline.replace(tzinfo=deadline.tzinfo or timezone.utc) <= datetime.now(timezone.utc)
+            item["due"] = deadline.replace(tzinfo=deadline.tzinfo or timezone.utc) <= now
     queue.sort(key=_priority)
+    active_message = next((messages[item["id"]] for item in queue
+                           if item.get("case_id") == active["case_id"] and item.get("id") in messages), None)
+    if active_message and active_message.get("file"):
+        text = Path(active_message["file"]).read_text(encoding="utf8").strip()
+        if len(text) <= 640:
+            active_message["text"] = text
     if closed and closed["case_id"] in changed:
         closed["requires_refresh"] = True
     if resolution and resolution["case_id"] in changed:
         resolution["requires_refresh"] = True
     available = [x for x in queue if not x.get("requires_refresh") and x["state"] == "findet_handling"]
+    first = next(iter(available or queue), {})
     return {"status": "continue" if available else "waiting" if queue else "clear",
             "projection": {"out_of_sync": len(drift), "cases": drift[:3], "repaired": len(repaired)},
-            "revision": stable_hash([identity(active), queue, closed, resolution, source_versions, goals, drift, draft]),
+            "revision": stable_hash([identity(active), queue, closed, resolution, source_versions, goals, drift, draft, constraints, active_policy, reviews]),
+            **({"review": reviews[active["case_id"]]} if active["case_id"] in reviews else {}),
+            "active_sources_changed": active["case_id"] in changed,
+            "notifications": active_policy, "message": active_message or draft or None,
+            "next_responsibility": {k: first[k] for k in ("case_id", "id", "owner", "needed_by", "reminder", "step", "blocker")
+                                    if k in first} or None,
+            "open_decisions": sum(bool(x.get("decision_status")) for x in queue),
+            "awaiting_input": sum(x.get("state") == "waiting_for_info" for x in queue),
+            "permissions": {"allowed": "Inspect records within confirmed access and prepare private work.",
+                            "requires_approval": "External actions require a matching current approval. Never retry an uncertain action."},
+            **({"recent_constraints": constraints[-3:], "constraint_count": len(constraints)} if constraints else {}),
             **({"draft": draft} if draft else {}),
             "active_goals": goals, "stale_source_count": stale_count,
             "last_decision_outcome": resolution, "objective": objective,
@@ -273,4 +387,4 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
             "next_offset": offset + 5 if offset + 5 < len(queue) else None,
             "next_authorized_review": available[0] if available else None, "last_completed": closed,
             "evidence_alerts": len(changed), "coverage": "Active case and outstanding work. Verify original evidence on reuse.",
-            "authority": "Inspection only. Never repeat an uncertain action or assume consent."}
+            "authority": "This handoff grants no new permission. Check the user's scope before acting."}

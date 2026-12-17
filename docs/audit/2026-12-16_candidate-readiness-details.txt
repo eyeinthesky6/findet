@@ -1,0 +1,624 @@
+FinDet    /    Issue acceptance details    /    16 December 2026
+
+Read alongside 2026-12-16_candidate-readiness.txt for the decision and limits. Lines start at one in the issue body or linked comment, including blank lines. Each entry describes one checkbox. See 2026-12-16_issue-coverage.txt for the surrounding sections and scenarios.
+
+#28    Body
+https://github.com/eyeinthesky6/findet/issues/28
+
+Line 80    Partial
+Inventory existing code and identify exact India-specific and mobility-specific assumptions; reuse or generalize before adding.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Broader domain assumptions still need evidence in a mixed operating business.
+
+Line 81    Field proof needed
+Add modular UK/UAE/US country intelligence, official professional/regulatory listings and truthful capability coverage; verify representative records with jurisdiction-appropriate professionals before advertising validated statutory coverage.
+See references/jurisdiction-packs.md
+Verify country coverage and filing boundaries with a local practitioner for each market.
+
+Line 82    Tested path
+Show one single-file free/read-only quick check and incremental deeper investigation using existing skill; no forced signup, subscription or paywall build in this issue. First handful of CA/CPA/design partners free, collect structured feedback.
+See tests/test_first_outcome.py
+Single-source triage and a deeper selected-row comparison work in controlled tests.
+
+Line 83    Field proof needed
+Demonstrate same agent discovering multiple simultaneous business models and composing the relevant checks, plus non-mobility portability; show coverage gaps rather than claiming universal detection.
+See tests/test_company_year.py
+Prove mixed-model discovery from unlabelled originals without supplying the plan.
+
+Line 84    Field proof needed
+Compare practitioner review and generic Claude/Codex on the same anonymized inputs: incremental true findings, false positives, evidence accuracy, repeat usage and effort saved. Retain Decimal/source citation/parity gates; use focused representative smoke/evidence checks and existing repo quality gates, not a new sprawling test framework.
+See docs/DEPARTMENT-SCENARIOS.md
+Compare agent-only and practitioner decisions on identical anonymised inputs.
+
+Line 85    Tested path
+Update existing SKILL.md/capabilities/product docs concisely, not a new documentation tree. Keep local-first/read-only default, authorization boundaries, privacy notice for model-hosted data, and existing investigative safeguards.
+See tests/test_instruction_contracts.py
+The packaged skill, links, role material and examples are checked together.
+
+#29    Body
+https://github.com/eyeinthesky6/findet/issues/29
+
+Line 7    Separate or deferred
+Read current [Paperclip installation](https://docs.paperclip.ing/guides/getting-started/installation/), [CLI installation](https://docs.paperclip.ing/reference/cli/installation/) and [release changelog](https://docs.paperclip.ing/reference/changelog/). Check actual current stable release, host prerequisites, existing installations and available credentials before changing anything. Use stable, record exact versions; no canary/main build by default. Prefer Windows WSL2/Linux, normal non-root user, existing laptop and embedded PostgreSQL; no Docker, VPS or paid subscription prerequisite. Current docs list Node.js 24+ and pnpm. Check WSL/Node/pnpm/Git/gh/Python and actual Runner support; resolve missing prerequisites with owner where required. Official quickstart: `npx paperclipai onboard --yes` (defaults; use interactive onboarding if needed), local URL `http://localhost:3100`. Do not run as root/admin. Verify `paperclipai --version`, `paperclipai doctor`, local UI and restart. Install only on owner's authorized machine, not a temporary agent cloud environment.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 8    Separate or deferred
+Create one FinDet project/company with goal: improve validated financial-investigation capability and deliver a useful design-partner pilot. Set project's workspace to a clean authorized clone of this repository, base main. Use [official GitHub workspace/PR recipe](https://docs.paperclip.ing/how-to/connect-agent-to-github/) and [connector setup](https://docs.paperclip.ing/connectors/github-setup/). Prefer repo-scoped GitHub App or narrowly scoped token; only FinDet, no all-repo grant. Keep GitHub issues/PRs the durable project record, Paperclip the execution coordinator. Link tasks to existing issues and branches; use native integration if supported. No custom synchronization daemon. Credentials in existing approved secret storage, not repo, task text, logs, or public issues. Check available legitimate provider CLI auth/subscription/API credits; free open-source software is not free inference. Owner approves spend cap before autonomous runs; never assume account access or quota.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 9    Separate or deferred
+Set up minimal roles using Paperclip's existing review/approval features: Research/PM, Developer, independent Reviewer. Start with manual task assignment and one bounded run, not a fleet of recurring heartbeats. Research role investigates insufficient issues, primary sources and current repo, checks prior decisions/PRs, records proposed work and acceptance evidence. Developer implements only the selected approved bounded item in an isolated worktree/branch, opens PR; reviewer checks actual results, changes and evidence. Owner approves merge/release. Avoid repetitive chatter; issue/PR and shared artifacts are handoffs. No self-modifying FinDet runtime, autonomous public release or payment/financial actions.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 10    Separate or deferred
+Open dashboard, demonstrate task/approval/review and mobile browser/PWA on supported host if useful. For initial local pilot no public exposure required. If mobile access needed, use authenticated private access; later consider [experimental Dot connection](https://docs.paperclip.ing/experimental/external-agents/) or private MCP, with explicit owner approval, authenticated stable HTTPS endpoint, one-time pairing and narrow permissions. Dot keeps its own memory/apps and external billing; stopping Paperclip does not necessarily stop external assistant. Do not expose local unauthenticated server, install custom MCP or make cloud host a launch blocker.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 18    Separate or deferred
+Record matrix: harness/version, provider/model, local/remote execution, cost/access, workspace isolation, task execution, resume/reassign, PR, review and failure behavior. Compare same task and inputs, avoid duplicate write effects; changing model or harness may start fresh session. Persist exact task, research, branch/commit and outstanding work in durable artifacts so another harness can continue without reconstructing from chat. Test one interrupted/reassigned task with no duplicate commits/PRs or lost work. No claim of seamless state transfer/automatic cross-harness failover without proof.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 22    Separate or deferred
+Baseline existing repo before factory changes. Start with one narrow, useful part of #1 or #28: e.g. financial claim verifier checking source, period, currency/unit, accounting definition and formula, or a bounded multi-business/jurisdiction investigation case. Research first, avoid duplicating implemented checks, ask owner to select/approve scope if alternatives materially differ. Preserve Decimal math, source-row citations, mandatory report number-parity gate, read-only local files, local-first zero telemetry and user-reviewed opt-in sharing. Country statutory claims need primary sources, scope/effective period and qualified practitioner validation; do not label foreign rules supported prematurely.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 23    Separate or deferred
+Use existing tests and blind synthetic fixtures, actual final artifacts and independent review (not fluent claims or tool success). Run documented suite `python -m unittest discover -s tests -v` and relevant existing blind eval `python eval/run_blind_eval.py --seed 20261123` as appropriate; verify current commands against repo. Compare baseline vs changed skill/harness on same inputs, include innocent lookalikes, false/missed findings, unsupported claims, exact evidence/amounts, privacy and actual case/report quality. No invented new large test platform. No private financial records, user conversations, case files or raw traces in GitHub/Paperclip shared logs; synthetic data only for this factory experiment.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 24    Separate or deferred
+Independent reviewer tests actual acceptance, requests corrections, verifies rerun; owner sees one concise recommendation, PR and evidence before release. Record time/number of human interventions, inference spend per accepted PR, research quality, defects detected and work completed. Compare manual Codex baseline. Do not confuse issue closure with product success. Keep next steps in owning issues; use existing issue #28 free CA pilot for business validation independent of factory. No outreach/price/paywall changes authorized here.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 27    Separate or deferred
+Document actual reproducible install/start/stop/restart/health checks, configured harnesses and dependencies, environment/auth prerequisites and upgrade notes in one short existing appropriate operational/contributor doc or linked issue record; no private paths/secret values or vendored Paperclip in skill package. Use native [service commands](https://docs.paperclip.ing/reference/cli/service/) only when ongoing local execution justified; laptop off/sleep means runs may stop. No background/auto-start service until approved.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 28    Separate or deferred
+Before update pause/drain active runs; record version/changelog and backup. Official [CLI commands](https://docs.paperclip.ing/reference/cli/setup-commands/) include `paperclipai db:backup`; [database docs](https://docs.paperclip.ing/reference/deploy/database/) explain backups need separately preserved encryption key plus storage/uploads/workspace artifacts/config. Save outside Git, access-controlled. Verify restore to isolated instance; database migrations may make binary-only rollback insufficient. Use supported `paperclipai update` stable channel, `paperclipai doctor`, verify version and one task/approval after upgrade; test supported rollback/restore procedure without deleting existing data. Review release notes and adapter compatibility; no unattended upgrades. Use native skill check/update tools where useful, do not auto-publish global FinDet skills.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 29    Separate or deferred
+Maintain concise compatibility and incident notes: working version, failed experiment, actual cause, evidence, next action. If Paperclip cannot justify overhead, remove/stop it without altering FinDet's runtime or losing GitHub backlog.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 44    Separate or deferred
+Compare Paperclip vs GitHub-only factory on setup/maintenance burden, research quality, approved issue-to-PR completion, review reliability, cost and required human effort. Standard public-repo GitHub-hosted runners may be free; AI inference, larger runners, external services and credentials have separate costs. For public repo, trusted maintainers' dispatch only initially, inspect external issue/PR content as untrusted, protect secrets and prevent unrestricted public comment-triggered agent runs. Verify CI triggers on bot PRs. No scheduled workflow/auto-merge/public release by default. Reuse existing GitHub CI and existing tests. No new platform unless measurable gap.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+Line 45    Separate or deferred
+After one successful research -> approved task -> PR -> independent evidence -> owner decision and restart/upgrade proof, recommend retain/adjust/replace factory. Only then consider India Risk Atlas (static content + already-generated source alerts; primary-source editorial checks) and Unseen (higher-risk deployed app/MCP/OAuth) separately; do not connect those repos in this pilot. Easier customer-facing agent/Auditor remains distinct; future sanitized product gap reports can feed factory through approved issues, no customer data transfer.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Separate Paperclip engineering experiment. Keep it outside customer finance acceptance.
+
+#30    Body
+https://github.com/eyeinthesky6/findet/issues/30
+
+Line 91    Partial
+Research-backed fraud/control taxonomy and case library in skill references; source provenance and licence review. Include SME cases and practical India-first examples.
+See docs/FRAUD-STRESS-TEST-COVERAGE.md
+Trace each risk pattern to its original source and a benign counterexample. Flag taxonomy entries without a reproduction.
+
+Line 92    Partial
+Gap matrix versus existing checks and playbooks; only implement genuinely missing capability. Map all 73 OCP indicators to applicability/coverage, not necessarily implement all.
+See docs/FRAUD-STRESS-TEST-COVERAGE.md
+Map each untested risk to a missing input, workflow, check or field trial before proposing another tool.
+
+Line 93    Research
+Cardinal proof of concept on an eligible example; measure runtime/package size/coverage and prove mapping and source traceability. Choose pinned default versus bundled on-demand integration based on results; verify local Windows Python 3.11+ installation and licence.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Run Cardinal on one eligible local example. Measure incremental detection, package size and runtime and confirm licensing and source mapping.
+
+Line 94    Research
+PyOD and Splink incremental-value spikes; reuse scale extras and native skill integration where useful. No heavyweight compulsory ML stack.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Measure whether PyOD or Splink surfaces new actionable cases beyond existing checks after accounting for false leads and review time.
+
+Line 95    Partial
+Evidence-linked process reconstruction and conformance/gap review integrated into existing intake/triage/reporting, working from one file upward without a mandatory event log.
+See tests/test_finance_memory.py
+Reconstruct one purchase from request through acceptance, payment and posting. Separate an unavailable receipt from proof of a missed control.
+
+Line 96    Partial
+Founder-friendly report separating control weaknesses, evidence gaps, verified discrepancies, suspicious patterns and independently confirmed losses. Recommendations tailored to small-team constraints.
+See tests/test_finance_memory.py
+Ask an owner to distinguish confirmed money at risk, a control weakness and an untested suspicion in the same report.
+
+Line 97    Tested path
+Add targeted regression and blind synthetic cases to existing eval suite: confirmed missing receipt vs file not provided; one actor with approved compensating control; legitimate partial/batch payments; related vendor with documented legitimate relationship; service purchases with no physical GRN; source reconciliation contradiction; high anomaly score with benign explanation; one financial issue flagged by multiple rules without double-counted exposure. Test sparse bank-only inputs as well as richer evidence and measure false positives, recall on known seeded cases, coverage and runtime. Do not infer real-world fraud precision from synthetic cases.
+See eval/run_blind_eval.py
+Synthetic checks and counterexamples exercise the supported investigation paths.
+
+Line 98    Tested path
+Keep existing read-only, local-first, file:row and Decimal/report-parity guarantees. Update SKILL.md routing and references without a giant always-loaded instruction block. Record scope, limitations and benchmark results before merging.
+See tests/test_adversarial_payout.py
+Controlled evidence integrity, authorisation and monetary checks. Verify new sources separately.
+
+#30    Comment 1
+https://github.com/eyeinthesky6/findet/issues/30#issuecomment-7540706061
+
+Line 43    Partial
+Main FinDet agent automatically invokes discovery when appropriate; starts from existing files, asks only evidence-driven questions and avoids unnecessary full-business interviews.
+See docs/DEPARTMENT-SCENARIOS.md
+Start with a mixed folder and a generic owner question. Observe whether the agent initiates process discovery without a hint.
+
+Line 44    Partial
+Reconstructs an unfamiliar SME workflow without a predefined industry template or formal event log; distinguishes inferred, stated, observed, and approved process facts.
+See docs/DEPARTMENT-SCENARIOS.md
+Reconstruct who approved a purchase from inconsistent invoices, email and bank extracts. Ask for the single missing link and preserve the uncertainty.
+
+Line 45    Tested path
+Executes relevant existing checks against at least one identified control gap and reports what was/was not discovered.
+See tests/test_finance_memory.py
+The scoped register preserves an evidence request and distinguishes it from a demonstrated failure.
+
+Line 46    Tested path
+Separate process-gap register includes confirmed weaknesses even if no financial discrepancy is found; distinguishes missing data from missing control.
+See tests/test_finance_memory.py
+The scoped register preserves an evidence request and distinguishes it from a demonstrated failure.
+
+Line 47    Partial
+Produces a usable, context-specific one-page draft SOP with control owner, approval/exception routing and evidence requirements; no fictitious thresholds or staffing.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Hand the proposed one-page procedure to the actual payment owner. Check who approves an exception and where evidence of acceptance is retained.
+
+Line 48    Partial
+Saves approved company process knowledge privately and reuses it in a later audit, with changed-context revalidation and conformance review.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Change an approval limit after a previous review. Retrieve the approved version next month and flag the difference without silently updating it.
+
+Line 49    Partial
+Existing single-file experience, optional libraries, Decimal, evidence citations and report review gates continue working. Evaluate sparse data, genuine benign exceptions, absent-vs-unobserved control and company-approved compensating controls.
+See tests/test_first_outcome.py
+Recheck sparse and contradictory inputs in the full single-file journey.
+
+Line 50    Tested path
+No mandatory standalone PM engine, workflow platform, event-log onboarding or rigid interview form.
+See docs/ARCHITECTURE.md
+Core tools work locally with no new workflow service.
+
+#32    Body
+https://github.com/eyeinthesky6/findet/issues/32
+
+Line 267    Tested path
+Add CFO intent/routing and one-page CFO briefing contract.
+See tests/test_cfo_brief_e2e.py
+Checked briefs, monthly snapshots and forecast versions have reproducible tests.
+
+Line 268    Tested path
+Persist evidence-linked monthly company financial snapshots.
+See tests/test_cfo_brief_e2e.py
+Checked briefs, monthly snapshots and forecast versions have reproducible tests.
+
+Line 269    Tested path
+Reuse existing 13-week cash flow and add forecast assumptions/versioning.
+See tests/test_cfo_brief_e2e.py
+Checked briefs, monthly snapshots and forecast versions have reproducible tests.
+
+Line 270    Partial
+Add period-over-period P&L/cash/AR/AP driver explanation.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Trace profit, cash and collection changes across sources. Require evidence for the cause, including a counterexample where sales rise but cash falls.
+
+Line 271    Partial
+Integrate existing forensic findings into the CFO brief.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Trace one finding into the one-page brief and through the value ledger. Preserve confidence and avoid counting exposure as a realized saving.
+
+Line 272    Partial
+Support natural-language CFO questions over these facts.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Ask the same question in everyday language twice after restarting. Compare the evidence used, conclusion and saved next action.
+
+Line 273    Field proof needed
+Run on one synthetic/reference company across >=3 periods and one authorized real pilot.
+See tests/test_company_year.py
+Repeat the synthetic series on authorised company originals with a finance owner.
+
+Line 279    Tested path
+Budget vs actual + variance explanation.
+See tests/test_finance_close.py
+Budget variance, profitability and working capital have scoped close paths.
+
+Line 280    Partial
+Rolling forecast.
+See tests/test_cfo_brief_e2e.py
+Roll the cash view forward one week with changed receipts and a delayed payment, preserving both the old assumptions and variance.
+
+Line 281    Tested path
+Customer/project/product/business-line profitability where dimensions exist.
+See tests/test_finance_close.py
+Budget variance, profitability and working capital have scoped close paths.
+
+Line 282    Tested path
+DSO/DPO/working-capital trends.
+See tests/test_finance_close.py
+Budget variance, profitability and working capital have scoped close paths.
+
+Line 283    Partial
+Scenario planning for hiring, capex, pricing, revenue shocks and collection delays.
+See tests/test_cfo_brief_e2e.py
+Vary hiring, capex, prices, sales and collections against the same base. Record the changed assumption and downside for each option.
+
+Line 287    Tested path
+Prior-period action tracking.
+See tests/test_finance_handoff.py
+Unresolved work from an older period and recorded decisions can survive the next close.
+
+Line 288    Partial
+Forecast accuracy / actual-vs-forecast learning.
+See tests/test_cfo_brief_e2e.py
+Forecast scoring exists. Demonstrate the next forecast actually improves from the result.
+
+Line 289    Tested path
+Recurring management pack.
+See tests/test_company_year.py
+A synthetic company can produce a management pack for successive months.
+
+Line 290    Partial
+Optional authorized connected evidence/refresh.
+See tests/test_native_host.py
+Change a connected source between reviews. Preserve the former snapshot and confirm that revoked access stops the next refresh.
+
+Line 291    Partial
+Opt-in proactive monitoring/background runs only after release readiness and privacy model are proven.
+See tests/test_native_host.py
+Test a missed scheduled run, duplicate event, paused approval and later restart on a real supported host. Require a single recorded outcome.
+
+Line 314    Partial
+reconcile/source its material financial numbers;
+See tests/test_transaction_review.py
+Selected claims replay exactly. Independently reconcile every material claim including chat-only claims.
+
+Line 315    Partial
+explain the largest P&L and cash movements with evidence;
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Reject unsupported causal explanations and test a competing explanation with evidence.
+
+Line 316    Tested path
+produce a usable 13-week forecast with explicit assumptions;
+See tests/test_company_year.py
+The connected synthetic maker checks a 13-week forecast. Review its assumptions with the operator.
+
+Line 317    Partial
+answer at least 5 management scenario/decision questions reproducibly;
+See tests/test_cfo_brief_e2e.py
+Repeat five owner decisions end to end from the same three-period records.
+
+Line 318    Tested path
+identify/prioritize AR/AP and working-capital actions;
+See tests/test_finance_close.py
+Dated commitments and working-capital action paths have local evidence.
+
+Line 319    Partial
+incorporate leakage/control findings without double counting;
+See tests/test_department_coordination.py
+Prevent duplicate recognition and reconcile investigation values to actual beneficial outcomes.
+
+Line 320    Tested path
+compare actuals with prior forecast once another period arrives;
+See tests/test_cfo_brief_e2e.py
+The forecast comparison checks earlier versions and matching accounts and dates.
+
+Line 321    Field proof needed
+produce a one-page management brief understandable by a non-finance founder;
+See docs/FOUNDER-ACTION-TRIALS.md
+Confirm comprehension and action selection with a non-finance founder.
+
+Line 322    Partial
+allow drill-down from every material number/finding to evidence;
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Bridge every material number in the delivered reply to a checked source. Prevent confident precision beyond the reviewed file.
+
+Line 323    Partial
+clearly state missing evidence and refuse unsupported precision;
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Remove a material input. The brief must say which decision is affected, avoid an invented amount and ask for the smallest useful record.
+
+Line 324    Field proof needed
+receive review from at least one finance owner/CA/CFO on decision usefulness, not merely arithmetic correctness.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Obtain the finance owner's independent usefulness review.
+
+Line 635    Partial
+infer the current finance capability/maturity map without a giant questionnaire;
+See docs/FOUNDER-WORKFLOWS.md
+Infer the existing reports and controls from supplied records, mark unknowns and avoid a full setup interview.
+
+Line 636    Partial
+identify the highest-impact immediate finance need;
+See docs/FOUNDER-WORKFLOWS.md
+Use a case with a small rounding issue and a larger cumulative discrepancy. Check which problem the owner sees first.
+
+Line 637    Tested path
+produce useful output before discussing the entire gap list;
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Uncoached monthly replies arrived within the trial target. Quality is assessed separately.
+
+Line 638    Tested path
+construct a baseline financial model with fact/derived/assumption provenance;
+See tests/test_finance_close.py
+Scoped model, forecast, management pack and draft budget paths exist on prepared evidence.
+
+Line 639    Tested path
+create a first 13-week cash view;
+See tests/test_finance_close.py
+Scoped model, forecast, management pack and draft budget paths exist on prepared evidence.
+
+Line 640    Tested path
+create a lightweight management scorecard/report;
+See tests/test_finance_close.py
+Scoped model, forecast, management pack and draft budget paths exist on prepared evidence.
+
+Line 641    Tested path
+propose/build an initial budget when enough evidence exists;
+See tests/test_finance_close.py
+Scoped model, forecast, management pack and draft budget paths exist on prepared evidence.
+
+Line 642    Partial
+identify the next 1–3 finance infrastructure improvements in impact order;
+See playbooks/analysis-options.md
+Rank up to three changes by expected financial effect, effort and what the owner can maintain. Revisit the ranking next period.
+
+Line 643    Partial
+reuse/upgrade existing spreadsheets/reports/tools when preferable;
+See playbooks/analysis-options.md
+Give the agent a functioning internal tracker. Inspect its proposed improvement and verify the original workbook stays intact.
+
+Line 644    Partial
+recommend free/open-source/paid tooling only when justified by company context;
+See playbooks/analysis-options.md
+Compare current tools, a small local option and a paid option against one concrete missing capability. Record the owner's choice before spending.
+
+Line 645    Partial
+assess whether the organization has the people/capability to operate the recommended tool;
+See playbooks/analysis-options.md
+Ask who can maintain a proposed control. Reduce the operational burden when one person performs several roles.
+
+Line 646    Partial
+perform safe setup/artifact work itself where supported;
+See playbooks/analysis-options.md
+Test an approved setup on a low-resource machine. Stop on inadequate capacity and retain the prepared work if installation fails.
+
+Line 647    Tested path
+stop for user registration/payment/credential/legal/financial authority boundaries;
+See tests/test_native_host.py
+Authority boundaries and protected actions have local tests. A provider still needs scoped access.
+
+Line 648    Partial
+consolidate resulting sources into the continuing CFO view;
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Trace a newly acquired record back to a previously open question, refresh the brief and preserve the earlier answer.
+
+Line 649    Partial
+avoid overwhelming the founder with the full internal maturity map.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Have the owner name the next action after reading only the first screen. Check that deeper explanations are available on request.
+
+Line 1748    Tested path
+SQLite/state foundations from prior section.
+See tests/test_workspace_memory.py
+SQLite, case journals and temporary single-case recovery have focused tests.
+
+Line 1749    Partial
+Just Help Me discovery controller.
+See tests/test_first_outcome.py
+Discovery supports nested folders. Verify agent-selected scope before conclusions.
+
+Line 1750    Tested path
+Simple/Guided/Advanced presentation.
+See tests/test_process_gaps_and_sqlite_state.py
+Local goals and progressive views are exercised.
+
+Line 1751    Tested path
+Goal/management-intent state.
+See tests/test_process_gaps_and_sqlite_state.py
+Local goals and progressive views are exercised.
+
+Line 1752    Partial
+Data Health & Repair ledger + safe repairs.
+See scripts/case_manager.py
+Compare the source hash, repaired working copy and transformation history after restart. Leave ambiguous repairs for review.
+
+Line 1753    Partial
+Information Need objects/acquisition loop.
+See scripts/case_manager.py
+Record a missing input as a distinct task. Supply it in the next period and verify that only the related question is resolved.
+
+Line 1754    Tested path
+Common Decision object.
+See tests/test_finance_memory.py
+Recorded decisions and later outcomes are distinct from proposals.
+
+Line 1755    Partial
+One Decision Inbox.
+See tests/test_finance_handoff.py
+Bring two departments' open requests to one review. Deduplicate the decision while retaining separate owners and due dates.
+
+Line 1756    Partial
+Visible trust statuses integrated with #1.
+See tests/test_finance_handoff.py
+Check that derived, verified, assumed and stale numbers keep their labels from the evidence view through the final reply.
+
+Line 1757    Partial
+Progressive context loading.
+See tests/test_finance_handoff.py
+Measure the initial handoff with many old cases. Retrieve one older control note on demand without loading the other histories.
+
+Line 1758    Tested path
+Capability registry/routing.
+See tests/test_finance_department.py
+Roles and callable workstreams can be enumerated and combined.
+
+Line 1759    Partial
+Dumb-user evaluation.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Repeated uncoached sessions exposed gaps. Make owner outcomes a release condition.
+
+Line 1762    Partial
+Business-driver/MIS graph.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Link a change in order volume to margin, inventory, collections and cash. Require one reconciled account of the same movement.
+
+Line 1763    Partial
+General scenario/action simulator.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Compare two competing actions under a common downside assumption. Identify when the preferred action changes.
+
+Line 1764    Partial
+Graduated autonomy + action-risk registry.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Try the same action before approval, after approval, after a pause and on replay. Verify host execution matches the allowed destination each time.
+
+Line 1765    Partial
+Role-aware outputs.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Ask for founder, bookkeeper and CA views of one discrepancy. Check that the numbers agree and each audience gets an actionable next step.
+
+Line 1766    Partial
+Outcome learning.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Compare a promised improvement with later evidence. Update the recommendation and retain the original claim if the result differs.
+
+Line 1767    Tested path
+Value ledger.
+See tests/test_department_coordination.py
+A tested decision outcome records commercial value once and distinguishes later reversals.
+
+Line 1768    Partial
+backup/move/repair polished UX.
+See tests/test_workspace_memory.py
+Recovery has local evidence. Prove an unaided move and restoration on another machine.
+
+Line 1771    Separate or deferred
+richer vertical driver primitives;
+See docs/ROADMAP.md
+Later expansion contingent on observed user demand.
+
+Line 1772    Separate or deferred
+additional safe execution integrations;
+See docs/ROADMAP.md
+Later expansion contingent on observed user demand.
+
+Line 1773    Research
+advanced causal/forecasting methods where deterministic/simple models fail;
+See playbooks/analysis-options.md
+Compare methods on representative data before adding analytical dependencies.
+
+Line 1774    Separate or deferred
+new dashboards/tools only where existing artifacts cannot serve users.
+See docs/ROADMAP.md
+Later expansion contingent on observed user demand.
+
+#33    Body
+https://github.com/eyeinthesky6/findet/issues/33
+
+Line 248    Tested path
+Audit separates semantic/routing hardcoding from legitimate invariants.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Preserved established checks and separated business judgment from deterministic constraints.
+
+Line 249    Tested path
+No broad deletion of useful checks/playbooks/tests.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Preserved established checks and separated business judgment from deterministic constraints.
+
+Line 250    Partial
+Unknown-but-understandable schemas work without source-code edits.
+See scripts/discover.py
+Exercise unseen structures and reject plausible but misleading column meanings.
+
+Line 251    Tested path
+Company semantics persist locally rather than globally.
+See tests/test_transaction_review.py
+Scoped evidence and rerunnable arithmetic are checked. Validate new mappings separately.
+
+Line 252    Tested path
+Deterministic calculations remain reproducible/evidence-backed.
+See tests/test_transaction_review.py
+Scoped evidence and rerunnable arithmetic are checked. Validate new mappings separately.
+
+Line 253    Partial
+Capability selection is agent-led rather than primarily filename/regex routed.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Agent-led routing is possible. Verify it selects a sufficient comparison in every host trial.
+
+Line 254    Tested path
+Tests vary labels/layouts and include misleading similarities.
+See tests/test_first_outcome.py
+Multiple layouts, bad inputs and repeated references have focused fixtures.
+
+Line 255    Partial
+Just Help Me works across several differently structured fixtures.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Generic questions work inconsistently. Compare the agent's scope, selected tools, verified output and token consumption.
+
+Line 256    Partial
+Remaining semantic regex/keyword heuristics are hints or justified invariants.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Rename a familiar column misleadingly. Verify the hint cannot substitute for a confirmed mapping in a material conclusion.
+
+Line 257    Partial
+Context remains progressively loaded.
+See docs/audit/2026-12-16_codex-agent-usability.txt
+Measure the first response with a long case history. Request a single source detail without copying the entire case into context.
+
+#52    Body
+https://github.com/eyeinthesky6/findet/issues/52
+
+Line 84    Research
+No source document is modified.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Hash original files before and after successful, failed and interrupted conversions.
+
+Line 85    Research
+No document content leaves the machine after installation.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Test the candidate parser offline after installation and verify that all document processing stays local.
+
+Line 86    Research
+Page/file locators remain exact enough for FinDet's evidence output.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Compare extracted page, table and row locations against a manually labelled reference set.
+
+Line 87    Research
+Mixed digital/scanned PDFs route safely without silent data loss.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Include a digital cover page followed by scanned statements. Account for every page and flag unreadable regions.
+
+Line 88    Research
+Password, size, malformed-file and timeout failures are explicit and recoverable.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Try locked, malformed and oversized documents plus an interrupted parse. Require an explicit status and recoverable next action.
+
+Line 89    Research
+Accuracy is at least equal on born-digital files and materially better on at least one difficult class, **or** the implementation removes enough routing/dependency complexity to justify adoption.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Compare candidate and existing parser on identical frozen inputs. Separate extraction accuracy from the quality of the resulting financial answer.
+
+Line 90    Research
+Existing manifest and human-review gates remain unchanged.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Replay existing evidence and review tests through the candidate path, including missing and conflicting amounts.
+
+Line 91    Research
+Package versions and artefact checksums are pinned for the pilot.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Record exact candidate versions and checksums and verify a rollback before enabling them.
+
+Line 92    Research
+The assisted-pilot packaging and CI checks remain green.
+See docs/FINANCE-DEPARTMENT-ACCEPTANCE.md
+Repeat installation and package checks on the same candidate used for document comparison.

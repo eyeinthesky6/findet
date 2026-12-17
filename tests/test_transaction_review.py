@@ -1,14 +1,20 @@
 """A real CLI restart must recover the work from the case, without host memory."""
+from __future__ import annotations
+
 import json
+import shutil
 import subprocess
 import sys
-from typing import Any
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _run
 
 
-def _data(tmp_path, monkeypatch):
+def _data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     path = tmp_path / "dispatch.csv"
     path.write_text('day,region,fee,weight,waybill,flag\n'
@@ -17,8 +23,8 @@ def _data(tmp_path, monkeypatch):
     return path
 
 
-def _review(path):
-    cmd = ("transaction_review.py", "--input", path, "--date", "day", "--periods", "2025-04", "2025-05",
+def _review(path: Path) -> tuple[str, ...]:
+    cmd = ("transaction_review.py", "--input", str(path), "--date", "day", "--periods", "2025-04", "2025-05",
            "--sum", "fee", "--distinct", "waybill", "--group-by", "region", "--ratio", "fee", "weight")
     preview = _run(*cmd)["facts"]
     assert any("total fee / total weight" in v and "(-55.00%)" in v for v in preview.values())
@@ -31,7 +37,116 @@ def _review(path):
             "--verify", "Compare the signed register.")
 
 
-def test_owner_review_replay_and_resume(tmp_path, monkeypatch):
+def test_preview_repeat_preserves_only_calculation_and_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _data(tmp_path, monkeypatch)
+    cmd = ("transaction_review.py", "--input", path, "--group-by", "region", "--sum", "fee",
+           "--date", "day", "--where", "flag=N", "--where", "region=S, East", "--authorize-files")
+    result = _run(*cmd)
+    assert "--authorize-files" not in result["repeat_args"]
+    assert _run(cmd[0], *result["repeat_args"])["facts"] == result["facts"]
+    rejected = _run(*cmd, "--pick", "stale", "--request", "Check fees.", expected=1)
+    assert rejected["passed"] is False and rejected["saved"] is False
+    assert rejected["facts"] == result["facts"] and rejected["repeat_args"] == result["repeat_args"]
+    assert not (tmp_path / "findet-cases").exists()
+
+
+def test_local_question_survives_missing_hook_and_is_answered_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case = Path(_run(*_review(_data(tmp_path, monkeypatch)))["case_dir"])
+    question = "What can we safely commit?"
+    capture = ("case_manager.py", "record-input", "--case-dir", case, "--kind", "request", "--text", question,
+               "--request-key", "local-turn")
+    ref = _run(*capture)["id"]
+    assert ref == _run(*capture)["id"]
+    answer = ("transaction_review.py", "--case-dir", case, "--request-ref", ref,
+              "--action", "Check the payment schedule.", "--challenge", "Timing may shift.",
+              "--verify", "Obtain the next 30 days of obligations.", "--wait-for", "Bank statement")
+    assert _run(*answer, "--request", "Different question", expected=1)["error"]
+    assert "--action" in _run(*answer, "--action", "We have 30 days of cash.", expected=1)["error"]
+    assert "--action" in _run(*answer, "--action", "We have cash for the next 30 days.", expected=1)["error"]
+    assert _run(*answer, "--action", "Budget for the next 30 days is 900.", expected=1)["error"]
+    saved = _run(*answer)
+    assert saved["passed"] and saved["open_task"] == _run(*answer)["open_task"]
+    view = _run("finance_operations.py", "next", "--brief")["handoff"]
+    assert any(t.get("request_ref") == ref and t["step"] != "review_request" for t in view["items"])
+    assert not any(t["step"] == "review_request" and t["id"] == ref for t in view["items"])
+    assert (case / "user-inputs.jsonl").read_text(encoding="utf8").count(question) == 1
+
+
+def test_checked_facts_reused_across_rewrites_and_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    source = tmp_path / "returns.csv"
+    source.write_text("kit,charged,refunded,currency\n" + "".join(
+        f"kit{i},{100 + i}.10,{99 + i}.91,INR\n" for i in range(8)))
+    cmd = ("transaction_review.py", "--input", str(source), "--source-period", "2026-05",
+           *(v for n in range(2, 10) for v in ("--tie", f"B{n}=C{n}")))
+    selected = list(_run(*cmd)["facts"])
+    advice = ("--action", "Compare refunds.", "--verify", "Check the bank.", "--challenge", "Timing may differ.")
+    result = _run(*cmd, "--business", "Depot", "--request", "How did returns go?", "--pick", *selected, *advice)
+    case = Path(result["case_dir"])
+    resume = (cmd[0], "--case-dir", str(case))
+    facts = _run(*resume, "--facts")["facts"]
+    assert list(facts) == result["fact_ids"] and len(facts) == 8
+    assert "charged INR 100.10 compared with refunded INR 99.91. Difference INR 0.19" in next(iter(facts.values()))
+    assert all("INR" in v and "0.19" in v and "Depot" in v and "2026-05" in v for v in facts.values())
+    draft = case / "working" / "rewrite.txt"
+    review = ("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", draft)
+    tokens = "\n".join("{{fact:" + key + "}}" for key in facts)
+    draft.write_text("Please check the return differences.\n" + tokens, encoding="utf8")
+    rewritten = _run(*review)
+    assert rewritten["checked"]["transaction_facts"] == 8
+    answer = Path(rewritten["owner_file"]).read_bytes().decode("utf8")
+    assert answer == rewritten["rendered_answer"] and "{{fact:" not in answer
+    draft.write_bytes(answer.encode("utf8"))
+    assert _run(*review)["checked"]["transaction_facts"] == 8
+    draft.write_text("Another explanation.\n" + answer.splitlines()[1], encoding="utf8")
+    assert _run(*review)["checked"]["transaction_facts"] == 1
+    for wrong in (answer.replace("0.19", "-0.19"), answer.replace("INR", "USD"), answer.replace("2026-05", "2026-04"),
+                  "We decided to pay.\n" + tokens, "Loss INR 9999.\n" + tokens, "Net profit " + tokens):
+        draft.write_text(wrong, encoding="utf8")
+        assert "owner_file" not in _run(*review, expected=1)
+    again = _run(*resume, "--reuse", *facts, "--request", "Ask the lead to reconcile.", *advice,
+                 "--draft", "Can you compare these refunds?", "--draft-facts")
+    assert again["checked"]["transaction_facts"] == 8
+    assert all(line in Path(again["unsent_draft"]).read_text(encoding="utf8") for line in facts.values())
+    assert _run(*resume, "--reuse", "unknown", "--request", "Compare.", *advice, expected=1)["error"]
+    source.write_text("changed")
+    assert _run(*resume, "--facts", expected=1)["error"]
+
+
+def test_one_restart_after_copy_without_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _data(tmp_path, monkeypatch)
+    original = _run(*_review(source), "--review-at", "2099-01-01T12:00+05:30")
+    case = Path(original["case_dir"])
+    _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "constraint",
+         "--text", "Keep this internal.")
+    moved = tmp_path / "second-host"
+    local = moved / "findet-cases" / case.name
+    shutil.copytree(case, local)
+    history = local / "investigation-log.jsonl"
+    rows = [json.loads(s) for s in history.read_text(encoding="utf8").splitlines()]
+    for row in rows:
+        if row.get("owner_file"):
+            row["owner_file"] = original["owner_file"]
+    history.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf8")
+    monkeypatch.setenv("FINDET_WORKSPACE", str(moved))
+    response = _run("finance_operations.py", "next", "--brief")
+    view = response["handoff"]
+    assert response["index_status"] == "temporary_from_journal"
+    assert view["objective"] == "How are deliveries?"
+    assert view["latest_checked_answer"]["file"] == str(local / Path(original["owner_file"]).relative_to(case))
+    assert view["questions"][0]["fact_ids"] == original["fact_ids"]
+    assert view["message"]["text"] == "Can we reconcile the missing dispatch days?"
+    assert Path(view["message"]["file"]).is_relative_to(local)
+    assert view["recent_constraints"][0]["text"] == "Keep this internal."
+    assert view["next_responsibility"]["owner"] == "Dispatch"
+    assert view["next_responsibility"]["needed_by"].startswith("2099-01-01")
+    assert view["next_responsibility"]["reminder"] == "not_due"
+    assert view["notifications"]["status"] == "disabled"
+    assert view["awaiting_input"] and view["permissions"]["requires_approval"]
+    assert not (moved / ".findet-memory" / "index.sqlite3").exists()
+
+
+def test_owner_review_replay_and_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _data(tmp_path, monkeypatch)
     cmd = _review(path)
     result = _run(*cmd)
@@ -39,12 +154,17 @@ def test_owner_review_replay_and_resume(tmp_path, monkeypatch):
     case = Path(result["case_dir"])
     assert _run(*cmd)["open_task"] == result["open_task"]
     assert len(json.loads((case / "tasks.json").read_text())["tasks"]) == 2
-    assert "Can we reconcile" in Path(result["unsent_draft"]).read_text(encoding="utf8")
+    assert Path(result["unsent_draft"]).read_text(encoding="utf8").strip() == "Can we reconcile the missing dispatch days?"
     handoff = _run("finance_operations.py", "next", "--brief")["handoff"]
     assert handoff["last_decision_outcome"] is None
     assert handoff["questions"][0]["status"] == "proposed"
     assert "(-10.00%)" in handoff["questions"][0]["facts"][0]
     assert handoff["items"][0]["draft"]["status"] == "unsent"
+    assert handoff["items"][0]["draft"]["message_file"] == result["unsent_draft"]
+    assert handoff["message"]["file"] == result["unsent_draft"]
+    assert handoff["latest_checked_answer"]["file"] == result["owner_file"]
+    assert handoff["questions"][0]["fact_ids"] == result["fact_ids"]
+    assert handoff["notifications"]["status"] == "disabled"
     assert "Proposed next step" in result["answer"]
     assert "(-10.00%)" in result["chat_excerpt"]
     draft = case / "working" / "test.txt"
@@ -64,7 +184,7 @@ def test_owner_review_replay_and_resume(tmp_path, monkeypatch):
     assert stale["evidence_alerts"] and all("facts" not in q for q in stale["questions"])
 
 
-def test_conditional_counts_and_scope(tmp_path, monkeypatch):
+def test_conditional_counts_and_scope(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _data(tmp_path, monkeypatch)
     cmd = ("transaction_review.py", "--input", path)
     result = _run(*cmd, "--split-zero", "fee", "--group-by", "flag", "--where", "region=S, East")
@@ -80,7 +200,42 @@ def test_conditional_counts_and_scope(tmp_path, monkeypatch):
     assert "zero" in _run(*cmd, "--ratio", "fee", "fee", expected=1)["error"]
 
 
-def test_new_version_requires_fresh_review(tmp_path, monkeypatch):
+def test_source_totals_retain_exact_precision_across_periods_and_receipts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    path = tmp_path / "amounts.csv"
+    path.write_text("date,currency,amount\n2025-01-02,KWD,1.004\n2025-01-03,KWD,0.001\n2025-02-01,KWD,-0.000123456\n")
+    cmd = ("transaction_review.py", "--input", path, "--sum", "amount", "--date", "date")
+    assert any(line.endswith("1.004") for line in _run(*cmd, "--where", "date=2025-01-02")["facts"].values())
+    assert any(line.endswith("1.004876544") for line in _run(*cmd)["facts"].values())
+    periods = (*cmd, "--periods", "2025-01", "2025-02")
+    selected = next(k for k, v in _run(*periods)["facts"].items() if "1.005 to 2025-02 -0.000123456" in v)
+    saved = _run(*periods, "--pick", selected, "--request", "What changed?",
+                 "--action", "Check the reversal.", "--challenge", "Timing.", "--verify", "Compare the ledger.")
+    assert saved["passed"] and "1.005 to 2025-02 -0.000123456" in saved["answer"]
+
+
+def test_scope_is_consistent_across_grouped_and_signed_comparisons(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    cmd = ("transaction_review.py", "--input", first)
+    for field in ("company_id", "entity_id", "registration_id", "currency_code", "scale", "unit"):
+        first.write_text(f"{field},amount\nA,120\nB,45\n")
+        assert "Mixed scopes" in _run(*cmd, "--sum", "amount", expected=1)["error"]
+        assert _run(*cmd, "--group-by", field, "--sum", "amount")["facts"]
+        assert "Conflicting" in _run(*cmd, "--tie", "B2=B3", expected=1)["error"]
+    first.write_text("line,amount,currency_code\nCash,120,USD\n")
+    pair = (*cmd, "--also", second, "--tie", "A.B2=B.B2")
+    second.write_text("line,amount,currency\nCash,45,INR\n")
+    assert "Conflicting currency" in _run(*pair, expected=1)["error"]
+    second.write_text("line,amount,currency\nCash,45,USD\n")
+    assert "USD 120 vs 45" in next(iter(_run(*pair)["facts"].values()))
+    second.write_text("line,amount\nCash,45\n")
+    assert "Conflicting currency" in _run(*pair, expected=1)["error"]
+    first.write_text("currency,amount,currency_code\nINR,120,USD\n")
+    assert "Conflicting currency" in _run(*cmd, "--sum", "amount", expected=1)["error"]
+
+
+def test_new_version_requires_fresh_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     src = _data(tmp_path, monkeypatch).rename(tmp_path / "dispatch-2025.csv")
     result = _run(*_review(src))
     case = Path(result["case_dir"])
@@ -98,7 +253,7 @@ def test_new_version_requires_fresh_review(tmp_path, monkeypatch):
     assert handoff["items"][0]["draft"]["status"] == "review_required"
 
 
-def test_dedicated_intake_persists_only_the_turn_and_recovers_after_interrupt(tmp_path, monkeypatch):
+def test_dedicated_intake_persists_only_the_turn_and_recovers_after_interrupt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     case = Path(_run(*_review(_data(tmp_path, monkeypatch)))["case_dir"])
     question = "Is there room to expand?"
     event: dict[str, Any] = {"profile": "work", "hook_event_name": "pre_llm_call", "session_id": "thread",
@@ -106,10 +261,12 @@ def test_dedicated_intake_persists_only_the_turn_and_recovers_after_interrupt(tm
                        "conversation_history": ["never-store-this"]}}
     script = Path(__file__).parents[1] / "scripts" / "host_request.py"
 
-    def capture(data):
+    def capture(data: dict[str, Any]) -> dict[str, Any]:
         proc = subprocess.run([sys.executable, "-B", str(script), "--case-id", case.name, "--hermes-profile", "work"],
                               input=json.dumps(data), capture_output=True, text=True, check=True)
-        return json.loads(proc.stdout)
+        response = json.loads(proc.stdout)
+        assert isinstance(response, dict)
+        return response
 
     assert capture(dict(event, profile="private"))["status"] == "out_of_scope"
     assert capture(dict(event, extra=dict(event["extra"], parent_session_id="child")))["status"] == "out_of_scope"
@@ -127,7 +284,7 @@ def test_dedicated_intake_persists_only_the_turn_and_recovers_after_interrupt(tm
     assert view["last_decision_outcome"] is None
 
 
-def test_cumulative_review_matches_keys_and_distinguishes_old_from_new_differences(tmp_path, monkeypatch):
+def test_cumulative_review_matches_keys_and_distinguishes_old_from_new_differences(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     files = [tmp_path / name for name in ("first.csv", "second.csv", "third.csv")]
     header = "item,period,total,currency\n"
@@ -137,20 +294,135 @@ def test_cumulative_review_matches_keys_and_distinguishes_old_from_new_differenc
     cmd = ("transaction_review.py", "--input", files[0], "--also", files[1], "--also", files[2],
            "--roll-forward", "B", "C", "A")
     preview = _run(*cmd)
+    assert _run(cmd[0], *preview["repeat_args"])["facts"] == preview["facts"]
     assert (preview["comparisons"], preview["differences"], preview["rows_without_cumulative"]) == (6, 2, 1)
     facts = preview["facts"]
     assert "USD 13 vs 11" in list(facts.values())[1]
     assert any("USD 13 vs 13" in value for value in facts.values())
-    result = _run(*cmd, "--pick", *list(facts)[:2], "--request", "Is the issue resolved?",
+    result = _run(*cmd, "--pick", *list(facts)[:3], "--request", "Is the issue resolved?",
                   "--action", "Check the earlier difference.", "--challenge", "Possibly a correction.",
                   "--verify", "Inspect journals.")
-    assert result["checked"]["transaction_facts"] == 2
+    assert result["checked"]["transaction_facts"] == 3
+    assert all(line in result["chat_excerpt"] for line in list(facts.values())[:3])
     for row, reason in (("Fee,3,9,USD", "Repeated"), ("Other,3,9,USD", "missing"), ("Cost,3,9,GBP", "currency")):
         files[2].write_text(header + "Fee,-1,13,USD\n" + row + "\n")
         assert reason in _run(*cmd, expected=1)["error"]
 
 
-def test_signed_components_and_monthly_carry_are_replayed_from_both_sources(tmp_path, monkeypatch):
+def test_first_review_can_use_an_empty_standard_case_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = _data(tmp_path, monkeypatch)
+    folder = tmp_path / "findet-cases" / "returns"
+    folder.mkdir(parents=True)
+    cmd = (*_review(path), "--case-dir", str(folder))
+    marker = folder / "tasks.json"
+    marker.write_text("incomplete case")
+    assert "Recover" in _run(*cmd, expected=1)["error"]
+    assert marker.read_text() == "incomplete case"
+    marker.unlink()
+    saved = _run(*cmd)
+    assert Path(saved["case_dir"]) == folder and _run(*cmd)["owner_file"] == saved["owner_file"]
+    assert "Recover" in _run(*_review(path), "--case-dir", tmp_path / "findet-cases" / "other", expected=1)["error"]
+
+
+def test_opening_pattern_is_a_lead_until_selected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    header = "item,change,total,currency\n"
+    tool = "transaction_review.py"
+    first.write_text(header + "Sales,120,,USD\nCost,40,,USD\nNet,-80,-80,USD\n")
+    second.write_text(header + "Sales,60,,USD\nCost,30,,USD\nNet,30,110,USD\n")
+    only_carry = _run(tool, "--input", first, "--also", second, "--roll-forward", "B", "C", "A")
+    assert only_carry["nearby_source_rows"]["A.B3"] == {"label": "Cost", "activity": "40"}
+    assert "separate check" in only_carry["coverage_note"]
+    lead, = only_carry["unverified_patterns"]
+    assert lead == {"proposed_tie": "A.B4=A.B2-A.B3", "gap_if_applicable": "-160", "unit": "USD"}
+    assert all("-160" not in fact for fact in only_carry["facts"].values())
+    interim = _run(tool, *only_carry["repeat_args"], "--pick", *only_carry["facts"],
+                   "--request", "Can I rely on the trend?", "--action", "Reconcile the result.",
+                   "--challenge", "The classification may differ.", "--verify", "Inspect the ledger.")
+    assert interim["unverified_patterns"] == [lead] and "-160" not in interim["answer"]
+    resumed = _run("finance_operations.py", "next", "--brief")["handoff"]["questions"][0]
+    assert resumed["unverified_patterns"] == [lead] and "verify_pattern" in resumed
+    confirmed = _run(tool, *only_carry["repeat_args"], "--tie", lead["proposed_tie"])
+    assert any("left minus right -160" in line for line in confirmed["facts"].values())
+    check = (tool, *confirmed["repeat_args"], "--case-dir", interim["case_dir"], "--pick",
+             *confirmed["facts"], "--request-ref", resumed["request_ref"], "--action", "Check the sign.",
+             "--challenge", "An adjustment might explain it.", "--verify", "Obtain the signed report.")
+    assert _run(*check, "--draft", "New request", expected=1)["error"]
+    extra = _run(*check)
+    assert extra["passed"] and _run(*check)["owner_file"] == extra["owner_file"]
+    questions = _run("finance_operations.py", "next", "--brief")["handoff"]["questions"]
+    assert len(questions) == 2 and sum(bool(q.get("supporting_check")) for q in questions) == 1
+    assert {q["owner_file"] for q in questions} == {interim["owner_file"], extra["owner_file"]}
+    for cost in ("Other,30,,USD", "Cost,30,,GBP", "Cost,31,,USD", "Cost,,,USD"):
+        second.write_text(header + "Sales,60,,USD\n" + cost + "\nNet,30,110,USD\n")
+        assert "unverified_patterns" not in _run(tool, *only_carry["repeat_args"])
+
+
+def test_mixed_review_restarts_with_full_facts_and_an_unsent_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    header = "item,change,total,currency\n"
+    first.write_text(header + "Sales,120,120,USD\nCost,40,40,USD\nNet,-80,-80,USD\n")
+    second.write_text(header + "Sales,60,180,USD\nCost,30,70,USD\nNet,30,110,USD\n")
+    cmd = ("transaction_review.py", "--input", first, "--also", second, "--tie", "A.B4=A.B2-A.B3",
+           "--roll-forward", "B", "C", "A", "--source-period", "2025-11")
+    assert "source-period" in _run(*cmd, expected=1)["error"]
+    preview = _run(*cmd, "--source-period", "2025-12")
+    assert preview["differences"] == 2 and len(preview["facts"]) == 4
+    assert preview["starting_activity"] == {"A.B4": "Net"}
+    assert "nearby_source_rows" not in preview
+    assert preview["largest_gap_ids_by_scope"][0] in preview["facts"]
+    save = (cmd[0], *preview["repeat_args"], "--pick", *preview["facts"], "--request", "Can we expand?",
+            "--action", "Pause until the statements agree.", "--challenge", "Check the sign convention.",
+            "--verify", "Reconcile the profit entries.", "--draft", "Subject: Review`r`n`nPlease check the sign.")
+    assert "offset" in _run(*save, "--review-at", "2026-01-05", expected=1)["error"]
+    assert "qualitative" in _run(*save, "--impact", "Loss of USD 9999", expected=1)["error"]
+    save = (*save, "--impact", "The sign could reverse the decision.", "--review-at", "2026-01-05T09:00+05:30",
+            "--draft-facts")
+    result = _run(*save)
+    message = Path(result["unsent_draft"]).read_text(encoding="utf8")
+    assert message.startswith("Subject: Review\n\nPlease check the sign.\n")
+    assert all(line in message for line in preview["facts"].values())
+    assert "Pause until" not in message
+    assert result["checked"]["transaction_facts"] == 4 and _run(*save)["open_task"] == result["open_task"]
+    case = Path(result["case_dir"])
+    sources = json.loads((case / "evidence-manifest.json").read_text())["evidence"]
+    assert json.loads((case / "evidence-manifest.json").read_text())["case_meta"]["authorized_roots"] == [str(first), str(second)]
+    assert [s["period"] for s in sources] == ["2025-11", "2025-12"]
+    _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "constraint", "--text", "No external contact.")
+    resume = ("finance_operations.py", "next", "--brief")
+    summary = _run(*resume)["handoff"]
+    assert summary["recent_constraints"][0]["text"] == "No external contact."
+    question, = summary["questions"]
+    assert question["fact_count"] == 4 and question["impact"] in result["chat_excerpt"]
+    assert summary["items"][0]["needed_by"].startswith("2026-01-05")
+    full = _run(*resume, "--focus", question["id"])["handoff"]["questions"][0]
+    assert full["facts"] == list(preview["facts"].values()) and full["owner_file"] == result["owner_file"]
+    Path(result["unsent_draft"]).write_text("edited")
+    assert _run(*resume)["handoff"]["items"][0]["draft"] == {"status": "review_required"}
+    Path(result["owner_file"]).write_text("changed")
+    stale = _run(*resume)["handoff"]["questions"][0]
+    assert stale["answer_status"] == "changed" and "facts" not in stale and "impact" not in stale
+
+
+def test_attaching_a_file_does_not_imply_a_cross_period_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    first, second = tmp_path / "first.csv", tmp_path / "second.csv"
+    first.write_text("item,amount\nCost,2\nFee,3\nNet,1\n")
+    second.write_text("item,amount\nCost,2\nFee,4\nNet,2\n")
+    cmd = ("transaction_review.py", "--input", first, "--also", second, "--tie", "B4=B3-B2")
+    assert _run(*cmd)["coverage"] == {"used": ["A"], "unused": ["B"], "cross_file": False}
+    combined = (*cmd, "--tie", "B.B4=A.B4")
+    preview = _run(*combined)
+    assert preview["coverage"]["cross_file"] and not preview.get("coverage_note")
+    result = _run(*combined, "--pick", next(iter(preview["facts"])), "--request", "Have costs changed?",
+                  "--action", "Review costs.", "--challenge", "Different mix.", "--verify", "Check invoices.")
+    assert result["passed"] and "outside the calculation" in result["answer"]
+    assert "outside the calculation" in result["chat_excerpt"]
+
+
+def test_signed_components_and_monthly_carry_are_replayed_from_both_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     earlier, later = tmp_path / "earlier.csv", tmp_path / "later.csv"
     earlier.write_text('item,period,currency,ytd\n"Fees, gross",120,USD,\nCosts,80,USD,\nProfit,-40,USD,-40\n')
@@ -179,7 +451,7 @@ def test_signed_components_and_monthly_carry_are_replayed_from_both_sources(tmp_
     assert not _run(*flags, expected=1)["passed"]
 
 
-def test_unbound_finding_survives_without_a_task_or_a_decision(tmp_path, monkeypatch):
+def test_unbound_finding_survives_without_a_task_or_a_decision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     case = Path(_run(*_review(_data(tmp_path, monkeypatch)))["case_dir"])
     path = case / "findings.json"
     data = json.loads(path.read_text())
@@ -195,7 +467,7 @@ def test_unbound_finding_survives_without_a_task_or_a_decision(tmp_path, monkeyp
     assert not any(t["id"] == "F-001" for t in _run("finance_operations.py", "next", "--brief")["handoff"]["items"])
 
 
-def test_new_source_cannot_silently_fork_a_case_or_grant_folder_access(tmp_path, monkeypatch):
+def test_new_source_cannot_silently_fork_a_case_or_grant_folder_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = _data(tmp_path, monkeypatch)
     case = Path(_run(*_review(path))["case_dir"])
     _run("case_manager.py", "report", "--case-dir", case, "--xlsx")

@@ -4,18 +4,24 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 
-def _run(script: str, *args: str | Path, expected: int = 0) -> dict:
+def _run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
     result = subprocess.run([sys.executable, "-B", "-X", "utf8", str(SCRIPTS / script), *map(str, args)],
                             capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == expected, result.stderr or result.stdout
-    return json.loads(result.stdout or result.stderr)
+    response = json.loads(result.stdout or result.stderr)
+    assert isinstance(response, dict)
+    return response
 
 
-def _write(path: Path, value: dict | list[dict]) -> str:
+def _write(path: Path, value: dict[str, Any] | list[dict[str, Any]]) -> str:
     path.write_text(json.dumps(value), encoding="utf-8")
     return str(path)
 
@@ -58,21 +64,23 @@ def _profitability_inputs(root: Path, period: str) -> dict[str, str]:
     }
 
 
-def test_india_profitability_and_evidence_backed_followthrough_in_monthly_close(tmp_path, monkeypatch) -> None:
+def test_india_profitability_and_evidence_backed_followthrough_in_monthly_close(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     inputs = _profitability_inputs(tmp_path, "2026-04")
     plan = _write(tmp_path / "profitability-plan.json", {"modules": {"profitability": {"inputs": inputs}}})
 
-    def close(case: Path, plan_file: str) -> dict:
+    def close(case: Path, plan_file: str) -> dict[str, Any]:
         return _run("finance_close.py", "--case-dir", case, "--plan", plan_file)
 
-    def decision(case: Path, operation: str, *flags: str) -> dict:
+    def decision(case: Path, operation: str, *flags: str) -> dict[str, Any]:
         return _run("finance_decisions.py", operation, "--case-dir", case, *flags)
 
     def approval(case: Path, status: str, note: str, evidence: list[str] | None = None) -> str:
-        return _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
+        value = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
                     json.dumps({"decision_id": loss_id, "status": status, "note": note, "evidence_ids": evidence or []}))["id"]
+        assert isinstance(value, str)
+        return value
 
     first = close(april, plan)
     module = first["modules"]["profitability"]
@@ -114,13 +122,13 @@ def test_india_profitability_and_evidence_backed_followthrough_in_monthly_close(
     assert historical["status"] == "accepted"
 
 
-def test_profitability_distinguishes_contribution_from_profit_until_costs_are_approved(tmp_path, monkeypatch) -> None:
+def test_profitability_distinguishes_contribution_from_profit_until_costs_are_approved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     inputs = _profitability_inputs(tmp_path, "2026-04")
     splits = inputs.pop("shared_allocations")
 
-    def run(name: str) -> dict:
+    def run(name: str) -> dict[str, Any]:
         plan = _write(tmp_path / f"{name}.json", {"modules": {"profitability": {"inputs": inputs}}})
         return _run("finance_close.py", "--case-dir", case, "--plan", plan, "--module", "profitability")
 
@@ -168,15 +176,17 @@ def test_profitability_distinguishes_contribution_from_profit_until_costs_are_ap
     assert "allocation_request_proof_mismatch" in json.dumps(rejected)
 
 
-def test_profitability_credits_round_once_and_bad_controls_block_contribution(tmp_path, monkeypatch) -> None:
+def test_profitability_credits_round_once_and_bad_controls_block_contribution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     inputs = _profitability_inputs(tmp_path, "2026-04")
     entries, controls, splits = (Path(value) for value in inputs.values())
 
-    def check() -> dict:
-        return _run("verify_checks.py", "profitability", "--profitability-entries", entries,
+    def check() -> dict[str, Any]:
+        response = _run("verify_checks.py", "profitability", "--profitability-entries", entries,
                     "--profitability-controls", controls, "--shared-allocations", splits,
                     "--scope-json", json.dumps(_scope("2026-04")), "--default-currency", "INR")["profitability"]
+        assert isinstance(response, dict)
+        return response
 
     rows = json.loads(entries.read_text(encoding="utf-8"))
     rows[5]["amount"] = "-0.01"
@@ -202,7 +212,7 @@ def test_profitability_credits_round_once_and_bad_controls_block_contribution(tm
     assert all(line["direct_contribution"] is None and line["gross_profit"] is None for line in mismatch["lines"])
 
 
-def test_india_profitability_withholds_margins_when_coverage_is_unknown(tmp_path, monkeypatch) -> None:
+def test_india_profitability_withholds_margins_when_coverage_is_unknown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     inputs = _profitability_inputs(tmp_path, "2026-04")
@@ -244,7 +254,7 @@ def _collection_inputs(root: Path, period: str, *, mismatch: bool = False) -> di
     }
 
 
-def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, monkeypatch) -> None:
+def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     cash_id = ""
     first_receipt = ""
@@ -257,11 +267,13 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
         book = _write(tmp_path / f"{period}-book.json", [{**_scope(period), "bank_account_id": "A", "entry_id": "BOOK-1",
                        "bank_ref": "BATCH-2", "date": f"{period}-18", "amount": "250"}])
         bank = inputs["bank_credits"]
+        bank_id = None
         for path, owner, independence in ((bank, "Bank", "independent_financial"), (book, "Finance", "internal_accounting")):
             source = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", path, "--source-owner", owner,
                           "--period", period, "--independence", independence)
             if path == bank:
                 bank_id = source["evidence_id"]
+        assert bank_id
         bank_close_inputs = {"bank_statement": bank, "cash_book": book,
                              "close_balances": _write(tmp_path / f"{period}-close-balances.json", [{
                                  **_scope(period), "bank_account_id": "A", "bank_source_file": Path(bank).name,
@@ -342,7 +354,7 @@ def test_india_close_builds_one_pack_and_carries_comparable_months(tmp_path, mon
         assert Path(result["file"]).is_file()
 
 
-def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_path, monkeypatch) -> None:
+def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     period = "2026-04"
     case = _case(tmp_path, period)
@@ -373,6 +385,7 @@ def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_pat
     }, "options": {"positive_means": "inflow"}}
     recovery = _write(tmp_path / "review.json", {"modules": {"forecast": forecast, "cash": cash}})
     decision_id = ""
+    result = None
     for _ in range(2):
         result = _run("finance_close.py", "--case-dir", case, "--plan", recovery, "--module", "forecast", "--module", "cash")
         assert not result["task_errors"] and result["report"]["status"] == "reviewed", result.get("report")
@@ -392,6 +405,7 @@ def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_pat
         report = Path(result["management_pack"]).read_text(encoding="utf-8")
         assert "Cash forecast" in report and "Unexplained anomaly" not in report
         assert "Supply the INR bank balance" not in report
+    assert result is not None
     assert Path(first["management_pack"]).read_bytes() == before
     history = json.loads((case / "findings.json").read_text(encoding="utf-8"))
     answered, = [row for row in history["findings"] if row["check_kind"] == "opening_cash_balance_missing"]
@@ -403,7 +417,7 @@ def test_bills_then_checked_cash_propose_one_review_before_the_low_point(tmp_pat
     assert "cash_request_proof_mismatch" in json.dumps(rejected)
 
 
-def test_module_retries_keep_the_old_pack_and_route_exceptions_into_the_case(tmp_path, monkeypatch) -> None:
+def test_module_retries_keep_the_old_pack_and_route_exceptions_into_the_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     period = "2026-04"
     case = _case(tmp_path, period)
@@ -424,13 +438,13 @@ def test_module_retries_keep_the_old_pack_and_route_exceptions_into_the_case(tmp
     assert Path(first["file"]).read_bytes() == first_pack
 
 
-def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_path, monkeypatch) -> None:
+def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     period = "2026-04"
     scope = _scope(period)
     case = _case(tmp_path, period)
 
-    def table(name: str, *rows: dict, filing: str = "") -> str:
+    def table(name: str, *rows: dict[str, Any], filing: str = "") -> str:
         registration = {"registration_id": filing} if filing else {}
         return _write(tmp_path / f"{name}.json", [{**scope, **registration, **row} for row in rows])
 
@@ -479,7 +493,7 @@ def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_
     assert "1 trial" not in review and "2 trial" in review
 
 
-def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unknown_cash(tmp_path, monkeypatch) -> None:
+def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unknown_cash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     may = _case(tmp_path, "2026-05")
     missing = _run("finance_plan.py", "--case-dir", may)
@@ -510,7 +524,7 @@ def test_first_budget_and_scenarios_use_the_previous_month_without_filling_unkno
     assert _run("finance_plan.py", "--case-dir", june)["status"] == "waiting_for_evidence"
 
 
-def test_india_budget_discovery_through_evidence_backed_followup(tmp_path, monkeypatch) -> None:
+def test_india_budget_discovery_through_evidence_backed_followup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
 
     def mapped(case: Path, ref: str, rows: str, heading: str) -> str:
@@ -527,14 +541,14 @@ def test_india_budget_discovery_through_evidence_backed_followup(tmp_path, monke
              "--static-json", json.dumps(_scope(case.name)))
         return str(target)
 
-    def approval(case: Path, status: str, evidence_ids: list[str]) -> dict:
+    def approval(case: Path, status: str, evidence_ids: list[str]) -> dict[str, Any]:
         user = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--text",
                     json.dumps({"decision_id": decision_id, "status": status,
                                 "note": "Finance checked the source and approved the review update.", "evidence_ids": evidence_ids}))
         return _run("finance_decisions.py", "record", "--case-dir", case, "--approval-ref", user["id"],
                     expected=2 if status == "completed" and not evidence_ids else 0)
 
-    def run(case: Path, budget: str, actual: str, *, with_outlook: bool) -> dict:
+    def run(case: Path, budget: str, actual: str, *, with_outlook: bool) -> dict[str, Any]:
         plan: dict[str, dict[str, object]] = {"modules": {"budget": {"inputs": {"budget": budget, "actual": actual}}}}
         if with_outlook:
             plan["draft_outlook"] = {"assumptions": _write(tmp_path / "outlook-drivers.json", {

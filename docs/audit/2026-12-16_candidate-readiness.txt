@@ -1,0 +1,94 @@
+FinDet release review    /    16 December 2026
+
+Decision
+
+Use this build in a supervised rehearsal on authorized copies. Hold general distribution and unattended operation. The calculations, saved evidence and recovery are useful today. The remaining risk for an owner is a convincing reply that omits the largest issue, calls a recommendation a decision, or leaves the next action only in chat.
+
+The review covers the local working tree based on 914d035, including earlier uncommitted Codex usability work. The runtime fingerprint below matches a fresh Windows copy made for this review.
+2e46f922905b28c23d3f24f2a2be0f13d7773dcd4c0c8a60636c75758489cc20
+The everyday installed copy has a different fingerprint. No client records were changed. No communications were sent and no hosted job, release or global upgrade was started.
+
+How close to the product promise?
+
+The main question in GitHub #32 is whether one owner can start with ordinary records and keep getting better financial decisions over time. Of its eleven pilot criteria, three have direct repeatable test paths, six have partial evidence and two require human evaluation. All eleven still need to be demonstrated together for the same representative company.
+
+  Tested paths
+    Build a 13-week cash forecast with assumptions.
+    Prioritize collections, payments and working capital.
+    Compare a previous forecast with actual results.
+
+  Partial evidence
+    Trace every material amount to a calculation or a record.
+    Explain the biggest profit and cash movements without inventing causes.
+    Reproduce five useful management decisions with changed assumptions.
+    Include control gaps without counting the same benefit twice.
+    Let the user drill down from each material claim to its source.
+    Refuse unsupported precision and explain which evidence is missing.
+
+  Real users needed
+    A non-finance founder understands the one-page brief and can choose an action.
+    A finance owner, CA or CFO independently reviews the usefulness of the decisions.
+
+What the evidence says
+
+The controlled company replay for April through June 2025 ran 14 roles and 24 workstreams each month. It reached INR 120,000,000 cumulative sales and INR 39,997,000 closing cash. These are synthetic checks with prepared inputs. They show that the modules work together on known records. They do not test whether an agent discovers all of them unaided.
+
+The earlier Codex operator trial used structured extracts from three public monthly filings for OME 2001 Mark Center, LLC. Codex identified a USD 533,543 discrepancy. It initially missed two material cumulative differences, then found both on a fresh replay. A later reply used decision language without recorded acceptance and left the proposed message in chat. An operator subsequently demonstrated that the tools could save and recover the unsent request. That distinction matters when assessing autonomy. See 2026-12-16_codex-agent-usability.txt. No new model trial was run in this review.
+
+What changed in this pass
+
+  • Grouped totals and signed comparisons now check explicit company, currency and unit boundaries consistently. Tests reproduce mixing companies, conflicting currency aliases, a missing comparison dimension and rounding a three-decimal amount. Exact totals keep the source precision. Unlabelled data still needs confirmed business meaning.
+  • A later approval recorded in the same second can be distinguished using the case journal. An older approval, an ambiguous order or a pause cannot be overridden by a timestamp tie.
+  • Strict report review accepts an alphanumeric bank reference in the checked row and named file. A made-up reference, another source and an unsupported amount still fail.
+  • A denied private index is handled explicitly. An accessible single-case journal can provide a temporary view without changing private permissions. Windows rollback now stages the runtime under the host's directory policy, keeping the temporary path short.
+  • Clean Python discovery uses the existing optional test support. Pyright now covers evaluation code as well. The package classifier says beta to match the pilot status.
+  • The dependency scan previously omitted pdfminer.six. The scan now uses standard Python package names and checks each version in its own manifest against OSV output. Missing entries fail the check. See https://packaging.python.org/en/latest/specifications/name-normalization/
+
+Evidence from this review
+
+  • Ruff across the repository, mypy across 165 Python files and Pyright across scripts, tools, tests and eval passed. Initial Pyright diagnostics fell from 47 to zero.
+  • The repository safety check, local package audit, capability guard, circular import check, Bandit, Gitleaks working tree scan and whitespace check passed. Bandit printed existing comment parsing warnings. These checks cannot establish publisher identity or actual permissions on every host.
+  • OSV 2.3.5 and the checksum-verified CI version 2.7.1 on Windows with Python 3.12 each accounted for all 10 document, 2 scale and 15 OCR package entries with no issues reported. Counts include overlapping packages. See https://google.github.io/osv-scanner/usage/
+  • Python 3.11 and 3.13 standard-library discovery each found 262 tests with zero import errors. This is an import check. JavaScript syntax checks and the feedback worker test passed.
+  • The quick math audit passed 173 checks. Six of 24 initial precision advisories exposed two-decimal formatting of forensic sample limits. The display now retains KWD 10.005 and other exact amounts. Three focused forensic tests passed. The 18 remaining call sites cover percentages, days and INR-specific reporting or calculations. The blind evaluation with seed 20261123 found 47 of 47 verifiable planted schemes across seven fixtures and detected tampering. This is a bounded test of known schemes.
+  • Focused runs passed for departments and company review (60), controls (45), continuity (74), installation and release contracts (51) and related checks (19). The final workflow rerun passed 26 tests including the same-second and bank-reference cases. Both new dependency coverage tests passed. Counts overlap. The entire local suite was not run.
+  • A historical package lifecycle test was deselected because it targets a committed archive. A fresh isolated Windows copy, its 143-file audit and targeted rollback checks passed. The exact release revision still needs the manual Windows and macOS lifecycle matrix.
+
+Issue review
+
+Ten GitHub issues and 19 comments were compared with the existing source-line register. Eight issues were open. The companion file 2026-12-16_candidate-readiness-details.txt lists all 120 checkboxes with evidence and remaining checks. The earlier 2026-12-16_issue-coverage.txt preserves surrounding narrative and scenarios. A tested path covers a specific behavior. Partial means some parts remain unproven. These counts include overlapping requirements and experiments, so they cannot measure percent complete.
+
+Issue        Tested    Partial    Field proof    Research    Separate or deferred
+#28               2          1              3           0                       0
+#29               0          0              0           0                      13
+#30               5          9              0           2                       0
+#32              23         36              3           1                       3
+#33               5          5              0           0                       0
+#52               0          0              0           9                       0
+Total            35         51              6          12                      16
+
+  #32  The core operating loop exists. Prove it through a complete owner cycle, including a recorded decision, subsequent result and reassessment.
+  #33  Test unfamiliar exports, misleading file names and partial records in clean sessions. The agent must discover relevant checks and keep context small.
+  #30  Validate an unfamiliar payment process from originals. Save the gap, evidence, control owner, proposed change and later outcome. Compare Cardinal, PyOD and Splink only where they add measurable value.
+  #31  Release blocker even without checkboxes. Verify the exact signed or attested package, clean host setup, approved updates, preserved cases, rollback and independent pilots.
+  #28  Foreign statutory packs require local professional review. Mixed business discovery needs original records. Keep these claims separate from a limited India pilot.
+  #52  Research. Compare difficult-document intake on a frozen corpus and measure evidence locations, privacy, cost and rollback.
+  #29  Separate development automation experiment. #47 is a feedback delivery test.
+  #1   Closed. Preserve the five financial claim checks. #22 is a closed optional model experiment.
+
+What to finish before inviting several businesses
+
+1. Get clean CI on this exact revision. The last reviewed main and draft PR runs failed. The local regressions now pass. Run the manual package matrix on the candidate and reopen a saved case after update and rollback.
+2. Rehearse the same authorized business across three consecutive periods with at least two adjacent original-record closes. Include five management decisions, forecast against actuals and a duplicate benefit reported by two departments. Verify the agent can find the first material action without a tool hint.
+3. After each fresh start, retrieve the original evidence, recommendation, owner response, open task and unsent draft. Require a clear distinction between proposed, accepted, completed and verified. Test stale inputs and a missing host capability. Never send or post on the basis of a draft.
+4. Have the founder explain the priority and choose an action from the brief. Have a finance owner independently check the reasoning and decision usefulness. Keep the evidence from this same company together before making a self-service claim.
+
+References
+
+https://github.com/eyeinthesky6/findet/issues/32
+https://github.com/eyeinthesky6/findet/issues/31
+https://github.com/eyeinthesky6/findet/issues/33
+https://github.com/eyeinthesky6/findet/issues/30
+https://github.com/eyeinthesky6/findet/pull/56
+https://github.com/eyeinthesky6/findet/actions/runs/49828049539
+https://github.com/eyeinthesky6/findet/actions/runs/49706580695

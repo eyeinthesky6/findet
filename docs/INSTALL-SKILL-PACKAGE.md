@@ -1,5 +1,7 @@
 # Install the FinDet skill from a local package
 
+Test access from the host that will do the work. Open the installed SKILL.md and run `python -B scripts/security_guard.py --self-audit` there after checking the source. A skill can appear in a catalog while the agent cannot read its files. Use a trusted skills directory the host can read and only trusted maintainers can modify. On Windows a fresh copy or rollback now inherits the directory's access rules. Reinstall an older unreadable copy there. Keep financial records separate and private.
+
 Reading the skill starts no service. Installation stages the files and runs local Python self-checks. During use, the host may transmit excerpts to its model provider. Core calculations and case memory run locally. External feedback requires separate consent. Install optional tools or enable a host hook, reminder or delivery only for an authorized purpose. A private workspace should be separate from the installed skill folder.
 
 The archive contains the `findet` Agent Skills folder. Core checks run with Python 3.11, 3.12, or 3.13 and use the standard library. The package includes the optional dependency lists for additional file formats and large exports.
@@ -38,6 +40,8 @@ The Apple Silicon test used Python 3.12 on macOS 15. Use Python 3.12 to try the 
 Use `--target codex` or `--target claude` to install one host. The installer defaults to the user's skill directories. For a project-local installation, pass `--codex-dir .agents/skills` and `--claude-dir .claude/skills` from that project. Those paths let the hosts find the skill without a global install. Restart the host after changing the installed version. In Codex, select `$findet`. In Claude Code, invoke `/findet`.
 
 For an update, run the installer with `--copy` from the unpacked version you want. It checks the replacement before swapping it into place. To restore the previous copied installation, use `--rollback` with the same target and directories. Keep cases and company profiles in a separate private workspace. Back up case data before switching versions.
+
+Rollback checks the saved file hashes before and after testing the copy. For a legacy installation the updater records the files present when it saves the backup. This can detect later changes. It cannot authenticate the publisher or detect earlier edits. If an old backup lacks a record, reinstall a separately verified package.
 
 Use `python scripts/install_skill.py --check-update --target all` to compare active guides and code in each installation with the installer’s source. `matches_source` checks local contents. `differs_from_source` means the contents differ, even if the versions agree. `incomplete` means required package files were absent or unreadable. An unpacked release carries version and revision metadata in `SKILL.md`. For older copies and development checkouts, `engine_fallback` identifies a tool version that cannot establish the installed package version. A local comparison alone cannot tell you whether a newer release exists. Use `--release-file` for previously obtained release metadata.
 

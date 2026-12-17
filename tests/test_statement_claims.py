@@ -1,11 +1,17 @@
 """The gate must check the statement relation, even when every number occurs in evidence."""
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _run
 
 
-def _preview(tmp_path, monkeypatch):
+def _preview(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     folder = tmp_path / "statements"
     folder.mkdir()
@@ -22,12 +28,28 @@ def _preview(tmp_path, monkeypatch):
     return source, list(result["preview"])
 
 
-def _save(source, keys, expected=0):
+def test_brief_statement_preview_pages_and_routes_other_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    source = tmp_path / "report.csv"
+    cmd = ("statement_review.py", "--input", source, "--brief")
+    source.write_text("line,amount\nSales,17\n")
+    assert "--tie" in _run(*cmd)["next"]
+    source.write_text("company,scope,metric,unit,3m_2024-03-31,3m_2023-03-31\n" +
+                      "".join(f"Shop,Unit,Fee {n},GBP,21,11\n" for n in range(10)))
+    first = _run(*cmd)
+    assert len(first["preview"]) == first["next_offset"] == 8
+    last = _run(*cmd, "--offset", "8")
+    assert len(last["preview"]) == 2 and last["next_offset"] is None
+    assert _run(*cmd, "--pick", *last["preview"], expected=1)["error"]
+    assert not (tmp_path / "findet-cases").exists()
+
+
+def _save(source: Path, keys: list[str], expected: int = 0) -> dict[str, Any]:
     return _run("statement_review.py", "--input", source.parent, "--pick", *keys,
                 "--request", "How are we doing?", "--action", "Check whether the change will last.", expected=expected)
 
 
-def test_explicit_columns_recheck_original_cells_and_periods(tmp_path, monkeypatch):
+def test_explicit_columns_recheck_original_cells_and_periods(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source, _ = _preview(tmp_path, monkeypatch)
     raw = source.read_text().splitlines()
     headers = ["Organisation", "Division", "Name", "Units", "March 24", "March 23", "Half 24", "Half 23"]
@@ -48,12 +70,12 @@ def test_explicit_columns_recheck_original_cells_and_periods(tmp_path, monkeypat
                 "--company-id", "Harbour", "--entity-id", "Harbour", "--jurisdiction", "UK")["proposal"]["status"] == "linked"
 
 
-def test_interim_bridge_validates_scope_additivity_units_and_both_periods(tmp_path, monkeypatch):
+def test_interim_bridge_validates_scope_additivity_units_and_both_periods(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     inputs = tmp_path / "input"
     inputs.mkdir()
 
-    def write(name, duration, month, body):
+    def write(name: str, duration: str, month: str, body: str) -> None:
         (inputs / name).write_text(
             f"company,scope,metric,unit,{duration}_2026-{month},{duration}_2025-{month}\n" + body, encoding="utf8")
 
@@ -88,7 +110,7 @@ def test_interim_bridge_validates_scope_additivity_units_and_both_periods(tmp_pa
         assert _run(*paired, expected=1)["error"]
 
 
-def test_follow_up_preserves_unsent_draft_and_detects_changes(tmp_path, monkeypatch):
+def test_follow_up_preserves_unsent_draft_and_detects_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source, keys = _preview(tmp_path, monkeypatch)
     result = _save(source, keys[:1])
     command = ("statement_review.py", "--prepare-case", result["case_dir"], "--draft",
@@ -111,7 +133,7 @@ def test_follow_up_preserves_unsent_draft_and_detects_changes(tmp_path, monkeypa
     assert "changed" in _run(*command, expected=1)["error"]
 
 
-def test_snapshot_scope_and_replay(tmp_path, monkeypatch):
+def test_snapshot_scope_and_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source, keys = _preview(tmp_path, monkeypatch)
     assert "company" in _save(source, [keys[0], keys[-1]], 1)["error"]
     result = _save(source, keys[:2])
@@ -127,7 +149,7 @@ def test_snapshot_scope_and_replay(tmp_path, monkeypatch):
                     "--summary-file", "working/answer.txt", expected=1)["passed"]
 
 
-def test_prose_requires_exact_direction_period_and_metric(tmp_path, monkeypatch):
+def test_prose_requires_exact_direction_period_and_metric(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     source, keys = _preview(tmp_path, monkeypatch)
     result = _save(source, keys[:1])
     case = Path(result["case_dir"])
@@ -151,7 +173,7 @@ def test_prose_requires_exact_direction_period_and_metric(tmp_path, monkeypatch)
         assert Path(checked["owner_file"]).read_text() == prose
 
 
-def test_quarter_does_not_borrow_half_year_cash_or_unrelated_rows(tmp_path, monkeypatch):
+def test_quarter_does_not_borrow_half_year_cash_or_unrelated_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     folder = tmp_path / "financials"
     folder.mkdir()

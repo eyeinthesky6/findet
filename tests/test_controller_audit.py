@@ -11,6 +11,7 @@ import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -42,7 +43,7 @@ def _row(
 
 class TestControllerAudit(unittest.TestCase):
     def test_reported_pnl_footing_keeps_totals_and_detail_in_one_scope(self) -> None:
-        def lines(entity: str, period: str, reported: str) -> list[dict]:
+        def lines(entity: str, period: str, reported: str) -> list[dict[str, Any]]:
             return [
                 {**_row("Revenue", "revenue", credit="200", row_no=1), "entity_id": entity, "period": period},
                 {**_row("Operating costs", "expense", debit="100", row_no=2), "entity_id": entity, "period": period},

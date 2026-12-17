@@ -852,11 +852,14 @@ class FinDetStateStore:
                     FROM finance_history
                     WHERE company_id=? AND scope_key=? AND period<=? AND (?='' OR topic=?)
                       AND (?='' OR instr(lower(topic || ' ' || event_json), lower(?)) > 0))
-                SELECT * FROM matched WHERE ?!='' OR ?!='' OR position=1
+                SELECT matched.*, (SELECT c.case_dir FROM cases c WHERE c.company_id=? AND c.case_id=matched.case_id) AS origin
+                FROM matched WHERE ?!='' OR ?!='' OR position=1
                 ORDER BY sequence DESC LIMIT ? OFFSET ?
-            """, (company, scope_key, scope["period"], topic, topic, search, search, topic, search, limit, offset)).fetchall()
+            """, (company, scope_key, scope["period"], topic, topic, search, search, company, topic, search, limit, offset)).fetchall()
         return [{"topic": r["topic"], "revision": r["revision"], "case_id": r["case_id"], "period": r["period"],
-                 "recorded_at": r["recorded_at"], "event": json.loads(r["event_json"])} for r in rows]
+                 "recorded_at": r["recorded_at"], "event": event,
+                 **({"document_case": r["origin"]} if event.get("document") else {})}
+                for r in rows for event in [json.loads(r["event_json"])]]
 
     def related_history(self, company: str, scope: dict[str, str], topic: str, limit: int) -> list[dict[str, Any]]:
         """Find other topics referencing identical evidence bytes within this legal and time scope."""
@@ -1156,7 +1159,8 @@ class FinDetStateStore:
                 raise FinDataError("Choose an active goal for this company or omit the link.")
             if not carry_open:
                 # A business question can have multiple answers. A retry must match the actual proposal.
-                def proposal_id(source_case, label, step, responsible, deadline, goal, sources):
+                def proposal_id(source_case: str, label: str, step: str, responsible: str, deadline: str,
+                                goal: str, sources: list[dict[str, Any]]) -> str:
                     return "FUP-" + stable_hash([company_id, scope, key, source_case, label, step, responsible,
                                                   deadline, goal, sorted(stable_hash(c) for c in sources)])[:24]
 
@@ -1222,6 +1226,7 @@ class FinDetStateStore:
                     or origin["period"] > scope["period"]):
                 raise FinDataError("Match the decision's entity, currency, jurisdiction and registration on or after its month.")
             review: dict[str, Any] = {"case_id": case_id, "period": scope["period"], "approval_ref": approval_ref, "evidence": evidence}
+            ledger_entry: tuple[str, str, str, str] | None = None
             if benefit is not None:
                 if (status != "completed" or set(benefit) != {"event_ref", "category", "amount", "currency", "evidence_id"}
                         or not all(isinstance(v, str) and v.strip() and v.isprintable() and len(v) <= 200 for v in benefit.values())
@@ -1236,6 +1241,10 @@ class FinDetStateStore:
                         or amount != quantize_money(amount, scope["currency"])):
                     raise FinDataError("Use a positive benefit in the currency's exact minor units.")
                 review["benefit"] = benefit
+                # An economic event can recur in reports across months and departments.
+                ref = " ".join(benefit["event_ref"].casefold().split())
+                ledger_entry = ("FVL-" + stable_hash([scope["entity_id"], ref]), str(amount),
+                                benefit["category"], benefit["event_ref"])
             existing = conn.execute(
                 """SELECT decision_id, user_decision, observed_outcome, followup_review_json
                    FROM decision_outcomes WHERE company_id = ? AND outcome_id = ?;""",
@@ -1245,13 +1254,10 @@ class FinDetStateStore:
                 if tuple(existing) != (decision_id, status, note, json.dumps(review)):
                     raise FinDataError("This approval reference has already recorded a different update.")
                 return result
-            if benefit is not None:
-                # One economic event can appear in multiple months and departmental decisions.
-                ref = " ".join(benefit["event_ref"].casefold().split())
-                value_id = "FVL-" + stable_hash([scope["entity_id"], ref])
-                if conn.execute("SELECT 1 FROM value_ledger WHERE company_id=? AND entry_id=?",
-                                (company_id, value_id)).fetchone():
-                    raise FinDataError("This benefit event is already recorded. Reconcile it before claiming further value.")
+            if ledger_entry is not None and conn.execute(
+                "SELECT 1 FROM value_ledger WHERE company_id=? AND entry_id=?", (company_id, ledger_entry[0])
+            ).fetchone():
+                raise FinDataError("This benefit event is already recorded. Reconcile it before claiming further value.")
             if status not in {"rejected", "reversed"} and item["followup_key"].startswith("review/"):
                 others = conn.execute("""SELECT review_scope_json FROM decisions WHERE company_id=?
                     AND followup_key=? AND decision_id!=? AND status='open'""",
@@ -1287,11 +1293,12 @@ class FinDetStateStore:
             )
             conn.execute("UPDATE decisions SET status = ?, updated_at = ? WHERE company_id = ? AND decision_id = ?;",
                          ("open" if status == "accepted" else "closed", now, company_id, decision_id))
-            if benefit is not None:
+            if ledger_entry is not None:
+                value_id, recorded_amount, category, event_ref = ledger_entry
                 conn.execute("""INSERT INTO value_ledger(entry_id,company_id,case_id,decision_id,value_category,
                     amount,currency,description,evidence_locator,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                    (value_id, company_id, case_id, decision_id, benefit["category"], str(amount), scope["currency"],
-                     note, json.dumps({"event_ref": benefit["event_ref"], "evidence": evidence, "scope": scope}), now))
+                    (value_id, company_id, case_id, decision_id, category, recorded_amount, scope["currency"],
+                     note, json.dumps({"event_ref": event_ref, "evidence": evidence, "scope": scope}), now))
         return result
 
     def latest_resolution(self, company_id: str, scope: dict[str, str]) -> dict[str, Any] | None:
@@ -1318,9 +1325,11 @@ class FinDetStateStore:
                 "evidence": [item["evidence_id"] for item in review["evidence"][:3]]}
 
     def finance_followups(self, company_id: str, scope: dict[str, str], as_of: str, *,
-                          live: bool = False) -> list[dict[str, Any]]:
+                          live: bool = False, related_to: str = "") -> list[dict[str, Any]]:
         """Historical reports stop at the case month. Execution must see later changes and competing views."""
         with self._connect() as conn:
+            if related_to:
+                conn.execute("BEGIN")
             rows = conn.execute(
                 """SELECT d.decision_id, d.case_id, d.title, d.recommended_action, d.followup_owner, d.followup_due, d.followup_key,
                           d.citations_json, d.review_scope_json, d.confidence_tier, d.followup_goal_id, o.user_decision, o.observed_outcome,
@@ -1334,17 +1343,26 @@ class FinDetStateStore:
                      AND json_extract(d.review_scope_json, '$.currency') = ?
                      AND json_extract(d.review_scope_json, '$.jurisdiction') = ?
                      AND json_extract(d.review_scope_json, '$.registration_id') IS ?
-                     AND ((? AND d.status='open') OR (NOT ? AND json_extract(d.review_scope_json, '$.period') <= ?))
+                     AND (?='' OR d.followup_key=(SELECT origin.followup_key FROM decisions origin
+                          WHERE origin.company_id=d.company_id AND origin.decision_id=?))
+                     AND ((? AND (d.status='open' OR ?!='')) OR (NOT ? AND json_extract(d.review_scope_json, '$.period') <= ?))
                    ORDER BY d.followup_due, d.decision_id;""",
                 (live, scope["period"], company_id, scope["entity_id"], scope["currency"], scope["jurisdiction"],
-                 scope.get("registration_id"), live, live, scope["period"]),
+                 scope.get("registration_id"), related_to, related_to, live, related_to, live, scope["period"]),
             ).fetchall()
+            history = []
+            if related_to:
+                ids = [r["decision_id"] for r in rows]
+                history = conn.execute("""SELECT decision_id, user_decision, observed_outcome, followup_review_json
+                    FROM decision_outcomes WHERE company_id=? AND decision_id IN (SELECT value FROM json_each(?))
+                    AND followup_review_json != '{}' AND (? OR json_extract(followup_review_json,'$.period') <= ?)
+                    ORDER BY rowid""", (company_id, json.dumps(ids), live, scope["period"])).fetchall()
         items = []
         for row in rows:
             status = row["user_decision"] or "proposed"
             review = json.loads(row["outcome_review"] or "{}")
             open_item = status in {"proposed", "accepted"}
-            if open_item or review["period"] == scope["period"]:
+            if related_to or open_item or review["period"] == scope["period"]:
                 items.append({"decision_id": row["decision_id"], "title": row["title"], "key": row["followup_key"],
                               "goal_id": row["followup_goal_id"],
                               "action": row["recommended_action"], "owner_role": row["followup_owner"],
@@ -1353,6 +1371,16 @@ class FinDetStateStore:
                               "overdue": open_item and bool(row["followup_due"]) and row["followup_due"] < as_of,
                               "citations": json.loads(row["citations_json"]), "outcome": row["observed_outcome"],
                               "outcome_review": review})
+            if related_to:
+                items[-1]["history"] = []
+        if related_to:
+            by_id = {item["decision_id"]: item for item in items}
+            if related_to not in by_id:
+                raise FinDataError("Select a decision belonging to this company and reporting scope.")
+            for record in history:
+                by_id[record["decision_id"]]["history"].append({
+                    "status": record["user_decision"], "note": record["observed_outcome"],
+                    **json.loads(record["followup_review_json"])})
         alternatives: dict[str, list[str]] = {}
         for item in items:
             if item["status"] in {"proposed", "accepted"} and item["key"].startswith("review/"):
@@ -1388,7 +1416,7 @@ class FinDetStateStore:
                     (company_id, scope["entity_id"], scope["period"], scope["currency"], metric,
                      scope.get("jurisdiction", ""), scope.get("registration_id", ""))).fetchall()
             keys = [r["fact_id"] if metric is not None else company_id for r in current]
-            items = [{**dict(r), "current": True} for r in current[offset:offset + limit]]
+            items: list[dict[str, Any]] = [{**dict(r), "current": True} for r in current[offset:offset + limit]]
             if keys and len(items) < limit:
                 prior = conn.execute("""SELECT * FROM previous_values WHERE company_id=? AND category=?
                     AND item_key IN (SELECT value FROM json_each(?)) ORDER BY revision DESC LIMIT ? OFFSET ?""",
@@ -1886,7 +1914,15 @@ class FinDetStateStore:
             ).fetchall()]
 
         def item_scope(row: dict[str, Any]) -> dict[str, str]:
-            return json.loads(row.get("review_scope_json") or "{}") or cases.get(row.get("case_id") or row.get("last_case_id"), {})
+            saved = json.loads(row.get("review_scope_json") or "{}")
+            if not isinstance(saved, dict):
+                raise FinDataError("Check the saved review scope before combining decisions.")
+            if saved:
+                return saved
+            fallback = cases.get(row.get("case_id") or row.get("last_case_id"), {})
+            if not isinstance(fallback, dict):
+                raise FinDataError("Check the case scope before combining decisions.")
+            return fallback
 
         if review_scope:
             def applies(row: dict[str, Any]) -> bool:

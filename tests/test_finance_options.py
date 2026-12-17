@@ -1,10 +1,16 @@
 """A profitable order can still crowd out payroll before the customer pays."""
+from __future__ import annotations
+
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
 
-def _example():
+def _example() -> dict[str, Any]:
     return {
         "scope": _scope("2026-04"), "question": "Can we take this order?", "start": "2026-04-01",
         "weeks": 4, "opening": "1000", "reserve": "100",
@@ -23,12 +29,14 @@ def _example():
         ]}
 
 
-def _register(case, path, data):
-    return _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", _write(path, data),
+def _register(case: Path, path: Path, data: dict[str, Any]) -> str:
+    value = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", _write(path, data),
                 "--source-owner", "Sales", "--period", "2026-04", "--independence", "internal_accounting")["evidence_id"]
+    assert isinstance(value, str)
+    return value
 
 
-def test_order_contribution_is_not_available_cash(tmp_path, monkeypatch):
+def test_order_contribution_is_not_available_cash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     path = tmp_path / "terms.json"
@@ -50,7 +58,7 @@ def test_order_contribution_is_not_available_cash(tmp_path, monkeypatch):
     assert "changed" in _run(*args, expected=2)["error"]
 
 
-def test_no_double_counting_or_unscoped_cash(tmp_path, monkeypatch):
+def test_no_double_counting_or_unscoped_cash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     for index, (target, field, value) in enumerate([

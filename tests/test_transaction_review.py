@@ -481,3 +481,29 @@ def test_new_source_cannot_silently_fork_a_case_or_grant_folder_access(tmp_path:
     assert result["passed"] and Path(result["case_dir"]) == case
     assert any(file.read_bytes() == before for file in (case / "reports/history").glob("*.xlsx"))
     assert _run(*cmd, "--new-case", "other-business")["case_dir"] != str(case)
+
+
+def test_identifier_suffix_currency_and_relative_keep_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    source = tmp_path / "orbit.csv"
+    source.write_text("item,amount,currency\nV1 fee posted,400,EUR\nV1 chase list,400,EUR\n", encoding="utf8")
+    preview = _run("transaction_review.py", "--input", source, "--group-by", "item", "--sum", "amount")
+    result = _run(
+        "transaction_review.py", *preview["repeat_args"], "--pick", *preview["facts"],
+        "--request", "Should we chase V1?",
+        "--action", "Remove V1 EUR and A2 USD identifiers from the chase list.",
+        "--challenge", "Check whether V1 EUR was reversed.",
+        "--verify", "Confirm V1 EUR balance is zero.",
+        "--draft", "Please clear V1 EUR from the chase list.",
+    )
+    assert result["passed"]
+    case = Path(result["case_dir"])
+    checklist = case / "working" / "checklist.txt"
+    checklist.write_text("1. Reconcile chase list to ledger.\n", encoding="utf8")
+    monkeypatch.chdir(tmp_path)
+    kept = _run("finance_review.py", "keep", "--case-dir", case, "--file", "working/checklist.txt",
+                "--purpose", "Team control checklist")
+    assert (case / kept["file"]).is_file()
+    bad = case / "working" / "bad.txt"
+    bad.write_text("Remove 1 EUR from the chase list.\n", encoding="utf8")
+    assert not _run("review_report.py", "--case-dir", case, "--finish", "--summary-file", bad, expected=1)["passed"]

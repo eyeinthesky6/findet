@@ -380,3 +380,13 @@ def test_maintenance_can_include_goods_or_services(april: Path) -> None:
                       "--default-currency", "INR")
         assert any(r["kind"] == "delivery_basis_unconfirmed" for r in result["coverage_limitations"]) == (not role)
         assert any(r["kind"] == "missing_independent_delivery_proof" for r in result["findings"]) == (role == "goods")
+
+
+def test_decisions_list_is_read_only_without_creating_db(april: Path) -> None:
+    db = april.parent / "state" / "findet_state.sqlite3"
+    before = db.read_bytes()
+    assert _run("finance_decisions.py", "list", "--case-dir", april) == {"items": []}
+    assert db.read_bytes() == before
+    db.unlink()
+    assert _run("finance_decisions.py", "list", "--case-dir", april) == {"items": []}
+    assert not db.exists()

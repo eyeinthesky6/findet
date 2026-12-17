@@ -2,6 +2,8 @@
 
 **No dependency is approved merely because its README advertises capabilities.**
 
+For simulated businesses, use the [founder trial plan](FOUNDER-SIMULATIONS.md). These tools supply test records and independent checks in development only. Keep them out of the installed skill and evaluate them separately from candidate runtime engines.
+
 ## Candidates
 - ForensiQ — https://github.com/pradeeppatra107-lab/ForensiQ — forensic accounting and cross-source tests
 - Reconify — https://github.com/reconifyhq/reconify — reconciliation CLI and agent skills

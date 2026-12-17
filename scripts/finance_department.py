@@ -142,7 +142,7 @@ def objective_review(questions: dict[str, Objective], result: dict[str, Any]) ->
     for key, obj in questions.items():
         gaps = [item for name in obj.checks for item in result["attention"] if item["workstream"] == name]
         ready = [name for name in obj.checks if result["workstreams"][name]["status"] in {"inputs_present", "checked"}]
-        lead = next((item for item in gaps if item.get("findings")), gaps[0] if gaps else {})
+        lead: dict[str, Any] = next((item for item in gaps if item.get("findings")), gaps[0] if gaps else {})
         inputs = lead.get("missing") or lead.get("any_of") or []
         review = {"question": obj.question, "verify": obj.verify, "challenge": obj.challenge,
                   "checks": list(obj.checks), "available_checks": ready,

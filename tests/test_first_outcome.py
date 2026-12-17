@@ -146,7 +146,9 @@ def test_owner_text_only_after_review(tmp_path: Path, monkeypatch: pytest.Monkey
     assert output.parent == case / "reports" and output.read_bytes() == original
     def latest_owner_file() -> dict[str, Any]:
         run = _run("workspace_memory.py", "recent", "--artifact", "owner_answer")["runs"][0]
-        return next(item for item in run["artifacts"] if item["kind"] == "owner_answer")
+        answer = next(item for item in run["artifacts"] if item["kind"] == "owner_answer")
+        assert isinstance(answer, dict)
+        return answer
     assert latest_owner_file() == {"kind": "owner_answer", "path": str(output), "status": "located"}
     # Recreate an older workspace whose index has the review but only links the draft.
     with closing(sqlite3.connect(tmp_path / ".findet-memory" / "index.sqlite3")) as conn, conn:

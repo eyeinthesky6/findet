@@ -432,10 +432,9 @@ def test_signed_components_and_monthly_carry_are_replayed_from_both_sources(tmp_
     facts = _run(*cmd)["facts"]
     assert "USD -40 vs 40" in list(facts.values())[0]
     assert "USD 55 vs -25" in list(facts.values())[1]
-    save = (*cmd, "--pick", *facts, "--business", "Studio 2024 Limited", "--request", "Can I rely on the results?",
-            "--action", "Reconcile Studio 2024 Limited, Part 4.", "--challenge", "Possible restatement.",
-            "--verify", "Obtain the signed ledger.", "--wait-for", "Correction")
-    result = _run(*save)
+    result = _run(*cmd, "--pick", *facts, "--business", "Studio 2024 Limited", "--request", "Can I rely on the results?",
+                  "--action", "Reconcile Studio 2024 Limited, Part 4.", "--challenge", "Possible restatement.",
+                  "--verify", "Obtain the signed ledger.", "--wait-for", "Correction")
     case = Path(result["case_dir"])
     assert result["checked"]["transaction_facts"] == 2
     manifest = json.loads((case / "evidence-manifest.json").read_text())

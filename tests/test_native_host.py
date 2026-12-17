@@ -8,6 +8,7 @@ import os
 import sqlite3
 import subprocess
 from contextlib import closing
+from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -185,3 +186,95 @@ def test_calendar_requires_matched_destination_and_account(tmp_path: Path, monke
     assert "error" in _tasks(case, *flags, _write(path, receipt), expected=2)
     receipt["account"] = body["account"]
     assert _tasks(case, *flags, _write(path, receipt))["receipt_basis"] == "matched_host_record"
+
+
+def test_connected_source_change_preserves_snapshot_and_revocation_stops_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    period = inbox / "2026-04"
+    _dashboard(period, "2026-04")
+    plan = json.loads((period / "plan.json").read_text(encoding="utf-8"))
+    plan["retrieval_receipts"] = {"ledger.json": "ledger-retrieval.json"}
+    _write(period / "plan.json", plan)
+
+    _, ops_ref = _approve(case, inbox, "--role", "finance-systems", "--on-change")
+    enrolled = _run("finance_operations.py", "enroll", "--case-dir", case, "--approval-ref", ops_ref)
+    workflow = enrolled["workflow_id"]
+    spec = _run("finance_operations.py", "schedule-spec", "--workflow-id", workflow)
+    access_approval = _run(
+        "case_manager.py", "record-input", "--case-dir", case, "--kind", "approval", "--source", "user",
+        "--text", "Read the April posted cash export from Drive.",
+    )
+    locator = {"mode": "host_connector", "system": "Google Drive", "workspace": "Finance Shared Drive",
+               "source_locator": "finance/posted-cash/april", "scope": "IN-MAKER April 2026 posted cash",
+               "approval_ref": access_approval["id"], "coverage": "complete"}
+    _write(period / "ledger-retrieval.json", {
+        **locator, "retrieved_at": datetime.now(timezone.utc).isoformat(), "source_revision": "rev-1",
+    })
+    first_notice = _fire(spec["change_argv"])
+    assert "FinDet" in first_notice
+
+    sources = _run("state_store.py", "sources", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER")["sources"]
+    connected = [s for s in sources if s["retrieval"].get("source_locator") == "finance/posted-cash/april"]
+    assert len(connected) == 1
+    assert connected[0]["access_state"] == "authorized"
+    assert connected[0]["schema_fingerprint"]
+    snap_v1 = Path(connected[0]["file_path"])
+    assert snap_v1.is_file()
+    v1_bytes = snap_v1.read_bytes()
+
+    # Change connected source between reviews: old snapshot survives cleanly alongside new revision.
+    _write(period / "ledger.json", [{
+        "entity_id": "IN-MAKER", "currency": "INR", "jurisdiction": "IN", "period": "2026-04",
+        "basis": "Posted receipts", "unit": "INR", "metric_key": "cash_collected",
+        "data_through": "2026-04-28", "required_through": "2026-04-28", "value": "105",
+    }])
+    _write(period / "ledger-retrieval.json", {
+        **locator, "retrieved_at": datetime.now(timezone.utc).isoformat(), "source_revision": "rev-2",
+    })
+    assert _fire(spec["change_argv"])
+    manifest_after_v2 = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    revs_v2 = [ev["retrieval"]["source_revision"] for ev in manifest_after_v2 if ev.get("retrieval")]
+    assert revs_v2 == ["rev-1", "rev-2"]
+    assert snap_v1.read_bytes() == v1_bytes
+
+    # Revoke access and trigger another upstream change: refresh stops and preserves snapshots.
+    revoked = _run(
+        "state_store.py", "source-access", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER",
+        "--access-state", "revoked", "--system", "Google Drive", "--workspace", "Finance Shared Drive",
+        "--source-locator", "finance/posted-cash/april", "--reason", "User revoked Drive folder access.",
+    )
+    assert revoked["access_state"] == "revoked"
+    _write(period / "ledger.json", [{
+        "entity_id": "IN-MAKER", "currency": "INR", "jurisdiction": "IN", "period": "2026-04",
+        "basis": "Posted receipts", "unit": "INR", "metric_key": "cash_collected",
+        "data_through": "2026-04-28", "required_through": "2026-04-28", "value": "999",
+    }])
+    _write(period / "ledger-retrieval.json", {
+        **locator, "retrieved_at": datetime.now(timezone.utc).isoformat(), "source_revision": "rev-3",
+    })
+    assert _fire(spec["change_argv"])
+    manifest_after_revoke = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    assert [ev["retrieval"]["source_revision"] for ev in manifest_after_revoke if ev.get("retrieval")] == ["rev-1", "rev-2"]
+    assert snap_v1.read_bytes() == v1_bytes
+    latest_ops = _run("finance_operations.py", "next", "--workflow-id", workflow)["workflows"][0]["last_work"]
+    assert any("revoked" in gap["reason"].lower() for gap in latest_ops.get("intake_gaps", []))
+    inbox_items = _run("state_store.py", "inbox", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER")["items"]
+    assert any("revoked" in item["why_it_matters"].lower() for item in inbox_items)
+
+    # Re-authorize access: pending refresh resumes cleanly.
+    _run(
+        "state_store.py", "source-access", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER",
+        "--access-state", "authorized", "--system", "Google Drive", "--workspace", "Finance Shared Drive",
+        "--source-locator", "finance/posted-cash/april",
+    )
+    resumed = _run("finance_operations.py", "tick", "--check-now")["work"][0]
+    assert not resumed.get("intake_gaps")
+    manifest_after_reauth = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    assert [ev["retrieval"]["source_revision"] for ev in manifest_after_reauth if ev.get("retrieval")] == [
+        "rev-1", "rev-2", "rev-3",
+    ]

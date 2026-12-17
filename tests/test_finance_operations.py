@@ -226,3 +226,60 @@ def test_recurring_intake_preserves_retrievals_and_holds_unapproved_or_partial_s
     assert "Retrieval coverage partial" in retrieved[0]["coverage_gaps"]
     assert retrieved[1]["source_owner"] == receipt["system"]
     assert _run("finance_operations.py", "tick", "--check-now")["work"] == []
+
+
+def test_schema_drift_holds_refresh_until_column_mapping_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    anchor = _case(tmp_path, "2026-04")
+    inbox = tmp_path / "company-inbox"
+    inbox.mkdir()
+    p1 = inbox / "2026-04"
+    _dashboard(p1, "2026-04")
+    plan1 = json.loads((p1 / "plan.json").read_text(encoding="utf-8"))
+    plan1["modules"]["duplicate_payments"] = {"inputs": {"input": "bank_dup.csv"}}
+    _write(p1 / "plan.json", plan1)
+    (p1 / "bank_dup.csv").write_text(
+        "invoice_id,invoice_no,vendor_id,date,amount,currency\n"
+        "INV-1,B-1,V-1,2026-04-02,100.00,INR\n",
+        encoding="utf-8",
+    )
+
+    _, approval = _approve(anchor, inbox, "--module", "dashboard_review", "--module", "duplicate_payments")
+    _run("finance_operations.py", "enroll", "--case-dir", anchor, "--approval-ref", approval)
+    m1_work, = _run("finance_operations.py", "tick")["work"]
+    assert not m1_work.get("intake_gaps")
+
+    # Month 2 drops renamed headers on bank_dup.csv -> schema drift holds intake & flags SQLite source.
+    p2 = inbox / "2026-05"
+    _dashboard(p2, "2026-05")
+    plan2 = json.loads((p2 / "plan.json").read_text(encoding="utf-8"))
+    plan2["modules"]["duplicate_payments"] = {"inputs": {"input": "bank_dup.csv"}}
+    _write(p2 / "plan.json", plan2)
+    (p2 / "bank_dup.csv").write_text(
+        "doc_ref,bill_no,party_code,posted_on,net_inr,currency\n"
+        "INV-2,B-2,V-1,2026-05-03,200.00,INR\n",
+        encoding="utf-8",
+    )
+    m2_drift, = _run("finance_operations.py", "tick", "--check-now")["work"]
+    assert any("schema changed" in gap["reason"].lower() for gap in m2_drift.get("intake_gaps", []))
+    may_case = Path(m2_drift["case_dir"])
+    may_manifest = json.loads((may_case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    assert not any(ev["filename"] == "bank_dup.csv" for ev in may_manifest)
+    sources = _run("state_store.py", "sources", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER")["sources"]
+    assert any(s["freshness_status"] == "mapping_drift" for s in sources)
+
+    # Confirm updated column mapping for the new headers -> next check-now resolves drift cleanly.
+    _run(
+        "state_store.py", "save-mapping", "--store-dir", tmp_path / "state", "--company-id", "IN-MAKER",
+        "--kind", "column_map", "--scope-key", "bank_dup_v2",
+        "--mapping-json", json.dumps({
+            "invoice_id": "doc_ref", "invoice_no": "bill_no", "vendor_id": "party_code",
+            "date": "posted_on", "amount": "net_inr", "currency": "currency",
+        }),
+    )
+    m2_clean, = _run("finance_operations.py", "tick", "--check-now")["work"]
+    assert not m2_clean.get("intake_gaps")
+    may_manifest_after = json.loads((may_case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"]
+    assert any(ev["filename"] == "bank_dup.csv" for ev in may_manifest_after)

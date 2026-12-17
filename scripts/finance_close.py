@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import calendar
+import contextlib
+import hashlib
+import io
 import json
 import re
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -262,19 +265,71 @@ def _period_bounds(period: str) -> tuple[date, date]:
     return beginning, beginning.replace(day=calendar.monthrange(beginning.year, beginning.month)[1])
 
 
+def _in_process_main(script: str) -> Callable[[list[str] | None], int] | None:
+    """Resolve sibling CLI entrypoints in-process to avoid redundant Python startup."""
+    target = Path(__file__).resolve().with_name(script)
+    mod_file: str | None
+    entry: Callable[[list[str] | None], int]
+    if script == "case_manager.py":
+        import case_manager
+
+        mod_file, entry = getattr(case_manager, "__file__", None), case_manager.main
+    elif script == "verify_checks.py":
+        import verify_checks
+
+        mod_file, entry = getattr(verify_checks, "__file__", None), verify_checks.main
+    elif script == "triage.py":
+        import triage
+
+        mod_file, entry = getattr(triage, "__file__", None), triage.main
+    elif script == "cfo_brief.py":
+        import cfo_brief
+
+        mod_file, entry = getattr(cfo_brief, "__file__", None), cfo_brief.main
+    elif script == "review_report.py":
+        import review_report
+
+        mod_file, entry = getattr(review_report, "__file__", None), review_report.main
+    elif script == "finance_plan.py":
+        import finance_plan
+
+        mod_file, entry = getattr(finance_plan, "__file__", None), finance_plan.main
+    elif script == "finance_department.py":
+        import finance_department
+
+        mod_file, entry = getattr(finance_department, "__file__", None), finance_department.main
+    else:
+        return None
+    return entry if mod_file and Path(mod_file).resolve() == target else None
+
+
 def _run(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
-    result = subprocess.run(  # nosec B603 - executable and script are fixed local tools
-        [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve().with_name(script)), *map(str, args)],
-        capture_output=True, encoding="utf-8", check=False,
-    )
-    for message in (result.stdout, result.stderr):
+    argv = [str(arg) for arg in args]
+    entry = _in_process_main(script)
+    if entry is not None:
+        stdout, stderr = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = entry(argv)
+        except SystemExit as exc:
+            raw_code = exc.code
+            code = 0 if raw_code is None else raw_code if isinstance(raw_code, int) else 2
+        messages: tuple[str, str] = (stdout.getvalue(), stderr.getvalue())
+    else:
+        result = subprocess.run(  # nosec B603 - executable and script are fixed local tools
+            [sys.executable, "-B", "-X", "utf8", str(Path(__file__).resolve().with_name(script)), *argv],
+            capture_output=True, encoding="utf-8", check=False,
+        )
+        code = result.returncode
+        messages = (result.stdout, result.stderr)
+    for message in messages:
         try:
             obj = json.loads(message)
         except ValueError:
             continue
         if isinstance(obj, dict):
-            return obj, result.returncode
-    return {"error": f"{script} exited with code {result.returncode} without a structured result."}, result.returncode or 2
+            return obj, code
+    return {"error": f"{script} exited with code {code} without a structured result."}, code or 2
 
 
 class FinanceClose:

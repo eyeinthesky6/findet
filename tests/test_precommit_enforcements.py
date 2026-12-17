@@ -20,6 +20,18 @@ from git_hooks import run_precommit_hook  # noqa: E402
 
 
 class TestPrecommitEnforcements(unittest.TestCase):
+    def test_pre_push_uses_utf8_for_nested_python_without_changing_host(self) -> None:
+        launcher = str(REPO_ROOT / ".git" / "hooks" / "pre-push")
+        with (
+            patch.object(run_precommit_hook, "__file__", launcher),
+            patch.dict(os.environ, {"PYTHONUTF8": "0"}),
+            patch("git_hooks.run_precommit_hook.subprocess.call", return_value=0) as call,
+        ):
+            self.assertEqual(run_precommit_hook.main(), 0)
+            self.assertIn("--hook-type=pre-push", call.call_args.args[0])
+            self.assertEqual(call.call_args.kwargs["env"]["PYTHONUTF8"], "1")
+            self.assertEqual(os.environ["PYTHONUTF8"], "0")
+
     def test_code_safety_catches_script_check_and_test_antipatterns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)

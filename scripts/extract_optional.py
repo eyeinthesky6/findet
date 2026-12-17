@@ -32,7 +32,7 @@ from analysis_capacity import capacity, check_intake  # noqa: E402
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json  # noqa: E402
 from finmath import FinDataError, atomic_write_text, clean_text_cell, configured_workspace, protect_inputs, sha256_file, workspace_output_path  # noqa: E402
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
-from pdf_access import add_pdf_password_options, resolve_pdf_password  # noqa: E402
+from pdf_access import add_pdf_password_options, prefer_pdf_tables, resolve_pdf_password  # noqa: E402
 from security_guard import (  # noqa: E402
     DEFAULT_MAX_DUCKDB_FILE_BYTES,
     scan_pdf_safety,
@@ -197,6 +197,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     src = Path(args.input).expanduser().resolve()
     check_intake([src])
+    digest = sha256_file(src)
     security_warnings = scan_pdf_safety(src, error_cls=FinDataError)
 
     out_path = workspace_output_path(args.out, args.case_dir)
@@ -204,6 +205,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = resolve_pdf_password(args)
     records: list[dict[str, Any]] = []
+    lines: list[dict[str, Any]] = []
     total_text_chars = 0
     try:
         pdf_ctx = pdfplumber.open(str(src), password=pdf_password or None)
@@ -225,7 +227,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             page = original_page.dedupe_chars()
             page_text = page.extract_text() or ""
             total_text_chars += len(page_text.strip())
-            if args.mode == "tables":
+            if args.mode != "lines":
                 tables = page.extract_tables() or []
                 for t_idx, table in enumerate(tables, start=1):
                     for r_idx, row in enumerate(table or [], start=1):
@@ -240,11 +242,11 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                                     "cells": cleaned,
                                 }
                             )
-            else:
+            if args.mode != "tables":
                 for l_idx, line in enumerate(page_text.splitlines(), start=1):
                     cleaned_line = clean_text_cell(line)
                     if cleaned_line:
-                        records.append(
+                        lines.append(
                             {
                                 "source_file": src.name,
                                 "source_page": p_idx,
@@ -253,6 +255,16 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                             }
                         )
 
+    if sha256_file(src) != digest:
+        raise FinDataError("The PDF changed during extraction. Recheck the original.")
+    mode = args.mode
+    if mode == "auto":
+        multi = sum(sum(bool(c) for c in row["cells"]) >= 2 for row in records)
+        use_tables = prefer_pdf_tables(len(records), multi, len(lines), len({r["source_page"] for r in records}),
+                                       len({r["source_page"] for r in lines}))
+        mode = "tables" if use_tables or not lines else "lines"
+    if mode == "lines":
+        records = lines
     if total_text_chars == 0 and not records:
         return 2, {
             "code": "SCANNED_PDF_UNSUPPORTED",
@@ -262,9 +274,12 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             ),
         }
 
+    if not records:
+        return 2, {"code": "NO_PDF_ROWS", "error": "No usable rows in this mode. Try --mode auto or inspect the original."}
+    missing = sorted(set(range(1, page_count + 1)) - {r["source_page"] for r in records})
     if out_path.suffix.lower() == ".csv":
         buf = io.StringIO()
-        if args.mode == "tables":
+        if mode == "tables":
             max_cols = max((len(r["cells"]) for r in records), default=0)
             hdr = ["source_file", "source_page", "table_index", "source_row"] + [f"col_{i}" for i in range(1, max_cols + 1)]
             writer_tbl = csv.writer(buf, lineterminator="\n")
@@ -284,9 +299,11 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
     res = {
         "status": "extracted_pdf",
-        "mode": args.mode,
+        "mode": mode,
+        "pages_without_rows": missing,
+        "coverage": "Check original pages for omitted content and confirm signs, columns and units before using amounts.",
         "input_file": str(src),
-        "input_sha256": sha256_file(src),
+        "input_sha256": digest,
         "pages": page_count,
         "records_extracted": len(records),
         "security_warnings": security_warnings,
@@ -298,9 +315,9 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             {
                 "action": "extract_pdf",
                 "tool": f"extract_optional.py pdf-extract --mode {args.mode}",
-                "inputs": {"input_file": str(src), "mode": args.mode},
-                "outputs": {"out_file": str(out_path), "records_extracted": len(records)},
-                "summary": f"Extracted {len(records)} {args.mode} record(s) from {src.name} ({page_count} page(s)) into {out_path.name}.",
+                "inputs": {"input_file": str(src), "mode": args.mode, "input_sha256": digest},
+                "outputs": {"out_file": str(out_path), "mode": mode, "records_extracted": len(records), "pages_without_rows": missing},
+                "summary": f"Extracted {len(records)} {mode} record(s) from {src.name} ({page_count} page(s)) into {out_path.name}.",
             },
         )
     return 0, res
@@ -843,7 +860,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf = sub.add_parser("pdf-extract", help="Extract tables or text lines from digital PDF with page citations (requires pdfplumber).")
     p_pdf.add_argument("--input", required=True)
     p_pdf.add_argument("--out", required=True)
-    p_pdf.add_argument("--mode", choices=("tables", "lines"), default="tables")
+    p_pdf.add_argument("--mode", choices=("auto", "tables", "lines"), default="auto",
+                       help="Auto selects tables or cited text lines. Set a mode for a fixed output schema.")
     add_pdf_password_options(p_pdf)
     p_pdf.add_argument("--case-dir", default="")
     p_pdf.add_argument("--allow-non-private-dir", action="store_true")

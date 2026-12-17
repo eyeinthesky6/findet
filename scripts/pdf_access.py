@@ -1,4 +1,4 @@
-"""Resolve document passwords without putting interactive input in command history."""
+"""Shared PDF access and selection of page-cited rows."""
 
 from __future__ import annotations
 
@@ -9,6 +9,12 @@ import sys
 import warnings
 
 from finmath import FinDataError
+
+
+def prefer_pdf_tables(rows: int, multi_column: int, lines: int, table_pages: int, text_pages: int) -> bool:
+    """Use the same sparse-box check for inspection and export."""
+    sparse = lines > max(rows * 2, 6) and (rows <= 4 or table_pages * 2 <= text_pages)
+    return rows >= 2 and multi_column >= 2 and not sparse
 
 
 def add_pdf_password_options(parser: argparse.ArgumentParser) -> None:

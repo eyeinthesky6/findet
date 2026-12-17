@@ -208,7 +208,7 @@ def _pnl_totals(
     currency: str,
     amount_field_override: str = "",
 ) -> dict[str, Decimal | None]:
-    totals = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
+    totals: dict[str, Decimal] = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
     seen: set[str] = set()
     incomplete: set[str] = set()
     wide_map = any(columns.get(key) for key in _PNL_COLUMNS)
@@ -1280,6 +1280,7 @@ def main(argv: list[str] | None = None) -> int:
                     sources.append(mapping.strip().removeprefix("@"))
             protect_inputs(out_path, [item for item in sources if item])
         case_store_dir = ""
+        case: Path | None = None
         case_scope = {}
         if args.bank_register and not args.case_dir:
             raise FinDataError("Use --case-dir with --bank-register to verify the saved evidence receipt.")
@@ -1355,7 +1356,7 @@ def main(argv: list[str] | None = None) -> int:
             atomic_write_text(out_path, text)
         # A standalone brief can select a different scope from the linked company case.
         # Only attach a case receipt when it describes that case's own period, entity and currency.
-        if case_scope and (args.entity.strip(), args.period.strip(), args.currency.strip().upper()) == (
+        if case is not None and case_scope and (args.entity.strip(), args.period.strip(), args.currency.strip().upper()) == (
             case_scope.get("entity_id"), case_scope.get("period"), case_scope.get("currency"),
         ):
             from case_manager import append_journal_entry

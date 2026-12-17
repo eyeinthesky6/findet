@@ -64,6 +64,8 @@ from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
+from statement_claims import check_claims, confirmed_columns  # noqa: E402
+from transaction_claims import fact_paragraphs, fact_scope, reviewed_lines, unverified_quantity  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -381,11 +383,6 @@ def _is_amount_grounded(mention: dict[str, Any], grounded: set[Decimal]) -> bool
     return False
 
 
-def _is_tracked_file(file_ref: str, tracked_paths: set[str], tracked_names: set[str]) -> bool:
-    ref = file_ref.strip().replace("\\", "/").lower()
-    return ref in tracked_paths or Path(ref).name in tracked_names
-
-
 def _resolve_citation(file_ref: str, tracked: dict[str, set[Path]]) -> tuple[Path, str] | None:
     norm = _norm_path_token(file_ref)
     parts = file_ref.strip().split("#")
@@ -470,6 +467,30 @@ def _read_citable_row_dicts(path: Path, section: str) -> dict[str, dict[str, Any
             for idx, cells in sheet_rows[1:]:
                 rows.append((idx, {h: (cells[i] if i < len(cells) else "") for i, h in enumerate(headers) if h}))
     return {str(index): dict(record) for index, record in rows if isinstance(record, dict)}
+
+
+def _mask_checked_bank_references(
+    text: str, closes: list[dict[str, Any]], tracked: dict[str, set[Path]], sources: dict[Path, tuple[str, str]]
+) -> str:
+    """Exclude only the referenced identifier span from numeric-claim checks."""
+    if "bank entry" not in text.casefold():
+        return text
+    for close in closes:
+        action = close["bank_close_review"].get("next_action") or {}
+        for citation in action.get("citations", []):
+            filename = citation.get("file", "")
+            if not filename or filename not in text:
+                continue
+            source = _resolve_citation(filename, tracked)
+            if source is None or source[0] not in sources:
+                continue
+            row = _read_citable_row_dicts(*source).get(str(citation.get("row")), {})
+            ref = str(row.get("bank_ref") or "").strip()
+            if not re.fullmatch(r"[\w./-]{1,128}", ref) or not any(c.isalpha() for c in ref):
+                continue
+            pattern = r"(?i:\bbank entry\s+)" + re.escape(ref) + r"(?=\s+in\s+" + re.escape(filename) + r"(?:[.,;]?(?:\s|$)))"
+            text = re.sub(pattern, lambda m: " " * len(m[0]), text)
+    return text
 
 
 def _check_citation_row(
@@ -818,6 +839,9 @@ def review_case_deliverables(
             _add_issue(errors, "retrieval_report_drift", "The Markdown retrieval records differ from the case. Regenerate the report.")
 
     summary_text = ""
+    reused_ids: list[str] = []
+    fact_line_ids: dict[str, str] = {}
+    output_bytes = draft_bytes
     resolved_summary: Path | None = None
     if summary_file:
         resolved_summary = Path(summary_file).expanduser().resolve()
@@ -1205,7 +1229,13 @@ def review_case_deliverables(
             or any(report_text.count(marker) != 1 for marker in (AUDIT_COVERAGE_START, AUDIT_COVERAGE_END))
         ):
             _add_issue(errors, "audit_coverage_drift", "The coverage table differs from the case log. Regenerate the FinDet report.")
-        acc_hit = _ACCUSATORY_RE.search(report_text)
+        # Only the exact generated identity field is metadata. Keep every
+        # narrative, altered header and additional line subject to review.
+        report_lines = report_text.splitlines()
+        business = manifest.get("case_meta", {}).get("business")
+        if business and len(report_lines) > 3 and report_lines[3] == f"- **Business / Process:** {business}":
+            report_lines[3] = ""
+        acc_hit = _ACCUSATORY_RE.search("\n".join(report_lines))
         if acc_hit:
             _add_issue(
                 errors,
@@ -1487,7 +1517,9 @@ def review_case_deliverables(
 
     # 7. Draft summary number grounding & citation grounding (--summary-file)
     summary_amounts_checked = 0
+    transaction_count = 0
     summary_citations_checked = 0
+    comparison_count = 0
     mentions: list[dict[str, Any]] = []
     if resolved_summary is not None and resolved_summary.is_file():
         acc_sum = _ACCUSATORY_RE.search(summary_text)
@@ -1516,8 +1548,51 @@ def review_case_deliverables(
             _collect_grounded_decimals(finding, amounts)
             amounts_by_finding[finding["id"]] = amounts
 
+        try:
+            if "{{fact:" in summary_text and not finish:
+                raise FinDataError("Use --finish to render scoped fact references.")
+            rendered, prose, reused_ids = fact_paragraphs(resolved_case_dir, summary_text, manifest, journal,
+                                                         bindings=fact_line_ids)
+            if reused_ids:
+                output_bytes = rendered.encode("utf8")
+                if len(output_bytes) > 32768:
+                    raise FinDataError("Shorten the answer or select fewer facts.")
+                summary_text, transaction_count = prose, len(reused_ids)
+            else:
+                summary_text, transaction_count = reviewed_lines(summary_text, manifest, journal)
+        except (OSError, ValueError, KeyError, TypeError, FinDataError, DecimalException) as exc:
+            _add_issue(errors, "transaction_claim_mismatch", str(exc))
         mentions = _extract_monetary_mentions(summary_text)
         summary_amounts_checked = len(mentions)
+        cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
+        checked_spans: set[int] = set()
+        verified_lines: set[str] = set()
+        if mentions or "%" in summary_text or "percent" in summary_text.lower():
+            references = {f"{m['quoted_file'] or m['file']}:{m['quoted_row'] or m['row']}" for m in cit_matches}
+            statement_scope = manifest.get("case_meta", {}).get("review_scope") or {}
+            try:
+                checked_spans, issues, comparison_count = check_claims(
+                    summary_text, references, registered_sources, mentions, _SCALE_FACTORS,
+                    manifest.get("case_meta", {}).get("statement_end") or statement_scope.get(
+                        "period", manifest.get("case_meta", {}).get("period", "")),
+                    statement_scope.get("currency", ""), confirmed_columns(manifest, journal), verified_lines)
+            except (OSError, ValueError, FinDataError, DecimalException) as exc:
+                issues = [str(exc)]
+            for issue in dict.fromkeys(issues):
+                _add_issue(errors, "statement_claim_mismatch", issue)
+        if (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
+                or re.search(r"\bpercent\b", summary_text, re.I)) and unverified_quantity(
+            _mask_checked_bank_references(summary_text, current_closes, tracked, registered_sources),
+            mentions, comparison_count, verified_lines, cit_matches,
+            business=manifest.get("case_meta", {}).get("business", "")
+        ):
+            _add_issue(errors, "unsupported_quantity",
+                       "Select transaction_review.py facts for counts and rates, or cite the matching statement comparison. "
+                       "Keep unverified quantities out of the advice.")
+        if re.search(r"\b(?:we|you|the owner|management)\s+(?:have\s+)?(?:approved|decided|agreed|accepted|authorized)\b",
+                     summary_text, re.I):
+            _add_issue(errors, "unbound_decision",
+                       "Describe a recommendation as proposed. Quote any actual owner choice separately from its decision record.")
         for mention in mentions:
             start, end = mention["span"]
             line_end = summary_text.find("\n", end)
@@ -1528,7 +1603,7 @@ def review_case_deliverables(
                 set().union(*(amounts_by_finding.get(fid, {}).get(currency, set()) for fid in ids))
                 if ids else grounded_decimals.get(currency, set())
             )
-            grounded = _is_amount_grounded(mention, candidates)
+            grounded = (not ids and start in checked_spans) or _is_amount_grounded(mention, candidates)
             if line.strip().startswith("Source amount "):
                 grounded = not ids and _source_quote_matches(line, mention, tracked, manifest)
             if not grounded:
@@ -1541,7 +1616,6 @@ def review_case_deliverables(
                     parsed_value=str(mention["value"]),
                 )
 
-        cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         summary_citations_checked = len(cit_matches)
         for cm in cit_matches:
             fname = cm["quoted_file"] or cm["file"]
@@ -1593,7 +1667,9 @@ def review_case_deliverables(
             "Review failed. Repair the evidence or withhold affected figures." if not passed else
             "Only the report was checked. Review the actual answer with --summary-file before quoting amounts."
             if not resolved_summary else
-            "Draft reviewed. Keep the checked amounts attached to their original dates, purpose and sources."
+            "Draft reviewed. Keep the checked figures with their sources." if (
+                summary_amounts_checked or transaction_count or comparison_count
+            ) else "Qualitative review only. No figures or owner decisions were verified."
         ),
         "checked": {
             "evidence_files": len(integrity_rows),
@@ -1601,6 +1677,8 @@ def review_case_deliverables(
             "working_jsons": len(working_json_docs),
             "summary_amounts": summary_amounts_checked,
             "summary_citations": summary_citations_checked,
+            "statement_comparisons": comparison_count,
+            "transaction_facts": transaction_count,
             "has_coverage_limits": has_coverage_limits,
         },
         "error_count": len(errors),
@@ -1610,7 +1688,7 @@ def review_case_deliverables(
     }
 
     if finish and passed and resolved_summary:
-        digest = hashlib.sha256(draft_bytes).hexdigest()
+        digest = hashlib.sha256(output_bytes).hexdigest()
         with dir_lock(resolved_case_dir):
             if resolved_summary.read_bytes() != draft_bytes or any(
                 read_json(resolved_case_dir / name) != prior for name, prior in (
@@ -1625,24 +1703,43 @@ def review_case_deliverables(
             check_safe_private_dir(target.parent, allow_non_private=bool(
                 manifest.get("case_meta", {}).get("allow_non_private_dir")))
             if target.exists():
-                if target.read_bytes() != draft_bytes:
+                if target.read_bytes() != output_bytes:
                     raise CaseError("The saved answer changed. Preserve the edit and prepare a new version.")
             else:
-                atomic_write_bytes(target, draft_bytes)
+                atomic_write_bytes(target, output_bytes)
+            if reused_ids:
+                result.update(rendered_answer=output_bytes.decode("utf8"), reused_fact_ids=reused_ids)
             result.update(owner_file=str(target), owner_sha256=digest)
     if log_review:
+        topic = next((entry["owner_question"] for entry in reversed(journal)
+                      if entry.get("tool") == "transaction_review.py" and entry.get("owner_question")
+                      and entry.get("answer_hash") == result.get("owner_sha256")), None) if "owner_file" in result else None
+        if finish and passed:
+            import finance_review
+            outputs = finance_review.capture(resolved_case_dir, manifest)
+            if outputs:
+                result["private_work"] = [item["file"] for item in outputs]
+            view = finance_review.overview(resolved_case_dir, manifest, finance_review.events(resolved_case_dir))
+            if view:
+                result["review"] = view
+            if advice := finance_review.advice(view, topic):
+                result["cfo_review"] = advice
         append_journal_entry(
             resolved_case_dir,
             {
                 "ts": utc_now(),
                 "action": "review_report",
+                **({"reused_fact_ids": reused_ids, "fact_line_ids": fact_line_ids} if reused_ids and passed else {}),
+                **({"objectives": {"custom": topic}} if topic else {}),
                 "passed": passed,
                 "error_count": len(errors),
                 "warning_count": len(warnings),
                 "report_path": result["report_path"],
                 "xlsx_path": result["xlsx_path"],
                 "summary_file": result["summary_file"],
-                **({"owner_file": result["owner_file"], "owner_sha256": result["owner_sha256"]}
+                **({"owner_file": Path(result["owner_file"]).relative_to(resolved_case_dir).as_posix(),
+                    "owner_sha256": result["owner_sha256"],
+                    "answer_scope": fact_scope(manifest, [r["evidence_id"] for r in manifest["evidence"]])}
                    if "owner_file" in result else {}),
                 "summary": (
                     f"Pre-presentation review {'PASSED' if passed else 'FAILED'} "

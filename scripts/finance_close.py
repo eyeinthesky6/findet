@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import calendar
 import json
 import re
@@ -390,7 +391,10 @@ class FinanceClose:
         result = read_json(self.completed["cash"])
         if result["coverage_limitations"] or not result["cash_register_review"].get("verified_statements"):
             return None
-        return result["cash_register_review"]["bank_closing_by_currency"].get(self.scope["currency"])
+        closing = result["cash_register_review"]["bank_closing_by_currency"].get(self.scope["currency"])
+        if closing is not None and not isinstance(closing, str):
+            raise FinDataError("Recheck the bank closing balance in the selected currency.")
+        return closing
 
     def bank_liquidity(self, result: dict[str, Any]) -> dict[str, Any] | None:
         """Link a forecast to the same checked bank accounts at this close."""
@@ -498,6 +502,8 @@ class FinanceClose:
             self.completed[key] = output
         module = {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
                   "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
+        if module["findings"] and status != "waiting_for_evidence":
+            module["exception_set"] = hashlib.sha256(json.dumps(result["findings"], sort_keys=True).encode()).hexdigest()
         if status != "waiting_for_evidence":
             module["answer"] = _checked_answer(name, result, self.scope["currency"])
             if not any(gap.get("kind") == "check_input_scope_unverified" for gap in gaps):
@@ -546,7 +552,11 @@ class FinanceClose:
         needs_review = result["status"] not in {"checked", "not_applicable"} or any(item.get("findings") for item in runs)
         detail = next((step for item in runs if item["status"] != "not_applicable" and (step := _next_check(item))),
                       "Review the findings and evidence in the monthly finance pack.")
-        flags = ("--status", "blocked", "--blocker", detail) if needs_review else ("--status", "done", "--outcome", "Check completed for the supplied scope.")
+        flags: tuple[str, ...] = (("--status", "blocked", "--blocker", detail) if needs_review else
+                                  ("--status", "done", "--outcome", "Check completed for the supplied scope."))
+        exceptions = [item["exception_set"] for item in runs if item.get("exception_set")]
+        if exceptions:
+            flags += ("--review-ref", hashlib.sha256(json.dumps(exceptions).encode()).hexdigest())
         data, code = _run("case_manager.py", "upsert-task", *self.case_args, "--id", f"finance-close-{name}", "--title", title, *flags)
         return {"status": "error", "reason": data.get("error", "Could not save close task.")} if code else {}
 
@@ -645,8 +655,9 @@ class FinanceClose:
             if impact["entry_count"]:
                 pack["impact"] = impact
         except (CaseError, FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+            decisions = []
             pack["task_errors"]["decision_followthrough"] = {"status": "error", "reason": str(exc)}
-            pack["decision_followthrough"] = {"status": "error", "items": []}
+            pack["decision_followthrough"] = {"status": "error", "items": decisions}
 
         triage_failure: dict[str, Any] | None = None
         if self.receipts:
@@ -679,14 +690,17 @@ class FinanceClose:
                 result, code = _run("review_report.py", *self.case_args, "--report", report, "--markdown-only", "--allow-open-tasks")
             pack["report"] = {"status": "failed" if code else "reviewed", "file": str(report) if report.is_file() else None,
                               "review": result}
-        report_passed = pack.get("report", {}).get("status") == "reviewed"
+        report_result = pack.get("report", {})
+        report_review = report_result.get("review")
+        report_passed = (report_result.get("status") == "reviewed" and isinstance(report_review, dict)
+                         and report_review.get("passed") is True)
         all_modules_checked = not selected and all(m["status"] in {"checked", "not_applicable"} for m in pack["modules"].values())
         findings = read_json(self.case / "findings.json").get("findings", [])
         pack["open_findings"] = sum(1 for finding in findings if active_finding(finding))
         pack["status"] = "ready_for_finance_review" if (
-            report_passed and not pack["report"]["review"].get("warnings") and not pack["task_errors"]
+            report_passed and not report_review.get("warnings") and not pack["task_errors"]
             and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
-            and not any(item.get("compare_with") for item in pack["decision_followthrough"]["items"])
+            and not any(item.get("compare_with") for item in decisions)
             and all_modules_checked and not pack["open_findings"] and pack["cfo_brief"]["status"] == "checked"
         ) else "open"
         management = self.directory / "management-pack.md"

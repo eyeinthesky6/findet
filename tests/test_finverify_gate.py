@@ -6,7 +6,9 @@ import json
 import os
 import tempfile
 import unittest
+from decimal import localcontext
 from pathlib import Path
+from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -17,9 +19,72 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 from case_manager import CaseError, _validate_finding_payload, build_parser, cmd_add_evidence, cmd_init, cmd_log, cmd_report, cmd_upsert_finding  # noqa: E402
 from review_report import review_case_deliverables  # noqa: E402
+from finverify import VALID_CHECK_DIMENSIONS, VALID_DIMENSION_OUTCOMES, VALID_FINVERIFY_VERDICTS, verify_finding_against_sources
 
 
 class TestFinVerifyGate(unittest.TestCase):
+    def test_formula_grounding_keeps_sign_grouping_and_units(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, FINDET_WORKSPACE=tmp):
+            case, _ = self._setup_case(Path(tmp).resolve(), rows_csv=(
+                "record_id,entity_id,period,amount,currency_code\n"
+                'A,E,2026-03,-10,INR\nB,E,2026-03,10,USD\nC,E,2026-03,"1,0",INR\n'
+                "D,E,2026-03,10,INR\nE,Other,2026-03,10,INR\n"))
+            for row, key, reason in ((2, "A", "source"), (3, "B", "units"), (4, "C", "source"),
+                                     (6, "E", "units"), (5, "D", "")):
+                result = self._upsert_and_review(case, {
+                    "id": "F-ONE", "title": "Review signed amount", "status": "verified_discrepancy",
+                    "evidence_confidence": "high", "financial_impact": "10", "currency": "INR",
+                    "summary": "Compare the posted charge with the ledger.",
+                    "citations": [{"file": "ledger.csv", "row": row, "record_id": key}],
+                    "alternative_explanations": ["A credit may have been applied."],
+                    "evidence_verification": {
+                        "entity": "E", "period": "2026-03", "currency": "INR",
+                        "formula": {"op": "sum_check", "parts": ["10"], "expected": "10"},
+                        "checks": dict.fromkeys(VALID_CHECK_DIMENSIONS, "pass"), "verdict": "verified",
+                    },
+                })
+                if reason:
+                    self.assertFalse(result["passed"], key)
+                    self.assertTrue(any(msg.startswith(reason + ":") for err in result["errors"]
+                                        for msg in err.get("reasons", [])), result["errors"])
+                else:
+                    self.assertTrue(result["passed"], result["errors"])
+
+    def test_formula_results_use_exact_inputs_and_fail_closed(self) -> None:
+        def outcome(formula: dict[str, Any]) -> str:
+            finding = {"evidence_verification": {"formula": formula, "checks": {}, "verdict": "verified"}}
+            review = verify_finding_against_sources(
+                finding, cited_row_dicts=[{"amount": "1e29", "reversal": "-1e29", "delta": "1"}],
+                cited_cell_sets=[], all_citations_located=True)
+            return str(review["verdict"])
+
+        large = {"op": "sum_check", "parts": ["1e29", "1", "-1e29"]}
+        self.assertEqual(outcome(dict(large, expected="1")), "verified")
+        self.assertEqual(outcome(dict(large, expected="0")), "contradicted")
+        for bad in ("NaN", "sNaN", "Infinity", "1,0", False, 1.0):
+            self.assertNotEqual(outcome({"op": "sum_check", "parts": [bad], "expected": bad}), "verified")
+        for bad_parts in ("1", True, {"1": 1}):
+            self.assertNotEqual(outcome({"op": "sum_check", "parts": bad_parts, "expected": "1"}), "verified")
+        with localcontext() as ctx:
+            ctx.prec = 4
+            invalid_places: tuple[object, ...] = (None, "bad", True, {}, -1)
+            for places in invalid_places:
+                self.assertNotEqual(outcome({"op": "ratio_pct", "numerator": "1", "denominator": "1",
+                                             "claimed_result": "100", "places": places}), "verified")
+            self.assertEqual(outcome({"op": "ratio_pct", "numerator": "1", "denominator": "1",
+                                      "claimed_result": "100"}), "verified")
+
+    def test_playbook_distinguishes_checks_from_final_verdict(self) -> None:
+        guide = (REPO_ROOT / "playbooks" / "monthly-founder-review.md").read_text(encoding="utf-8")
+        checks, verdict = guide.split("Give each check one of ", 1)[1].split(". Use ", 1)
+        for value in VALID_DIMENSION_OUTCOMES:
+            self.assertIn(f"`{value}`", checks)
+        for value in VALID_FINVERIFY_VERDICTS:
+            self.assertNotIn(f"`{value}`", checks)
+            self.assertIn(f"`{value}`", verdict.split("evidence_verification.verdict")[0])
+
     def _setup_case(self, root: Path, *, rows_csv: str) -> tuple[Path, Path]:
         case_dir = root / "case"
         ev_dir = root / "ev"
@@ -43,7 +108,7 @@ class TestFinVerifyGate(unittest.TestCase):
         ]))
         return case_dir, src
 
-    def _upsert_and_review(self, case_dir: Path, finding: dict) -> dict:
+    def _upsert_and_review(self, case_dir: Path, finding: dict[str, Any]) -> dict[str, Any]:
         parser = build_parser()
         fpath = case_dir / "working" / "finding.json"
         fpath.write_text(json.dumps(finding), encoding="utf-8")

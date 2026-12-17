@@ -5,6 +5,10 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 _SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -21,19 +25,23 @@ def _run(script: str, *args: str | Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, "-X", "utf8", str(_SCRIPTS / script), *map(str, args)], capture_output=True, encoding="utf-8")
 
 
-def _check(*args: str | Path) -> dict:
+def _check(*args: str | Path) -> dict[str, Any]:
     result = _run("verify_checks.py", *args)
     assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 
 def test_one_bank_export_reaches_a_reviewed_cash_checkpoint(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         result = _run(script, *args, "--case-dir", case)
         assert result.returncode == expected, result.stderr or result.stdout
-        return json.loads(result.stdout or result.stderr)
+        response = json.loads(result.stdout or result.stderr)
+        assert isinstance(response, dict)
+        return response
 
     run("case_manager.py", "init", "--case-id", "first-bank", "--title", "First bank review",
         "--concern", "Understand cash activity", "--period", "2026-04", "--business", "Example business",
@@ -81,10 +89,12 @@ def test_bank_close_carries_timing_and_rechecks_a_missing_cash_book_entry(tmp_pa
     case = tmp_path / "case"
     entity = {"entity_id": "CO", "bank_account_id": "ACCOUNT-1", "currency": "INR"}
 
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         result = _run(script, *args, "--case-dir", case)
         assert result.returncode == expected, result.stderr or result.stdout
-        return json.loads(result.stdout or result.stderr)
+        response = json.loads(result.stdout or result.stderr)
+        assert isinstance(response, dict)
+        return response
 
     def posting(entry: str, ref: str, day: str, amount: str) -> dict[str, str]:
         return {**entity, "entry_id": entry, "bank_ref": ref, "date": day, "amount": amount}
@@ -98,7 +108,7 @@ def test_bank_close_carries_timing_and_rechecks_a_missing_cash_book_entry(tmp_pa
             "independent_financial" if bank else "internal_accounting")
 
     def close(bank: Path, book: Path, start: str, end: str, bank_open: str, bank_close: str,
-              book_open: str, book_close: str, *, vouchers: Path | None = None, out: str = "") -> dict:
+              book_open: str, book_close: str, *, vouchers: Path | None = None, out: str = "") -> dict[str, Any]:
         controls = _csv(case / "working" / "close-balances.csv", [{
             **entity, "period_from": start, "period_through": end, "bank_source_file": bank.name, "book_source_file": book.name,
             "bank_opening": bank_open, "bank_closing": bank_close, "book_opening": book_open, "book_closing": book_close,
@@ -158,6 +168,10 @@ def test_bank_close_carries_timing_and_rechecks_a_missing_cash_book_entry(tmp_pa
     assert "the cash book shows INR 17.00 more than the bank" in report
     assert "Accounting should act next. Find the cash-book voucher for bank entry FEE-5" in report
     brief = case / "working" / "brief.md"
+    for unsupported in ("FEE-6 in bank-april.csv", "FEE-5 in book-april.csv", "FEE-5 in bank-april.csv with 50 charges"):
+        brief.write_text(f"Accounting needs to verify bank entry {unsupported}.", encoding="utf-8")
+        failed = run("review_report.py", "--strict-evidence", "--summary-file", brief, expected=1)
+        assert "unsupported_quantity" in {item["kind"] for item in failed["errors"]}
     brief.write_text("Accounting needs to verify bank entry FEE-5 in bank-april.csv.", encoding="utf-8")
     assert run("review_report.py", "--strict-evidence", "--summary-file", brief)["passed"]
 
@@ -223,10 +237,12 @@ def test_bank_balance_check_finds_row_error_even_when_period_ties(tmp_path: Path
 
     case = tmp_path / "case"
 
-    def run(script: str, *args: str | Path) -> dict:
+    def run(script: str, *args: str | Path) -> dict[str, Any]:
         result = _run(script, *args, "--case-dir", case)
         assert result.returncode == 0, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     run("case_manager.py", "init", "--case-id", "bank-balance", "--title", "Bank balance review",
         "--concern", "Does the statement add up?", "--period", "2026-04", "--business", "Example business",
@@ -290,7 +306,7 @@ def test_bank_balance_check_finds_row_error_even_when_period_ties(tmp_path: Path
     assert partial["statement_balances"][0]["running_rows_checked"] == 1
 
 
-def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(tmp_path: Path, monkeypatch) -> None:
+def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from fractions import Fraction
 
     monkeypatch.syspath_prepend(str(_SCRIPTS))
@@ -299,12 +315,14 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
 
     case = tmp_path / "case"
 
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         process = _run(script, *args, "--case-dir", case)
         assert process.returncode == expected, process.stderr or process.stdout
-        return json.loads(process.stdout or process.stderr)
+        response = json.loads(process.stdout or process.stderr)
+        assert isinstance(response, dict)
+        return response
 
-    def cm(*args: str | Path, expected: int = 0) -> dict:
+    def cm(*args: str | Path, expected: int = 0) -> dict[str, Any]:
         return run("case_manager.py", *args, expected=expected)
 
     def add(role: str, file: str, rows: list[dict[str, str]], independence: str, *options: str) -> str:
@@ -320,8 +338,10 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
         return ("reassess-supplier-credit", "--entity-id", "CO", "--supplier-id", "V1",
                 "--currency", "INR", "--credit-id", "CN-1", "--as-of", day)
 
-    def assess(day: str = "2026-04-30") -> dict:
-        return cm(*credit_args(day))["assessment"]
+    def assess(day: str = "2026-04-30") -> dict[str, Any]:
+        response = cm(*credit_args(day))["assessment"]
+        assert isinstance(response, dict)
+        return response
 
     cm("init", "--case-id", "su-credit", "--title", "Trace a supplier credit",
        "--concern", "Determine settlement", "--period", "2026-04", "--business", "Example business",
@@ -341,10 +361,10 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
     add("note", "credit-note.csv", [
         row("2026-04-02", "100.01", credit_id="CN-1", invoice_id="INV-1"),
     ], "independent_operational")
-    def fail_task_write(*args, **kwargs):
+    def fail_task_write(*args: object, **kwargs: object) -> None:
         raise OSError("simulated task write failure")
 
-    def information_requests() -> list[dict]:
+    def information_requests() -> list[dict[str, Any]]:
         return [item for item in cm("inbox", "--mode", "advanced")["items"]
                 if item["source_kind"] == "information_need"]
 
@@ -442,10 +462,12 @@ def test_supplier_credit_reassesses_one_case_through_refund_offset_and_reversal(
 def test_bank_patterns_verifies_returns_price_changes_and_same_company_transfers(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def run(script: str, *args: str | Path, expected: int = 0) -> dict:
+    def run(script: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
         result = _run(script, *args, "--case-dir", case)
         assert result.returncode == expected, result.stderr or result.stdout
-        return json.loads(result.stdout or result.stderr)
+        response = json.loads(result.stdout or result.stderr)
+        assert isinstance(response, dict)
+        return response
 
     run("case_manager.py", "init", "--case-id", "bank-patterns", "--title", "Bank pattern review",
         "--concern", "Find money still owed and unusual debits", "--period", "2026-01 to 2026-04", "--business", "Example business",
@@ -536,10 +558,12 @@ def test_bank_patterns_verifies_returns_price_changes_and_same_company_transfers
 
 
 def test_money_map_traces_splits_and_refund_without_joining_ambiguous_or_wrong_currency_rows(tmp_path: Path) -> None:
-    def run(script: str, *args: str | Path) -> dict:
+    def run(script: str, *args: str | Path) -> dict[str, Any]:
         process = _run(script, *args)
         assert process.returncode == 0, process.stderr or process.stdout
-        return json.loads(process.stdout)
+        response = json.loads(process.stdout)
+        assert isinstance(response, dict)
+        return response
 
     case = tmp_path / "case"
     run("case_manager.py", "init", "--case-dir", case, "--case-id", "cash-trace", "--title", "Cash trace",
@@ -776,10 +800,12 @@ def test_reimbursement_patterns_find_control_and_reuse_leads_without_calling_the
 
 
 def test_business_flow_checks_common_causes_before_deeper_hypotheses(tmp_path: Path) -> None:
-    def run(script: str, *args: str | Path, wanted: int = 0) -> dict:
+    def run(script: str, *args: str | Path, wanted: int = 0) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == wanted, result.stderr or result.stdout
-        return json.loads(result.stdout if wanted == 0 or script == "review_report.py" else result.stderr)
+        response = json.loads(result.stdout if wanted == 0 or script == "review_report.py" else result.stderr)
+        assert isinstance(response, dict)
+        return response
 
     model = tmp_path / "model.json"
     model.write_text(json.dumps({"business": "Fleet operator", "flows": [
@@ -833,7 +859,7 @@ def test_business_flow_checks_common_causes_before_deeper_hypotheses(tmp_path: P
     assert check["input_summary"]["matched_exact"] == 1 and not check["findings"]
     _check("match", "--case-dir", case, "--invoices", invoice, "--payments", bank, "--out", "working/bank-match.json")
 
-    entries = [
+    entries: list[dict[str, Any]] = [
         {"cause": replay["cause"], "scope": "North branch, April, PAY-1", "outcome": "explains",
          "basis": "The AP export repeats PAY-1. The bank extract for the same event contains one debit.",
          "citations": [{"file": export.name, "row": 3, "record_id": "PAY-1"}, {"file": bank.name, "row": 2, "record_id": "PAY-1"}]},
@@ -867,10 +893,12 @@ def test_business_flow_checks_common_causes_before_deeper_hypotheses(tmp_path: P
 
 
 def test_document_packet_proves_exact_operational_value_and_keeps_gaps_open(tmp_path: Path) -> None:
-    def run(script: str, *args: str | Path, exit_code: int = 0) -> dict:
+    def run(script: str, *args: str | Path, exit_code: int = 0) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == exit_code, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     case = tmp_path / "case"
     run("case_manager.py", "init", "--case-dir", case, "--case-id", "document-work", "--title", "Repair fees",
@@ -958,10 +986,12 @@ def test_document_packet_proves_exact_operational_value_and_keeps_gaps_open(tmp_
 def test_connected_evidence_preserves_approval_scope_and_partial_coverage(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def cm(action: str, *args: str | Path, exit_code: int = 0) -> dict:
+    def cm(action: str, *args: str | Path, exit_code: int = 0) -> dict[str, Any]:
         result = _run("case_manager.py", action, "--case-dir", case, *args)
         assert result.returncode == exit_code, result.stderr or result.stdout
-        return json.loads(result.stderr if exit_code else result.stdout)
+        response = json.loads(result.stderr if exit_code else result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     cm("init", "--case-id", "discovery", "--title", "Export review", "--concern", "Obtain purchasing records",
        "--period", "2026-04", "--business", "Synthetic", "--objective", "Trace scoped purchase approvals", "--authorized-root", tmp_path)
@@ -1181,10 +1211,12 @@ def test_register_finding_survives_strict_case_report_review(tmp_path: Path) -> 
     case = tmp_path / "case"
     scripts = ("case_manager.py", "triage.py", "review_report.py")
 
-    def run_json(script: str, *args: str | Path) -> dict:
+    def run_json(script: str, *args: str | Path) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == 0, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     movement = {"location_id": "PUNE-2", "event_id": "S-1", "date": "2026-04-02", "event_type": "sale", "amount": "200", "currency": "INR"}
     register = _csv(tmp_path / "pos.csv", [movement])
@@ -1216,10 +1248,12 @@ def test_register_finding_survives_strict_case_report_review(tmp_path: Path) -> 
 def test_founder_queue_consolidates_and_reassesses_operational_incidents(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def run_json(script: str, *args: str | Path) -> dict:
+    def run_json(script: str, *args: str | Path) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == 0, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     def review_row(incident_type: str, scenario: str, value: str, **fields: str) -> dict[str, str]:
         return {
@@ -1263,7 +1297,7 @@ def test_founder_queue_consolidates_and_reassesses_operational_incidents(tmp_pat
     run_json("case_manager.py", "add-hypothesis", "--case-dir", case, "--id", "H-1", "--statement", "Check the basis for upcoming commitments and payouts",
              "--alternative", "Approved changes", "--required-evidence", "Independent operational records", "--status", "supported")
 
-    def operational(as_of: str) -> tuple[Path, dict]:
+    def operational(as_of: str) -> tuple[Path, dict[str, Any]]:
         path = case / "working" / f"operations-{as_of}.json"
         return path, _check("operational-review", "--reviews", review_rows, "--operational-proof", proof,
                             "--as-of-date", as_of, "--case-dir", case, "--out", path)
@@ -1361,10 +1395,12 @@ def test_paid_assets_usage_and_critical_payables_reach_one_report(tmp_path: Path
          "continuity_impact": "service_suspension", "payment_lead_days": "2"},
     ])
 
-    def run_json(script: str, *args: str | Path) -> dict:
+    def run_json(script: str, *args: str | Path) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == 0, result.stderr or result.stdout
-        return json.loads(result.stdout)
+        response = json.loads(result.stdout)
+        assert isinstance(response, dict)
+        return response
 
     run_json("case_manager.py", "init", "--case-dir", case, "--case-id", "asset-review", "--title", "Asset and continuity review",
              "--concern", "Check settled equipment purchases and essential payments", "--period", "2026-04",
@@ -1482,12 +1518,14 @@ def test_asset_continuity_windows_use_profile_and_allow_case_override(tmp_path: 
 def test_case_taskboard_keeps_blockers_dependencies_and_outcomes(tmp_path: Path) -> None:
     case = tmp_path / "case"
 
-    def run_json(script: str, *args: str | Path, wanted: int = 0) -> dict:
+    def run_json(script: str, *args: str | Path, wanted: int = 0) -> dict[str, Any]:
         result = _run(script, *args)
         assert result.returncode == wanted, result.stderr or result.stdout
-        return json.loads(result.stdout if script == "review_report.py" or wanted == 0 else result.stderr)
+        response = json.loads(result.stdout if script == "review_report.py" or wanted == 0 else result.stderr)
+        assert isinstance(response, dict)
+        return response
 
-    def cm(command: str, *args: str, wanted: int = 0) -> dict:
+    def cm(command: str, *args: str, wanted: int = 0) -> dict[str, Any]:
         return run_json("case_manager.py", command, "--case-dir", case, *args, wanted=wanted)
 
     run_json("case_manager.py", "init", "--case-dir", case, "--case-id", "taskboard", "--title", "Review delivery",

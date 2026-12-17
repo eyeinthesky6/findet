@@ -32,11 +32,13 @@ def _ocr_missing(subject: str, packages: str, exc: BaseException) -> FinDataErro
 def load_ocr_engine(subject: str, *, needs_pdfium: bool = False) -> Any:
     """Return the RapidOCR engine, or explain exactly which optional packages are missing."""
     try:
-        import numpy  # noqa: F401
+        from importlib import import_module
+
+        import_module("numpy")
         from rapidocr_onnxruntime import RapidOCR  # pyright: ignore[reportMissingImports]
 
         if needs_pdfium:
-            import pypdfium2  # noqa: F401
+            import_module("pypdfium2")
     except ImportError as exc:
         packages = (
             "pypdfium2, rapidocr-onnxruntime, pillow, and numpy" if needs_pdfium else "pillow, rapidocr-onnxruntime, and numpy"

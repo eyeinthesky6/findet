@@ -13,6 +13,7 @@ import sys
 import tempfile
 import time
 from contextlib import closing
+from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -30,12 +31,15 @@ from case_manager import (
 from checks.finance_ops import CASH_TIMING_REVISION
 from finance_close import WORKSTREAMS, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
-from finance_department import ROLES
+from finance_department import OBJECTIVES, ROLES, inquiry_fields, question_arguments, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import stable_hash
-from workspace_memory import case_paths_for_period, recent
+from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, recent, recover_index, review_topics
+from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
+from finance_handoff import handoff, identity
+from transaction_claims import fact_scope
 
 PURPOSE = "indian-finance-operations"
 MAX_PLAN = 1024 * 1024
@@ -97,7 +101,8 @@ def _selected(roles: list[str], modules: list[str]) -> set[str]:
 
 
 def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: list[str], minutes: int,
-                on_change: bool = False) -> dict[str, Any]:
+                on_change: bool = False, reuse_plan: bool = False, objectives: list[str] | None = None,
+                inquiry: dict[str, str] | None = None) -> dict[str, Any]:
     case = workspace_write_path(case, within=root)
     inbox = workspace_write_path(inbox, within=root)
     if inbox == root or not inbox.is_dir() or inbox.is_relative_to(case) or case.is_relative_to(inbox):
@@ -118,8 +123,16 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
             or any(not isinstance(role, str) or role not in ROLES for role in roles)
             or any(not isinstance(module, str) or module not in WORKSTREAMS for module in modules)):
         raise FinDataError("Choose roles and workstreams from the FinDet catalog.")
+    if objectives:
+        if not isinstance(objectives, list) or any(not isinstance(k, str) or k not in OBJECTIVES for k in objectives):
+            raise FinDataError("Use recognized finance objectives.")
+        modules = selected_checks(objectives, modules)
     _selected(roles, modules)
-    return {
+    if inquiry is not None:
+        inquiry = inquiry_fields(_object(inquiry, "Approved question"))
+        if not roles and not modules:
+            raise FinDataError("Choose which checks or roles may run for this recurring question.")
+    policy: dict[str, Any] = {
         "purpose": PURPOSE, "version": 1, "action": "enable",
         "authority": "local_input_analysis_and_case_updates",
         "case": case.relative_to(root).as_posix(), "case_id": manifest["case_id"], "scope": scope,
@@ -127,7 +140,20 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
         "store": store.relative_to(root).as_posix(), "roles": sorted(set(roles)), "modules": sorted(set(modules)),
         "interval_minutes": minutes,
         **({"on_change": True} if on_change else {}),
+        **({"objectives": sorted(set(objectives))} if objectives else {}),
+        **({"inquiry": inquiry} if inquiry else {}),
     }
+    if reuse_plan:
+        template, files, _ = _input_plan(_local(inbox / scope["period"], inbox), policy, {})
+        if not files or "retrieval_receipts" in template:
+            raise FinDataError("Reuse only a confirmed local file mapping. Retrieval receipts are case-specific.")
+        for configs in template.get("modules", {}).values():
+            for config in configs if isinstance(configs, list) else [configs]:
+                _only_keys(config, ("inputs", "options"), "reusable file mapping")
+                _only_keys(_object(config.get("options", {}), "Column meanings"), ("positive_means",),
+                           "reusable column meaning")
+        policy["template"] = template
+    return policy
 
 
 def _user_approval(case: Path, approval_ref: str) -> dict[str, Any]:
@@ -135,6 +161,17 @@ def _user_approval(case: Path, approval_ref: str) -> dict[str, Any]:
         if entry.get("id") == approval_ref and entry.get("kind") == "approval" and entry.get("source") == "user":
             return entry
     raise FinDataError("Use a recorded user approval for this case and recurring workflow.")
+
+
+def _later_workflow_input(journal: list[dict[str, Any]], case: str, previous: str, current: str) -> bool:
+    """Resolve tied timestamps only when the same case recorded both inputs in order."""
+    prefix = case + ":"
+    if not previous.startswith(prefix):
+        return False
+    prior = previous[len(prefix):]
+    order = [r.get("input_id") for r in journal if r.get("action") == "record_input"
+             and r.get("kind") == "approval" and r.get("input_id") in (prior, current)]
+    return order == [prior, current]
 
 
 def _plain_relative(value: Any) -> str:
@@ -149,8 +186,14 @@ def _plain_relative(value: Any) -> str:
 def _input_plan(folder: Path, policy: dict[str, Any], cached: dict[str, Any],
                 ) -> tuple[dict[str, Any], dict[str, str | None], dict[str, Any]]:
     """Read a bounded declarative manifest. File roles come from the approved intake mapping."""
-    plan_path = validate_safe_input_file(_local(folder / "plan.json", folder), max_bytes=MAX_PLAN, error_cls=FinDataError)
-    pack = _object(json.loads(plan_path.read_text(encoding="utf-8-sig")), "Inbox plan")
+    path = _local(folder / "plan.json", folder)
+    if "template" in policy and not path.exists():
+        pack = deepcopy(_object(policy["template"], "Approved file mapping"))
+    else:
+        plan_path = validate_safe_input_file(path, max_bytes=MAX_PLAN, error_cls=FinDataError)
+        pack = _object(json.loads(plan_path.read_text(encoding="utf-8-sig")), "Inbox plan")
+        if "template" in policy and stable_hash(pack) != stable_hash(policy["template"]):
+            raise FinDataError("The supplied mapping differs from the approved file mapping. Review the change first.")
     _only_keys(pack, ("modules", "brief", "draft_outlook", "retrieval_receipts"), "inbox plan")
     fingerprints: dict[str, str | None] = {}
     observations = {}
@@ -328,7 +371,8 @@ class FinanceOperations:
         raw = _object(json.loads(entry["text"]), "User approval")
         try:
             policy = _get_policy(self.root, anchor, self.root / _plain_relative(raw["inbox"]),
-                                 raw["roles"], raw["modules"], raw["interval_minutes"], raw.get("on_change") is True)
+                                 raw["roles"], raw["modules"], raw["interval_minutes"], raw.get("on_change") is True,
+                                 "template" in raw, raw.get("objectives"), raw.get("inquiry"))
         except KeyError as exc:
             raise FinDataError("Record the exact proposed recurring workflow in the user approval.") from exc
         if stable_hash(raw) != stable_hash(policy):
@@ -345,7 +389,12 @@ class FinanceOperations:
             approval = f"{policy['case']}:{approval_ref}"
             if old and old["enabled"] and old["approval"] == approval:
                 return {"status": "enabled", "workflow_id": workflow}
-            if old and entry["timestamp"] <= old["decision_at"]:
+            # Timestamps have second precision. Journal order can never override a pause.
+            if old and (entry["timestamp"] < old["decision_at"] or (
+                entry["timestamp"] == old["decision_at"] and (
+                    not old["enabled"] or not _later_workflow_input(journal, policy["case"], old["approval"], approval_ref)
+                )
+            )):
                 raise FinDataError("Record a new user approval after the previous workflow decision.")
             conn.execute("DELETE FROM host_checks WHERE workflow=?", (workflow,))
             conn.execute("""INSERT INTO workflows VALUES (?, ?, ?, ?, 1, 0)
@@ -394,23 +443,70 @@ class FinanceOperations:
             **({"change_argv": [*signal, "--on-change"]} if item["policy"].get("on_change") else {}),
         }
 
-    def context(self, company_id: str | None = None, workflow: str | None = None) -> dict[str, Any]:
+    def context(self, company_id: str | None = None, workflow: str | None = None, *,
+                case_id: str | None = None, offset: int = 0, brief: bool = False,
+                recover: bool = False, focus: str | None = None, topic_offset: int = 0) -> dict[str, Any]:
         owners = [item for item in self._policies(company_id) if workflow is None or item["id"] == workflow]
         if workflow and not owners:
             raise FinDataError("The requested workflow does not belong to the selected company or workspace.")
         if workflow:
             company_id = owners[0]["policy"]["company_id"]
-        memory = recent(self.root, company_id=company_id, case_id=None, limit=5)
-        if not owners and company_id is None and memory["status"] == "empty":
-            # Only probe the standard reindex locations. An unindexed case has no trusted company scope.
-            folders = (_local(self.root / name, self.root) for name in ("findet-cases", ".findet-cases"))
-            if _local(self.root / "evidence-manifest.json", self.root).is_file() or any(
-                _local(folder / "evidence-manifest.json", self.root).is_file()
-                for cases in folders if cases.is_dir() for folder in cases.iterdir() if folder.is_dir()
-            ):
-                return {"status": "pending_reindex", "workflows": [], "workspace_memory": memory,
-                        "next_step": "Case files exist without a workspace index. Run workspace_memory.py reindex "
-                                     "and then finance_operations.py next before starting another case."}
+        if offset < 0 or (workflow and case_id):
+            raise FinDataError("Use a nonnegative offset and either a case or a workflow.")
+        directory = case_directory(self.root, company_id)
+        if not (workflow or company_id or case_id):
+            indexed = {self.root / row["path"] for row in directory}
+            if any(case not in indexed for case in default_cases(self.root)):
+                return {"status": "pending_reindex", "workflows": [], "workspace_memory": {"cases": [], "runs": []},
+                        "next_step": "Use finance_operations.py next --recover or workspace_memory.py reindex to recover saved work."}
+        if case_id:
+            selected = [r for r in directory if r["case_id"] == case_id]
+            if len(selected) != 1:
+                raise FinDataError("Select one indexed case in the correct company.")
+            company_id = selected[0]["company_id"]
+            directory = [r for r in directory if identity(r) == identity(selected[0])]
+            owners = [item for item in owners if identity(item["policy"]) == identity(selected[0])]
+        if workflow:
+            directory = [r for r in directory if identity(r) == identity(owners[0]["policy"])]
+            if not directory:
+                return {"status": "pending_reindex", "workflows": [], "workspace_memory": {"cases": [], "runs": []},
+                        "next_step": "Recover the approved case index before resuming."}
+        choices = {identity(r) for r in directory} | {identity(item["policy"]) for item in owners}
+        if len(choices) > 1:
+            options = list({identity(r): r for r in reversed(directory)}.values())
+            return {"status": "select_case", "workflows": [],
+                    "workspace_memory": {"status": "select_case", "cases": [
+                        {k: r[k] for k in ("case_id", "company_id", "business", "period", "scope")}
+                        for r in options[offset:offset + 5]], "runs": []},
+                    "next_offset": offset + 5 if offset + 5 < len(options) else None,
+                    "next_step": "Confirm the business and scope. Use --case-id or --workflow-id."}
+        if topic_offset < 0 or (focus and (workflow or case_id or topic_offset)):
+            raise FinDataError("Choose a question within a company or select a specific case or workflow.")
+        if recover and directory:
+            # Recover missed journal writes only for the already resolved identity.
+            for row in changed_journals(self.root, directory):
+                case = _local(self.root / row["path"], self.root)
+                path = _local(case / "evidence-manifest.json", case)
+                if not path.is_file():
+                    continue
+                manifest = read_json(path)
+                if (manifest.get("case_id") != row["case_id"] or manifest.get("company_id") != row["company_id"]
+                        or (manifest["case_meta"].get("review_scope") or {}) != row["scope"]
+                        or (row.get("store") and str(self.root / row["store"]) != manifest.get("store_dir"))):
+                    raise FinDataError("Recheck the case identity before restoring its index.")
+                if recover_index(self.root, [case])["status"] != "indexed":
+                    raise FinDataError("The saved journal could not be indexed. Inspect the case before continuing.")
+        topics = review_topics(self.root, directory, focus, topic_offset)
+        if focus:
+            if not topics:
+                raise FinDataError("No matching question in this scope. Review recent questions before continuing.")
+            case_id = topics[0]["case_id"]
+            company_id = directory[0]["company_id"]
+        explicit_case = bool(case_id)
+        if not case_id and directory:
+            case_id = directory[0]["case_id"]
+            company_id = directory[0]["company_id"]
+        memory = recent(self.root, company_id=company_id, case_id=case_id, limit=3, compact=brief)
         workflows = []
         anchor = None
         for item in owners:
@@ -430,39 +526,107 @@ class FinanceOperations:
                 "inbox": str(self.root / policy["inbox"]), "next_due_unix": item["next_check"] or None,
                 "last_work": work, "host": _health(item, checks),
             })
-            if len(owners) == 1 and (company_id or len({case["company_id"] for case in memory["cases"]}) <= 1):
+            if len(owners) == 1 and not explicit_case:
                 anchor = self.root / (last_case[0] if last_case else policy["case"])
         selected_case = None
         if anchor is not None and (anchor / "evidence-manifest.json").is_file():
             selected_case = next((case for case in memory["cases"] if Path(case["case_dir"]) == anchor), None)
             if selected_case is None:
                 saved, _ = _case_manifest(_local(anchor, self.root))
-                just_case = recent(self.root, company_id=saved["company_id"], case_id=saved["case_id"], limit=1)
+                just_case = recent(self.root, company_id=saved["company_id"], case_id=saved["case_id"], limit=1, compact=brief)
                 if just_case["cases"] and Path(just_case["cases"][0]["case_dir"]) == anchor:
                     selected_case = just_case["cases"][0]
-        elif not owners and memory["cases"] and len({
+        elif (not owners or explicit_case or len(owners) > 1) and memory["cases"] and len({
             (case["company_id"], case["scope"].get("entity_id"), case["scope"].get("currency"),
              case["scope"].get("jurisdiction"), case["scope"].get("registration_id"))
             for case in memory["cases"]
         }) == 1:
             selected_case = memory["cases"][0]
         if selected_case:
-            scoped = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
-            memory.update({key: scoped[key] for key in ("task_overview", "company_context", "saved_facts",
-                                                        "finance_topics", "resource_directory") if key in scoped})
+            if selected_case["case_id"] != case_id:
+                memory = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3, compact=brief)
             memory["active_case"] = selected_case
             case = _local(Path(selected_case["case_dir"]), self.root)
             board = _local(case / "tasks.json", case)
             overview = memory.get("task_overview", {})
-            if overview.get("status") == "available" and board.is_file():
+            if not brief and overview.get("status") == "available" and board.is_file():
                 manifest = read_json(_local(case / "evidence-manifest.json", case))
                 if (manifest.get("case_id") != selected_case["case_id"]
                         or manifest.get("company_id") != selected_case["company_id"]
                         or (manifest.get("case_meta", {}).get("review_scope") or {}) != selected_case["scope"]):
                     raise FinDataError("The case scope has changed. Reindex this workspace before resuming.")
                 overview["continuation"] = task_continuation(read_json(board), manifest)
-        return {"status": "ready" if workflows or memory["cases"] else "waiting_for_first_source",
-                "workflows": workflows, "workspace_memory": memory}
+                overview["case_only"] = selected_case["case_id"]
+        result: dict[str, Any] = {"status": "ready" if workflows or memory["cases"] else "waiting_for_first_source",
+                                  "workflows": workflows, "workspace_memory": memory}
+        if selected_case and directory:
+            active = next((r for r in directory if self.root / r["path"] == Path(selected_case["case_dir"])), None)
+            if active is None:
+                raise FinDataError("The approved case is missing from this scope. Recover its index before continuing.")
+            result["handoff"] = handoff(self.root, directory, active, offset, recover=recover)
+            view = result["handoff"]
+            latest = latest_checked_answer(self.root, active["path"])
+            answer_scope = latest.pop("answer_scope", None) if latest else None
+            if not brief and recover and result["handoff"]["projection"]["repaired"]:
+                memory = recent(self.root, company_id=selected_case["company_id"], case_id=selected_case["case_id"], limit=3)
+                memory["active_case"] = selected_case
+                result["workspace_memory"] = memory
+            fields = {"id", "case_id", "question", "decision_id", "task_id", "status", "recommendation",
+                      "impact", "answer_status", "supporting_check", "request_ref"}
+            questions = []
+            if answer_scope or any(t.get("source_version") for t in topics[:3]):
+                active_dir = _local(self.root / active["path"], self.root)
+                current = read_json(_local(active_dir / "evidence-manifest.json", active_dir))
+                version = stable_hash([(e["evidence_id"], e["sha256"]) for e in current["evidence"]])
+                if answer_scope and answer_scope != fact_scope(current, [e["evidence_id"] for e in current["evidence"]]):
+                    view["active_sources_changed"] = True
+            else:
+                version = ""
+            if latest and view["active_sources_changed"]:
+                latest = {k: v for k, v in latest.items() if k in {"file", "at"}}
+                latest["status"] = "recheck_sources" if "file" in latest else "review_required"
+            view["latest_checked_answer"] = latest
+            for topic in topics[:3]:
+                item = {k: v[:240] if not focus and isinstance(v, str) and len(v) > 240 else v
+                        for k, v in topic.items() if k in fields or (focus and k not in {
+                            "facts", "fact_ids", "source_version", "owner_file", "unverified_patterns", "verify_pattern"})}
+                if topic.get("source_version"):
+                    if (topic["case_id"] == active["case_id"] and not view["active_sources_changed"]
+                            and version == topic["source_version"] and not topic.get("answer_status")):
+                        facts = topic.get("facts", [])
+                        if topic.get("fact_ids"):
+                            item["fact_ids"] = topic["fact_ids"]
+                        item["facts"] = facts if focus else [line for line in facts[:3] if len(line) <= 240]
+                        if len(facts) > len(item["facts"]):
+                            item["fact_count"] = len(facts)
+                        if topic.get("owner_file"):
+                            item["owner_file"] = topic["owner_file"]
+                        if topic.get("unverified_patterns"):
+                            item["unverified_patterns"] = topic["unverified_patterns"]
+                            item["verify_pattern"] = topic["verify_pattern"]
+                    else:
+                        item["recheck_sources"] = True
+                        item.pop("recommendation", None)
+                        item.pop("impact", None)
+                questions.append(item)
+            result["handoff"]["questions"] = questions
+            result["handoff"]["next_topic_offset"] = topic_offset + 3 if len(topics) > 3 else None
+            if focus:
+                result["handoff"]["original_objective"] = result["handoff"]["objective"]
+                result["handoff"]["objective"] = topics[0]["question"][:240]
+            result["handoff"]["revision"] = stable_hash([
+                result["handoff"]["revision"], active["case_id"], topics, latest,
+                [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])
+            result["handoff"]["wake"] = [w["host"]["state"] for w in workflows] or ["no_workflow"]
+            if brief:
+                result["workspace_memory"] = {"active_case": selected_case, "active_goals": result["handoff"].pop("active_goals"),
+                                              "stale_source_count": result["handoff"].pop("stale_source_count"),
+                                              "last_run": next((r["action"] for r in memory["runs"]), None)}
+                result["workflows"] = [{k: w[k] for k in ("workflow_id", "enabled", "next_due_unix", "host")}
+                                       for w in workflows]
+        elif workflows:
+            result.update(status="pending_reindex", next_step="Recover the approved case index before resuming.")
+        return result
 
     def _case_for_period(self, workflow: str, policy: dict[str, Any], period: str) -> Path:
         anchor = _local(self.root / policy["case"], self.root)
@@ -479,7 +643,7 @@ class FinanceOperations:
             if not (path / "evidence-manifest.json").is_file():
                 continue
             saved = read_json(_local(path / "evidence-manifest.json", path))
-            if (saved.get("company_id") == policy["company_id"]
+            if (not saved.get("statement_proposal") and saved.get("company_id") == policy["company_id"]
                     and saved.get("case_meta", {}).get("review_scope") == target_scope
                     and saved.get("store_dir") == manifest["store_dir"]):
                 candidates.append(path)
@@ -546,23 +710,24 @@ class FinanceOperations:
         for relative, digest in files.items():
             source = _local(folder / relative, folder)
             receipt = receipts.get(relative)
+            destination = _local(revision / "missing" / relative, case)
             if digest is not None and (relative not in intake_gaps or receipt is not None):
                 version = stable_hash({"content": digest, "retrieval": receipt}) if receipt else digest
                 snapshot = case / "working" / "operations-intake" / "evidence" / version / relative
-                destination = _local(snapshot, case)
-                _snapshot(source, destination, digest)
+                registered = _local(snapshot, case)
+                _snapshot(source, registered, digest)
                 retrieval_args: list[str | Path] = []
                 if receipt:
                     sidecar = _local(revision / "retrievals" / f"{stable_hash(relative)}.json", case)
                     atomic_write_text(sidecar, json.dumps(receipt, ensure_ascii=False, indent=2))
                     retrieval_args = ["--retrieval-json-file", sidecar]
                 owner = receipt["system"] if receipt else "Approved local export inbox"
-                _call("case_manager.py", "add-evidence", "--case-dir", case, "--file", destination,
+                _call("case_manager.py", "add-evidence", "--case-dir", case, "--file", registered,
                       "--description", f"Snapshot of the approved monthly inbox export {relative}. SHA-256: {digest}.",
                       f"--source-owner={owner}", "--period", folder.name, "--independence", "unverified",
                       "--authorize-root", *retrieval_args)
-            if digest is None or relative in intake_gaps:
-                destination = _local(revision / "missing" / relative, case)
+                if relative not in intake_gaps:
+                    destination = registered
             paths[relative] = str(destination)
 
         def bind(inputs: dict[str, Any]) -> None:
@@ -578,6 +743,12 @@ class FinanceOperations:
         atomic_write_text(scoped_plan, json.dumps(plan, ensure_ascii=False, indent=2))
         args = [arg for flag, values in (("--role", policy["roles"]), ("--module", policy["modules"]))
                 for value in values for arg in (flag, value)]
+        for key_name in policy.get("objectives", []):
+            if not set(OBJECTIVES[key_name].checks) <= set(policy["modules"]):
+                raise FinDataError("This objective now requires additional checks. Review the workflow before expanding it.")
+            args.extend(("--objective", key_name))
+        for field, value in policy.get("inquiry", {}).items():
+            args.append(f"--{field}={value}")
         expected_receipt = _local(case / "working" / "finance-close" / key / "department.json", case)
         if expected_receipt.is_file():
             run = read_json(expected_receipt)
@@ -634,12 +805,14 @@ class FinanceOperations:
             fingerprint = "inbox-error"
             try:
                 folder = _local(folder, inbox)
-                if not (folder / "plan.json").is_file():
+                if not folder.is_dir() or ("template" not in policy and not (folder / "plan.json").is_file()):
                     continue
                 observation = conn.execute("SELECT files FROM inbox_cache WHERE workflow=? AND period=?",
                                            (row["id"], period)).fetchone()
                 cached = json.loads(observation["files"]) if observation and not (check_now or on_change) else {}
                 plan, files, states = _input_plan(folder, policy, cached)
+                if "template" in policy and not any(files.values()):
+                    continue
                 if states != cached:
                     with conn:
                         conn.execute("""INSERT INTO inbox_cache VALUES (?, ?, ?)
@@ -651,6 +824,10 @@ class FinanceOperations:
                 lineage = {"retrievals": receipts, "intake_gaps": intake_gaps} if declared else {}
                 timing = ({"cash_timing_revision": CASH_TIMING_REVISION}
                           if "forecast" in _selected(policy["roles"], policy["modules"]) else {})
+                if policy.get("objectives"):
+                    lineage["objectives"] = policy["objectives"]
+                if policy.get("inquiry"):
+                    lineage["inquiry"] = policy["inquiry"]
                 fingerprint = stable_hash({"period": period, "plan": plan, "files": files, **timing,
                                            "roles": policy["roles"], "modules": policy["modules"], **lineage})
                 previous = conn.execute("SELECT status, attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
@@ -771,7 +948,7 @@ class FinanceOperations:
         return bool(notice and (not previous or previous["last_notice"] != notice))
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, help="Authorized private workspace for a native scheduler action.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -780,6 +957,9 @@ def main() -> int:
     proposal.add_argument("--inbox", type=Path, required=True)
     proposal.add_argument("--role", choices=tuple(ROLES), action="append", default=[])
     proposal.add_argument("--module", choices=tuple(WORKSTREAMS), action="append", default=[])
+    proposal.add_argument("--objective", choices=tuple(OBJECTIVES), action="append", default=[])
+    question_arguments(proposal)
+    proposal.add_argument("--reuse-plan", action="store_true", help="Include the anchor month's relative input mapping in the approval.")
     proposal.add_argument("--interval-minutes", type=int, required=True)
     proposal.add_argument("--on-change", action="store_true", help="Also check after approved local exports arrive.")
     enroll = sub.add_parser("enroll", help="Enable a workflow using its case's matching user approval.")
@@ -790,6 +970,14 @@ def main() -> int:
     next_work = sub.add_parser("next", help="Resume from company memory and the latest saved workflow handoff.")
     next_work.add_argument("--company-id")
     next_work.add_argument("--workflow-id")
+    next_work.add_argument("--case-id")
+    next_work.add_argument("--focus", help="Resume a saved question by ID inside the chosen company.")
+    next_work.add_argument("--topic-offset", type=int, default=0)
+    next_work.add_argument("--brief", action="store_true")
+    next_work.add_argument("--since", help="Compare with a previous handoff revision for a quiet authorized wake.")
+    next_work.add_argument("--offset", type=int, default=0)
+    next_work.add_argument("--recover", action="store_true", help="Rebuild local indexes from saved cases.")
+    next_work.add_argument("--resume", action="store_true", help="Reconcile stale task records within the resolved company scope.")
     next_work.add_argument("--advance", action="store_true",
                            help="Run due work for one approved workflow before returning the refreshed handoff.")
     schedule = sub.add_parser("schedule-spec", help="Show exact local scheduler arguments for an approved workflow.")
@@ -802,7 +990,7 @@ def main() -> int:
     tick.add_argument("--signal-only", action="store_true")
     watch = sub.add_parser("watch", help="Run due work continuously while a local or host supervisor is active.")
     watch.add_argument("--poll-seconds", type=int, choices=range(5, 61), default=30, metavar="5..60")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         root = configured_workspace()
         if args.workspace is not None:
@@ -814,19 +1002,46 @@ def main() -> int:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
         operations = FinanceOperations(root)
         if args.command == "prepare":
-            result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes, args.on_change)
+            result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes,
+                                 args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)))
         elif args.command == "enroll":
             result = operations.enroll(args.case_dir, args.approval_ref)
         elif args.command == "pause":
             result = operations.pause(args.workflow_id)
         elif args.command == "next":
-            result = operations.context(args.company_id, args.workflow_id)
+            if args.advance and not args.workflow_id:
+                raise FinDataError("Select one approved workflow with --workflow-id to advance due work.")
+            if args.recover:
+                restored = recover_index(root, default_cases(root))
+                if restored["status"] != "indexed":
+                    raise FinDataError("Unable to recover all case indexes. Check the workspace before proceeding.")
+            if not (args.recover or args.advance or args.workflow_id) and (
+                    not index_directory_readable(root) or (args.brief and single_unindexed_case(root))):
+                candidates = default_cases(root)
+                if len(candidates) != 1:
+                    raise FinDataError("Private index unavailable. Inspect the intended case with case_manager.py resume "
+                                       "or recover the index from an authorized host before combining cases.")
+                with journal_view(root, candidates):
+                    result = operations.context(args.company_id, case_id=args.case_id, offset=args.offset,
+                                                brief=args.brief, focus=args.focus, topic_offset=args.topic_offset)
+                result["index_status"] = "temporary_from_journal"
+                result["coverage"] = ("Private index unavailable. Read the single accessible case from its journal. "
+                                      "Restore the persistent index on an authorized host with next --recover.")
+            else:
+                result = operations.context(args.company_id, args.workflow_id, case_id=args.case_id,
+                                            offset=args.offset, brief=args.brief, recover=args.recover or args.resume,
+                                            focus=args.focus, topic_offset=args.topic_offset)
             if args.advance:
-                if not args.workflow_id:
-                    raise FinDataError("Select one approved workflow with --workflow-id to advance due work.")
                 progress = operations.tick(args.workflow_id)
-                result = operations.context(args.company_id, args.workflow_id)
+                result = operations.context(args.company_id, args.workflow_id, offset=args.offset, brief=args.brief,
+                                            topic_offset=args.topic_offset)
+                if args.brief:
+                    progress["work"] = [{k: row[k] for k in ("workflow_id", "period", "status", "reason", "receipt",
+                                        "workstreams_needing_attention", "open_followups") if k in row}
+                                        for row in progress["work"]]
                 result["progress"] = progress
+            if args.since and "handoff" in result:
+                result["changed"] = args.since != result["handoff"]["revision"]
         elif args.command == "schedule-spec":
             result = operations.schedule_spec(args.workflow_id)
         elif args.command == "watch":

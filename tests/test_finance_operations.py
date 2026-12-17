@@ -7,11 +7,15 @@ import subprocess
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
 
-def _approve(case: Path, inbox: Path, *flags: str) -> tuple[dict, str]:
+def _approve(case: Path, inbox: Path, *flags: str) -> tuple[dict[str, Any], str]:
     policy = _run("finance_operations.py", "prepare", "--case-dir", case, "--inbox", inbox,
                   "--interval-minutes", "15", *flags)
     recorded = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval",
@@ -31,7 +35,7 @@ def _dashboard(folder: Path, period: str) -> None:
     }}})
 
 
-def test_approved_tick_creates_next_period_and_resumes_without_case_id(tmp_path, monkeypatch):
+def test_approved_tick_creates_next_period_and_resumes_without_case_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     anchor = _case(tmp_path, "2026-04")
     inbox = tmp_path / "company-inbox"
@@ -89,7 +93,7 @@ def test_approved_tick_creates_next_period_and_resumes_without_case_id(tmp_path,
     assert "new user approval" in lost_state["error"]
 
 
-def test_partial_inbox_advances_independent_role_then_reuses_same_tasks(tmp_path, monkeypatch):
+def test_partial_inbox_advances_independent_role_then_reuses_same_tasks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     anchor = _case(tmp_path, "2026-04")
     inbox = tmp_path / "company-inbox"
@@ -125,7 +129,7 @@ def test_partial_inbox_advances_independent_role_then_reuses_same_tasks(tmp_path
     assert _run(*advance)["progress"]["work"] == []
 
 
-def test_schedule_rejects_escaped_sources_and_work_outside_the_approval(tmp_path, monkeypatch):
+def test_schedule_rejects_escaped_sources_and_work_outside_the_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     anchor = _case(tmp_path, "2026-04")
     inbox = tmp_path / "company-inbox"
@@ -146,7 +150,7 @@ def test_schedule_rejects_escaped_sources_and_work_outside_the_approval(tmp_path
     assert not (anchor / "working" / "finance-close").exists()
 
 
-def test_scheduled_budget_keeps_series_and_prepares_linked_outlook(tmp_path, monkeypatch):
+def test_scheduled_budget_keeps_series_and_prepares_linked_outlook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     period = "2026-04"
     anchor = _case(tmp_path, period)
@@ -173,7 +177,7 @@ def test_scheduled_budget_keeps_series_and_prepares_linked_outlook(tmp_path, mon
     assert decision["key"] == "budget/distribution/freight"
 
 
-def test_recurring_intake_preserves_retrievals_and_holds_unapproved_or_partial_sources(tmp_path, monkeypatch):
+def test_recurring_intake_preserves_retrievals_and_holds_unapproved_or_partial_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     anchor = _case(tmp_path, "2026-04")
     inbox = tmp_path / "company-inbox"

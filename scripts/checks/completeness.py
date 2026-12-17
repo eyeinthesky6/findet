@@ -27,13 +27,10 @@ from finmath import (
 )
 from jurisdictions import review_jurisdiction_match
 
-def _norm_actor(raw: Any) -> str:
-    return normalize_actor(raw)
-
 
 def _same_actor(maker: Any, checker: Any) -> bool:
-    m = _norm_actor(maker)
-    c = _norm_actor(checker)
+    m = normalize_actor(maker)
+    c = normalize_actor(checker)
     if not m or not c:
         return False
     if m == c:
@@ -556,7 +553,7 @@ def check_completeness_and_controls(
                 or ""
             )
             dedup_key = explicit_doc_id if explicit_doc_id else f"__ROW_{row_idx}"
-            skey = (tbl_name, dedup_key, _norm_actor(maker), _norm_actor(checker))
+            skey = (tbl_name, dedup_key, normalize_actor(maker), normalize_actor(checker))
             if skey in sod_seen:
                 continue
             sod_seen.add(skey)

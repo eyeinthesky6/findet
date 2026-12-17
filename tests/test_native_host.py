@@ -1,11 +1,17 @@
 """One local host, separate approved timers, input changes and provider actions."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import json
 import os
 import sqlite3
 import subprocess
 from contextlib import closing
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _write
 from test_finance_operations import _approve, _dashboard
@@ -13,14 +19,14 @@ from test_finance_tasks import _approve as _approve_task
 from test_finance_tasks import _draft, _task, _tasks
 
 
-def _fire(argv, success=True):
+def _fire(argv: list[str], success: bool = True) -> str:
     proc = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8",
                           env={k: v for k, v in os.environ.items() if k != "FINDET_WORKSPACE"})
     assert (proc.returncode == 0) == success, proc.stderr or proc.stdout
     return (proc.stdout if success else proc.stderr).strip()
 
 
-def _prepare(root, case, *flags):
+def _prepare(root: Path, case: Path, *flags: str) -> dict[str, Any]:
     inbox = root / "inbox"
     inbox.mkdir(exist_ok=True)
     _, ref = _approve(case, inbox, "--role", "finance-systems", *flags)
@@ -28,12 +34,14 @@ def _prepare(root, case, *flags):
     return _run("finance_operations.py", "schedule-spec", "--workflow-id", workflow)
 
 
-def _health(workflow):
+def _health(workflow: str) -> dict[str, Any]:
     current, = _run("finance_operations.py", "next", "--workflow-id", workflow)["workflows"]
-    return current["host"]
+    response = current["host"]
+    assert isinstance(response, dict)
+    return response
 
 
-def test_new_export_then_scheduled_wake_and_pause(tmp_path, monkeypatch):
+def test_new_export_then_scheduled_wake_and_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     spec = _prepare(tmp_path, case, "--on-change")
@@ -59,7 +67,7 @@ def test_new_export_then_scheduled_wake_and_pause(tmp_path, monkeypatch):
     assert _fire(spec["signal_argv"]) == ""
 
 
-def test_old_trigger_and_unapproved_event_cannot_run(tmp_path, monkeypatch):
+def test_old_trigger_and_unapproved_event_cannot_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     first = _prepare(tmp_path, case)
@@ -74,7 +82,29 @@ def test_old_trigger_and_unapproved_event_cannot_run(tmp_path, monkeypatch):
     assert _health(second["workflow_id"])["state"] == "awaiting_first_check"
 
 
-def test_provider_reference_cannot_settle_another_action(tmp_path, monkeypatch):
+def test_approval_order_uses_the_case_journal_within_one_second(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    _, first = _approve(case, inbox, "--role", "finance-systems")
+    _, second = _approve(case, inbox, "--role", "finance-systems", "--on-change")
+    path = case / "user-inputs.jsonl"
+    entries = [json.loads(line) for line in path.read_text(encoding="utf8").splitlines()]
+    for entry in entries:
+        if entry["id"] in {first, second}:
+            entry["timestamp"] = "2026-04-01T00:00:00Z"
+    path.write_text("".join(json.dumps(row) + "\n" for row in entries), encoding="utf8")
+    enroll = ("finance_operations.py", "enroll", "--case-dir", case, "--approval-ref")
+    workflow = _run(*enroll, first)["workflow_id"]
+    assert _run(*enroll, second)["workflow_id"] == workflow
+    assert _run(*enroll, second)["status"] == "enabled"
+    assert _run(*enroll, first, expected=2)["error"]
+    _run("finance_operations.py", "pause", "--workflow-id", workflow)
+    assert _run(*enroll, second, expected=2)["error"]
+
+
+def test_provider_reference_cannot_settle_another_action(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _task(case, "send")
@@ -83,7 +113,7 @@ def test_provider_reference_cannot_settle_another_action(tmp_path, monkeypatch):
     claim = _tasks(case, "claim", "--approval-ref", ref)
     record = {"operation": "email", "provider_id": "msg-103", "account": "finance@example.org",
               "destination": "unknown@example.org", "payload_sha256": proposal["payload_sha256"]}
-    def resolve(expected):
+    def resolve(expected: int) -> dict[str, Any]:
         path = _write(case / "working" / "receipt.json", record)
         return _tasks(case, "resolve", "--approval-ref", ref, "--outcome", "confirmed",
                       "--receipt-file", path, expected=expected)
@@ -102,7 +132,7 @@ def test_provider_reference_cannot_settle_another_action(tmp_path, monkeypatch):
     assert "client@example.org" not in json.dumps(_tasks(case, "agenda"))
 
 
-def test_reminder_host_silence_and_reapproval(tmp_path, monkeypatch):
+def test_reminder_host_silence_and_reapproval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _task(case, "private-salary", "--due-at", "2020-01-01T10:00+05:30")
@@ -120,7 +150,7 @@ def test_reminder_host_silence_and_reapproval(tmp_path, monkeypatch):
     assert _fire(second["signal_argv"]) == "A FinDet task is due."
 
 
-def test_upgraded_schedule_rejects_pre_pause_snapshot(tmp_path, monkeypatch):
+def test_upgraded_schedule_rejects_pre_pause_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     spec = _prepare(tmp_path, case)
@@ -138,7 +168,7 @@ def test_upgraded_schedule_rejects_pre_pause_snapshot(tmp_path, monkeypatch):
     assert not (case / "working/finance-close").exists()
 
 
-def test_calendar_requires_matched_destination_and_account(tmp_path, monkeypatch):
+def test_calendar_requires_matched_destination_and_account(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     _task(case, "meet")

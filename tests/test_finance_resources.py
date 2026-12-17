@@ -1,7 +1,13 @@
 """Exercise a private resource directory across real CLI restarts and scoped cases."""
+from __future__ import annotations
+
 import json
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
@@ -9,23 +15,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from state_store import FinDetStateStore  # noqa: E402
 
 
-def _directory(case, command, *args, expected=0):
+def _directory(case: Path, command: str, *args: str | Path, expected: int = 0) -> dict[str, Any]:
     return _run("finance_resources.py", command, "--case-dir", case, *args, expected=expected)
 
 
-def _source(case, text, source="user"):
-    return _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "clarification",
+def _source(case: Path, text: str, source: str = "user") -> str:
+    value = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "clarification",
                 "--source", source, "--text", text)["id"]
+    assert isinstance(value, str)
+    return value
 
 
-def _save(case, key, location, revision=0):
+def _save(case: Path, key: str, location: str, revision: int = 0) -> tuple[str, ...]:
     source = _source(case, f"We use {location} for signed receipts.")
     return ("--key", key, "--title", "Goods received", "--owner", "Stores",
             "--purpose", "Check delivery before paying <supplier>", "--location", location,
             "--input-ref", source, "--topic", "supplier/acceptance", "--revision", str(revision))
 
 
-def test_remember_move_and_retire_without_resurrecting_old_links(tmp_path, monkeypatch):
+def test_remember_move_and_retire_without_resurrecting_old_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     april = _case(tmp_path, "2026-04")
     initial = _save(april, "receiving", "https://inside.example/old") + ("--review-on", "2020-04-01")
@@ -58,7 +66,7 @@ def test_remember_move_and_retire_without_resurrecting_old_links(tmp_path, monke
     assert [row["revision"] for row in rows] == [3, 2, 1] and rows[0]["retired"]
 
 
-def test_private_view_pagination_and_separation(tmp_path, monkeypatch):
+def test_private_view_pagination_and_separation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     for key in ("warehouse", "returns"):
@@ -83,7 +91,7 @@ def test_private_view_pagination_and_separation(tmp_path, monkeypatch):
         assert _directory(other, "find", "--key", "warehouse", "--history")["items"] == []
 
 
-def test_only_use_traceable_locations(tmp_path, monkeypatch):
+def test_only_use_traceable_locations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     args = ("--key", "intranet", "--title", "Directory", "--purpose", "Find policies")
@@ -108,7 +116,7 @@ def test_only_use_traceable_locations(tmp_path, monkeypatch):
     assert "error" in _directory(case, "save", *args, "--evidence-id", evidence["evidence_id"], expected=2)
 
 
-def test_directory_upgrade_preserves_existing_state(tmp_path, monkeypatch):
+def test_directory_upgrade_preserves_existing_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     store = FinDetStateStore(tmp_path / "state")

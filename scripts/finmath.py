@@ -20,7 +20,7 @@ from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, getcontext, localcontext
 from difflib import SequenceMatcher
 from fractions import Fraction
 from functools import lru_cache
@@ -187,11 +187,10 @@ def parse_decimal(value: Any, field_name: str = "amount") -> Decimal:
     except InvalidOperation as exc:
         raise FinDataError(f"Invalid decimal for '{field_name}': {value!r}") from exc
 
-    if negative:
-        dec = -abs(dec)
     if not dec.is_finite():
         raise FinDataError(f"Non-finite decimal for '{field_name}': {value!r}")
-    return dec
+    # Unary minus and abs(Decimal) can round to the caller's context.
+    return dec.copy_abs().copy_negate() if negative and dec else dec
 
 
 def first_supplied(row: dict[str, Any], *fields: str) -> Any:
@@ -213,14 +212,25 @@ def currency_minor_unit(currency: str) -> Decimal:
     return Decimal(1).scaleb(-CURRENCY_MINOR_DIGITS.get(currency, 2))
 
 
+def round_fraction(value: Fraction, digits: int) -> Decimal:
+    """Round an exact ratio half up, once, without using ambient Decimal precision."""
+    units, remainder = divmod(abs(value.numerator) * 10**digits, value.denominator)
+    coefficient = Decimal(units + int(2 * remainder >= value.denominator))
+    return Decimal((int(value < 0), coefficient.as_tuple().digits, -digits))
+
+
 def quantize_money(value: Decimal | Fraction, currency: str = "") -> Decimal:
     digits = CURRENCY_MINOR_DIGITS.get(currency, 2)
     if isinstance(value, Fraction):
-        # Round the exact ratio to minor units without first approximating it as a Decimal.
-        units, remainder = divmod(abs(value.numerator) * 10**digits, value.denominator)
-        rounded = Decimal(units + int(2 * remainder >= value.denominator)).scaleb(-digits)
-        return rounded.copy_negate() if value < 0 else rounded
-    return value.quantize(currency_minor_unit(currency), rounding=ROUND_HALF_UP)
+        return round_fraction(value, digits)
+    unit = currency_minor_unit(currency)
+    if value.is_finite() and value.adjusted() + digits + 2 > getcontext().prec:
+        # Allow a rounding carry. Bound precision by the supplied coefficient so
+        # tiny inputs with huge exponents cannot request huge allocations.
+        with localcontext() as ctx:
+            ctx.prec = max(ctx.prec, 28, len(value.as_tuple().digits) + digits + 1)
+            return value.quantize(unit, rounding=ROUND_HALF_UP)
+    return value.quantize(unit, rounding=ROUND_HALF_UP)
 
 
 def fmt_money(value: Decimal) -> str:
@@ -570,6 +580,15 @@ def configured_workspace() -> Path | None:
     if not path.is_absolute():
         raise FinDataError("FINDET_WORKSPACE must be an absolute path to the authorized workspace.")
     return path.resolve()
+
+
+def workspace_status() -> dict[str, Any]:
+    """Expose the effective host binding before the agent chooses where to save."""
+    root = configured_workspace()
+    if root is None:
+        return {"status": "unset", "needed": "A private, persistent workspace authorized by the owner. Set FINDET_WORKSPACE before saving."}
+    return {"status": "configured", "path": str(root), "indexed": (root / ".findet-memory" / "index.sqlite3").is_file(),
+            "resume": "finance_operations.py next --brief"}
 
 
 def workspace_write_path(path: str | Path, *, within: str | Path | None = None) -> Path:

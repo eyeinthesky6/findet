@@ -30,10 +30,12 @@ def run_cli(script: str, *args: str | Path) -> subprocess.CompletedProcess[str]:
     )
 
 
-def run_json(script: str, *args: str | Path):
+def run_json(script: str, *args: str | Path) -> dict[str, Any]:
     result = run_cli(script, *args)
     assert result.stdout, result.stderr
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 class TestFinancialIntegrityRegressions(unittest.TestCase):
     def setUp(self) -> None:

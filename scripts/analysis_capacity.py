@@ -61,8 +61,9 @@ def capacity(paths: list[Path], case_dir: str = "", output: Path | None = None,
     disk = min(free)
     ram = _available_mib()
     cpus = os.cpu_count() or 1
-    if hasattr(os, "sched_getaffinity"):
-        cpus = min(cpus, len(os.sched_getaffinity(0)))
+    affinity = getattr(os, "sched_getaffinity", None)
+    if affinity is not None:
+        cpus = min(cpus, len(affinity(0)))
     size = sum(path.stat().st_size for path in paths)
     # This is an input-size screen only. Joins, compression and skew can expand beyond it.
     cost = sum(path.stat().st_size * (8 if path.suffix.lower() in {".parquet", ".xlsx", ".xlsb", ".zip"} else 3)

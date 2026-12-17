@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import csv
 import json
 import sqlite3
@@ -7,12 +9,16 @@ from http import HTTPStatus
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.error import URLError
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import maker_feedback  # noqa: E402
-from feedback_transport import REPORT_LIMIT  # noqa: E402
+from feedback_transport import REPORT_LIMIT, destination_for_feedback  # noqa: E402
 from finmath import FinDataError  # noqa: E402
 from maker_feedback_inbox import Inbox  # noqa: E402
 from test_finance_close import _case, _run, _write  # noqa: E402
@@ -23,11 +29,13 @@ def _choice(case: Path, decision: str) -> str:
               "choice": decision, "user_text": f"My choice is {decision}."}
     if decision == "allow":
         choice["destination"] = "https://feedback.example.org/v1/reports"
-    return _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval" if decision == "allow" else "constraint",
+    value = _run("case_manager.py", "record-input", "--case-dir", case, "--kind", "approval" if decision == "allow" else "constraint",
                 "--text", json.dumps(choice))["id"]
+    assert isinstance(value, str)
+    return value
 
 
-def test_consent_and_delivery_are_private_idempotent_and_revocable(tmp_path, monkeypatch) -> None:
+def test_consent_and_delivery_are_private_idempotent_and_revocable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     destination = "https://feedback.example.org/v1/reports"
     monkeypatch.setenv("FINDET_FEEDBACK_ENDPOINT", destination)
@@ -36,7 +44,7 @@ def test_consent_and_delivery_are_private_idempotent_and_revocable(tmp_path, mon
     inbox = Inbox(tmp_path / "maintainer.sqlite3")
     attempts = []
 
-    def deliver(destination, report) -> None:
+    def deliver(destination: str, report: dict[str, Any]) -> None:
         attempts.append((destination, report))
         status, receipt = inbox.receive(json.dumps(report).encode())
         assert status in (HTTPStatus.CREATED, HTTPStatus.OK)
@@ -82,7 +90,7 @@ class TestFeedbackIntake(unittest.TestCase):
     def test_inbox_and_consent_reject_unapproved_destinations_and_free_text(self) -> None:
         for host in ("http://feedback.example.org/v1/reports", "https://127.0.0.1/v1/reports", "https://feedback.example.org/v1/reports?secret=x"):
             with self.assertRaises(FinDataError):
-                maker_feedback._destination(host)
+                destination_for_feedback(host)
         with TemporaryDirectory() as directory:
             inbox = Inbox(Path(directory) / "maintainer.sqlite3")
             self.assertEqual(inbox.receive(b'{"message":"a private bank statement"}')[0], HTTPStatus.BAD_REQUEST)
@@ -90,7 +98,7 @@ class TestFeedbackIntake(unittest.TestCase):
             self.assertEqual(inbox.recent(10), [])
 
 
-def test_private_only_consent_requires_a_new_choice_before_public_routing(tmp_path, monkeypatch) -> None:
+def test_private_only_consent_requires_a_new_choice_before_public_routing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     destination = "https://feedback.example.org/v1/reports"
     monkeypatch.setenv("FINDET_FEEDBACK_ENDPOINT", destination)
@@ -104,7 +112,7 @@ def test_private_only_consent_requires_a_new_choice_before_public_routing(tmp_pa
     assert feedback.flush() == {"status": "local_only", "sent": 0}
 
 
-def test_starter_tracker_keeps_demo_separate_and_grows_only_with_evidence(tmp_path, monkeypatch) -> None:
+def test_starter_tracker_keeps_demo_separate_and_grows_only_with_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     definition = _write(case / "working" / "definition.json", {"title": "Track overdue bills", "purpose": "Decide which bill needs a call.",

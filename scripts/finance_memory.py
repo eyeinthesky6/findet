@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Any
 
 from case_manager import CaseError, _check_non_accusatory, _read_jsonl, dir_lock
-from finance_decisions import FinanceDecisions
+from finance_decisions import FinanceDecisions, evidence_status
 from finance_department import ROLES
-from finmath import FinDataError, configured_workspace, sha256_file, workspace_write_path
+from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
+from state_store import stable_hash
 
 NOTES = ("observation", "proposal", "lesson", "outcome")
 CHOICES = ("accepted", "declined", "deferred", "withdrawn", "preference")
@@ -26,19 +27,45 @@ def _topic(value: str) -> str:
     return value
 
 
-def _freshness(event: dict[str, Any]) -> str:
-    if not event.get("evidence"):
-        return "unverified"
-    for item in event["evidence"]:
-        try:
-            if not configured_workspace():
-                return "recheck_access"
-            source = workspace_write_path(item["source_file"])
-            if not source.is_file() or sha256_file(source) != item["sha256"]:
-                return "stale"
-        except (OSError, FinDataError):
-            return "recheck_access"
-    return "unchanged"
+def _process_steps(args: argparse.Namespace, event: dict[str, Any]) -> None:
+    if not getattr(args, "step", None):
+        return
+    if args.kind != "proposal" or not event["owner"] or not event["next_check"]:
+        raise FinDataError("For process steps use a proposal with an owner and a way to check the outcome.")
+    records = {source["evidence_id"] for source in event["evidence"]}
+    steps = []
+    for basis, text in args.step:
+        if basis not in records and basis not in {"reported", "inferred", "control", "exception"}:
+            raise FinDataError("Identify a linked evidence ID, reported step, inference, control or exception.")
+        if not text.strip() or len(text) > 600 or not text.isprintable():
+            raise FinDataError("Give each step a short single-line description.")
+        _check_non_accusatory(text, "process step")
+        steps.append({"basis": basis, "text": text.strip()})
+    event["steps"] = steps
+
+
+def _process_document(case: FinanceDecisions, topic: str, event: dict[str, Any]) -> Path:
+    """Render from the same immutable proposal saved in company history."""
+    labels = {"reported": "Reported", "inferred": "To verify", "control": "Proposed check",
+              "exception": "If the check fails"}
+    lines = ["Proposed process change · for review only", topic, case.case_id, "",
+             event["text"], "", "Basis · " + event["basis"].replace("_", " "), "Owner · " + event["owner"], ""]
+    for step in event["steps"]:
+        key = step["basis"]
+        lines.append(f"{labels.get(key, key)} · {step['text']}")
+    for role, view in event.get("perspectives", {}).items():
+        lines.append(f"\n{ROLES[role].title} · {view}")
+    lines.extend(["", "How to tell if it worked", event["next_check"]])
+    for record in event["evidence"]:
+        lines.append(f"\n{record['evidence_id']} · {Path(record['source_file']).name} · SHA256 {record['sha256']}")
+    content = "\n".join(lines) + "\n"
+    path = workspace_write_path(case.case / "working" / f"process-{stable_hash(content)[:24]}.txt", within=case.case)
+    if path.exists():
+        if not path.is_file() or path.stat().st_nlink != 1 or path.read_text(encoding="utf-8") != content:
+            raise FinDataError("The proposal file changed. Preserve that edit before preparing another copy.")
+    else:
+        atomic_write_text(path, content)
+    return path
 
 
 def _note(case: FinanceDecisions, args: argparse.Namespace) -> dict[str, Any]:
@@ -73,6 +100,7 @@ def _note(case: FinanceDecisions, args: argparse.Namespace) -> dict[str, Any]:
             event[key] = date.fromisoformat(value).isoformat()
     if args.expires and (not args.effective or event["expires"] < event["effective"]):
         raise FinDataError("Choose an expiry on or after the effective date.")
+    _process_steps(args, event)
     return event
 
 
@@ -85,7 +113,28 @@ def _preview(row: dict[str, Any]) -> dict[str, Any]:
     return {**{k: v for k, v in row.items() if k != "event"},
             "kind": event["kind"], "summary": event["text"][:180],
             "basis": event.get("basis"), "roles": list(event.get("perspectives", {})),
+            **({"process_steps": len(event["steps"])} if event.get("steps") else {}),
             "source_count": len(event.get("evidence", []))}
+
+
+def _locate_proposal(row: dict[str, Any], brief: bool) -> None:
+    origin = row.pop("document_case", None)
+    event = row["event"]
+    if not event.get("document"):
+        return
+    row["document_status"] = "review_required"
+    if not origin or not configured_workspace():
+        return
+    try:
+        case = workspace_write_path(origin)
+        path = workspace_write_path(case / event["document"], within=case / "working")
+        if (path.is_file() and path.stat().st_nlink == 1 and path.stat().st_size <= 1024 * 1024
+                and sha256_file(path) == event.get("document_sha256")):
+            row["document_status"] = "unchanged"
+            if not brief:
+                row["document_file"] = str(path)
+    except (OSError, FinDataError):
+        return
 
 
 def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namespace) -> dict[str, Any]:
@@ -101,9 +150,11 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
         raise FinDataError("Use a date inside this case period.")
     for row in rows:
         event = row["event"]
-        row["source_status"] = _freshness(event)
+        _locate_proposal(row, args.brief)
+        row["source_status"] = evidence_status(event)
         row["review_due"] = bool(event.get("review_on") and event["review_on"] <= as_of.isoformat())
-        row["revalidate"] = row["review_due"] or row["source_status"] in {"stale", "recheck_access"}
+        row["revalidate"] = (row["review_due"] or row["source_status"] in {"stale", "recheck_access"}
+                             or row.get("document_status") == "review_required")
     result: dict[str, Any] = {"scope": scope, "as_of": as_of.isoformat(), "history": rows,
                               "execution_authorized": False}
     if args.related:
@@ -117,7 +168,7 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
                 "sha256": before["sha256"],
                 "from": {"case_id": row["from_case"], "revision": row["from_revision"], "evidence_id": before["evidence_id"]},
                 "to": {"case_id": row["case_id"], "revision": row["revision"], "evidence_id": after["evidence_id"]},
-                "source_status": _freshness({"evidence": [before, after]}),
+                "source_status": evidence_status({"evidence": [before, after]}),
             })
         result["related_topics"] = links
         result["link_limit"] = "Shared file content only. Check the rows, dates and terms before linking transactions."
@@ -131,7 +182,7 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
         decisions = case.store.applicable_history(case.company, scope, topic, as_of.isoformat())
         if decisions:
             event = decisions["event"]
-            source = _freshness(event)
+            source = evidence_status(event)
             expired = bool(event.get("expires") and event["expires"] < as_of.isoformat())
             due = bool(event.get("review_on") and event["review_on"] <= as_of.isoformat())
             status = ("withdrawn" if event["kind"] == "withdrawn" else "expired" if expired else
@@ -198,8 +249,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             expected = prior[0]["revision"] if prior else 0
             if args.command == "prepare":
                 return _payload(case, scope, topic, event, expected)
+        if event.get("steps"):
+            document = _process_document(case, topic, event)
+            event["document"] = document.relative_to(case.case).as_posix()
+            event["document_sha256"] = sha256_file(document)
         version = case.store.remember(case.company, case.case_id, scope, topic, event, expected=expected)
-        return {"topic": topic, "revision": version, "kind": event["kind"], "execution_authorized": False}
+        return {"topic": topic, "revision": version, "kind": event["kind"], "execution_authorized": False,
+                **({"document": str(case.case / event["document"])} if "document" in event else {})}
 
 
 def _payload(case: FinanceDecisions, scope: dict[str, str], topic: str, event: dict[str, Any],
@@ -239,6 +295,8 @@ def main() -> int:
         if command == "note":
             p.add_argument("--basis", choices=("practice", "hypothesis", "case_evidence"))
             p.add_argument("--perspective", nargs=2, action="append", metavar=("ROLE", "VIEW"))
+            p.add_argument("--step", nargs=2, action="append", metavar=("BASIS", "TEXT"),
+                           help="Build a private process proposal in order. Use a linked evidence ID, reported, inferred, control or exception.")
         p.add_argument("--text", required=True)
         for field in ("owner", "next-check", "effective", "expires", "review-on"):
             p.add_argument("--" + field, default="")

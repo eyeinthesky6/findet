@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import hashlib
 import io
 import os
@@ -35,9 +36,31 @@ def git(*args: str) -> bytes:
 
 
 
+def _revision_docs(source: bytes) -> set[str]:
+    """Older installers require their own guides. Read literals without importing the revision."""
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "RELEASE_DOCS" for t in node.targets):
+            if not isinstance(node.value, (ast.Tuple, ast.List)):
+                break
+            names = set()
+            for entry in node.value.elts:
+                if (not isinstance(entry, ast.Constant) or not isinstance(entry.value, str)
+                        or not re.fullmatch(r"docs/[A-Za-z0-9][A-Za-z0-9_.-]*\.md", entry.value)):
+                    raise ValueError("Invalid release guide path.")
+                names.add(entry.value)
+            return names
+    raise ValueError("Expected a literal list of required release guides.")
+
+
 def release_files(commit: str, version: str) -> dict[str, bytes]:
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}").decode("ascii").strip()
     tracked = git("ls-tree", "-rz", "--name-only", commit).decode("utf-8").split("\0")
     paths = runtime_names(tracked)
+    if "scripts/skill_package.py" in tracked:
+        required = _revision_docs(git("show", f"{commit}:scripts/skill_package.py"))
+        if not required.issubset(tracked):
+            raise ValueError("Missing guides required by the selected installer.")
+        paths = sorted(set(paths) | required)
     files: dict[str, bytes] = {}
     # Archive on Windows without applying the checkout's line-ending conversion.
     archive_bytes = git("-c", "core.autocrlf=false", "-c", "core.eol=lf", "archive", "--format=zip", commit, "--", *paths)
@@ -51,8 +74,7 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
     if set(files) != set(paths):
         raise ValueError("Git archive omitted one or more release files.")
 
-    revision = git("rev-parse", "--verify", "--end-of-options", f"{commit}^{{commit}}").decode("ascii").strip()
-    link_development_notes(files, tracked, revision)
+    link_development_notes(files, tracked, commit)
 
     opening, frontmatter, body = files["SKILL.md"].decode("utf-8").split("---\n", 2)
     if opening or not re.search(r"^name: findet$", frontmatter, re.MULTILINE) or "metadata:" in frontmatter:

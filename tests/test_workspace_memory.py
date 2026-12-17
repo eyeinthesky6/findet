@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import SCRIPTS, _case, _run, _scope, _write
 
@@ -14,7 +19,36 @@ from case_manager import append_journal_entry
 from state_store import FinDetStateStore
 
 
-def test_new_host_finds_the_department_pack_and_company_state(tmp_path, monkeypatch):
+def test_locked_private_index_is_replayed_from_one_journal_without_touching_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    import finance_operations
+    import workspace_memory
+    from test_transaction_review import _data, _review
+
+    path = _data(tmp_path, monkeypatch)
+    case = Path(_run(*_review(path))["case_dir"])
+    index = tmp_path / workspace_memory.INDEX
+    before = hashlib.sha256(index.read_bytes()).hexdigest()
+    monkeypatch.setattr(finance_operations, "index_directory_readable", lambda root: False)
+    assert finance_operations.main(["next", "--brief"]) == 0
+    response = json.loads(capsys.readouterr().out)
+    assert response["index_status"] == "temporary_from_journal"
+    view = response["handoff"]
+    assert view["questions"][0]["question"] == "How are deliveries?"
+    assert view["last_decision_outcome"] is None
+    assert view["items"][0]["draft"]["status"] == "unsent"
+    assert workspace_memory._temporary_db(tmp_path) is None
+    assert hashlib.sha256(index.read_bytes()).hexdigest() == before
+    path.write_text(path.read_text().replace("45,4", "40,4"))
+    assert finance_operations.main(["next", "--brief"]) == 0
+    stale = json.loads(capsys.readouterr().out)["handoff"]
+    assert stale["evidence_alerts"] and all("facts" not in t for t in stale["questions"])
+    monkeypatch.setattr(finance_operations, "default_cases", lambda root: [case, tmp_path / "other"])
+    assert finance_operations.main(["next", "--brief"]) != 0
+    assert "How are deliveries?" not in capsys.readouterr().out
+    assert hashlib.sha256(index.read_bytes()).hexdigest() == before
+
+
+def test_new_host_finds_the_department_pack_and_company_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "company-files"
     workspace.mkdir()
     monkeypatch.setenv("FINDET_WORKSPACE", str(workspace))
@@ -62,7 +96,7 @@ def test_new_host_finds_the_department_pack_and_company_state(tmp_path, monkeypa
     assert plan not in json.dumps(snapshot)
 
 
-def test_restores_legacy_runs_and_marks_changed_and_missing_artifacts(tmp_path, monkeypatch):
+def test_restores_legacy_runs_and_marks_changed_and_missing_artifacts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     case = _case(tmp_path, "2026-04")
     report = _run("case_manager.py", "report", "--case-dir", case)
@@ -84,7 +118,7 @@ def test_restores_legacy_runs_and_marks_changed_and_missing_artifacts(tmp_path, 
     assert _run("workspace_memory.py", "recent")["runs"][0]["artifacts"][0]["status"] == "missing"
 
 
-def test_journal_survives_an_unavailable_index(tmp_path, monkeypatch):
+def test_journal_survives_an_unavailable_index(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     obstruction = tmp_path / ".findet-memory"
     obstruction.write_text("index directory unavailable", encoding="utf-8")
@@ -100,7 +134,7 @@ def test_journal_survives_an_unavailable_index(tmp_path, monkeypatch):
     assert run["artifacts"] == []
 
 
-def test_recover_hidden_case_directory_on_a_second_host(tmp_path, monkeypatch):
+def test_recover_hidden_case_directory_on_a_second_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = tmp_path / ".findet-cases" / "owner"
     (tmp_path / ".findet-memory").write_text("index unavailable", encoding="utf-8")
@@ -113,7 +147,7 @@ def test_recover_hidden_case_directory_on_a_second_host(tmp_path, monkeypatch):
     assert _run("finance_operations.py", "next")["workspace_memory"]["active_case"]["case_id"] == "owner"
 
 
-def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path, monkeypatch):
+def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     workspace = tmp_path / "before"
     workspace.mkdir()
     monkeypatch.setenv("FINDET_WORKSPACE", str(workspace))

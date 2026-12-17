@@ -1,12 +1,18 @@
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import SCRIPTS, _case, _profitability_inputs, _run, _scope, _write
 
 
-def test_analytics_distinguishes_cost_allocation_from_exit_savings(tmp_path, monkeypatch):
+def test_analytics_distinguishes_cost_allocation_from_exit_savings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     inputs = _profitability_inputs(tmp_path, "2026-04")
@@ -31,7 +37,7 @@ def test_analytics_distinguishes_cost_allocation_from_exit_savings(tmp_path, mon
     assert "actually stop" not in actions["Review the operating loss for Channel B"]
 
 
-def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypatch) -> None:
+def test_installed_role_catalog_and_scoped_source_inspection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path / "workspace"))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -59,7 +65,7 @@ def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypat
     assert "outside case scope" not in json.dumps(packets)
 
 
-def test_compact_cross_role_run_keeps_full_evidence_and_distinct_objectives(tmp_path, monkeypatch):
+def test_compact_cross_role_run_keeps_full_evidence_and_distinct_objectives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     index = _run("finance_department.py", "run", "--case-dir", case, "--brief",
@@ -75,7 +81,7 @@ def test_compact_cross_role_run_keeps_full_evidence_and_distinct_objectives(tmp_
     assert all(review["tradeoff"] and review["needs_attention"] for review in reviews)
 
 
-def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path, monkeypatch) -> None:
+def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     scope = _scope("2026-04")
@@ -105,7 +111,7 @@ def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path, monkeypatch
     assert json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"] == evidence
 
 
-def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, monkeypatch) -> None:
+def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     common = {**_scope("2026-04"), "basis": "Posted receipts net of reversals", "unit": "INR"}
@@ -150,7 +156,7 @@ def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, mo
     assert whole["report"]["status"] == "reviewed"
 
 
-def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path, monkeypatch) -> None:
+def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     base = {**_scope("2026-04"), "metric_key": "operating_margin", "basis": "fully loaded", "unit": "percent",
             "data_through": "2026-04-30", "required_through": "2026-04-30", "value": "30"}
@@ -162,7 +168,7 @@ def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path, monke
     assert result["coverage_limitations"][0]["kind"] == "dashboard_metric_definition"
 
 
-def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, monkeypatch) -> None:
+def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     target = tmp_path / "agent-skills"
     result = _run("install_skill.py", "--target", "codex", "--copy", "--codex-dir", target)
@@ -201,13 +207,13 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, mo
     assert "Incomplete finance guidance" in failed["error"]
 
 
-def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_path, monkeypatch) -> None:
+def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "skills"
     _run("install_skill.py", "--target", "codex", "--copy", "--codex-dir", target)
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
 
-    def source(name, *rows):
+    def source(name: str, *rows: dict[str, Any]) -> str:
         return _write(tmp_path / f"{name}.json", [{**_scope("2026-04"), **row} for row in rows])
 
     vendors = source("vendors", {"vendor_id": "V1", "vendor_name": "Example Logistics", "bank_account": "B5"})

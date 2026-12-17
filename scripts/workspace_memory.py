@@ -9,8 +9,9 @@ import json
 import sqlite3
 import sys
 from collections import Counter
-from collections.abc import Iterable
-from contextlib import closing
+from collections.abc import Iterable, Iterator
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,12 @@ from typing import Any
 from finmath import FinDataError, configured_workspace, sha256_file, workspace_write_path
 
 INDEX = ".findet-memory/index.sqlite3"
+_SESSION_INDEX: ContextVar[tuple[Path, sqlite3.Connection] | None] = ContextVar("session_index", default=None)
 ARTIFACTS = {
     "out_file": "receipt", "report_path": "report", "xlsx_path": "workbook",
     "summary_file": "review_summary", "management_pack": "management_pack",
     "owner_file": "owner_answer",
+    "private_file": "private_work", "message_file": "message",
     "close_receipt": "close_receipt", "markdown": "summary", "tracker": "tracker",
 }
 SCHEMA = """
@@ -37,6 +40,17 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE INDEX IF NOT EXISTS runs_recent ON runs(at DESC);
 CREATE INDEX IF NOT EXISTS runs_by_case ON runs(case_path, at DESC);
 CREATE INDEX IF NOT EXISTS cases_company ON cases(company_id, case_id);
+CREATE TABLE IF NOT EXISTS review_events (
+    run_id TEXT PRIMARY KEY, payload TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS review_topics (
+    run_id TEXT NOT NULL, topic_id TEXT NOT NULL, details TEXT NOT NULL,
+    PRIMARY KEY(run_id,topic_id)
+);
+CREATE INDEX IF NOT EXISTS reviews_by_topic ON review_topics(topic_id);
+CREATE TABLE IF NOT EXISTS replayed_journals (
+    path TEXT PRIMARY KEY, stamp TEXT NOT NULL
+);
 """
 
 
@@ -46,6 +60,57 @@ def _index_path(root: Path) -> Path:
     if path != expected or (path.exists() and (not path.is_file() or path.stat().st_nlink != 1)):
         raise FinDataError("FinDet memory needs a regular, private workspace database.")
     return path
+
+
+def _temporary_db(root: Path) -> sqlite3.Connection | None:
+    state = _SESSION_INDEX.get()
+    return state[1] if state and state[0] == root else None
+
+
+@contextmanager
+def _index_db(root: Path, *, write: bool = False) -> Iterator[sqlite3.Connection]:
+    temporary = _temporary_db(root)
+    if temporary is not None:
+        temporary.row_factory = None
+        yield temporary
+        return
+    path = _index_path(root)
+    if write:
+        path.parent.mkdir(mode=0o700, exist_ok=True)
+    with closing(sqlite3.connect(str(path) if write else f"{path.as_uri()}?mode=ro",
+                                 uri=not write, timeout=2 if write else 5)) as conn:
+        yield conn
+
+
+def single_unindexed_case(root: Path) -> bool:
+    return not _index_path(root).exists() and len(default_cases(root)) == 1
+
+
+def index_directory_readable(root: Path) -> bool:
+    """A sandbox may see the private directory without permission to list its contents."""
+    try:
+        parent = _index_path(root).parent
+        if parent.is_dir():
+            next(parent.iterdir(), None)
+    except PermissionError:
+        return False
+    return True
+
+
+@contextmanager
+def journal_view(root: Path, cases: list[Path]) -> Iterator[None]:
+    """Recover a scoped handoff from accessible originals without a second on-disk index."""
+    if configured_workspace() != root or not cases or _SESSION_INDEX.get():
+        raise FinDataError("Select the original workspace and case before reading its journal.")
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("PRAGMA temp_store=MEMORY")
+        token = _SESSION_INDEX.set((root, conn))
+        try:
+            if recover_index(root, cases)["status"] != "indexed":
+                raise FinDataError("Unable to reconstruct the handoff. Check the selected case journal.")
+            yield
+        finally:
+            _SESSION_INDEX.reset(token)
 
 
 def _relative(value: Any, base: Path) -> str | None:
@@ -81,6 +146,22 @@ def _file_stamp(path: Path) -> list[int] | None:
     return None
 
 
+def owner_answer_path(case: Path, record: dict[str, Any]) -> Path:
+    """Resolve reviewed answers in this case only, including legacy absolute journal entries."""
+    digest = record.get("owner_sha256")
+    saved = record.get("owner_file")
+    if (not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest)
+            or not isinstance(saved, str)):
+        raise FinDataError("Check the original reviewed answer and its checksum.")
+    relative = Path("reports") / f"owner-{digest[:16]}.txt"
+    # Never open a historical absolute path. Only the hash-derived local name
+    # can be reused and callers must verify its full digest before relying on it.
+    old = Path(saved.replace("\\", "/"))
+    if old.parts[-2:] != relative.parts or _relative(relative, case) != relative.as_posix():
+        raise FinDataError("Recover the original answer inside this case's reports folder.")
+    return case / relative
+
+
 def _artifacts(case: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
     outputs = record.get("outputs")
     if not isinstance(outputs, dict):
@@ -100,15 +181,24 @@ def _artifacts(case: Path, record: dict[str, Any]) -> list[dict[str, Any]]:
                 values.update({key: run.get(key) for key in ("management_pack", "close_receipt")})
     found = []
     for key, kind in ARTIFACTS.items():
+        if kind == "owner_answer":
+            if record.get("action") != "review_report" or record.get("passed") is not True:
+                continue
+            try:
+                values[key] = owner_answer_path(case, record)
+            except FinDataError:
+                continue
         if rel := _relative(values[key], case):
             # Only generated files belong here. Original evidence has its own manifest.
             if rel == "." or Path(rel).parts[0] in {"evidence", ".findet-memory"}:
                 continue
             artifact = {"kind": kind, "relative": rel, "stamp": _file_stamp(case / rel)}
+            if kind in {"message", "private_work"}:
+                artifact["sha256"] = record.get("message_sha256" if kind == "message" else "private_sha256")
             if kind == "owner_answer":
-                if record.get("action") != "review_report" or record.get("passed") is not True or not record.get("owner_sha256"):
-                    continue
                 artifact["sha256"] = record["owner_sha256"]
+                if record.get("answer_scope"):
+                    artifact["answer_scope"] = record["answer_scope"]
             found.append(artifact)
     return found
 
@@ -120,11 +210,9 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
         if root is None or not (case_path := _relative(case, root)):
             return "workspace_required"
         case = root / case_path
-        path = _index_path(root)
-        path.parent.mkdir(mode=0o700, exist_ok=True)
         meta = manifest.get("case_meta", {})
         scope = meta.get("review_scope", {})
-        with closing(sqlite3.connect(path, timeout=2)) as conn, conn:
+        with _index_db(root, write=True) as conn, conn:
             conn.executescript(SCHEMA)
             conn.execute(
                 """INSERT INTO cases VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -153,6 +241,24 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
                 parts = json.dumps(list(record.items()), default=str, ensure_ascii=False)
                 run_key = record.get("memory_run_id") or hashlib.sha256(parts.encode("utf-8")).hexdigest()
                 run_id = f"{case_path}:{run_key}"
+                if record.get("review_events"):
+                    # A missed lead may be indexed after its assessment. On full
+                    # replay restore event order from the journal, not run insertion time.
+                    conn.execute("INSERT OR REPLACE INTO review_events VALUES (?,?)",
+                                 (run_id, json.dumps(record["review_events"])))
+                for review in (record.get("objectives") or {}).values() if isinstance(record.get("objectives"), dict) else ():
+                    if not isinstance(review, dict) or not isinstance(review.get("question"), str):
+                        continue
+                    question = " ".join(review["question"].split()).casefold()
+                    if review.get("supporting_check"):
+                        question += "\0" + review["task_id"]
+                    topic = hashlib.sha256(question.encode()).hexdigest()[:24]
+                    details = {key: review[key] for key in ("question", "verify", "challenge", "task_id", "next_input",
+                                                            "next_check", "decision_id", "request_ref", "recommendation",
+                                                            "facts", "fact_ids", "impact", "status", "source_version", "supporting_check",
+                                                            "unverified_patterns", "verify_pattern") if key in review}
+                    conn.execute("INSERT OR IGNORE INTO review_topics VALUES (?,?,?)",
+                                 (run_id, topic, json.dumps(details)))
                 previous = conn.execute("SELECT artifacts FROM runs WHERE id=?", (run_id,)).fetchone()
                 if previous:
                     if record.get("owner_file") and record.get("passed") is True:
@@ -172,6 +278,16 @@ def record_case(case: Path, manifest: dict[str, Any], journal: Iterable[dict[str
     return "indexed"
 
 
+def review_events(root: Path, case_path: str) -> list[dict[str, Any]]:
+    """Read only this case's projected review stream, including temporary recovery indexes."""
+    with _index_db(root) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='review_events'").fetchone():
+            return []
+        rows = conn.execute("""SELECT e.payload FROM runs r JOIN review_events e ON e.run_id=r.id
+                               WHERE r.case_path=? ORDER BY e.rowid""", (case_path,))
+        return [item for row in rows for item in json.loads(row[0])]
+
+
 def _locate(case: Path, artifact: dict[str, Any]) -> dict[str, Any]:
     relative = _relative(artifact["relative"], case)
     path = case / artifact["relative"]
@@ -179,9 +295,10 @@ def _locate(case: Path, artifact: dict[str, Any]) -> dict[str, Any]:
     status = "missing"
     if stamp:
         status = "located" if artifact["stamp"] in (None, stamp) else "changed"
-        if artifact["kind"] == "owner_answer":
+        if artifact["kind"] in {"owner_answer", "message", "private_work"}:
             try:
-                status = "located" if stamp[0] <= 32768 and sha256_file(path) == artifact.get("sha256") else "changed"
+                valid = (artifact["kind"] != "owner_answer" or stamp[0] <= 32768) and path.stat().st_nlink == 1
+                status = "located" if valid and sha256_file(path) == artifact.get("sha256") else "changed"
             except OSError:
                 status = "missing"
     return {"kind": artifact["kind"], "path": str(path), "status": status}
@@ -225,14 +342,150 @@ def case_paths_for_period(root: Path, company_id: str, period: str) -> list[Path
         return [root / row[0] for row in rows if _relative(root / row[0], root) == row[0]]
 
 
+def case_directory(root: Path, company_id: str | None = None) -> list[dict[str, Any]]:
+    """Resolve identity before paging history. A provisional case never implies shared ownership."""
+    if _temporary_db(root) is None and not _index_path(root).is_file():
+        return []
+    with _index_db(root) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT path,case_id,company_id,period,business,scope,store FROM cases
+            WHERE ? IS NULL OR company_id=? ORDER BY period DESC, created_at DESC, rowid DESC""",
+                            (company_id, company_id))
+        return [{**dict(row), "scope": json.loads(row["scope"])} for row in rows]
+
+
+def latest_checked_answer(root: Path, relative_case: str) -> dict[str, Any] | None:
+    """Read one verified local artifact, even for reviews without a transaction topic."""
+    with _index_db(root) as conn:
+        row = conn.execute("""SELECT r.artifacts, r.at, r.id FROM runs r
+            WHERE r.case_path=? AND r.action='review_report' AND EXISTS (
+                SELECT 1 FROM json_each(r.artifacts) WHERE json_extract(value,'$.kind')='owner_answer')
+            ORDER BY r.at DESC, r.rowid DESC LIMIT 1""", (relative_case,)).fetchone()
+        question = None
+        if row and conn.execute("SELECT 1 FROM sqlite_master WHERE name='review_topics'").fetchone():
+            question = conn.execute("SELECT json_extract(details, '$.question') FROM review_topics WHERE run_id=? LIMIT 1",
+                                    (row[2],)).fetchone()
+    if not row:
+        return None
+    artifact = next(a for a in json.loads(row[0]) if a["kind"] == "owner_answer")
+    case = root / relative_case
+    unavailable = {"status": "review_required", "at": row[1]}
+    try:
+        path = owner_answer_path(case, {"owner_file": artifact["relative"], "owner_sha256": artifact["sha256"]})
+        if not path.is_file() or path.stat().st_nlink != 1 or path.stat().st_size > 32768:
+            return unavailable
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != artifact["sha256"]:
+            return unavailable
+        lines = raw.decode("utf-8-sig").splitlines()
+    except (FinDataError, OSError, UnicodeError):
+        return unavailable
+    excerpt: list[str] = []
+    remaining = 640
+    for line in lines:
+        if len(line) > remaining:
+            break
+        excerpt.append(line)
+        remaining -= len(line) + 1
+    return {"status": "located", "at": row[1], "file": str(path), "excerpt": "\n".join(excerpt),
+            **({"question": question[0][:240]} if question and question[0] else {}),
+            "answer_scope": artifact.get("answer_scope"),
+            "truncated": len(lines) > len(excerpt)}
+
+
+def review_topics(root: Path, directory: list[dict[str, Any]], focus: str | None = None,
+                  offset: int = 0) -> list[dict[str, Any]]:
+    """Only match exact handles within an already resolved company scope. Keep historical runs on disk."""
+    if not directory:
+        return []
+    with _index_db(root) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='review_topics'").fetchone():
+            return []
+        rows = conn.execute("""
+            WITH ranked AS (
+                SELECT t.topic_id, c.case_id, t.details, r.at, r.id AS run_id,
+                       ROW_NUMBER() OVER (PARTITION BY t.topic_id ORDER BY r.at DESC, r.rowid DESC) AS n
+                FROM review_topics t JOIN runs r ON t.run_id=r.id JOIN cases c ON c.path=r.case_path
+                WHERE c.path IN (SELECT value FROM json_each(?)) AND (? IS NULL OR t.topic_id=?)
+            ) SELECT topic_id, case_id, details, r.case_path, r.artifacts FROM ranked
+              JOIN runs r ON r.id=ranked.run_id WHERE n=1 ORDER BY ranked.at DESC, topic_id LIMIT 4 OFFSET ?
+            """, (json.dumps([r["path"] for r in directory]), focus, focus, offset))
+        results = []
+        for key, case, details, path, artifacts in rows:
+            item = {"id": key, "case_id": case, **json.loads(details)}
+            answer = next((a for a in json.loads(artifacts) if a["kind"] == "owner_answer"), None)
+            if answer:
+                located = _locate(root / path, answer)
+                if located["status"] == "located":
+                    item["owner_file"] = located["path"]
+                else:
+                    item["answer_status"] = located["status"]
+            results.append(item)
+        return results
+
+
+def default_cases(root: Path) -> list[Path]:
+    candidates: list[Path] = []
+    for name in ("findet-cases", ".findet-cases"):
+        folder = workspace_write_path(root / name, within=root)
+        if folder != root / name:
+            raise FinDataError("Use a regular case folder in the authorized workspace.")
+        candidates.extend(sorted(path.parent for path in folder.glob("*/evidence-manifest.json")
+                                 if path.resolve() == path and path.stat().st_nlink == 1))
+    if (root / "evidence-manifest.json").is_file():
+        candidates.insert(0, root)
+    return candidates
+
+
+def _journal_stamp(case: Path) -> str:
+    path = workspace_write_path(case / "investigation-log.jsonl", within=case)
+    if path != case / "investigation-log.jsonl" or not path.is_file() or path.stat().st_nlink != 1:
+        raise FinDataError("Recover the original local journal before rebuilding history.")
+    stat = path.stat()
+    return json.dumps([stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns])
+
+
+def changed_journals(root: Path, directory: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """This cache skips redundant index replay only. Originals and task state are checked separately."""
+    if not directory:
+        return []
+    with _index_db(root) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='replayed_journals'").fetchone():
+            return directory
+        stamps = dict(conn.execute("SELECT path, stamp FROM replayed_journals WHERE path IN (SELECT value FROM json_each(?))",
+                                   (json.dumps([r["path"] for r in directory]),)))
+    return [r for r in directory if (root / r["path"] / "investigation-log.jsonl").is_file()
+            and stamps.get(r["path"]) != _journal_stamp(root / r["path"])]
+
+
+def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
+    from case_manager import _read_jsonl, read_json
+    results = []
+    for candidate in candidates:
+        try:
+            case = workspace_write_path(candidate, within=root)
+            manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
+            stamp = _journal_stamp(case)
+            journal = _read_jsonl(case / "investigation-log.jsonl")
+            status = record_case(case, manifest, journal)
+            if status == "indexed" and _journal_stamp(case) == stamp:
+                with _index_db(root, write=True) as conn, conn:
+                    conn.execute("INSERT OR REPLACE INTO replayed_journals VALUES (?, ?)",
+                                 (case.relative_to(root).as_posix(), stamp))
+            results.append({"status": status, "case_dir": str(case)})
+        except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:
+            results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
+    status = "pending_reindex" if any(item["status"] != "indexed" for item in results) else "indexed"
+    return {"status": status, "cases": results}
+
+
 def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: int,
-           artifact_kind: str | None = None) -> dict[str, Any]:
-    path = _index_path(root)
+           artifact_kind: str | None = None, compact: bool = False) -> dict[str, Any]:
     result: dict[str, Any] = {"workspace": str(root), "cases": [], "runs": []}
-    if not path.is_file():
+    if _temporary_db(root) is None and not _index_path(root).is_file():
         return {**result, "status": "empty"}
     scope = {"company_id": company_id, "case_id": case_id}
-    with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as conn:
+    with _index_db(root) as conn:
         conn.row_factory = sqlite3.Row
         runs = conn.execute(
             """SELECT r.*, c.case_id, c.company_id, c.period, c.scope
@@ -260,6 +513,9 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
             ORDER BY c.store LIMIT 2""", scope,
         )] if company_id else []
     for row in runs:
+        if compact:
+            result["runs"].append({"action": row["action"]})
+            continue
         run = {key: row[key] for key in ("case_id", "company_id", "period", "at", "action", "tool", "status", "summary", "task_id")}
         run["scope"] = json.loads(row["scope"])
         run["artifacts"] = [_locate(root / row["case_path"], item) for item in json.loads(row["artifacts"])]
@@ -271,6 +527,11 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
         if row["store"]:
             item["store_dir"] = str(root / row["store"])
         result["cases"].append(item)
+    status = "found" if cases else "empty"
+    if cases and artifact_kind and not runs:
+        status = "artifact_not_found"
+    if compact:
+        return {**result, "status": status}
     if case_id and len(cases) == 1:
         result["task_overview"] = _task_overview(root, root / cases[0]["path"])
     if company_id:
@@ -306,7 +567,7 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
                     result["company_context_status"] = "company_state_unavailable"
         elif stores:
             result["company_context_status"] = "select_a_case_for_company_state"
-    return {**result, "status": "found" if cases else "empty"}
+    return {**result, "status": status}
 
 
 def main() -> int:
@@ -327,29 +588,10 @@ def main() -> int:
         if args.command == "recent":
             data = recent(root, company_id=args.company_id, case_id=args.case_id, limit=args.limit, artifact_kind=args.artifact)
         else:
-            from case_manager import _read_jsonl, read_json
-
-            candidates = [args.case_dir] if args.case_dir else []
-            if not candidates:
-                for name in ("findet-cases", ".findet-cases"):
-                    default_cases = workspace_write_path(root / name, within=root)
-                    if default_cases != root / name:
-                        raise FinDataError("Use a regular case folder in the authorized workspace.")
-                    candidates.extend(sorted(path.parent for path in default_cases.glob("*/evidence-manifest.json")
-                                             if path.resolve() == path and path.stat().st_nlink == 1))
-                if (root / "evidence-manifest.json").is_file():
-                    candidates.insert(0, root)
-            results = []
-            for candidate in candidates:
-                try:
-                    case = workspace_write_path(candidate, within=root)
-                    manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
-                    journal = _read_jsonl(workspace_write_path(case / "investigation-log.jsonl", within=case))
-                    results.append({"status": record_case(case, manifest, journal), "case_dir": str(case)})
-                except (FinDataError, OSError, ValueError) as exc:
-                    results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
-            status = "pending_reindex" if any(item["status"] == "pending_reindex" for item in results) else "indexed"
-            data = results[0] if args.case_dir else {"status": status if results else "empty", "cases": results}
+            recovered = recover_index(root, [args.case_dir] if args.case_dir else default_cases(root))
+            data = recovered["cases"][0] if args.case_dir else recovered
+            if not recovered["cases"]:
+                data["status"] = "empty"
         print(json.dumps(data, ensure_ascii=False))
         return 0 if data["status"] != "pending_reindex" else 2
     except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:

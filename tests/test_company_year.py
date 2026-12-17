@@ -7,6 +7,10 @@ import os
 from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
@@ -23,7 +27,7 @@ def _plan(root: Path, case: Path, opening: int, sales: int, previous: str) -> st
     collected, paid = sales + sale_tax, cost + purchase_tax
     closing = opening + sales - cost - wages - fee
 
-    def table(name: str, *rows: dict, filing: str = "") -> str:
+    def table(name: str, *rows: dict[str, Any], filing: str = "") -> str:
         registration = {"registration_id": filing} if filing else {}
         return _write(root / f"{period}-{name}.json", [{**_scope(period), **registration, **row} for row in rows])
 
@@ -120,7 +124,7 @@ def _plan(root: Path, case: Path, opening: int, sales: int, previous: str) -> st
         "dashboard_review": {"reported_metrics": table("dashboard", {**metrics, "value": str(sales + 500)}),
                              "metric_controls": table("verified", {**metrics, "required_through": end, "value": str(sales)})},
     }
-    modules: dict[str, dict] = {key: {"inputs": files} for key, files in data.items()}
+    modules: dict[str, dict[str, Any]] = {key: {"inputs": files} for key, files in data.items()}
     if previous:
         modules["bank_to_books"]["previous_case_dir"] = str(root / prior)
     modules["working_capital"]["prior_period"] = prior
@@ -132,8 +136,10 @@ def _plan(root: Path, case: Path, opening: int, sales: int, previous: str) -> st
     return _write(root / f"{period}-plan.json", {"modules": modules, "brief": brief})
 
 
-def _read(path: str) -> dict:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+def _read(path: str) -> dict[str, Any]:
+    response = json.loads(Path(path).read_text(encoding="utf-8"))
+    assert isinstance(response, dict)
+    return response
 
 
 def _run_months(root: Path, months: int) -> None:
@@ -204,7 +210,7 @@ def _run_months(root: Path, months: int) -> None:
         assert total == 500_000_000 and opening == 149_988_000
 
 
-def test_connected_indian_maker(tmp_path, monkeypatch) -> None:
+def test_connected_indian_maker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     _run_months(tmp_path, 1)
 

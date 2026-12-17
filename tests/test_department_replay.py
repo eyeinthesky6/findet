@@ -1,9 +1,15 @@
 """Department acceptance checks with hand-calculated answers."""
 
+from __future__ import annotations
 import json
 import sys
 import unittest
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
+
 
 from test_finance_close import _case, _run, _scope, _write
 
@@ -22,7 +28,7 @@ from finmath import FinDataError, load_records
 from incidents import active_finding
 
 
-def test_failed_case_review_withholds_unreviewed_figures_and_recommendations():
+def test_failed_case_review_withholds_unreviewed_figures_and_recommendations() -> None:
     pack = {"scope": _scope("2026-04"), "status": "open", "report": {"status": "failed"},
             "decision_followthrough": {"items": []}, "cfo_brief": {"actions": [{"title": "Renew"}]},
             "modules": {"cash": {"status": "checked", "answer": "Cash INR 400000"}},
@@ -32,7 +38,7 @@ def test_failed_case_review_withholds_unreviewed_figures_and_recommendations():
     assert all(item not in text for item in ("400000", "85000", "Renew", "Chase the customer"))
 
 
-def test_owner_bank_mapping_round_trips_across_native_formats(tmp_path, monkeypatch) -> None:
+def test_owner_bank_mapping_round_trips_across_native_formats(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     source = prepare(tmp_path) / "117.csv"
     raw = source.read_bytes()
@@ -48,7 +54,7 @@ def test_owner_bank_mapping_round_trips_across_native_formats(tmp_path, monkeypa
         assert source.read_bytes() == raw
 
 
-def test_owner_planner_and_review_use_the_actual_commitment_dates(tmp_path, monkeypatch) -> None:
+def test_owner_planner_and_review_use_the_actual_commitment_dates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     originals = prepare(tmp_path)
     case = _case(tmp_path, "2026-12")
@@ -90,15 +96,15 @@ def test_owner_follow_up_is_readable_and_preserves_the_request() -> None:
     assert _validate_finding_payload(finding)["missing_evidence"] == finding["missing_evidence"]
 
 
-def test_owner_case_validates_month_and_shows_forecasts_as_conditional(tmp_path, monkeypatch) -> None:
+def test_owner_case_validates_month_and_shows_forecasts_as_conditional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import pytest
 
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = tmp_path / "owner"
-    init = ["init", "--department-month", "--case-dir", case, "--case-id", "owner", "--title", "Owner question",
+    init: list[str | Path] = ["init", "--department-month", "--case-dir", case, "--case-id", "owner", "--title", "Owner question",
             "--business", "Maker", "--concern", "Cash", "--objective", "What comes first?", "--authorized-root", tmp_path]
     month = ["--period", "2026-12", "--scope-json", json.dumps(_scope("2026-12"))]
-    settings = ["--store-dir", tmp_path / "store", "--company-id", "IN-MAKER"]
+    settings: list[str | Path] = ["--store-dir", tmp_path / "store", "--company-id", "IN-MAKER"]
     assert "store-dir" in _run("case_manager.py", *init, *month, expected=2)["error"]
     assert "month" in _run("case_manager.py", *init, *settings, "--period", "2026-12-15",
                           "--scope-json", json.dumps(_scope("2026-12-15")), expected=2)["error"]
@@ -181,9 +187,9 @@ def test_stock_valuation_distinguishes_zero_missing_and_conflicting_currency() -
         check_treasury_and_inventory(inventory_items=[{"carrying_cost": "USD 100", "nrv": "10", "currency": "INR"}])
 
 
-def test_role_tracks_reopened_and_cleared_checks_without_claiming_settlement():
+def test_role_tracks_reopened_and_cleared_checks_without_claiming_settlement() -> None:
     task = "finance-close-payroll"
-    result: dict = {"cfo_brief": {}, "workstreams": {"payroll": {"status": "checked"}}}
+    result: dict[str, Any] = {"cfo_brief": {}, "workstreams": {"payroll": {"status": "checked"}}}
     guidance = _role_questions()["payroll"]
     cleared = _owner_review(["payroll"], result, {task: {"status": "blocked"}}, guidance, include_brief=False)
     assert "Verify the outcome" in cleared["checked"][0]["change"] and not cleared["needs_attention"]
@@ -192,7 +198,7 @@ def test_role_tracks_reopened_and_cleared_checks_without_claiming_settlement():
     assert "again" in reopened["needs_attention"][0]["change"] and not reopened["checked"]
 
 
-def test_payroll_team_can_start_from_register_and_resume_with_bank(tmp_path, monkeypatch) -> None:
+def test_payroll_team_can_start_from_register_and_resume_with_bank(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     period = "2026-06"
     case = _case(tmp_path, period)
@@ -200,7 +206,7 @@ def test_payroll_team_can_start_from_register_and_resume_with_bank(tmp_path, mon
     inputs = {"payroll_register": _write(tmp_path / "salary.json", [
         {**employee, "gross_earnings": "10000.25", "total_deductions": "200.25", "net_pay": "9800"}])}
 
-    def run() -> dict:
+    def run() -> dict[str, Any]:
         plan = _write(tmp_path / "plan.json", {"modules": {"payroll": {"inputs": inputs}}})
         return _run("finance_department.py", "run", "--case-dir", case, "--plan", plan, "--role", "payroll")
 
@@ -214,10 +220,12 @@ def test_payroll_team_can_start_from_register_and_resume_with_bank(tmp_path, mon
     incomplete = run()["roles"]["payroll"]["owner_review"]
     assert incomplete["needs_attention"] and not incomplete["checked"]
 
-    def saved(kind: str) -> dict:
+    def saved(kind: str) -> dict[str, Any]:
         records = json.loads((case / "findings.json").read_text(encoding="utf-8"))["findings"]
         record, = [row for row in records if row["check_kind"] == kind]
-        return record
+        response = record
+        assert isinstance(response, dict)
+        return response
 
     assert active_finding(saved("bank_payments_missing"))
     inputs["payroll_register"] = original

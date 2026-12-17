@@ -12,6 +12,7 @@ Start with the [capability map](docs/ARCHITECTURE.md#capability-map) and the [in
 
 | Changing | Starting points | Focused tests |
 | --- | --- | --- |
+| Transaction comparisons and request capture | [Review](playbooks/transaction-review.md) · [Recompute claims](scripts/transaction_claims.py) · [Host intake](scripts/host_request.py) | [Replay, restart and altered sources](tests/test_transaction_review.py) |
 | Role questions, investigation and recommendations | [Finance skills](docs/ARCHITECTURE.md#finance-skills) · [Role catalog](scripts/finance_department.py) | [Department](tests/test_finance_department.py) · [Coordination](tests/test_department_coordination.py) · [Owner scenarios](docs/DEPARTMENT-REPLAY.md#owner-decisions-across-eleven-roles) · [Scenario replay](tests/test_department_replay.py) |
 | Checks, forecasts and reporting | [Financial tools](docs/ARCHITECTURE.md#financial-tools) · [Checks](scripts/verify_checks.py) | [CFO brief](tests/test_cfo_brief_e2e.py) · [Close](tests/test_finance_close.py) |
 | Company history, decisions and recovery | [Company memory](docs/ARCHITECTURE.md#company-memory) · [SQLite store](scripts/state_store.py) | [History](tests/test_long_memory.py) · [Workspace](tests/test_workspace_memory.py) |

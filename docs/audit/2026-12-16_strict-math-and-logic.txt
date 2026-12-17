@@ -1,0 +1,62 @@
+FinDet    /    Strict checks and full math and logic review    /    16 December 2026
+
+Result
+
+All 576 Python tests and 19 subtests passed with no skips. The local financial audit, configured lint, strict mypy under project settings and configured Pyright passed. The stronger checks listed below are still open. This result covers the local working tree based on 914d035. It is not a release certification.
+
+The source fingerprint matched at both ends of the final run. The first run had loaded an older workspace_memory module while files were changing. Its instruction test failed to import the new helper. A fresh focused check and the entire fresh run passed.
+
+Runtime     036bb5364f8e8f91a936e48c7c021fc9b772b6a4c05af39db3fa47a8df74b11a
+Python tree 49fc439b69be367b964645b24a7ace25b59fa63bab6214baf7f0ecf603249010
+
+Fixes supported by reproductions
+
+1. Preserve the original sign and every minor unit.
+   The accounting parser rounded (1000000.05) to -1000000 under precision six. The fraction path also discarded the five cents after rounding. The original negative parsing lost a digit even under the default context on a 29-digit amount.
+   scripts/finmath.py now applies signs without arithmetic. Exact fractions round once, half up, and preserve the coefficient. Cash and ageing sign handling use the same context-independent Decimal operations. See tests/test_math_properties.py.
+
+2. Prevent unsupported financial claims from passing review.
+   A signed source of -10 backed a claim of +10. A USD row labelled currency_code could support INR. Malformed 1,0 could become 10. A large positive and negative amount around a single unit could cancel the unit. A formula precision field could trigger an exception.
+   The path from review_report.py through finverify.py checks signed numbers, explicit identifiers and units, formula shape, precision and finite inputs. Exact fractions protect sum, difference, margin, variance and ratio calculations. The tests include an actual saved finding and report review, a legitimate positive row and rejected counterexamples. Evidence matching still requires the agent to confirm the business meaning of columns. See tests/test_finverify_gate.py.
+
+3. Keep checked owner answers retrievable.
+   Before the fix, the index could say found with no matching runs. A copied journal's absolute reference could lose the answer on reindex. New journal entries use a case-relative path. Previously saved names resolve inside the current case using the digest-derived name. Mismatched contents are flagged as changed. The report reviewer and statement decision consumer share this behavior. See tests/test_first_outcome.py. This check does not relocate original evidence or make moved evidence authoritative.
+
+4. Enforce state and review boundaries.
+   Invalid or foreign taskboards are rejected by the shared loader before writes. A close needs an explicit passing report review to become ready for finance review. The founder playbook now distinguishes the four allowed individual check outcomes from the three overall verdicts. Regression coverage includes a substituted taskboard and verifier vocabulary checks.
+
+Coverage and limits
+
+Area                       Evidence
+Input and reporting        Mapping, signed decimals, source rows, tampering, report parity and missing evidence.
+Money and forecasts        Currency separation, allocations, working capital, ageing, scenario cash, payroll, controller, tax and period cutoffs.
+Investigation              The deterministic blind benchmark found 47 of 47 verifiable schemes across seven synthetic cases. Tamper detection passed.
+State and decisions        Company scope, SQLite recovery, conflicts, decisions versus recommendations, evidence links and outcomes.
+Task execution             Approval scope, interrupted work, dependencies, local reminder states, simulated provider receipts and retry behavior.
+Installation               The package lifecycle test ran from 88f4a3a to 914d035. It builds Git revisions. Uncommitted changes were exercised by working-tree tests, not a published archive.
+Independent cross-check    Seed 20261216. Four currency scales, 2,500 examples per scale. Signed amounts, percentages and rounding were checked against 96-digit Decimal calculations. Allocation conservation and order independence passed. A separate daily integer calculation matched 500 cash schedules, reserve gaps and first shortfalls, including a leap day.
+Precision review           18 fixed two-decimal call sites across nine modules were inspected. They concern percentages, rates, days and INR-specific amounts. No additional incorrect result was demonstrated there.
+
+Static checks
+
+Ruff 0.17.7 passed across the project, including a pass ignoring inline noqa suppressions.
+Mypy 2.4.1 passed for 165 files with strict enabled in pyproject.toml. The original ignore_missing_imports policy remains. Checking dependency imports independently left four diagnostics across three modules for RapidOCR, pypdfium2 and xlrd.
+Pyright 1.1.409 reported zero configured errors or warnings. With strict mode enabled independently, it reported 2,236 diagnostics including 1,875 unknown-type reports and 306 private-member uses. Keep this separate from the configured result. Prioritize typed JSON and database boundaries in case_manager.py and review_report.py.
+Additional Ruff rules reported 233 diagnostics, including 171 redundant suppressions and 43 subprocess calls without explicit check settings. Some of those inspect exit status manually. These diagnostics are not a count of confirmed defects.
+JavaScript syntax checks passed for 13 tracked files including Apps Script. The feedback worker test passed. A supplementary TypeScript checkJs strict probe on the twelve JS, MJS and CJS files reported 558 diagnostics in developer tracking tools, 20 in the feedback worker, 15 in its test and three in ambient declarations. This project has no dedicated JS type configuration. The probe used locally available Node declarations. Apps Script was syntax checked only.
+The repository safety check, self-audit, capability guard, circular import check, Bandit and git diff --check passed. Bandit warned about existing comment text. Standard library discovery found 266 tests with no import errors. Discovery is not a second test run.
+
+Reproduction on Windows
+
+  $env:FINDET_LIFECYCLE_BASE='HEAD^'
+  $env:PYTEST_ADDOPTS='-rs --tb=short'
+  python -B tools/run_math_audit.py --details
+  python -m ruff check . --no-cache --ignore-noqa
+  python -m mypy --no-incremental
+  pyright --warnings --stats
+  python -m ruff check . --no-cache --extend-select PLE,PLW,RUF100,DTZ,ASYNC --output-format concise
+  python -m mypy --config-file mypy-strict-imports.ini --strict --no-incremental scripts eval tests tools
+  pyright -p pyright-strict.json --warnings --stats scripts eval tests tools
+  python -B independent.py
+
+The last three commands use the supplied diagnostic bundle. Run the scripts and configurations from the repository root so relative paths resolve. Trials used synthetic test fixtures. No live agent operation, business follow-up, external message, deployment, commit or push was performed. These checks test implementation behavior. They do not establish statutory compliance, autonomous decision quality or live provider delivery.

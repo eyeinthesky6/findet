@@ -22,10 +22,11 @@ if sys.flags.isolated:
 from analysis_capacity import capacity
 from case_manager import (
     CaseError, _append_jsonl, _check_non_accusatory, _ensure_case_exists, _load_tasks_doc, _read_jsonl, _verify_evidence_integrity,
-    atomic_write_json, dir_lock, read_json, task_continuation, task_handoffs, task_time, unmet_task_dependencies, utc_now,
+    atomic_write_json, dir_lock, project_tasks, read_json, task_continuation, task_handoffs, task_time, task_timing, unmet_task_dependencies, utc_now,
 )
 from finance_department import ROLES
 from finance_decisions import FinanceDecisions
+from finance_handoff import brief_status, message_intact, reminder_policy, reminder_proposal, reminder_status, review_inputs
 from finance_operations import _local, _user_approval
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file
 from security_guard import validate_safe_input_file
@@ -39,10 +40,12 @@ def agenda(tasks: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
     for task in tasks:
         if task["status"] == "done":
             continue
-        row = {key: task[key] for key in ("id", "title", "status", "blocker", "owner", "due_at", "linked_ids") if task.get(key)}
+        row = {key: task[key] for key in ("id", "title", "status", "blocker", "owner", "due_at", "linked_ids", "handling") if task.get(key)}
         row["waiting_for"] = waiting[task["id"]]
-        row["ready"] = not row["waiting_for"] and task["status"] in {"pending", "in_progress"}
-        row["due"] = bool(task.get("due_at")) and task_time(task["due_at"]) <= now
+        timing = task_timing(task, now)
+        row["due"] = timing == "due"
+        row["can_prepare"] = not row["waiting_for"] and task["status"] in {"pending", "in_progress"}
+        row["ready"] = row["can_prepare"] and timing != "not_due"
         rows.append(row)
     return sorted(rows, key=lambda r: (task_time(r["due_at"]).timestamp() if r.get("due_at") else float("inf"),
                                        not r["ready"]))
@@ -114,19 +117,15 @@ def _message(kind: str, body: Any) -> dict[str, str]:
 
 
 def _review_inputs(manifest: dict[str, Any], task_id: str, ids: list[str]) -> str:
-    """Include unassigned records until their relevance has been reviewed."""
-    return stable_hash(sorted(
-        (row["evidence_id"], row["sha256"], row.get("role"), row.get("period"), row.get("source_owner"),
-         row.get("coverage_gaps"), row.get("supersedes_credit_evidence"), row.get("retrieval"))
-        for row in manifest.get("evidence", [])
-        if not row.get("task_ids") or task_id in row["task_ids"] or row["evidence_id"] in ids
-        or set(row.get("supersedes_credit_evidence", [])) & set(ids)
-    ))
+    """A task draft must still have all its named sources before preparation or claim."""
+    if set(ids) - {row["evidence_id"] for row in manifest.get("evidence", [])}:
+        raise CaseError("A source behind this draft is missing. Review the evidence before acting.")
+    return review_inputs(manifest, task_id, ids)
 
 
 def _check_brief(case: Path, manifest: dict[str, Any], task_id: str, link: dict[str, Any]) -> None:
     target = _local(case / link["path"], case / "working")
-    if not target.is_file() or sha256_file(target) != link["sha256"]:
+    if not target.is_file() or sha256_file(target) != link["sha256"] or not message_intact(case, link):
         raise CaseError("The recommendation changed or is missing. Review the current brief before acting.")
     ids = link["evidence_ids"]
     if link.get("review_inputs") != _review_inputs(manifest, task_id, ids):
@@ -158,7 +157,7 @@ def _proposal(case: Path, manifest: dict[str, Any], tasks: list[dict[str, Any]],
     if kind == "reminders":
         if decision:
             raise CaseError("A reminder policy cannot authorize a finance decision.")
-        return {**scope, "operation": kind, "interval_seconds": 60, "destination": "local case and terminal only"}
+        return reminder_proposal(case, manifest)
     if kind not in {"email", "calendar", "compute", "local-tool"}:
         raise CaseError("Unknown action.")
     task = next((row for row in tasks if row["id"] == task_id), None)
@@ -263,7 +262,8 @@ def _match_receipt(case: Path, state: dict[str, Any], action: dict[str, Any], ar
     if any(item.get("provider_key") == key for item in state["actions"].values()):
         raise CaseError("This provider record already belongs to another action in the case.")
     action.update(provider_key=key, receipt_digest=stable_hash(record))
-    return record["provider_id"]
+    provider_id: str = record["provider_id"]
+    return provider_id
 
 
 def _tick(case: Path, manifest: dict[str, Any], tasks: list[dict[str, Any]], state: dict[str, Any],
@@ -342,7 +342,9 @@ def _brief(case: Path, manifest: dict[str, Any], doc: dict[str, Any], args: argp
         lines.extend(f"- {r['evidence_id']} · {r['filename']}" for r in selected)
         return "\n".join(lines) + "\n"
 
-    outputs = {target: render(), markdown: render("# ", "## ")}
+    message = _local(target.with_name(f"message-{version}.txt"), case)
+    wording = (f"Subject: {body['subject']}\n\n" if "subject" in body else "") + body["draft"] + "\n"
+    outputs = {target: render(), markdown: render("# ", "## "), message: wording}
     for output, content in outputs.items():
         if output.exists() and output.read_text(encoding="utf-8") != content:
             raise CaseError("A saved draft changed. Preserve the edit and prepare a new version.")
@@ -357,10 +359,12 @@ def _brief(case: Path, manifest: dict[str, Any], doc: dict[str, Any], args: argp
         entry = _append_jsonl(case / "investigation-log.jsonl", {
             "action": "prepare_brief", "tool": "finance_tasks.py", "task_id": args.task_id,
             "brief_version": version, "evidence_ids": ids, "status": "draft",
+            "message_file": message.relative_to(case).as_posix(), "message_sha256": sha256_file(message),
             "summary": "Prepared a private recommendation and conversation for review.",
             "outputs": {"out_file": str(target), "out_sha256": digest},
         })
     link = {"path": target.relative_to(case).as_posix(), "sha256": digest, "evidence_ids": ids, "role": args.role,
+            "message_path": message.relative_to(case).as_posix(), "message_sha256": sha256_file(message),
             "review_inputs": _review_inputs(manifest, args.task_id, ids)}
     if decision:
         link["decision"] = decision
@@ -368,7 +372,7 @@ def _brief(case: Path, manifest: dict[str, Any], doc: dict[str, Any], args: argp
         doc["briefs"][args.task_id] = link
         atomic_write_json(_local(case / "tasks.json", case), doc)
     return {"status": "draft", "file": str(target), "task_id": args.task_id, "role": args.role, "_entry": entry,
-            "markdown": str(markdown),
+            "markdown": str(markdown), "message_file": str(message),
             "next_step": "Review this draft against the evidence. No message was sent and the task remains open."}
 
 
@@ -385,8 +389,12 @@ def run(args: argparse.Namespace, root: Path) -> dict[str, Any]:
                            _decision_binding(register, args.decision_id) if register else None)
             draft["continuation"] = task_continuation(doc, manifest)
         draft["workspace_memory"] = record_case(case, manifest, [draft.pop("_entry")])
+        project_tasks(case)
         return draft
-    return _workflow(case, root, args)
+    result = _workflow(case, root, args)
+    if args.command in {"claim", "resolve"}:
+        project_tasks(case)
+    return result
 
 
 def _case_state(case: Path) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -425,12 +433,14 @@ def _workflow(case: Path, root: Path, args: argparse.Namespace) -> dict[str, Any
         manifest, doc = _case_state(case)
         board = _local(case / "tasks.json", case)
         tasks = doc["tasks"]
-        items = agenda(tasks, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        items = agenda(tasks, now)
         state = doc.setdefault("workflow", {"actions": {}, "alerts": {}, "consumed": []})
         provider_states = task_handoffs(doc)
         for item in items:
             if item["id"] in provider_states:
                 item["handoff_status"] = provider_states[item["id"]]
+                item["can_prepare"] = False
                 item["ready"] = False
         if args.command == "schedule-spec":
             approval = state.get("enabled")
@@ -441,24 +451,38 @@ def _workflow(case: Path, root: Path, args: argparse.Namespace) -> dict[str, Any
                 raise CaseError("The reminder scope has changed. Review it again.")
             return _reminder_spec(case, root, approval, proposal)
         if args.command == "agenda":
+            policy = reminder_policy(case, manifest, state, _read_jsonl(_local(case / "user-inputs.jsonl", case)))
+            review_steps = {step["id"]: step["step"] for step in task_continuation(doc, manifest, limit=len(tasks))["next"]
+                            if step["step"] in {"review_new_evidence", "review_exceptions"}}
             for item in items:
+                item["reminder"] = reminder_status(item, now, policy, state, item["ready"])
+                if item["id"] in review_steps and item["id"] not in provider_states:
+                    item["review_step"] = review_steps[item["id"]]
+                    item["handling"] = "agent"
                 if link := doc.get("briefs", {}).get(item["id"]):
                     target = _local(case / link["path"], case / "working")
-                    intact = target.is_file() and sha256_file(target) == link["sha256"]
-                    # Surface known changes on resume. Full source reads stay at prepare and claim.
-                    status = "draft_recheck_sources" if intact else "missing_or_changed"
-                    if intact and link.get("review_inputs") != _review_inputs(manifest, item["id"], link["evidence_ids"]):
-                        status = "refresh_brief"
-                    if (binding := link.get("decision")) and linked_versions.get(binding["decision_id"]) != binding["decision_version"]:
-                        status = "recheck_decision"
+                    status = brief_status(case, manifest, item["id"], link, linked_versions)
                     if status != "draft_recheck_sources":
+                        item["can_prepare"] = False
                         item["ready"] = False
                     item["proposal"] = {"role": link["role"], "evidence_ids": link["evidence_ids"],
                                         **({"decision_id": link["decision"]["decision_id"]} if "decision" in link else {}),
                                         "file": str(target) if status == "draft_recheck_sources" else None,
+                                        **({"message_file": str(case / link["message_path"])}
+                                           if status == "draft_recheck_sources" and "message_path" in link else {}),
                                         "status": status}
             proposals = {row["id"]: row["proposal"]["status"] for row in items if "proposal" in row}
-            return {"items": items, "reminders_enabled": bool(state.get("enabled")), "handoffs": state["actions"],
+            start, limit = getattr(args, "offset", 0), getattr(args, "limit", None)
+            if start < 0 or (limit is not None and limit < 1):
+                raise CaseError("Use a positive limit and nonnegative offset.")
+            end = start + limit if limit else len(items)
+            visible = items[start:end]
+            actions = state["actions"]
+            if limit or start:
+                page = {item["id"] for item in visible}
+                actions = {k: v for k, v in actions.items() if v.get("task_id") in page}
+            return {"items": visible, "total": len(items), "next_offset": end if end < len(items) else None,
+                    "reminders_enabled": policy["status"] == "local_enabled", "notifications": policy, "handoffs": actions,
                     "continuation": task_continuation(doc, manifest, proposals=proposals),
                     "last_timer": state.get("last_timer"),
                     "recent_alerts": list(state["alerts"].values())[-5:]}
@@ -468,6 +492,7 @@ def _workflow(case: Path, root: Path, args: argparse.Namespace) -> dict[str, Any
             return _proposal(case, manifest, tasks, args.kind, args.task_id, args.payload_file,
                              brief=doc.get("briefs", {}).get(args.task_id),
                              decision=_decision_binding(register, decision_id) if register and decision_id else None)
+        result: dict[str, Any]
         if args.command == "claim":
             result = _claim(case, manifest, doc, state, args.approval_ref, root, register)
         elif args.command == "resolve":
@@ -511,6 +536,9 @@ def main() -> int:
     for key in ("agenda", "brief", "prepare", "claim", "resolve", "tick", "watch", "pause", "schedule-spec"):
         cmd = sub.add_parser(key)
         cmd.add_argument("--case-dir", type=Path, required=True)
+        if key == "agenda":
+            cmd.add_argument("--limit", type=int)
+            cmd.add_argument("--offset", type=int, default=0)
         if key == "tick":
             cmd.add_argument("--binding")
             cmd.add_argument("--signal-only", action="store_true")

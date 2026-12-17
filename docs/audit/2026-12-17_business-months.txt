@@ -1,0 +1,57 @@
+FinDet owner and agent acceptance • 17 December 2026
+
+The owner needs an answer, a practical next step and something the team can use.
+The next agent needs evidence, decisions, work already done and what remains.
+Review these separately on every candidate. A calculation test alone cannot pass this exercise.
+
+What we ran
+
+Eight fictional businesses, each with April, May and June 2026 summaries. Nine fresh Codex agents worked in three groups of two or three businesses, one new session per group per month. Three more fresh agents did a read-only follow-up. Each business had its own persistent folder. The agents got the installed skill location, the business directories, local-only scope and an ordinary owner question. They received no analysis steps, target amounts or answer key. This exercises the installed skill after it is available. Discovery by an unconfigured host was outside this test. Workspace separation was by instruction within one shared local environment.
+
+April • How are we doing and what should I do first? Leave me a short note for the manager.
+May • Here are the new records. Has anything changed? What should we do now?
+June • Where do we stand now? Leave me something the team can use to keep this under control.
+Read-only • What still needs following up and where’s the thing for my team? Just show me, no changes.
+
+Business outcomes observed in the replies
+
+Forge, manufacturing • Two INR 84,000 settlements against a single invoice. Protect supply while checking. In May the credit and INR 32,000 cash cleared the next INR 116,000 bill. Reopen the same INR 84,000 in June when the supplier reversed the credit. Avoid a second payment. Verify dispatch and receipt separately.
+
+Delta, distribution • Count the unallocated INR 70,000 once. May confirms A1 and leaves INR 50,000 in dispute. June cash of INR 38,000 plus a credit of INR 12,000 settles A2. Remove the stale collection from planning.
+
+Saffron, retail • Protect wages against an INR 30,000 shortfall. May terms leave INR 20,000 before other bills. June estimates still imply an INR 11,000 monthly operating gap. Keep the lease unsigned.
+
+Birch, services • Trace an INR 46,000 returned salary. After successful replacement, prevent a second run. June salary was confirmed once. May payroll and proof of withholding payment remain unverified.
+
+Marina, rentals • Exclude refundable deposits to reveal a USD 3,000 loss. In May reserve USD 2,000 for remaining refunds. A signed USD 500 deduction and USD 1,500 refund explain the full amount in June. Reconcile the stale register before another refund.
+
+Lime, startup • Cash covers three months, then two, then one at unchanged burn. A signed contract and later request to defer payment do not establish receipt. Keep the hire on hold.
+
+Dune, transport • Protect payroll and address an INR 40,000 fuel gap. May terms buy time. The later receipt reverses and June shows INR 30,000 uncovered. Avoid adding successive snapshots.
+
+Orbit, exports • Keep EUR and USD separate. Match the EUR 39,600 receipt and EUR 400 fee to the EUR 40,000 invoice. June confirms the fee is already recorded. Clear the chase list without charging the customer again.
+
+Evidence and limits
+
+All 24 replies addressed the principal decision in these examples. Independent inspection found a checked owner file tied to each month's inputs, eight April notes and eight June checklists. Read-only agents retrieved all eight team documents and named the work still open. Original test inputs were unchanged. Agents reported no external action. No mail, payment, posting or live scheduling was requested. This was a review of the agents' responses and local records, not an independent audit of host activity.
+
+The first pass needed retries. Forge had three failed review receipts and a second case. May agents manually relinked evidence. Five old analysis entries across Dune and Orbit were missing from the SQLite projection in that trial. They remained in the journal. Read-only recovery now consults the journal when the index is behind. Explicit resume rebuilds the projection in journal order. The test operator did not repair these companies for the agents.
+
+A separate three-session replay on clean Forge records produced all three checked monthly answers in one case, with zero failed review receipts and no missing index entries in the evaluator. The word used as a business name was still ambiguous in free prose. The agent rephrased it using management attribution. The report now handles the business metadata separately and narrative checks retain their protection. Pre-review retries do not appear in the failed review receipt count.
+
+Different local candidate copies were used as defects were corrected. This is an engineering exercise with short source extracts, not a frozen-build benchmark. The cases exercise selected financial decisions. They cannot establish a detection percentage on unfamiliar ledgers, full department coverage, universal numerical support for model wording or a time and token guarantee. The independent grader checks saved files, original hashes, period links and indexing. Human review of the actual response is still required to assess business meaning, unsupported claims and usefulness.
+
+How to repeat
+
+Install a fresh copy outside the business folders. From the development checkout run python eval/business_months.py <private-root> 1 and give a new executing agent only its own business folders and the April request. Wait for all answers before staging 2 and then 3. Do not give the agent this report, the evaluator, previous chats or future records. Keep the same business folder across months. Ask a fresh read-only agent for the outstanding work and file. Run python eval/grade_business_months.py <private-root> 3 from the evaluator side. Inspect missing months, changed inputs, failed checks and unindexed work. A source-linked receipt alone cannot demonstrate the right recommendation.
+
+Record the first useful answer, signed magnitudes, missing evidence, proposed versus accepted actions, follow-ups, scoped permissions and actual team file. Score misses even when another agent recovers them later. Add unrelated and contradictory examples before making broader accuracy claims.
+
+Why the work drifted
+
+Issues 30, 32 and 33 already described the intended outcomes. The engineering work optimized what was easy to verify, including host startup, selected arithmetic and saved receipts. Earlier acceptance evidence in 2026-12-16_priority-acceptance.txt showed material omissions alongside passing checks. The selection for a short answer also determined what survived for later investigation. Separate journal projections, task-linked evidence and report checks could disagree after restart. The durable acceptance unit is now the owner's decision across periods, including its deliverable and the next agent's ability to recover it. Long chat history may contribute to recency bias. No comparison isolated its effect.
+
+Reference issues
+https://github.com/eyeinthesky6/findet/issues/30
+https://github.com/eyeinthesky6/findet/issues/32
+https://github.com/eyeinthesky6/findet/issues/33

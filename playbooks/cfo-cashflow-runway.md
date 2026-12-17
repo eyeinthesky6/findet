@@ -1,8 +1,19 @@
 # Virtual CFO 13-Week Cash Flow & Runway Playbook
 
+Start with the next binding payment. For each material receipt check delivery, acceptance, the next eligible payment run and bank availability. Keep the contractual `due_date` intact. When a sourced condition delays a receivable, map the later date to `earliest_receipt_date` and retain its locator. The forecast uses the later of the two dates and still excludes overdue receivables from assumed collections. With no reliable release date, compare a scenario excluding that receipt. Never count an approval as cleared cash.
+
+Use the dated closes for commitments between week ends. Same-day postings are netted, so confirm intraday order and bank cutoffs before saying the funds will be available. Start with the decision that protects the earlier obligation. Explain the operational cost of delaying another payment. Arrange collection paperwork in parallel.
+
+For a planner of commitments already known on the review date, map the documented evidence date to `known_on`, the payment deadline to `due_date`, and the signed-off payment to a positive `amount` with `ledger_side=AP` and `currency`. Use `date` for an invoice's issue date. A future due date in the issue field would exclude the payment. Keep the original rows and the date source. Include each obligation once. For a current decision use `verify_checks.py cfo-cashflow --as-of-date <review-day> --open-invoices <schedule> --cash-balance <supported-opening> --cash-balance-date <review-day> --default-currency <currency> --case-dir <case> --out working/timing.json`. A checked cash register can supply the opening instead. Respect the actual cutoff even mid-month.
+
+Compare `open_invoices_total`, `forecast_basis`, projected outflows and coverage limitations with the input schedule. Resolve exclusions using the source dates before relying on the forecast. If the schedule is unavailable, a historical average cannot establish cover for a named bill. Save any material conditional shortfall with its assumptions, original citations and `--basis forecast`. Review the exact draft answer before quoting figures.
+
 When preparing a CFO brief, pass the JSON saved by the cash forecast with `--cashflow-json`. FinDet uses the forecast for the brief's entity, currency and reporting period. Supply the opening balance for that date. Provide receivables and payables independently. An absent side stays unknown, and an explicitly supplied zero remains a valid balance. Scenario balances also stay unknown when opening cash or a required cost assumption is missing. A scenario can show a calculated change when that change is supported by the supplied assumptions.
 
 ## Trigger
+
+For a standalone CFO brief, use `cfo_brief.py --out <absolute-path-to-brief.md>` for the human-readable version. Use a JSON filename for the structured result. Standard output always includes the full JSON. Keep the period of a prior month's performance separate from today's bank position.
+
 Use when a founder, controller, or Virtual CFO asks for:
 - Cash runway in weeks based on historical bank burn
 - A 13-week rolling working-capital cash forecast (opening cash + scheduled AR inflows - scheduled AP outflows)

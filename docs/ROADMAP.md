@@ -1,5 +1,104 @@
 # Execution plan and gates
 
+## Owner outcomes and repeatability
+
+Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
+
+Use the case journal and its rebuildable SQLite index to retain omitted comparisons, agent observations, dispositions and private deliverables. Extend the saved review and restart paths with proportionate CFO checks, competing evidence and outcome ownership. Keep assessment and materiality with the agent. Blind successive-month trials must score the actual answer, supporting work, continuity and authority separately, including misses and adverse changes. Keep test keys outside the business workspace and product package. Recheck fixes with a fresh agent.
+
+## Continuity and decision acceptance
+
+Extend the existing review receipts to reuse selected facts across new wording. Preserve the final review gate, original scope and source checks. Use the existing SQLite index and case journal for a single compact restart view, including moved answers, authority limits, draft and reminder status. Test the published check vocabulary against the validator and distinguish work that can start from alerts that are due. Keep scheduling with the authorized host.
+
+See the [Windows and agent trial results](audit/2026-12-16_priority-acceptance.txt) for tested behaviour and remaining release checks.
+
+Reuse the case journal and SQLite index to recover complete checked reviews on demand. Keep prioritisation with the agent and make the quantities, reasoning, evidence and unsent message easy to carry forward. Extend the existing decision and memory records for competing proposals, outcome checks and practical process changes. Test with unfamiliar records, exercise package replacement and recovery in isolated installs, and measure optional capabilities before adopting dependencies. Keep hosted OS validation and independent review separate from local results.
+
+## Candidate verification
+
+Run both configured type checkers over the same runtime, tools, tests and evaluation scripts. Reuse the existing release checks, case journal, financial tests and GitHub requirement trace. Repair confirmed defects in their owning modules, keep access and money checks intact and retest the affected journeys. Distinguish local proof from external sign-off, public release and provider execution.
+
+## Agent access and changes in host tools
+
+Exercise the installed skill under a restricted host using the monthly owner questions. Reuse the copy installer, case intake, checked reviews and handoff. Verify that the host can actually read the runtime and use its tools. Preserve workspace permissions, retain rollback and avoid depending on a hook to capture work. Keep upgrades separate from finance runs. Test loss of a capability and restoration without assuming permission or rerunning an uncertain action.
+
+## Monthly operations and installed trust
+
+Use separate monthly source exports and a fresh host per period. Retain prior work in the same private case. Keep benchmark answers and maintainer operations outside the installed runtime, preserve repository evidence and verify both archive and copy installation. Reuse the existing review, task and handoff contracts. Keep missing explanations open and test host discovery without supplying an answer key. No new hosted service or automatic grant of access.
+
+## Transaction reviews and follow-through
+
+Reuse the case journal, evidence hashes, reviewed owner file, taskboard and SQLite topic index. Extend review to recompute agent-selected transaction comparisons and counts from the original rows. Keep recommendations provisional, preserve unsent drafts and unresolved requests, and expose a compact handoff. Use approved host tools opportunistically with an offline fallback. No migration or new service is required. Recheck the four blind owner questions in separate profiles, mutated answers, other business records and host portability. Defer paid connectors and new runtime infrastructure.
+
+## Owner-led work across sessions
+
+Use the four priorities in the owner audit of 16 December 2026. Reuse the workspace index, taskboard and company register. Detect missing projections on read and repair them on authorized continuation. Carry the owner's request, alternatives, source handles and success criteria through the same handoff. Keep the startup response small. Let the agent compose checks for a new question without a code change. Retain the existing examples and signed workflow boundaries. Compare separate Hermes sessions with identical public records, then verify the calculations and authority independently.
+
+## Continuous owner review
+
+Reuse the case journal and taskboard as work history and the company store for decisions. Synchronize dependent tasks together. Resolve scope before limiting history, rank obligations across periods, verify source changes and return a bounded restart view. Preserve the full agenda and detailed resume for inspection. Connect a statement answer to a proposal without inventing a company identity or authorizing execution. Extend the existing role catalog and exact scenario tools for common owner decisions. Exercise a new company, a competing deadline, an interrupted review, a correction and a later period. Use the existing opt-in scheduler and provider controls.
+
+## Statement comparisons and owner verification
+
+Reuse the evidence manifest, original source rows, exact arithmetic, case tasks and final report review. Bind each comparison to its metric, period columns, units and cited rows. Offer a compact preview and a single save command for agents working with dated statement tables. Keep the same review for hand-written answers, preserve existing case history, and withhold ambiguous comparisons. Test altered figures, dates, percentages and citations before repeating the isolated host trial. Defer unrestricted interpretation of arbitrary prose and new infrastructure.
+
+## Instruction and runtime consistency
+
+Use SKILL.md for first-use routing, authority, evidence and delivery boundaries. Keep detailed work in the relevant playbook and check command examples against the installed parsers. Make the checkout installer and release builder share their runtime inventory. Detect stale or mismatched hosts independently. Restore retrieval of verified text answers across restarts and reindexing, preserving original hashes and legacy workpapers. Exercise the copy, rollback, resume and review paths. Leave publication, new services and external user acceptance separate.
+
+## Keep authorized work moving
+
+Treat the first useful answer as a progress update when the request has more work. Reuse the case taskboard, linked evidence, provider receipts and approved workflow runner. Surface the next independent steps on task updates and restart, including prerequisites for earlier deadlines. Recheck new evidence without clearing a blocker by assumption. Preserve one-use approvals and distinguish provider confirmation from financial resolution. Test blocked queues, changed records, restarts, due workflows, paused work and uncertain receipts. Leave unattended scheduling with the authorized host.
+
+## First useful response and plain-text delivery
+
+Retest the owner wording in isolated workspaces. Extend the existing brief scan with observed month ranges and a focused comparison of original rows using columns chosen by the agent. Preserve source locators and freshness, disclose omissions and keep detailed case review separate. Measure actual replies, including timing, scope, tone and unsupported conclusions. Reuse the public trial and preserve the detailed reconciliation grader.
+
+Target a useful owner decision or bounded observation in one to five minutes. Reuse discovery for compact source inspection, the existing task brief for private drafts, and case reporting and review for a single checked plain-text handoff. Preserve the detailed Markdown workpaper, optional workbook, status, permissions and evidence gates. Compare omitted trailing worksheet blanks without accepting changed cells. Verify exact source amounts against a named column and currency. Test the saved trial cases, misleading source units, incomplete records and a fresh host. Defer new hosted services and automatic email or Drive delivery.
+
+## Cross-department completion pass
+
+Reuse the existing close, case tasks, decision register, financial facts and role catalog. First isolate registration and jurisdiction across source rows, saved figures, forecast comparisons, plans and resume. Preserve older unscoped records without assigning them to a registration. Exercise old approvals against changed evidence and competing decisions. Add commercial finance where the terms, performance, billing and settlement trail can change an owner's next action. Verify the installed workflow and evidence limits. Keep independent field acceptance, provider delivery, optional ingestion trials and publication separate from local results.
+
+## Finance specialists and operating decisions
+
+Add CA/CS coordination and business and financial analytics to the role catalog. Reuse close checks, task briefs, evidence, decision history and the CFO review. Test a request for corporate approval evidence separately from book reconciliation, and a business line that contributes before shared costs but reports a loss afterward. Preserve the existing checks, stored approvals and scope of recurring work. Defer new services, statutory calendars and autonomous filing. See [specialist questions](../playbooks/finance-department.md#when-to-involve-a-specialist).
+
+### Which allied functions deserve a separate role?
+
+Choose a role when it changes who owns the decision, which evidence is needed or what a founder receives. Preserve the current 24 workstreams. Evaluate usefulness by whether the advice changes when the evidence changes.
+
+| Owner question | Responsibility | What would justify further work |
+| --- | --- | --- |
+| Can we rely on the authority for this financing? | CA/CS coordination prepares separate questions about accounting and corporate records. | Have an accountant and a governance adviser check a redacted case. Repeat after replacing a draft with a signed record from another entity, then the correct record. A clean ledger must never confer authority. |
+| Which customer or product would we miss if it disappeared? | Business and financial analytics includes management accounting, unit economics and cost to serve. | Compare actual customer activity, discounts, fulfilment costs and collections against reconciled books. Reject a recommendation to exit that assumes all allocated costs disappear. |
+| Did we receive the rebate or charge the agreed rate? | Commercial finance now coordinates Payables, Receivables and Analytics. | Trace a signed term through amendments, delivery, invoice, credit and settlement. Repeat after a late credit. Stop if the workflow would recover the credit twice. |
+| Can we fund an expansion through a disruption? | Treasury and Strategy can bring in Controls and the relevant lender or insurance adviser on demand. | Try an actual facility or policy with restrictions. Treat availability or coverage as unknown until supported. Revisit a separate risk role if recurring decisions have a distinct owner. |
+
+The [ICAI audit documentation standard](https://kb.icai.org/pdfs/PDFFile5b3b4ec0607a15.03386623.pdf) informs evidence preparation. [ICSI’s meeting standards](https://www.icsi.edu/media/webmodules/Announcement_on_Revised_Secretarial_Standards_13022024.pdf) illustrate the distinct governance questions. [ICMAI’s performance appraisal guidance](https://www.icmai.in/upload/carr-car/Guidance-Note-on-Performance-Appraisal-Report.pdf) covers product, customer and market profitability. [World Commerce & Contracting’s procurement research](https://info.worldcc.com/closing-the-procurement-value-gap) suggests testing what happens after signing. These sources inform the design. Confirm actual obligations for each entity and event independently.
+
+## Department readiness for an owner
+
+Test the eleven roles against the decision a small business can take, the evidence that changes it and the next person who can act. Reuse the existing role catalog, workstream receipts, decision register, case tasks and scoped history. Prioritize conflicts, cross-registration decisions, stale handoffs and shared forecasts. Preserve existing identifiers, single-use approvals and old reports. Keep business judgment in the host, use detailed prompts on demand and defer new services. Repeat the [coordination cases](DEPARTMENT-REPLAY.md#owner-decisions-across-eleven-roles) and the installed role replay.
+
+## Find the organization's records
+
+Reuse the case, user inputs, evidence manifest, private company SQLite store and existing host connections. Add a versioned resource directory with small search results and a local owner view. Keep records in their current systems. Use the directory to find a source before asking where it lives. Check access, scope and the original record afresh. Test restart, moved or retired resources, migration and company separation. Leave hosting, publishing and organization-wide search to user-selected systems.
+
+## Decisions across departments
+
+Reuse treasury, planning and the existing checks. Add corporate strategy for capital allocation and growth choices. Give each role a goal and a competing consideration. Have the CFO reconcile recommendations against the owner's priorities and current evidence. Keep practice suggestions distinct from findings in the existing scoped SQLite history. Offer compact role and history views, with full detail on request. Use host delegation only for independent work within the existing access boundary. Test a changed decision, conflicting objectives, old control notes and installed role access. Defer a separate orchestration service and any automatic scoring of business priorities.
+
+## Single-host operation
+
+Use the user's existing harness for timers, completed-export events, notifications and connected delivery. Extend the local workflow policy and receipt store to check the approved trigger, detect missed checks, suppress unchanged alerts and reject superseded commands. Keep provider outcomes tied to the exact action in the existing case taskboard. Exercise a cold start, retries, pause and approval changes on fictional records. Defer shared hosting, inbound webhooks, cross-host scheduling and new connector services.
+
+## Long-term company memory
+
+Retain superseded company settings and reported financial values inside the existing SQLite store. Keep current readers intact and make history available on demand. A changed definition, evidence locator or trust status matters even if the number is unchanged. Keep document retention separate from the database backup.
+
+Keep the private company store, original evidence, versioned decisions and case files independent of any host. Protect case-local finding IDs and partial profile updates during sync. Reuse registered evidence hashes for optional cross-period discovery. Preserve existing decision and outcome references. Validate a restart, a ten-year span, cross-company isolation and recovery with a missing original. Defer additional databases until a measured retrieval or concurrency limit warrants one.
+
 ## Capability review order
 
 FinDet serves Indian small businesses and startups, including founders, small finance teams, and their chartered accountants. For the Controller review, start with audited corporate statements to verify formats and accounting calculations. Then use messy small-business records to test whether FinDet helps the founder decide what to verify before paying, what to recover or collect, and which missing record would change the decision. Use bank exports, Tally or Zoho reports, invoice PDFs, payment-processor files, and approval or delivery evidence where available. The finance owner confirms whether the findings hold up and change a decision.
@@ -27,6 +126,8 @@ FinDet serves Indian small businesses and startups, including founders, small fi
 The India close now ties business-line profit to independent company totals, applies approved shared cost allocations, and carries open recommendations into the next month. The company decision register keeps acceptance, overdue work and evidence-backed outcomes together. Use the next India pilot to test the complete agent workflow against authorized original records. Start with one business question, identify the processes and report owners, find and assess an existing dashboard or operational report, prepare a correction or control improvement, and check the result at the next close. Assess usefulness with the finance owner. [Monthly close playbook](../playbooks/monthly-founder-review.md) · [Connected evidence playbook](../playbooks/connected-evidence-and-public-research.md)
 
 ### Virtual finance department build order
+
+The [department replay](DEPARTMENT-REPLAY.md) records the monthly checks across the original ten roles, the independent Indian datasets and the limits of the results. Corporate strategy now reuses these checks. Its decision quality needs separate owner evaluation.
 
 | Order | Product work and acceptance |
 | --- | --- |

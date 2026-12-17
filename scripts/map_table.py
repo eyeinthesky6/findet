@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect messy spreadsheets/exports and deterministically map them into FinDet working CSVs.
+"""Inspect messy spreadsheets/exports and deterministically map them into FinDet working tables.
 
 Supports CSV, TSV, JSON, JSONL, and standard `.xlsx` workbooks using Python 3.9+
 standard library only (`zipfile` + `xml.etree.ElementTree`). Preserves exact
@@ -31,6 +31,8 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, append_journal_entry, check_safe_private_dir, read_json
+from analysis_capacity import check_intake
+from skill_package import dependency_command
 from finmath import (
     FinDataError,
     amount_currency,
@@ -48,7 +50,7 @@ from finmath import (
     sha256_file,
 )
 from local_ocr import group_ocr_lines, load_ocr_engine, ocr_notice, ocr_rows, read_image_ocr_trial
-from pdf_access import add_pdf_password_options, resolve_pdf_password
+from pdf_access import add_pdf_password_options, prefer_pdf_tables, resolve_pdf_password
 from security_guard import (
     compile_safe_regex,
     reject_unsafe_xml_declarations,
@@ -323,11 +325,10 @@ def _attr_local(el: ET.Element, attr_name: str) -> str:
 
 
 def _doc_lib_error(pkg: str, fmt_label: str) -> FinDataError:
-    installer = (_SCRIPTS_DIR / "install_skill.py").resolve()
     req_file = (_SCRIPTS_DIR.parent / "requirements-optional.txt").resolve()
     return FinDataError(
-        f"{fmt_label} requires optional package '{pkg}'. Ask the user for approval, then run: "
-        f'python "{installer}" --with-doc-libs (or python -m pip install -r "{req_file}").'
+        f"{fmt_label} requires optional package '{pkg}'. After approval, run outside the investigation session: "
+        f'{dependency_command("--with-doc-libs")} (or python -m pip install -r "{req_file}").'
     )
 
 
@@ -744,11 +745,7 @@ def _read_pdf_rows(
                 table_pages += 1
 
     multi_col_rows = sum(1 for _, r in table_rows if len([c for c in r if c]) >= 2)
-    sparse_box_only = (
-        len(line_rows) > max(len(table_rows) * 2, 6)
-        and (len(table_rows) <= 4 or table_pages * 2 <= text_pages)
-    )
-    if len(table_rows) >= 2 and multi_col_rows >= 2 and not sparse_box_only:
+    if prefer_pdf_tables(len(table_rows), multi_col_rows, len(line_rows), table_pages, text_pages):
         return "pdf_tables", table_rows
     if line_rows:
         return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows
@@ -849,6 +846,10 @@ def _build_tabular_records(
     return headers, records
 
 
+class NonTabularJSON(FinDataError):
+    """The JSON root is an object requiring a format-specific reader."""
+
+
 def _read_raw_table(
     path: Path,
     *,
@@ -861,6 +862,7 @@ def _read_raw_table(
 ) -> dict[str, Any]:
     """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, XLSB, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
     validate_safe_input_file(path, error_cls=FinDataError)
+    check_intake([path], ocr=ocr_trial)
     if not path.is_file():
         raise FileNotFoundError(f"Input file not found: {path}")
 
@@ -1001,6 +1003,8 @@ def _read_raw_table(
         text, encoding_detected = read_text_auto(path)
         if detected_fmt == "json":
             loaded = json.loads(text, parse_float=Decimal)
+            if isinstance(loaded, dict):
+                raise NonTabularJSON(f"JSON file '{path}' must contain a list of row objects.")
             if not isinstance(loaded, list):
                 raise FinDataError(f"JSON file '{path}' must contain a list of row objects.")
             enumerated = list(enumerate(loaded, start=1))
@@ -1016,6 +1020,8 @@ def _read_raw_table(
                             header_seen.setdefault(ck, None)
             headers = list(header_seen.keys())
         for rn, obj in enumerated:
+            if not isinstance(obj, dict):
+                raise FinDataError(f"Expected a JSON row object at row {rn} in '{path}'.")
             row_dict: dict[str, Any] = {
                 clean_text_cell(k): ("" if v is None else clean_text_cell(v)) for k, v in obj.items()
             }
@@ -1276,7 +1282,6 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
         has_duckdb = importlib.util.find_spec("duckdb") is not None
         has_rapidfuzz = importlib.util.find_spec("rapidfuzz") is not None
         ext_script = (Path(__file__).resolve().parent / "extract_optional.py").resolve()
-        inst_script = (Path(__file__).resolve().parent / "install_skill.py").resolve()
         scale_advisory = {
             "threshold_rows": 25000,
             "total_rows": total_rows,
@@ -1284,7 +1289,7 @@ def cmd_inspect(args: argparse.Namespace) -> dict[str, Any]:
             "rapidfuzz_installed": has_rapidfuzz,
             "recommended_profile_command": f'python "{ext_script}" duckdb-profile --input "{path}"',
             "recommended_query_tool": f'python "{ext_script}" duckdb-query',
-            "install_scale_libs_command": f'python "{inst_script}" --with-scale-libs',
+            "install_scale_libs_command": dependency_command("--with-scale-libs"),
             "note": (
                 f"Detected {total_rows} rows (>= 25,000). Small-business high-volume exports benefit from optional "
                 "DuckDB SQL profiling/slicing and RapidFuzz matching (ask user permission before installing --with-scale-libs if missing)."
@@ -1518,6 +1523,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
     paths = [Path(p).expanduser().resolve() for p in raw_inputs]
     if len(paths) != len(set(paths)):
         raise FinDataError("The same source was supplied more than once. Include each input file once.")
+    check_intake(paths, ocr=bool(getattr(args, "ocr_trial", False)))
     out_path = workspace_output_path(args.out, args.case_dir)
     protect_inputs(out_path, paths)
     pdf_password = resolve_pdf_password(args)
@@ -1671,11 +1677,18 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             allow_non_private = bool(read_json(manifest_path).get("case_meta", {}).get("allow_non_private_dir", False))
 
     check_safe_private_dir(out_path.parent, allow_non_private=allow_non_private)
-    buf = io.StringIO()
-    writer = csv.DictWriter(buf, fieldnames=target_cols, lineterminator="\n")
-    writer.writeheader()
-    writer.writerows(mapped_rows)
-    atomic_write_text(out_path, buf.getvalue())
+    suffix = out_path.suffix.lower()
+    if suffix == ".json":
+        content = json.dumps(mapped_rows, ensure_ascii=False) + "\n"
+    elif suffix in {".jsonl", ".ndjson"}:
+        content = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in mapped_rows)
+    else:
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=target_cols, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(mapped_rows)
+        content = buf.getvalue()
+    atomic_write_text(out_path, content)
 
     sha_map = {lbl: sha256_file(p) for p, lbl in zip(paths, path_labels)}
     top_notice = (
@@ -1700,6 +1713,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
         "skipped_rows_count": len(skipped_row_numbers),
         "skipped_row_numbers": skipped_row_numbers[:50],
         "out_file": str(out_path),
+        "output_format": suffix[1:] if suffix in {".json", ".jsonl", ".ndjson"} else "csv",
         "columns": target_cols,
     }
     if getattr(args, "store_dir", "") and getattr(args, "company_id", "") and getattr(args, "save_mapping_key", ""):
@@ -1783,9 +1797,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_insp.add_argument("--ocr-trial", action="store_true", help="Enable experimental local CPU OCR on scanned PDFs and photographs/scans of printed documents (requires user-approved requirements-ocr-trial.txt).")
     p_insp.add_argument("--allow-macro-readonly", action="store_true", help="Explicitly allow read-only cell inspection via xlrd when an OLE2 .xls contains VBA macro streams.")
 
-    p_map = sub.add_parser("map", help="Transform one or more authorized tables into canonical CSV with source provenance.")
+    p_map = sub.add_parser("map", help="Transform authorized tables into CSV, JSON or JSON Lines with original source locations.")
     p_map.add_argument("--input", action="append", required=True, help="Input file path (pass multiple times to merge monthly files).")
-    p_map.add_argument("--out", required=True)
+    p_map.add_argument("--out", required=True, help="Use .csv, .json, .jsonl or .ndjson. With --case-dir, use working/name.csv or an absolute case path.")
     p_map.add_argument("--columns-json", default="", help="JSON object or @path/to/map.json mapping canonical->source.")
     p_map.add_argument("--profile-dir", default="", help="Optional company profile dir containing saved mapping presets.")
     p_map.add_argument("--preset", default="", help="Saved mapping preset name in profile.json or SQLite state.")

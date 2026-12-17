@@ -2,6 +2,49 @@
 
 Start from the user's question. A founder can ask how the business is doing, a controller can ask for one reconciliation, and a finance systems lead can ask why a dashboard disagrees with the books. Use the same company case and evidence history for the work. Load the role, playbooks and tools the question needs.
 
+## Start an owner review
+
+Start with the decision the person can still change. Use `decision_test` to challenge it and `handoff` to involve another team only when that would change the answer. For a junior operator, give the exact record to open, what to compare and whom to ask if the records disagree. For the owner, explain the consequence and one useful step today. Preserve cleared items and avoid unnecessary follow-up.
+
+Use `checked_summary` only as a route to the reviewed check and its original records. Check the source hash, coverage and warnings. A checked workstream can still have open findings. A role with no access to an input cannot invalidate a colleague's result. When Strategy has a confirmed cash plan, its review can run that check before forecasting. A forecast-only request stays narrow. Check with Treasury when the result requires bank evidence outside the selected work.
+
+### When two teams recommend different actions
+
+1. Verify the underlying event, scope and decision date. Consider different timing, versions, units, registrations or obligations before treating the views as alternatives. Retrieve [current company decisions](company-history.md) and the actual owner objective.
+2. For competing recommendations in a monthly case use `finance_decisions.py propose` with the **same stable question key** and each option's own owner, action, evidence and deadline. Include `--goal-id` only for a confirmed active goal. Use separate keys for obligations that can both be valid. For a decision before month end, put the immediate deadline on a case task.
+3. On `compare_with` or `needs_cfo_review`, read the linked options with `finance_decisions.py list --case-dir <case>`. Use [CFO review](financial-inquiry.md#resolve-competing-objectives) to produce one recommendation. State the strongest objection, the owner's non-negotiable conditions, the cost of waiting and what would change the choice. Propose a revised option if needed. No vote or priority score selects the winner.
+4. Preserve the user's actual words. Apply explicit rejection of the other open alternatives before recording acceptance. Never infer rejection from silence. If the person has not decided between the options, keep them visible. Carry the chosen conditions to the next team. Verify completion against the actual outcome. An accepted course of action still needs separate approval for an external operation.
+
+### Prepare the next step
+
+Apply [the action guide](from-finding-to-action.md) to the leading decision. Read the selected role's `owner_choice`, `team_work`, `prepare` and `verify_outcome`. Produce the smallest useful next artifact in the same response and keep the evidence and follow-up with the case. When the business lacks a capability, [choose the smallest adequate tool](analysis-options.md).
+
+An owner or junior colleague may only know that something feels wrong. Discover the decision and do the investigation. Use these prompts internally. Keep the reply in the language of the person's job.
+
+1. **Understand the business.** Resume the case. Look at how work becomes revenue and then cash, who bears the cost until payment, how the company funds itself and which commitments keep it operating. Learn the owner's goal, how the team judges progress, and who can actually change the outcome. Use existing reports and authorized systems. Save confirmed facts with their scope, date and source. Keep explanations that still need testing as hypotheses.
+2. **Find the question they missed.** Start with `finance_department.py catalog --brief` for goals. Select perspectives that could change the answer. Use `catalog --brief --role strategy --role treasury` for competing priorities or `catalog --role <role>` for questions and tools. Adapt the prompts to this business. When the command is unavailable, read only the relevant [role questions](../references/role-questions.json). Have the [CFO resolve competing objectives](financial-inquiry.md#resolve-competing-objectives) under the owner's direction.
+3. **Test the explanation.** Ask what would have to be true for the existing report or plan to hold. Trace that assumption into operational records and check for newer, independent evidence. Follow a shared reference across departments. Compare plausible alternatives. Distinguish an observed change from its suspected cause. If records disagree, check dates, completeness, definitions and actual postings before calling either source wrong.
+4. **Choose a feasible response.** Compare the time an action takes with the last date it can help. If a remedy comes too late, find a separate way to protect the immediate commitment and pursue the underlying fix in parallel. Explain what breaks if an option fails. Check existing terms, available authority and operational consequences before recommending a delay, funding source or change in spending. Use the owner's goal to rank the options. A tool's priority number is a starting point.
+5. **Verify and hand over.** Use the native checks where applicable. For a decision spanning exports, use exact arithmetic on the complete scoped rows and retain the calculation with source locators. Reconcile subtotals against detail, and avoid adding a batch or snapshot to its own components. Check period, source, units, accounting basis and formula. Finish the case gap and report review before delivering figures. A blocked check leaves affected quantities unverified. Continue with any safe source-backed observation.
+
+Lead with the consequence and the action still possible, who can take it and by when. Give the strongest evidence and one fact that could change the advice. Explain what is working too. For a junior colleague, prepare a short note they can give the decision maker. Keep detailed work in the reviewed case. Do not send, pay or change source records without scoped approval.
+
+Use the existing taskboard, hypotheses and decisions for follow-through. Record the pending decision, owner when known, due date, evidence that would change the advice and a specific outcome to check. On return, reconcile new records to the last verified position. Retire only the resolved concern, preserve its history and tell the user what changed and what remains. A forecast improving does not establish a payment.
+
+Read each selected role's `owner_review` in the department receipt. Follow a lead through the linked workstream, receipt and original record. Test the competing explanation. When a check passes, ask what operational step still needs evidence. A reopened task or newly available source can change what to do first. Compare with the earlier case and explain the change. Never claim a loss from a task status. If the report failed, withhold figures. Use [tasks and workflows](tasks-and-workflows.md) to prepare or complete the next authorized step and preserve a record of the outcome. Give the founder one prioritized answer in business language.
+
+### Keep the owner answer and the case consistent
+
+With `--case-dir`, use `--out working/<name>.json` or an absolute path under the case. A relative output already starts inside the case. Use the returned absolute path as the next command's input. Keep original customer and bank records unchanged.
+
+When a planner lists future obligations, [check timing](cfo-cashflow-runway.md) before making a cash recommendation. For a planned outflow use the documented `known_on` date and the separate `due_date`. A future invoice issue `date` is excluded at the current cutoff. Check that the forecast actually includes the obligations and no later receipt has been counted early.
+
+- Check `finance_operations.py next` and resume before starting a case. For a new India monthly review use `case_manager.py init --department-month` with the usual case fields, `--period YYYY-MM`, `--scope-json` containing matching period, entity_id, currency and jurisdiction, and the company's `--store-dir` and `--company-id`. Record an as-of day separately. A single-source or non-monthly investigation can use the native tools directly. When one tool needs a different scope, keep the existing case and use supported checks. Do not start parallel cases to get around a failed command.
+- Use the actual register, including all batches, to test feasibility. Treat wage, statutory and contractual dates as constraints unless a lawful, authorized alternative is established. Check what a supplier would stop delivering before proposing a timing change. Keep a bank posting separate from the allocation of that payment to a particular invoice. An older open-items snapshot cannot negate a later credit.
+- Reuse existing check findings. For an additional conditional projection use `case_manager.py upsert-finding --basis forecast --status unexplained_anomaly` with source citations, assumptions, calculations and alternatives. Use a numeric `--impact` with currency only when justified. State what will resolve it. Keep ordinary performance changes in the brief. A lower profit alone is not evidence of an accounting discrepancy.
+- Record the actual analysis of each material source and the relevant next action in the case. Use the taskboard for immediate deadlines and the decision register for close follow-ups. Follow the [owner delivery gate](../SKILL.md#check-the-answer-before-delivery). Compare both report and reply to their sources. Correct conflicting classifications and resolve or disclose warnings. A report with an empty investigation queue cannot substantiate an exception in chat.
+- On a cash update, show today's posted balance, what is still committed, and what will remain after those commitments, each once. Tie any instruction to set money aside to the outstanding obligation itself. Check any amount in the action sentence against the same dated source row as the corresponding fact. Matching a number elsewhere in the report does not prove the action is correct. Keep the previous reviewed report under its dated name and save a new version for a refresh.
+
 ## Start with the available records
 
 1. Resume the case when it exists. On a new request, use the private setup in [the FinDet skill](../SKILL.md). Start with an authorized file, relevant source already in the case, or an approved connection. Confirm the company, date range and financial scope only when they matter to the next check.
@@ -16,6 +59,7 @@ Run the commands using `python -B "<SKILL_DIR>/scripts/finance_department.py"` w
 | Need | Arguments |
 | --- | --- |
 | See the available roles | `catalog` |
+| Index a large run while retaining the full local receipt | `run --case-dir <case> --plan <plan.json> --brief`. Read the selected `roles.<role>.owner_review`, `options_to_compare`, warnings and referenced checks before answering. |
 | Load role-specific tools, inputs and playbooks | `catalog --role treasury` |
 | Preview a single role's evidence gaps | `plan --case-dir <case> --plan <plan.json> --role treasury` |
 | Run one workstream and preserve the case receipt | `run --case-dir <case> --plan <plan.json> --module collections` |
@@ -35,9 +79,13 @@ Lead with the most consequential supported answer, the source and date, and one 
 | Can we cover the next payments? | Treasury | Compare checked cash with the minimum. Name the first week below it, the lowest projected balance and the payments or receipts to confirm. Keep today's gap separate from the total projected gap. Carry the [Treasury review](cfo-cashflow-runway.md) forward until the owner records an outcome. |
 | Which bills should I review before paying? | Payables | Trace bills through approvals, delivery, credits, split payments and bank postings. Distinguish a repeated export from a second payment. |
 | Which customers still owe us money? | Receivables | Show dated overdue balances. Reconcile allocations, deductions and posted credits before preparing a collection request. |
-| Did employees receive the intended amounts? | Payroll | Match net pay to employee and destination. Separate unclear payouts, confirmed amount differences and missing remittance records. |
+| Did employees receive the intended amounts? | Payroll | Start with the register to check gross earnings less total deductions against net pay. Keep payment unverified until the salary bank export arrives. Match by employee and destination, then review differences and missing remittance records separately. |
+| Are we getting the terms we agreed? | Commercial finance (`commercial`) | Compare the effective agreement to performance, billing, credits, reversals and settlement. Identify the next notice deadline and the decision it affects. |
 | Which tax differences need my CA? | Tax | Compare purchase, sales and withholding records for the confirmed registration and period. Ask for conflicting invoice dates or missing challans before concluding there is a shortfall. |
+| We received funding. What must we check before we use it? | CA/CS coordination (`ca-cs`) | Reconcile receipt and terms, then separate accounting, authority and filing questions for the appropriate advisers. |
+| Sales grew. Why did we keep less money? | Business and financial analytics (`analytics`) | Trace the change to operations, contribution and collection timing. Test an alternative explanation before proposing a change. |
 | What changed against plan and can we afford a hire? | Planning | Compare paired figures, explain what drove the difference, and show the scenario assumptions. A monthly profit estimate alone cannot establish payment capacity. |
+| Should we expand, partner or wait? | Corporate strategy (`strategy`) | Compare the opportunity with the best alternative, including the cost of missing the window. Check capacity, concentration and time to cash. Ask what would justify scaling or stopping. |
 | Where could money be leaking? | Controls | Trace the strongest signal back to its source. Test a legitimate explanation, give the next independent check and avoid double counting related findings. |
 | Why does my dashboard disagree with the books? | Finance systems | Check the definition, units and reporting dates first. Show the two comparable figures or identify the stale source to refresh. |
 
@@ -48,6 +96,38 @@ The close records selected authorized files in the case manifest with unverified
 In a small business the same person may own several decisions. For a larger group run the work within each entity, period and currency and use existing approval chains for handoffs. Prepare proposed actions locally and check actual authority before acting outside the case.
 
 For cash tied up in operations, run `--module working_capital` or use the receivables, treasury, planning or CFO role. Start with the [working-capital evidence plan](monthly-founder-review.md#working-capital-and-collections-follow-up). Use `collections-close` when original invoices, receipts, allocations and posted bank credits become available.
+
+## When to involve a specialist
+
+Use `catalog --role ca-cs` or `catalog --role analytics` for the relevant questions. Start with the actual event or decision. A document review, call preparation or proposed trial can begin without a monthly close. Select only the relevant `--module` when running financial checks. Keep specialist drafts and original records private. Check the role's `review_limit` even on a clean run.
+
+### CA/CS coordination and corporate governance
+
+1. Find the entity, legal form, jurisdiction, event, date, affected decision and existing advisers. Use the local equivalents of the chartered accountant (CA) and company secretary (CS). For a sole trader, skip corporate meeting questions unless the underlying transaction involves a company. Use the actual engagement and decision rights.
+2. Build a short chronology from the agreement, money movement, books and available authority records. Distinguish proposals, executed documents, submissions, acknowledgements and final outcomes. Check amendments and the exact entity. Identify any time limit from current applicable authority or dated advice. Mark a proposed internal follow-up as such. Avoid invented filing dates.
+3. Give each necessary reviewer a separate [private brief](from-finding-to-action.md) on an owned task with its supporting records. Keep unrelated client, employee or investor details out. Explain the decision that depends on the reply and what can continue meanwhile. Escalate conflicting conditions to the CFO. A user's approval in FinDet cannot confer corporate authority or replace professional sign-off.
+4. Compare replies with the relevant updated books, signed records, registry or portal status. Record unresolved conditions, date, evidence and next check in [company history](company-history.md). A draft, a completed reminder or a clean tax check cannot settle these questions. Leave certification, legal opinions, signing and filing to appropriately authorized people.
+
+Example for money received from a director with draft paperwork only
+
+- **To the accountant** — “The transfer is visible in the bank. Which terms support its classification, and how should we handle the entry while those terms are being confirmed?”
+- **To the governance adviser** — “We have a draft for this transaction. Please confirm the authority and records required for this entity, what is already effective, and any applicable filing and deadline. Can you point us to the supporting record?”
+
+### Business and financial analytics
+
+Start from a decision such as changing a price, dropping a customer or opening a location. Agree the measure, period, unit and comparison group. Reconcile the detail to an independent total before comparing segments. Test for duplicated rows, changed definitions, missing groups and seasonal mix. Keep individually identifiable records out of summaries unless essential and authorized.
+
+- **Find the driver.** Compare similar orders, customers or jobs. Trace realized price, volume, mix, returns, variable costs, delivery effort and capacity where supported. Separate the impact on contribution from collection delays, inventory and terms. Keep any unexplained difference explicit.
+- **Challenge the proposed action.** Check which costs actually stop, what capacity can be reused and how quickly. A line can contribute before shared overhead and show a loss after allocation. Ask operations what changes on exit. A missing allocation leaves line profit unresolved.
+- **Prepare a test.** For example, try revised freight terms on comparable new orders. Agree the baseline, owner, duration and stop condition with the business. Track retained orders, contribution and cleared cash. Reconcile the next comparable period. State what else could explain the change. Use [additional tools](analysis-options.md) only when the question requires them.
+
+Give Planning the tested assumptions, Treasury the timing, Finance Systems any reporting defects and the CFO one recommendation with its strongest objection. Preserve the baseline and the user's actual decision.
+
+### When a commercial term changes the answer
+
+Use `catalog --role commercial` to select only the relevant checks. Start with a single agreement or invoice. A check of payment or collection alone leaves the contractual question open. Verify that the sales or purchase terms apply to this party, period and volume tier. Use the [supplier credit workflow](vendor-payments.md#follow-a-supplier-credit-through-to-settlement) to trace an offset, refund or reversal. Record any [confirmed benefit](monthly-founder-review.md#when-a-decision-has-a-measurable-outcome) once.
+
+For a discount, minimum purchase, rebate, renewal or service credit, identify the effective agreement and amendment, the exact party, the triggering event and the notice window. Ask the operating owner what was delivered or accepted. Have Payables or Receivables trace invoices, offsets, credit notes and settlement. Ask Analytics whether the term remains worthwhile after service costs and cash timing. Avoid counting a credit again as a saving. If the right is disputed, prepare a clause reference and event chronology for counsel. Offer a reconciliation note or a draft clarification, and verify the eventual adjustment before closing.
 
 ## Review an existing dashboard or operating report
 

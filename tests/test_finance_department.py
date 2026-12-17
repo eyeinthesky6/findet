@@ -1,12 +1,43 @@
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
 
-from test_finance_close import SCRIPTS, _case, _run, _scope, _write
+if TYPE_CHECKING:
+    import pytest
+
+from test_finance_close import SCRIPTS, _case, _profitability_inputs, _run, _scope, _write
 
 
-def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypatch) -> None:
+def test_analytics_distinguishes_cost_allocation_from_exit_savings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    inputs = _profitability_inputs(tmp_path, "2026-04")
+    # Channel B loses more even before allocation. A still contributes 58 but absorbs 60 of HQ.
+    for name, index, amount in (("profitability_entries", 5, "120.00"), ("profitability_controls", 2, "132.00")):
+        path = Path(inputs[name])
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows[index]["amount"] = amount
+        _write(path, rows)
+    plan = _write(tmp_path / "plan.json", {"modules": {"profitability": {"inputs": inputs}}})
+    run = _run("finance_department.py", "run", "--case-dir", case, "--plan", plan,
+               "--role", "analytics", "--role", "planning", "--module", "profitability")
+    assert list(run["workstreams"]) == ["profitability"]
+    result = run["roles"]["analytics"]["owner_review"]
+    lead, = result["checked"]
+    assert "Channel A contributes INR 58.00 before shared costs and reports INR -2.00" in lead["checked_summary"]
+    assert "Channel B" in lead["checked_summary"]
+    assert run["roles"]["planning"]["owner_review"]["checked"] == [lead]
+    actions = {item["title"]: item["action"] for item in run["decision_followthrough"]["items"]}
+    assert len(actions) == 2
+    assert "actually stop" in actions["Review the operating loss for Channel A"]
+    assert "actually stop" not in actions["Review the operating loss for Channel B"]
+
+
+def test_installed_role_catalog_and_scoped_source_inspection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path / "workspace"))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
@@ -14,8 +45,18 @@ def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypat
     valid = _write(workspace / "f1.json", [{"Ordinary label": "No role inferred", "Value": "52"}])
     outside = _write(tmp_path / "private.json", [{"secret": "outside case scope"}])
     listing = _run("finance_department.py", "catalog")["roles"]
-    assert {"cfo", "controller", "treasury", "payables", "receivables", "payroll", "tax", "planning", "controls", "finance-systems"} == listing.keys()
+    assert {"cfo", "controller", "treasury", "payables", "receivables", "payroll", "tax", "ca-cs",
+            "analytics", "commercial", "planning", "strategy", "controls", "finance-systems"} == listing.keys()
+    short = _run("finance_department.py", "catalog", "--brief")["roles"]
+    assert short == {key: {"goal": role["goal"]} for key, role in listing.items()}
+    assert len(json.dumps(short)) < len(json.dumps(listing)) // 2
+    pair = _run("finance_department.py", "catalog", "--brief", "--role", "treasury", "--role", "strategy")["roles"]
+    assert set(pair) == {"treasury", "strategy"}
+    assert all(pair[key]["tradeoff"] == listing[key]["tradeoff"] for key in pair)
     assert all("playbooks" not in role for role in listing.values())
+    assert len({role["owner_question"] for role in listing.values()}) == len(listing)
+    assert all(role["challenge"] for role in listing.values())
+    assert all("review_guidance" not in role for role in listing.values())
     role = _run("finance_department.py", "catalog", "--role", "finance-systems")["roles"]["finance-systems"]
     assert role["inputs"]["dashboard_review"]["required"] == ["reported_metrics", "metric_controls"]
     packets = _run("finance_department.py", "inspect", "--case-dir", case, "--input", valid, "--input", outside)
@@ -24,7 +65,23 @@ def test_installed_role_catalog_and_scoped_source_inspection(tmp_path, monkeypat
     assert "outside case scope" not in json.dumps(packets)
 
 
-def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path, monkeypatch) -> None:
+def test_compact_cross_role_run_keeps_full_evidence_and_distinct_objectives(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-04")
+    index = _run("finance_department.py", "run", "--case-dir", case, "--brief",
+                 "--role", "strategy", "--role", "treasury", "--role", "cfo", "--module", "working_capital")
+    full = json.loads(Path(index["receipt"]).read_text(encoding="utf-8"))
+    assert index["preview_only"] and len(json.dumps(index)) < len(json.dumps(full)) // 2
+    assert list(index["workstreams"]) == ["working_capital"]
+    assert index["attention_by_workstream"]["working_capital"] == 1
+    assert full["report"] is None and index["report_status"] == "unavailable"
+    assert index["warning_count"] is None and index["review_passed"] is None
+    reviews = [full["roles"][key]["owner_review"] for key in ("treasury", "strategy", "cfo")]
+    assert len({review["goal"] for review in reviews}) == 3
+    assert all(review["tradeoff"] and review["needs_attention"] for review in reviews)
+
+
+def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     scope = _scope("2026-04")
@@ -54,7 +111,7 @@ def test_cfo_uses_authorized_partial_evidence_then_resumes(tmp_path, monkeypatch
     assert json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))["evidence"] == evidence
 
 
-def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, monkeypatch) -> None:
+def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     common = {**_scope("2026-04"), "basis": "Posted receipts net of reversals", "unit": "INR"}
@@ -99,7 +156,7 @@ def test_dashboard_review_works_alone_and_as_part_of_the_department(tmp_path, mo
     assert whole["report"]["status"] == "reviewed"
 
 
-def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path, monkeypatch) -> None:
+def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     base = {**_scope("2026-04"), "metric_key": "operating_margin", "basis": "fully loaded", "unit": "percent",
             "data_through": "2026-04-30", "required_through": "2026-04-30", "value": "30"}
@@ -111,7 +168,7 @@ def test_dashboard_never_compares_unconfirmed_metric_definitions(tmp_path, monke
     assert result["coverage_limitations"][0]["kind"] == "dashboard_metric_definition"
 
 
-def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, monkeypatch) -> None:
+def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     target = tmp_path / "agent-skills"
     result = _run("install_skill.py", "--target", "codex", "--copy", "--codex-dir", target)
@@ -120,6 +177,15 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, mo
     script = installed / "scripts" / "finance_department.py"
     assert script.is_file() and SCRIPTS not in script.parents
     assert (installed / "playbooks" / "finance-department.md").is_file()
+    assert (installed / "playbooks" / "tasks-and-workflows.md").is_file()
+    listing = _run(str(script), "catalog")["roles"]
+    roles = _run(str(script), "catalog", *[s for key in listing for s in ("--role", key)])["roles"]
+    assert roles.keys() == listing.keys()
+    for key, detail in roles.items():
+        assert detail["owner_question"] == listing[key]["owner_question"]
+        assert all(detail["review_guidance"][k] for k in (
+            "investigate", "challenge", "follow_up", "owner_choice", "team_work", "prepare", "verify_outcome"))
+        assert all((installed / path).is_file() for path in detail["playbooks"])
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
     completed = subprocess.run(
@@ -134,15 +200,20 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path, mo
     operations = subprocess.run([sys.executable, "-B", "-X", "utf8", str(script.with_name("finance_operations.py")), "next"],
                                 cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
     assert json.loads(operations.stdout)["workspace_memory"]["active_case"]["case_dir"] == str(case)
+    agenda = _run(str(script.with_name("finance_tasks.py")), "agenda", "--case-dir", case)
+    assert not agenda["reminders_enabled"] and not agenda["handoffs"]
+    _write(installed / "references" / "role-questions.json", {})
+    failed = _run(str(script), "catalog", expected=2)
+    assert "Incomplete finance guidance" in failed["error"]
 
 
-def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_path, monkeypatch) -> None:
+def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     target = tmp_path / "skills"
     _run("install_skill.py", "--target", "codex", "--copy", "--codex-dir", target)
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     case = _case(tmp_path, "2026-04")
 
-    def source(name, *rows):
+    def source(name: str, *rows: dict[str, Any]) -> str:
         return _write(tmp_path / f"{name}.json", [{**_scope("2026-04"), **row} for row in rows])
 
     vendors = source("vendors", {"vendor_id": "V1", "vendor_name": "Example Logistics", "bank_account": "B5"})

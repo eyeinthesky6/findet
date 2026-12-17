@@ -358,6 +358,10 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Payment exceeds billed amount on {', '.join(raw.get('invoice_ids', []))}"
     if kind == "document_sequence_gap":
         return f"Sequence gap in {raw.get('table')} ({', '.join(raw.get('missing_ids', []))})"
+    if kind == "gst_supplier_registration_difference":
+        return f"Check the supplier GSTIN on invoice {raw.get('invoice_no') or fid} against GSTR-2B"
+    if kind == "payroll_gross_to_net_difference":
+        return "Check net salary against gross earnings less deductions"
     if kind == "gst_value_or_tax_mismatch":
         return f"GSTR-2B vs books mismatch on {raw.get('invoice_no')} ({raw.get('gstin')})"
     if kind == "gst_itc_claim_receipt_exception":
@@ -569,6 +573,7 @@ def _to_case_finding(raw: dict[str, Any], rank: int, fid: str, playbook: str) ->
         "playbook": playbook,
         **({
             "gap_type": raw["gap_type"],
+            **({"payment_key": raw["payment_key"]} if raw.get("payment_key") else {}),
             "process_name": raw["process_name"],
             "recommended_control": raw["recommended_control"],
             **({"process_exposure": {"amount": str(impact), "currency": cur}} if impact is not None else {}),
@@ -1029,7 +1034,10 @@ def consolidate_check_results(
                 cov = {**cov, "review_scope": res["review_scope"], "balance_date": res["parameters"]["as_of_date"]}
             if check_name == "profitability" and cov.get("allocation_basis") and res.get("review_scope"):
                 cov = {**cov, "review_scope": res["review_scope"]}
-            key = (str(cov.get("kind") or ""), str(cov.get("detail") or ""), str(cov.get("allocation_basis") or ""),
+            if (check_name == "payroll" and cov.get("kind") == "bank_payments_missing" and res.get("review_scope")
+                    and (digest := res.get("parameters", {}).get("register_sha256"))):
+                cov = {**cov, "review_scope": res["review_scope"], "register_sha256": digest}
+            key = (str(cov.get("kind") or ""), str(cov.get("detail") or ""), str(cov.get("allocation_basis") or cov.get("register_sha256") or ""),
                    json.dumps(cov.get("review_scope") or {}, sort_keys=True))
             if key not in coverage_seen:
                 coverage_seen.add(key)
@@ -1265,6 +1273,8 @@ def consolidate_check_results(
                    if ckind == "opening_cash_balance_missing" and cov.get("review_scope") and cov.get("balance_date") else {}),
                 **({"review_scope": cov["review_scope"], "allocation_basis": cov["allocation_basis"]}
                    if cov.get("allocation_basis") and cov.get("review_scope") else {}),
+                **({"review_scope": cov["review_scope"], "register_sha256": cov["register_sha256"]}
+                   if ckind == "bank_payments_missing" and cov.get("register_sha256") and cov.get("review_scope") else {}),
             }
         )
 
@@ -1367,7 +1377,12 @@ def main(argv: list[str] | None = None) -> int:
             with dir_lock(case_dir):
                 forecasts = [path for path, check in zip(args.input, loaded) if check.get("check") == "cfo_cashflow"]
                 profits = [path for path, check in zip(args.input, loaded) if check.get("check") == "profitability"]
+                payrolls = [path for path, check in zip(args.input, loaded) if check.get("check") == "payroll"]
+                processes = [path for path, check in zip(args.input, loaded) if check.get("check") == "process_gaps"]
                 remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"],
+                                                process_path=processes[0] if len(processes) == 1 and any(
+                                                    check.get("approval_corrections") for check in loaded) else None,
+                                                payroll_path=payrolls[0] if len(payrolls) == 1 else None,
                                                 forecast_path=forecasts[0] if len(forecasts) == 1 else None,
                                                 profitability_path=profits[0] if len(profits) == 1 else None)
                 for group in ("entity_convergence", "actor_control_bypass_patterns"):
@@ -1413,7 +1428,7 @@ def main(argv: list[str] | None = None) -> int:
                     ),
                 },
             )
-            if any(finding.get("gap_type") for finding in triaged["findings"]):
+            if processes or any(finding.get("gap_type") for finding in triaged["findings"]):
                 sync_case_to_state_store(case_dir, preserve_existing_company=True)
 
         serialized = json.dumps(triaged, indent=2, ensure_ascii=False, default=str) + "\n"

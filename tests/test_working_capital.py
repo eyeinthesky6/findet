@@ -1,5 +1,11 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
+from typing import Any, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 
@@ -10,7 +16,7 @@ def _row(period: str, metric: str, amount: str, **extra: str) -> dict[str, str]:
             "metric": metric, "amount": amount, **extra}
 
 
-def test_public_company_working_capital_carries_the_same_collections_review(tmp_path, monkeypatch) -> None:
+def test_public_company_working_capital_carries_the_same_collections_review(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     # Enser Communications FY26 annual report, standalone balance sheet and Notes 15/19, and H1 FY27 standalone cash flow.
     annual = _case(tmp_path, "2026-03")
@@ -28,7 +34,7 @@ def test_public_company_working_capital_carries_the_same_collections_review(tmp_
                                  ("24", "36", "0"), ("36", "", "0"))
     ])
 
-    def run(case: Path, current: str, prior: str, prior_period: str, **extra: str) -> dict:
+    def run(case: Path, current: str, prior: str, prior_period: str, **extra: str) -> dict[str, Any]:
         plan = _write(tmp_path / f"{case.name}-working-plan.json", {"modules": {"working_capital": {
             "inputs": {"working_capital": current, "prior_working_capital": prior, **extra}, "prior_period": prior_period,
         }}})
@@ -65,7 +71,7 @@ def test_public_company_working_capital_carries_the_same_collections_review(tmp_
     assert "posted bank credits" in management
 
 
-def test_cash_conversion_uses_matched_opening_and_same_period_flows(tmp_path, monkeypatch) -> None:
+def test_cash_conversion_uses_matched_opening_and_same_period_flows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     balances = [("trade_receivables", "10000"), ("inventory", "20000"), ("trade_payables", "15000")]
     prior = _write(tmp_path / "prior.json", [_row("2026-03", key, val) for key, val in balances])
@@ -74,9 +80,11 @@ def test_cash_conversion_uses_matched_opening_and_same_period_flows(tmp_path, mo
              (("credit_sales", "100000"), ("cost_of_sales", "80000"), ("credit_purchases", "75000"))]
     current = _write(tmp_path / "current.json", [*current_rows, *flows, _row("2026-09", "trade_receivables", "999000", entity_id="OTHER")])
 
-    def check() -> dict:
-        return _run("verify_checks.py", "working-capital", "--working-capital", current, "--prior-working-capital", prior,
+    def check() -> dict[str, Any]:
+        response = _run("verify_checks.py", "working-capital", "--working-capital", current, "--prior-working-capital", prior,
                     "--scope-json", json.dumps({**_scope("2026-09"), "prior_period": "2026-03"}))["working_capital"]
+        assert isinstance(response, dict)
+        return response
 
     result = check()
     assert result["operating_working_capital"] == "15000.00"

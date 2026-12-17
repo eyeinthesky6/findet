@@ -150,6 +150,7 @@ class TestDumbUserE2E(unittest.TestCase):
                     user_decision="accepted",
                     action_taken="Stopped duplicate payment of BILL-90",
                     observed_outcome="Prevented duplicate INR 25,000 disbursement",
+                    evidence_locator="Owner-confirmed stopped payment register, BILL-90",
                     value_category="verified_prevented",
                     value_amount="25000.00",
                     currency="INR",

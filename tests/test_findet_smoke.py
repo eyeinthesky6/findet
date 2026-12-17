@@ -17,6 +17,7 @@ import types
 import unittest
 import zipfile
 from datetime import date, timedelta
+from typing import Literal
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -746,6 +747,18 @@ class TestV11PilotHardening(unittest.TestCase):
             encoding="utf-8",
         )
 
+    def test_benford_sample_limits_retain_source_precision(self) -> None:
+        rows = [{"payment_id": str(i), "vendor_id": str(i), "amount": "10.005",
+                 "date": "2025-04-03", "currency": "KWD"} for i in range(55)]
+        limits = check_forensic_red_flags(payments=rows, default_currency="KWD")["coverage_limitations"]
+        narrow = next(item for item in limits if item["kind"] == "benford_narrow_range")
+        self.assertIn("10.005 to 10.005", narrow["detail"])
+        for row in rows[5:]:
+            row["amount"] = "25000.005"
+        limits = check_forensic_red_flags(payments=rows, default_currency="KWD")["coverage_limitations"]
+        floor = next(item for item in limits if item["kind"] == "benford_floor_truncated_dataset")
+        self.assertEqual((floor["min_amount"], floor["p15_amount"]), ("10.005", "25000.005"))
+
     def test_parse_decimal_word_prefixes_and_rejections(self) -> None:
         self.assertEqual(parse_decimal("Rs. 1,25,000.00"), Decimal("125000.00"))
         self.assertEqual(parse_decimal("-Rs.500"), Decimal("-500"))
@@ -1335,6 +1348,16 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
                 insp_pdf = json.loads(self._run_script("map_table.py", "inspect", "--input", str(dig_pdf)).stdout)
                 self.assertEqual(insp_pdf["detected_format"], "pdf_lines")
                 self.assertIn("pdfplumber", insp_pdf["conversion_notice"])
+                export_path = tpath / "extracted.json"
+                export = ("extract_optional.py", "pdf-extract", "--input", str(dig_pdf), "--out", str(export_path))
+                selected = json.loads(self._run_script(*export).stdout)
+                self.assertEqual((selected["mode"], selected["pages_without_rows"]), ("lines", []))
+                saved = export_path.read_bytes()
+                self.assertTrue(any(r["source_page"] == 1 and "4500.00" in r["text"] for r in json.loads(saved)))
+                no_tables = self._run_script(*export, "--mode", "tables")
+                self.assertEqual(no_tables.returncode, 2)
+                self.assertEqual(json.loads(no_tables.stderr)["code"], "NO_PDF_ROWS")
+                self.assertEqual(export_path.read_bytes(), saved)
 
                 scanned_pdf = auth / "scanned.pdf"
                 scanned_pdf.write_bytes(_build_minimal_pdf([]))
@@ -2311,7 +2334,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             self.assertEqual(_detect_input_format(xlsb_path), "xlsb")
 
             class _FakeSheet:
-                def to_python(self, skip_empty_area: bool = False):
+                def to_python(self, skip_empty_area: bool = False) -> list[list[object]]:
                     return [
                         ["Date", "Vendor", "Amount"],
                         [dt.date(2026, 4, 1), "Acme Traders", 12500.0],
@@ -2320,7 +2343,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             class _FakeWorkbook:
                 sheet_names = ["Transactions"]
 
-                def get_sheet_by_name(self, name: str):
+                def get_sheet_by_name(self, name: str) -> _FakeSheet:
                     return _FakeSheet()
 
                 def close(self) -> None:
@@ -2352,15 +2375,15 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             scan_pdf.write_bytes(b"%PDF-1.4\n%%EOF\n")
 
             class _FakeImg:
-                def convert(self, mode: str):
+                def convert(self, mode: str) -> _FakeImg:
                     return self
 
             class _FakeBitmap:
-                def to_pil(self):
+                def to_pil(self) -> _FakeImg:
                     return _FakeImg()
 
             class _FakePage:
-                def render(self, scale: float = 2.0):
+                def render(self, scale: float = 2.0) -> _FakeBitmap:
                     return _FakeBitmap()
 
                 def close(self) -> None:
@@ -2370,7 +2393,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
                 def __len__(self) -> int:
                     return 1
 
-                def __getitem__(self, idx: int):
+                def __getitem__(self, idx: int) -> _FakePage:
                     return _FakePage()
 
                 def close(self) -> None:
@@ -2476,16 +2499,16 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
             class _FakeImg:
                 n_frames = 1
 
-                def __enter__(self):
+                def __enter__(self) -> _FakeImg:
                     return self
 
-                def __exit__(self, *args):
+                def __exit__(self, *args: object) -> Literal[False]:
                     return False
 
                 def seek(self, idx: int) -> None:
                     pass
 
-                def convert(self, mode: str):
+                def convert(self, mode: str) -> _FakeImg:
                     return self
 
             fake_pil_image = types.SimpleNamespace(
@@ -2668,7 +2691,7 @@ class TestV15CfoStatutoryCalamineAndOcr(unittest.TestCase):
         struct.pack_into("<IIIIIIIII", header, 40, 1, 1, 0, 0, 4096, end_chain, 0, end_chain, 0)
         struct.pack_into("<109I", header, 76, 1, *([unused] * 108))
 
-        def directory_entry(name: str, kind: int, *, child=unused, right=unused, start=end_chain, size=0) -> bytes:
+        def directory_entry(name: str, kind: int, *, child: int = unused, right: int = unused, start: int = end_chain, size: int = 0) -> bytes:
             entry = bytearray(128)
             name_bytes = (name + "\0").encode("utf-16-le")
             entry[:len(name_bytes)] = name_bytes
@@ -5911,6 +5934,17 @@ class TestCodebaseMathLogicAuditFixes(unittest.TestCase):
                 log_review=False,
             )
             self.assertTrue(rev_ok["passed"], rev_ok.get("errors"))
+
+    def test_payout_screen_uses_unrounded_boundaries(self) -> None:
+        for maximum, expected in (("199999.99", []), ("200000", ["medium"]),
+                                  ("399999.99", ["medium"]), ("400000", ["high"])):
+            with self.subTest(maximum=maximum):
+                payments = [{"payment_id": f"P-{i}", "vendor_name": "Depot Works", "currency": "INR",
+                             "date": f"2025-03-0{i}", "amount": amount}
+                            for i, amount in enumerate(("20000", maximum), 1)]
+                result = check_forensic_red_flags(payments=payments, rsf_threshold=Decimal("10"), default_currency="INR")
+                self.assertEqual([r["evidence_confidence"] for r in result["findings"]
+                                  if r["kind"] == "relative_size_factor_anomaly"], expected)
 
     def test_nigrini_relative_size_factor_anomaly_and_controls(self) -> None:
         """Verify Nigrini Relative Size Factor (RSF) outlier anomaly detection with false-positive controls."""

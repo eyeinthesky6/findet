@@ -548,12 +548,14 @@ def render_founder_overview(
                 lead_status = STATUS_LABELS[lead["status"]]
                 if kind in CASH_PROJECTIONS:
                     lead_status = "Cash forecast"
+                elif lead.get("basis") == "forecast":
+                    lead_status = "Forecast"
                 elif kind == CRITICAL_PAYABLE and decision.get("continuity_impact"):
                     lead_status = "Settlement to confirm"
                 elif kind == "payment_before_agreed_due_date":
                     lead_status = "Date difference verified"
                 text = f"- **Issue {number} · {title}.** {lead_status}."
-                if kind in CASH_PROJECTIONS or kind in EXPENSE_TITLES or kind in CHANNEL_TITLES or kind == "payment_before_agreed_due_date" or (
+                if lead.get("basis") == "forecast" or kind in CASH_PROJECTIONS or kind in EXPENSE_TITLES or kind in CHANNEL_TITLES or kind == "payment_before_agreed_due_date" or (
                     rule and (lead["status"] != "insufficient_evidence" or any(c.get("excerpt") for c in lead.get("citations", [])))
                 ):
                     text += f" {_inline_text(lead['summary'])}"

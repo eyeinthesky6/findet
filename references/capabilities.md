@@ -8,6 +8,8 @@ For a US, UK or UAE business, start with the authorized records already availabl
 
 ## 1. Start With Whatever You Have Right Now
 
+For “What needs my attention today?”, check the current case, overdue work and decisions first. The [tasks and workflows guide](../playbooks/tasks-and-workflows.md) covers task lists, reminders, approved emails, calendar events and following a request through to the outcome.
+
 | What You Have Today | What FinDet Checks Immediately | Best Next File to Unlock More |
 | --- | --- | --- |
 | **Just 1 Bank Statement** *(HDFC/ICICI/SBI CSV, XLS, XLSX, or digital PDF)* | Monthly cash burn, sudden jumps in recurring SaaS/vendor debits, failed or returned payments, own-account transfers, and large cash withdrawals/deposits. | Add your **vendor bills** or **cash book** to see which payments have no bill. |

@@ -5,17 +5,11 @@ import os
 import subprocess
 import sys
 import time
-import unittest
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-try:
-    import pytest
-except ModuleNotFoundError as exc:
-    if exc.name != "pytest":
-        raise
-    raise unittest.SkipTest("The failure isolation tests use pytest fixtures.") from exc
+from pytest_support import pytest
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
@@ -215,7 +209,9 @@ def test_payment_join_gaps_show_the_fix_before_any_loss_claim(monkeypatch: pytes
 def _check(case: Path, command: str, *args: str | Path) -> dict[str, Any]:
     result = _run("verify_checks.py", command, "--case-dir", case, "--default-currency", "INR", *args)
     assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
+    response = json.loads(result.stdout)
+    assert isinstance(response, dict)
+    return response
 
 
 def test_audit_report_distinguishes_early_cash_from_loss_and_checks_its_proof(tmp_path: Path) -> None:

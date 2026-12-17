@@ -209,11 +209,13 @@ def _read_ooxml_blocks(path: Path) -> tuple[list[str | list[str]], list[str]]:
 
 
 def _u16(buffer: bytes, offset: int) -> int:
-    return struct.unpack_from("<H", buffer, offset)[0]
+    value: int = struct.unpack_from("<H", buffer, offset)[0]
+    return value
 
 
 def _u32(buffer: bytes, offset: int) -> int:
-    return struct.unpack_from("<I", buffer, offset)[0]
+    value: int = struct.unpack_from("<I", buffer, offset)[0]
+    return value
 
 
 def _corrupt(label: str, detail: str) -> FinDataError:

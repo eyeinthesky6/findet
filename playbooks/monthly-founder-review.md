@@ -6,7 +6,7 @@ Monthly or quarterly check-in: bank vs. books tie-out (with TDS / payment-gatewa
 ## Chat flow
 
 - **Start from the user's decision and the records available.** Inspect authorized evidence and resume the case when one already exists. An explicit question sets the scope. For a broad review, look for a material decision you can substantiate quickly.
-- **Choose the next check by its consequence and what it can resolve.** Consider a documented deadline, the scale and reversibility of the exposure, the reliability of the available records, and whether a small check could change the decision. A receivable may come first if it funds an imminent payment. A same-day payroll exception can take precedence over a later supplier deadline. If no deadline is documented, use the best-supported issue and record the next evidence needed. Treat an inferred dependency as a question until supported.
+- **Choose the next check by its consequence and what it can resolve.** Check the last safe decision date, the scale and reversibility of the exposure and what the records support. A receivable can fund an imminent payment only if acceptance, the customer's payment run and settlement can all happen in time. When any of these comes too late, first protect the earlier commitment with funds available in time or escalate the uncovered choice to the owner. Pursue the collection in parallel. If no deadline is documented, use the best-supported issue and record the next evidence needed. Treat an inferred dependency as a question until supported.
 - **Show a useful checkpoint and continue in scope.** After review, explain the observation, its evidence, and the decision it affects. Recommend the next check and carry it out when authorized. Ask only for information or access that would change the result. Update the next action when new facts arrive. Save blockers and any material prioritization choice in the case. Use one review queue across workflows.
 - **Look for the next source when more evidence could change the decision.** After the first pass, on a request to deepen, or at a material blocker, use the [tool discovery workflow](connected-evidence-and-public-research.md#find-the-next-source). If a source and permission are already available, continue directly. If you need help, ask about the specific record or system that could close the gap.
 
@@ -55,6 +55,26 @@ If the ledger and company totals agree, show gross profit and direct contributio
 To finish the split, supply the `shared_allocations` workpaper with `pool_id`, `business_line`, `share_bps`, `approval_status` of `approved`, and a traceable `approval_ref`. Use shares that sum to 10,000 per pool. Rerun the close. A reconciled receipt answers the earlier allocation request only when the scope, entries, assignments and company totals match.
 
 The pack proposes a review for each reconciled loss-making line and shows earlier open decisions, due dates and this month's outcomes. Use `finance_decisions.py propose` with registered evidence to add a recommendation from another workstream. Record the user's decision with `case_manager.py record-input` as kind `approval`, including JSON fields `decision_id`, `status` and `note`. For `completed`, include `evidence_ids` for the observed outcome. Apply the response with `finance_decisions.py record --case-dir <case> --approval-ref <input-id>`. Acceptance keeps the item open until the outcome is recorded. The recommendation by itself grants no authority to change a company system.
+
+### When a decision has a measurable outcome
+
+First reconcile the event to the original obligation and independent evidence. A promise, a credit note awaiting application or an outstanding claim cannot establish realized value. A prevented payment needs evidence that it would have occurred and was stopped. Keep estimates separate. Use a stable event reference across roles and periods, including the counterparty, document and line or settlement identifier. Verify that an earlier reference or a legacy ledger entry has not already captured this event.
+
+With explicit owner confirmation, the `completed` decision payload above can include a `benefit` object. Example for an actual offset on a later supplier statement
+
+```json
+{
+  "decision_id": "FUP-example",
+  "status": "completed",
+  "note": "Supplier applied the agreed credit to the next invoice.",
+  "evidence_ids": ["EV-003"],
+  "benefit": {"category": "actual_realized", "amount": "90.50", "currency": "INR", "event_ref": "V1/CN42", "evidence_id": "EV-003"}
+}
+```
+
+Use the actual case IDs. Choose `actual_realized` or `verified_prevented`. Record exact decimal text in the case currency. The proof must be a registered independent financial or operating record for the review period with no declared coverage gap. The agent checks meaning, amount, attribution and timing with the owner. The software checks the record, scope, event reference and approval. The reviewed monthly pack shows supported benefits separately from prevented exposure. A reduced bill does not imply cash received.
+
+If the entire benefit is reversed, use a new owner-approved update with the original decision ID, `status` of `reversed`, a note and new `evidence_ids`. Omit `benefit`. Preserve the original record. For a partial reversal, separately reconcile the remaining balance and keep the disputed value out of advice until resolved. Automatic partial restatement is unavailable. Company totals are available via `state_store.py value-summary`. Check excluded items, changed sources and subsequent reversals before reporting impact. Legacy entries require checking their evidence locators separately.
 
 ### Working capital and collections follow-up
 
@@ -111,12 +131,18 @@ Lead with the decision and cite the evidence. Keep the main view short and adapt
 
 ### Turn checks into a FinDet report
 
+Follow the [owner delivery gate](../SKILL.md#check-the-answer-before-delivery) for the actual response. Before any exception count or conclusion, check the supporting original records and the case findings. An empty evidence inventory, excluded commitment or failed check cannot support an amount. A draft prepared for discussion is not a verified result.
+
+Refresh stale work with `case_manager.py report --case-dir "<case>"`. Add `--xlsx` to create or refresh the companion workbook. Disclose a partial or interrupted export. Retry the pair before claiming workbook parity. Only for a deliberately Markdown-only deliverable use `review_report.py --case-dir "<case>" --markdown-only --summary-file "<actual-draft>"`. Keep that limitation visible. For a revised owner response use `--finish` with the default workpaper and current workbook. Do not combine it with `--markdown-only`. Never change the wording or introduce a new amount after review.
+
+For a full audit, cover the [core questions](#core-audit-questions) and use `--strict-evidence` even at an interim checkpoint. Link findings to hypotheses, test ordinary explanations and independently reproduce joins and calculations. Save checks with `--case-dir` and `--out "working/<check>.json"`. For material amounts, rates or variances record `period`, `source`, `units`, `accounting` and `formula` under `evidence_verification.checks`. Give each check one of `pass`, `fail`, `unknown` or `not_applicable`. Use `verified`, `contradicted` or `insufficient_evidence` only for the overall `evidence_verification.verdict`. Keep findings in the supported categories `verified_discrepancy`, `corroborated_suspicion`, `unexplained_anomaly` or `insufficient_evidence`. Require different owners and independent financial or operating evidence for corroboration. Check source rows, Decimal calculations, coverage and pending actions before delivery.
+
 1. **Confirm what checked out.** Give the scoped result and its practical meaning in the first lines. State exactly what the sources establish. For example, an order export can agree with platform payment records while settlement still needs bank evidence.
 2. **Investigate material exceptions in the current run.** Where the records allow it, split by direction, size and likely explanation. Use a comparable denominator before calling a pattern common. Test ordinary explanations with the available fields and identify any that still need verification. Compare and join findings by verified transaction, order, asset or other exact scoped keys. Confirm what a key identifies before mapping it. A voucher reference alone gives no invoice or bank clearing reference. Explain which findings overlap, what the join showed and whether it changes the priority. If a join is unavailable, state which key or source would enable it.
 3. **Give a verdict and an action.** Distinguish the observed fact from its business consequence. A verified timing mismatch can require an urgent control review while cash loss or improper approval remains unverified. Use the company's materiality and deadlines when known. Put one action per incident in the review queue, with the relevant workflow, business impact, deadline when documented, and evidence references.
 4. **Make the evidence request in chat.** First look for the exact record through available authorized tools. If it is still missing, name the source, record, affected IDs or date range, and who can supply it if known. Tell the user what you need from them and what it will settle. Record the same blocker on the case task. Report an outstanding request when the user can help and state the coverage limit when the dataset owner alone has the record.
 5. **Deliver one FinDet report.** Start with a short plain-language summary. For each material check the request covers, state the result, exceptions or limits, and required evidence. Use a compact table when several checks ran. For each reported number, cite the source file and tab, page, section, row or record IDs that substantiate it. Link any case output that reproduces an aggregate. Distinguish checks that passed, gaps found in the records, and tests blocked by missing evidence.
-6. **Make manual verification easy.** When requested, include a copy-ready email with the recipient role, specific decision or question, records to confirm, and names of the relevant evidence attachments. Keep the summary and verification details in the same FinDet report. Prepare the draft for user review.
+6. **Make manual verification easy.** When someone can unblock a material decision, include a [copy-ready request](tasks-and-workflows.md#start-with-the-request) for review. Keep sensitive analysis private. Approval to prepare does not authorize delivery.
 
 ### Core audit questions
 

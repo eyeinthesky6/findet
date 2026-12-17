@@ -50,10 +50,6 @@ def bank_change_approval_date(
     return max(change_date, approved) if approved is not None else change_date
 
 
-def _norm_vendor_actor(raw: Any) -> str:
-    return normalize_actor(raw)
-
-
 def _build_vendor_directory(
     vendors: list[dict[str, Any]],
     jurisdiction: str = "",
@@ -314,10 +310,10 @@ def check_vendor_beneficiaries(
                     approved_match = earliest_ch
         if approved_match is not None:
             is_after_change = pdate >= approved_match["change_date"] and approved_match["new_val"] and ben == approved_match["new_val"]
-            mc = _norm_vendor_actor(approved_match.get("changed_by"))
-            ma = _norm_vendor_actor(approved_match.get("approved_by"))
-            p_maker = _norm_vendor_actor(row.get("created_by") or row.get("entered_by") or row.get("requested_by") or row.get("prepared_by"))
-            p_checker = _norm_vendor_actor(row.get("approved_by") or row.get("authorized_by"))
+            mc = normalize_actor(approved_match.get("changed_by"))
+            ma = normalize_actor(approved_match.get("approved_by"))
+            p_maker = normalize_actor(row.get("created_by") or row.get("entered_by") or row.get("requested_by") or row.get("prepared_by"))
+            p_checker = normalize_actor(row.get("approved_by") or row.get("authorized_by"))
             within_30d = 0 <= (pdate - approved_match["change_date"]).days <= 30
             self_approved_change = bool(mc and ma and mc == ma)
             pay_actor_conflict = within_30d and any(

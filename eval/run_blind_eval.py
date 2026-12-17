@@ -20,7 +20,7 @@ import sys
 import tempfile
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = REPO_ROOT / "scripts"
@@ -31,7 +31,10 @@ for _dir in (EVAL_DIR, SCRIPTS_DIR):
 
 from finmath import sha256_file  # noqa: E402
 from review_report import review_case_deliverables  # noqa: E402
-from generate_synthetic_cases import generate_all  # noqa: E402
+if TYPE_CHECKING or __package__:
+    from .generate_synthetic_cases import generate_all
+else:
+    from generate_synthetic_cases import generate_all
 from map_table import _read_xlsx_rows  # noqa: E402
 
 

@@ -1,0 +1,10 @@
+Ask accounts which June 2026 purchase register belongs to this business before changing any supplier or payment instructions.
+
+The exports share no invoice numbers. One lists Pioneer Consulting for legal work. The other lists Apex Cloud Services. They could cover separate companies or systems. Comparing the wrong files could make valid bills look suspicious.
+
+Examples from purchase_register.csv:38 and purchase_register_books.csv:2
+
+Subject: Which register should we use for June purchases?
+
+Could you confirm the company and source system for each export and point me to the supplier list that goes with it?
+That will help us check the right bills without delaying unrelated payments.

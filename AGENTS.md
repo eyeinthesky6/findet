@@ -6,6 +6,20 @@ Use [GitHub #32](https://github.com/eyeinthesky6/findet/issues/32) and the [road
 
 One virtual finance department uses shared cases, company memory, evidence and decisions. Keep roles and checks callable independently and composable across the loop from goal and discovery through analysis, action, outcome and refresh. Preserve proven checks, forensic capabilities, state formats, reports and history. When replacing capabilities, migrate callers, retain provenance and provide evidence and rollback.
 
+## Find the implementation
+
+Start with the [capability map](docs/ARCHITECTURE.md#capability-map) and the [installed skill](SKILL.md). Follow the relevant row to the playbook, script and focused tests. Use the [command guide](references/cli-routing.md) for arguments and the [evidence map](docs/EVIDENCE-AND-CAPABILITY-MAP.md) for source limitations.
+
+| Changing | Starting points | Focused tests |
+| --- | --- | --- |
+| Transaction comparisons and request capture | [Review](playbooks/transaction-review.md) · [Recompute claims](scripts/transaction_claims.py) · [Host intake](scripts/host_request.py) | [Replay, restart and altered sources](tests/test_transaction_review.py) |
+| Role questions, investigation and recommendations | [Finance skills](docs/ARCHITECTURE.md#finance-skills) · [Role catalog](scripts/finance_department.py) | [Department](tests/test_finance_department.py) · [Coordination](tests/test_department_coordination.py) · [Owner scenarios](docs/DEPARTMENT-REPLAY.md#owner-decisions-across-eleven-roles) · [Scenario replay](tests/test_department_replay.py) |
+| Checks, forecasts and reporting | [Financial tools](docs/ARCHITECTURE.md#financial-tools) · [Checks](scripts/verify_checks.py) | [CFO brief](tests/test_cfo_brief_e2e.py) · [Close](tests/test_finance_close.py) |
+| Company history, decisions and recovery | [Company memory](docs/ARCHITECTURE.md#company-memory) · [SQLite store](scripts/state_store.py) | [History](tests/test_long_memory.py) · [Workspace](tests/test_workspace_memory.py) |
+| Internal systems, documents and dashboards | [Company resources](playbooks/company-resources.md) · [Directory](scripts/finance_resources.py) | [Directory tests](tests/test_finance_resources.py) |
+| Follow-ups, reminders and provider actions | [Authorized execution](docs/ARCHITECTURE.md#authorized-execution) · [Tasks](scripts/finance_tasks.py) | [Task workflows](tests/test_finance_tasks.py) |
+| Scheduled work and switching hosts | [Change hosts](docs/ARCHITECTURE.md#change-hosts) · [Operations](scripts/finance_operations.py) | [Recurring work](tests/test_finance_operations.py) · [Host](tests/test_native_host.py) |
+
 ## Finance and authority
 
 - Use exact arithmetic, scoped entity, currency and period, and reproducible provenance. Preserve the distinction between verified, derived, forecast, assumption, stale and unknown. Use the case review and parity gates and the five claim dimensions (period, source, units, accounting and formula) for material financial assertions. State limitations and use non-accusatory language.

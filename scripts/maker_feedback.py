@@ -94,7 +94,8 @@ class MakerFeedback:
 
     @staticmethod
     def _current(conn: sqlite3.Connection) -> sqlite3.Row | None:
-        return conn.execute("SELECT * FROM consent ORDER BY rowid DESC LIMIT 1;").fetchone()
+        row: sqlite3.Row | None = conn.execute("SELECT * FROM consent ORDER BY rowid DESC LIMIT 1;").fetchone()
+        return row
 
     def _active(self, consent: sqlite3.Row | None) -> bool:
         return (consent is not None and consent["choice"] == "allow" and consent["policy"] == POLICY_VERSION

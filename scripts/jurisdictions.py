@@ -115,6 +115,12 @@ def _scope_value(field: str, value: str) -> str:
     return value
 
 
+def recorded_scope_values(row: dict[str, Any], field: str) -> set[str]:
+    """Read only declared scope fields, including aliases. Keep conflicting values visible."""
+    return {_scope_value(field, str(row[key]).strip()) for key in _SCOPE_FIELDS[field]
+            if row.get(key) is not None and str(row[key]).strip()}
+
+
 def normalize_review_scope(raw: Any) -> dict[str, str]:
     """Validate an explicit scope that can travel with a check result and finding."""
     required = {"entity_id", "jurisdiction", "currency", "period"}

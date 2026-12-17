@@ -66,6 +66,22 @@ class Comparison:
         return hashlib.sha256((self.digest + self.line()).encode()).hexdigest()[:10]
 
 
+def statement_headers_supported(headers: list[str]) -> bool:
+    """Return True when headers contain required statement period, metric and unit fields."""
+    return bool(any(_PERIOD.fullmatch(h) for h in headers)
+                and any(h in headers for h in ("metric", "selected_metric"))
+                and "unit" in headers)
+
+
+def read_statement_headers(path: Path) -> list[str]:
+    """Read header cells from a small CSV/TSV statement without reading data values."""
+    if path.suffix.lower() not in {".csv", ".tsv"} or path.stat().st_size > 4 * 1024 * 1024:
+        return []
+    text, _ = read_text_auto(path)
+    rows = read_csv_rows(text, delimiter="\t" if path.suffix.lower() == ".tsv" else ",")
+    return next(rows, (0, []))[1]
+
+
 def read_comparisons(path: Path, scales: dict[str, Decimal],
                      mapping: dict[str, str] | None = None) -> tuple[set[str], list[Comparison]]:
     """Only pair like durations and like dates. Do not infer signs or currency from a country."""
@@ -89,10 +105,10 @@ def read_comparisons(path: Path, scales: dict[str, Decimal],
         validate_unique_headers(headers, path.name)
         if any({a, b} <= set(headers) for a, b in (("company", "entity_id"), ("metric", "selected_metric"))):
             raise FinDataError("Choose one company and metric field per statement.")
+    if not statement_headers_supported(headers):
+        return set(), []
     columns = [m.groups() for h in headers if (m := _PERIOD.fullmatch(h))]
     label = next((h for h in ("metric", "selected_metric") if h in headers), "")
-    if not label or not columns or "unit" not in headers:
-        return set(), []
     validate_unique_headers(headers, path.name)
     pairs = []
     for window, end in columns:

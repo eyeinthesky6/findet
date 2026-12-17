@@ -13,9 +13,10 @@ from discover import _small_table
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_status, workspace_write_path
 from finance_decisions import FinanceDecisions
 from jurisdictions import normalize_review_scope
-from state_store import stable_hash
+from state_store import DB_FILENAME, FinDetStateStore, stable_hash
 from review_report import _SCALE_FACTORS, review_case_deliverables
-from statement_claims import Comparison, checked_components, comparisons, component_line, confirmed_columns, read_comparisons
+from statement_claims import (Comparison, checked_components, comparisons, component_line, confirmed_columns,
+                              read_comparisons, read_statement_headers, statement_headers_supported)
 from workspace_memory import case_directory, owner_answer_path, record_case as record_workspace_memory
 
 
@@ -47,7 +48,83 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def preview(folder: Path, mapping: dict[str, str] | None = None) -> tuple[dict[str, Comparison], list[str]]:
+def _resolve_company_store(workspace: Path, company_id: str, store_dir: Path | None,
+                           *, create: bool = True) -> Path | None:
+    known = {workspace / c["store"] for c in case_directory(workspace, company_id) if c.get("store")}
+    if len(known) > 1 and not store_dir:
+        raise FinDataError("Select the existing company store with --store-dir.")
+    if store_dir is not None:
+        store = workspace_write_path(store_dir, within=workspace)
+        if known and store not in known:
+            raise FinDataError("Use the existing company store to keep its financial history together.")
+        return store
+    if known:
+        return workspace_write_path(next(iter(known)), within=workspace)
+    return workspace_write_path(workspace / "findet-store", within=workspace) if create else None
+
+
+def _saved_statement_mappings(workspace: Path | None, company_id: str | None,
+                              store_dir: Path | None) -> list[dict[str, str]]:
+    if not workspace or not company_id:
+        return []
+    store = _resolve_company_store(workspace, company_id, store_dir, create=False)
+    if store is None or not (store / DB_FILENAME).is_file():
+        return []
+    rows = FinDetStateStore(store, read_only=True).get_semantic_mappings(
+        company_id, mapping_kind="column_map", confirmed_only=True,
+    )
+    saved: list[dict[str, str]] = []
+    for row in rows:
+        cfg = row.get("mapping")
+        if not isinstance(cfg, dict):
+            continue
+        stmt_cols = cfg.get("statement_columns")
+        if isinstance(stmt_cols, dict) and stmt_cols and all(
+            isinstance(k, str) and isinstance(v, str) for k, v in stmt_cols.items()
+        ):
+            mapping = dict(stmt_cols)
+            if mapping not in saved:
+                saved.append(mapping)
+    return saved
+
+
+def _match_saved_mapping(path: Path, saved_maps: list[dict[str, str]],
+                         headers: list[str]) -> dict[str, str] | None:
+    if not headers or statement_headers_supported(headers) or len(set(headers)) != len(headers) or not saved_maps:
+        return None
+    header_set = set(headers)
+    matches = [
+        m for m in saved_maps
+        if set(m) <= header_set and statement_headers_supported([m.get(h, h) for h in headers])
+    ]
+    if len(matches) > 1:
+        raise FinDataError(f"Multiple saved column mappings match {path.name}. Pass --confirmed-columns explicitly.")
+    return matches[0] if matches else None
+
+
+def _persist_statement_mappings(store: FinDetStateStore, company_id: str,
+                                mappings: dict[str, dict[str, str]]) -> None:
+    for source_path, stmt_map in mappings.items():
+        if not isinstance(stmt_map, dict) or not stmt_map:
+            continue
+        store.upsert_semantic_mapping(
+            company_id=company_id,
+            mapping_kind="column_map",
+            scope_key="statement:" + stable_hash(sorted(stmt_map.items()))[:16],
+            mapping={
+                "columns": {target: original for original, target in stmt_map.items()},
+                "statement_columns": stmt_map,
+            },
+            source_status="user_confirmed",
+            provenance=source_path,
+        )
+
+
+def _scan_statements(
+    folder: Path,
+    mapping: dict[str, str] | None = None,
+    saved_mappings: list[dict[str, str]] | None = None,
+) -> tuple[dict[str, Comparison], list[str], dict[str, dict[str, str]], dict[str, list[str]]]:
     if not folder.exists() or folder.is_symlink():
         raise FinDataError("Select an existing source file or folder directly.")
     if mapping is not None and not folder.is_file():
@@ -55,20 +132,33 @@ def preview(folder: Path, mapping: dict[str, str] | None = None) -> tuple[dict[s
     items = sorted(folder.iterdir()) if folder.is_dir() else [folder]
     choices: dict[str, Comparison] = {}
     omitted: list[str] = []
+    applied_mappings: dict[str, dict[str, str]] = {}
+    unmapped_headers: dict[str, list[str]] = {}
     for file in items:
         if (not _small_table(file) or file.suffix.lower() not in {".csv", ".tsv"}
                 or not re.fullmatch(r"[\w.-]+", file.name, re.ASCII)):
             omitted.append(file.name)
             continue
-        locators, rows = read_comparisons(file, _SCALE_FACTORS, mapping)
+        headers = read_statement_headers(file)
+        file_mapping = mapping if mapping is not None else _match_saved_mapping(file, saved_mappings or [], headers)
+        if file_mapping is not None:
+            applied_mappings[str(file.resolve())] = file_mapping
+        locators, rows = read_comparisons(file, _SCALE_FACTORS, file_mapping)
         facts = comparisons(rows)
         if not facts or locators - {ref for fact in facts for ref in fact.refs}:
             omitted.append(file.name)
+        if not rows and file_mapping is None and headers and not statement_headers_supported(headers):
+            unmapped_headers[file.name] = [str(h)[:80] for h in headers[:30]]
         for fact in facts:
             key = fact.key()
             if key in choices:
                 raise FinDataError("Comparison IDs conflict. Select a narrower source.")
             choices[key] = fact
+    return choices, omitted, applied_mappings, unmapped_headers
+
+
+def preview(folder: Path, mapping: dict[str, str] | None = None) -> tuple[dict[str, Comparison], list[str]]:
+    choices, omitted, _, _ = _scan_statements(folder, mapping)
     return choices, omitted
 
 
@@ -207,12 +297,9 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
     if proposal_entry is not None:
         record_workspace_memory(case, manifest, [proposal_entry])
         return proposal
-    known = {workspace / c["store"] for c in case_directory(workspace, args.company_id) if c.get("store")}
-    if len(known) > 1 and not args.store_dir:
-        raise FinDataError("Select the existing company store with --store-dir.")
-    store = workspace_write_path(args.store_dir or next(iter(known), workspace / "findet-store"), within=workspace)
-    if known and store not in known:
-        raise FinDataError("Use the existing company store to keep its financial history together.")
+    store = _resolve_company_store(workspace, args.company_id, args.store_dir, create=True)
+    if store is None:
+        raise FinDataError("Select a valid company store.")
     scope = normalize_review_scope({"entity_id": args.entity_id, "jurisdiction": args.jurisdiction,
                                     "period": first.end[:7], "currency": first.currency,
                                     **({"registration_id": args.registration_id} if args.registration_id else {})})
@@ -242,6 +329,8 @@ def _proposal(case: Path, args: argparse.Namespace) -> dict[str, Any]:
         company_id=register.company, case_id=manifest["case_id"], scope=scope, key=key,
         title="Review " + ", ".join(dict.fromkeys(r.metric for r in chosen))[:150],
         action=action, owner="CFO", due="", citations=citations, confidence="assumption", carry_open=False)
+    if manifest.get("statement_columns"):
+        _persist_statement_mappings(register.store, register.company, manifest["statement_columns"])
     with cases.dir_lock(case):
         if cases.read_json(case / "evidence-manifest.json") != manifest:
             raise FinDataError("Check the saved decision before retrying. The case has changed.")
@@ -294,7 +383,8 @@ def _draft(case: Path, args: argparse.Namespace, proposal: dict[str, Any]) -> di
     return {"status": "unsent", "file": str(path)}
 
 
-def save(args: argparse.Namespace, choices: dict[str, Comparison]) -> dict[str, Any]:
+def save(args: argparse.Namespace, choices: dict[str, Comparison],
+         applied_mappings: dict[str, dict[str, str]] | None = None) -> dict[str, Any]:
     workspace = configured_workspace()
     if not workspace:
         raise FinDataError("Set FINDET_WORKSPACE to the absolute private workspace before saving.")
@@ -317,9 +407,19 @@ def save(args: argparse.Namespace, choices: dict[str, Comparison]) -> dict[str, 
         raise FinDataError("Choose fewer comparisons for the first answer.")
     root = args.input.resolve()
     folder = root if root.is_dir() else root.parent
+    used_mappings: dict[str, dict[str, str]] = {}
+    if applied_mappings:
+        for source in dict.fromkeys(r.refs[0].rsplit(":", 1)[0] for r in selected):
+            resolved = str((folder / source).resolve())
+            if resolved in applied_mappings:
+                used_mappings[resolved] = applied_mappings[resolved]
+    elif args.confirmed_columns:
+        used_mappings[str(root)] = json.loads(args.confirmed_columns)
     identity = sorted(ids)
-    if args.confirmed_columns:
-        identity.append(stable_hash(json.loads(args.confirmed_columns)))
+    if used_mappings:
+        payload: Any = (next(iter(used_mappings.values())) if len(used_mappings) == 1
+                        else [v for _, v in sorted(used_mappings.items())])
+        identity.append(stable_hash(payload))
     case_id = f"statements-{first.end}-{stable_hash(identity)[:20]}"
     case = workspace_write_path(workspace / "findet-cases" / case_id, within=workspace)
     for key in ids:
@@ -348,10 +448,10 @@ def save(args: argparse.Namespace, choices: dict[str, Comparison]) -> dict[str, 
     with cases.dir_lock(case):
         manifest = cases.read_json(case / "evidence-manifest.json")
         manifest["statement_review"] = {"version": 1, **{k: getattr(args, k) for k in ("challenge", "verify") if getattr(args, k)}}
-        if args.confirmed_columns:
-            manifest["statement_columns"] = {str(root): json.loads(args.confirmed_columns)}
+        if used_mappings:
+            manifest["statement_columns"] = used_mappings
         cases.atomic_write_json(case / "evidence-manifest.json", manifest)
-    if args.confirmed_columns:
+    if used_mappings:
         cases.append_journal_entry(case, {"action": "map_table", "tool": "statement_review.py",
                                           "summary": "Applied confirmed labels to the original statement.",
                                           "statement_columns": manifest["statement_columns"]})
@@ -373,7 +473,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.brief and (not args.input or args.bridge is not None or args.bridge_case or args.flow
-                           or args.pick or args.request or args.draft or args.action or args.company_id):
+                           or args.pick or args.request or args.draft or args.action or args.bind_case):
             raise FinDataError("Use --brief for a read-only statement preview. Omit it when saving or reconciling.")
         if args.bridge is not None or args.flow or args.bridge_case:
             if (not args.input or not args.bridge or not args.flow or args.pick or args.confirmed_columns
@@ -401,8 +501,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.draft and not args.pick:
             raise FinDataError("Use --draft with a selection or a previously checked case.")
+        needs_full_scope = bool(args.pick or args.bind_case or args.entity_id or args.jurisdiction
+                                or args.registration_id or (args.store_dir and not args.company_id))
         if (any([args.company_id, args.store_dir, args.entity_id, args.registration_id, args.jurisdiction, args.bind_case])
-                and (not all([args.company_id, args.entity_id, args.jurisdiction]) or (args.bind_case and not args.business))):
+                and ((needs_full_scope and not all([args.company_id, args.entity_id, args.jurisdiction]))
+                     or (args.bind_case and not args.business))):
             raise FinDataError("Confirm company ID, entity and jurisdiction. For an existing case confirm --business too.")
         if args.bind_case:
             if args.confirmed_columns:
@@ -410,22 +513,27 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"case_dir": str(args.bind_case), "proposal": _proposal(args.bind_case, args)}))
             return 0
         mapping = json.loads(args.confirmed_columns) if args.confirmed_columns else None
-        choices, omitted = preview(args.input, mapping)
+        saved_mappings = (_saved_statement_mappings(configured_workspace(), args.company_id, args.store_dir)
+                          if mapping is None and args.company_id else [])
+        choices, omitted, applied_mappings, unmapped_headers = _scan_statements(args.input, mapping, saved_mappings)
         if args.pick:
-            result = save(args, choices)
+            result = save(args, choices, applied_mappings)
         else:
             start = max(0, args.offset)
             limit = 8 if args.brief else 60
             page = list(choices.items())[start:start + limit]
+            no_pairs = ("No supported dated pairs. Confirm non-standard headers with --confirmed-columns, "
+                        "or for row-based CSV reports, inspect the full layout and use transaction_review.py --tie "
+                        "for signed totals or --roll-forward for cumulative amounts. Otherwise use the normal case workflow.")
             preview_result: dict[str, Any] = {"preview": {k: f"{r.company} {r.scope} | {r.line()}" for k, r in page},
                       "next_offset": start + limit if len(choices) > start + limit else None,
                       "next": "Select a lead and counterpoint. Repeat with --pick ID ID --request QUESTION --action "
                               "RECOMMENDATION. Use qualitative wording. Optional --challenge and --verify capture "
                               "what might change the decision. --draft saves your internal request as unsent text. "
                               "For cumulative periods see --bridge and --flow to reconcile an interim total."
-                              if choices else "No supported dated pairs. For row-based CSV reports, inspect the full layout "
-                              "and use transaction_review.py --tie for signed totals or --roll-forward for cumulative amounts. "
-                              "Otherwise use the normal case workflow."}
+                              if choices else no_pairs}
+            if not choices and unmapped_headers:
+                preview_result["unmapped_headers"] = dict(list(unmapped_headers.items())[:10])
             if args.brief:
                 preview_result["next"] = "Read-only preview. Omit --brief when saving. " + preview_result["next"]
             result = preview_result

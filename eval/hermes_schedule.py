@@ -25,7 +25,7 @@ def main() -> None:
 
     def cron(*args: str) -> str:
         process = subprocess.run([hermes, *args], check=False, capture_output=True,
-                                 encoding="utf-8", errors="replace", cwd=home, timeout=120)
+                                 encoding="utf-8", errors="replace", cwd=home, timeout=300)
         if process.returncode:
             raise RuntimeError((process.stderr + process.stdout)[-650:])
         return process.stdout.strip()

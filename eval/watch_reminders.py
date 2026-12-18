@@ -48,4 +48,4 @@ def exercise(workspace: Path) -> None:
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        exercise(Path(directory))
+        exercise(Path(directory).resolve())

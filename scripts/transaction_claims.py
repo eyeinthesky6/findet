@@ -653,6 +653,12 @@ def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
     text = re.sub(r"\b(?:part|page|section|row|column)\s+#?\d+\b", "", text, flags=re.I)
     text = re.sub(r"\b\d{4}-\d\d(?:-\d\d)?\b", "", text)
     month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
-    text = re.sub(rf"\b(?:\d{{1,2}}\s+)?{month}\s+(?:\d{{1,2}},?\s+)?\d{{4}}\b", "", text, flags=re.I)
+    text = re.sub(
+        rf"\b(?:\d{{1,2}}(?:\s*[-–]\s*\d{{1,2}})?\s+{month}(?:\s+\d{{4}})?|"
+        rf"{month}\s+\d{{1,2}}(?:\s*[-–]\s*\d{{1,2}})?(?:,?\s+\d{{4}})?|{month}\s+\d{{4}})\b",
+        "",
+        text,
+        flags=re.I,
+    )
     text = re.sub(r"\b(?:EV|F|INP|H|T)-\d+\b", "", text)
     return bool(re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", text, re.I))

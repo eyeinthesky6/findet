@@ -45,6 +45,7 @@ from finmath import (  # noqa: E402
     workspace_write_path,
 )
 from map_table import NonTabularJSON, _read_raw_table, _suggest_currency_hint  # noqa: E402
+from pdf_access import doc_lib_missing_message, pdf_reader_status  # noqa: E402
 from state_store import FinDetStateStore, stable_hash  # noqa: E402
 
 _SUPPORTED_SUFFIXES = frozenset({".csv", ".tsv", ".xlsx", ".xlsm", ".xls", ".ods", ".json", ".jsonl", ".pdf"})
@@ -234,14 +235,22 @@ def _brief_entries(path: Path, nested: bool) -> Iterator[Path]:
     if not path.is_dir() or path.is_symlink() or path.resolve() != path.absolute():
         yield path
         return
-    for entry in path.iterdir():
+    children = sorted(
+        path.iterdir(),
+        key=lambda item: (item.is_file() and item.suffix.lower() == ".pdf", item.name.casefold()),
+    )
+    for entry in children:
         if (not nested or entry.name.startswith(".") or entry.is_symlink() or not entry.is_dir()
                 or entry.resolve() != entry.absolute()):
             yield entry
             continue
         found = False
         try:
-            for child in entry.iterdir():
+            subchildren = sorted(
+                entry.iterdir(),
+                key=lambda item: (item.is_file() and item.suffix.lower() == ".pdf", item.name.casefold()),
+            )
+            for child in subchildren:
                 found = True
                 yield child
         except OSError:
@@ -255,12 +264,16 @@ def _brief_sources(inputs: list[Path | str], nested: bool = False) -> dict[str, 
     packets: list[dict[str, Any]] = []
     samples: list[tuple[str, dict[str, set[str]]]] = []
     capped = False
+    pdf_count = 0
     for input_number, item in enumerate(inputs, 1):
         path = Path(item).expanduser()
         for src in _brief_entries(path, nested):
+            is_pdf = not src.is_dir() and src.suffix.lower() == ".pdf"
+            if is_pdf:
+                pdf_count += 1
             if len(packets) >= 20:
                 capped = True
-                break
+                continue
             relative = src.relative_to(path).as_posix() if path != src else src.name
             packet: dict[str, Any] = {"file": relative}
             if len(inputs) > 1:
@@ -280,20 +293,34 @@ def _brief_sources(inputs: list[Path | str], nested: bool = False) -> dict[str, 
                     samples.append((label, columns))
             except (OSError, ValueError, BadZipFile, csv.Error, TypeError, RecursionError, KeyError, AttributeError):
                 packet["deferred"] = "Could not read safely. Inspect separately."
-        if capped:
-            break
-    return {"workspace": workspace_status(),
-            "scope": "First look only. Check one lead against the original rows and possible offsets. "
-            "Repeated numbers alone do not establish duplicate payments.",
-            "transactions": "Inspect all relevant sections, including rows beyond the preview. Use transaction_review.py --tie for totals, --roll-forward for cumulative columns, or --help for grouping.",
-            "compare": "discover.py compare --input <file> --row <example> --match <column> --show <column1,column2>. "
-            "Count the header and blank rows. Choose a stable reference that can also find offsets. "
-            "Observed months only describe screened rows.",
-            "first_reply": "Give one action scoped to the affected items and one sourced example. "
-            "Keep unrelated obligations moving. Use a subject and one short request when useful. "
-            "In plain text include the most useful verified magnitude and period. Withhold unchecked numbers. Check units, gross, tax and net separately.",
-            **_file_overlap(samples),
-            "file_limit_reached": capped, "files_count": len(packets), "files": packets}
+
+    res: dict[str, Any] = {
+        "workspace": workspace_status(),
+        "scope": "First look only. Check one lead against the original rows and possible offsets. "
+                 "Repeated numbers alone do not establish duplicate payments.",
+        "transactions": "Inspect all relevant sections, including rows beyond the preview. Use transaction_review.py --tie for totals, --roll-forward for cumulative columns, or --help for grouping.",
+        "compare": "discover.py compare --input <file> --row <example> --match <column> --show <column1,column2>. "
+                   "Count the header and blank rows. Choose a stable reference that can also find offsets. "
+                   "Observed months only describe screened rows.",
+        "first_reply": "Give one action scoped to the affected items and one sourced example. "
+                       "Keep unrelated obligations moving. Use a subject and one short request when useful. "
+                       "In plain text include the most useful verified magnitude and period. Withhold unchecked numbers. Check units, gross, tax and net separately.",
+        **_file_overlap(samples),
+        "file_limit_reached": capped,
+        "files_count": len(packets),
+        "files": packets,
+    }
+    if pdf_count > 0:
+        pdf_status = pdf_reader_status()
+        pdf_info: dict[str, Any] = {
+            "pdf_count": pdf_count,
+            "digital_pdf_ready": pdf_status["digital_pdf_ready"],
+            "batch_extract_command": 'extract_optional.py pdf-batch --input "<folder>" --out "<case>/working/pdf_batch.jsonl" --case-dir "<case>"',
+        }
+        if not pdf_status["digital_pdf_ready"]:
+            pdf_info["install_notice"] = doc_lib_missing_message("pdfplumber", "Digital PDF screening")
+        res["pdf_summary"] = pdf_info
+    return res
 
 
 def inspect_sources(

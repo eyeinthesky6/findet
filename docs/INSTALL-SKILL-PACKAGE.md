@@ -22,7 +22,7 @@ if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $expected) {
     throw 'FinDet archive checksum mismatch'
 }
 Expand-Archive -LiteralPath $archive -DestinationPath "findet-$version"
-python -B "findet-$version/findet/scripts/install_skill.py" --target all --copy
+python -B "findet-$version/findet/scripts/install_skill.py" --target all --copy --with-doc-libs
 ```
 
 On macOS, open Terminal in the folder with the release files. Set `version` to the version you received.
@@ -32,7 +32,7 @@ version='<version from the release>'
 archive="findet-$version.zip"
 shasum -a 256 -c "$archive.sha256" &&
   unzip -q "$archive" -d "findet-$version" &&
-  python3 -B "findet-$version/findet/scripts/install_skill.py" --target all --copy
+  python3 -B "findet-$version/findet/scripts/install_skill.py" --target all --copy --with-doc-libs
 ```
 
 The Apple Silicon test used Python 3.12 on macOS 15. Use Python 3.12 to try the optional OCR packages.
@@ -55,7 +55,7 @@ If you already use Vercel's `skills` installer, it can copy an unpacked local pa
 npx skills add "./findet-$version/findet" --skill findet --agent codex claude-code --copy
 ```
 
-The Python installer copies a snapshot by default. Developers can use `--link` to follow a working tree, including edits and development files. Keep pilot installs on a copied snapshot. To add approved readers to the current Python environment without changing host skills, use `--dependencies-only` with the selected package flags in a separate maintenance session.
+The Python installer copies a snapshot by default. Add `--with-doc-libs` at install time so PDFs (`pdfplumber`) and legacy Excel exports (`.xls`, `.xlsb`) work immediately without later setup. Developers can use `--link` to follow a working tree, including edits and development files. Keep pilot installs on a copied snapshot. To add approved document readers during an authorized session without changing host skills, run `python -B "<SKILL_DIR>/scripts/extract_optional.py" ensure-doc-libs --confirm` (or `install_skill.py --dependencies-only --with-doc-libs --confirm-in-session`). Keep OCR trial (`--with-ocr-trial`) and scale (`--with-scale-libs`) packages in an explicit out-of-session step (`FINDET_WORKSPACE` unset).
 
 ## 2. Try it with sample data
 

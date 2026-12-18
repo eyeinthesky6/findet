@@ -40,12 +40,30 @@ STATIC = ("Review cash dates, revenue recognition, profitability, debt, restrict
           "pricing, cost allocation, retention, exceptions, timing and next-period follow-up.")
 
 
+def _skill_section(lines: list[str], heading: str) -> str:
+    start = next(
+        (idx + 1 for idx, line in enumerate(lines) if line.strip() == heading),
+        None,
+    )
+    if start is None:
+        raise ValueError(f"Missing expected heading in SKILL.md: {heading}")
+    body: list[str] = []
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        if line.strip():
+            body.append(line.strip())
+    if not body:
+        raise ValueError(f"Empty section in SKILL.md: {heading}")
+    return "\n".join(body)
+
+
 def prompts(recheck: bool = False) -> list[tuple[int, str, str]]:
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8").splitlines()
-    guidance = next(line for line in skill if line.startswith("**Finish the useful work."))
+    guidance = _skill_section(skill, "## Continue authorized work")
     questions = (ROOT / "references/role-questions.json").read_text(encoding="utf-8")
     adaptive = (ROOT / "playbooks/financial-inquiry.md").read_text(encoding="utf-8")
-    revised = next(line for line in skill if line.startswith("**Decide from the current evidence."))
+    revised = _skill_section(skill, "## Decide what to investigate")
     result = []
     for index, (request, first, second) in enumerate(CASES):
         for variant, evidence in enumerate((first, second)):

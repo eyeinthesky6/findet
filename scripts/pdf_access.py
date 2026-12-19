@@ -214,7 +214,9 @@ def extract_digital_pdf_content(
 
     pdfplumber_mod: Any = None
     try:
-        import pdfplumber as pdfplumber_mod
+        import pdfplumber as _pdfplumber
+
+        pdfplumber_mod = _pdfplumber
     except ImportError:
         pdfplumber_mod = None
 

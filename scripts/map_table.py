@@ -50,7 +50,14 @@ from finmath import (
     sha256_file,
 )
 from local_ocr import group_ocr_lines, load_ocr_engine, ocr_notice, ocr_rows, read_image_ocr_trial
-from pdf_access import add_pdf_password_options, prefer_pdf_tables, resolve_pdf_password
+from pdf_access import (
+    add_pdf_password_options,
+    doc_lib_missing_message,
+    extract_digital_pdf_content,
+    pdf_reader_status,
+    prefer_pdf_tables,
+    resolve_pdf_password,
+)
 from security_guard import (
     compile_safe_regex,
     reject_unsafe_xml_declarations,
@@ -325,11 +332,7 @@ def _attr_local(el: ET.Element, attr_name: str) -> str:
 
 
 def _doc_lib_error(pkg: str, fmt_label: str) -> FinDataError:
-    req_file = (_SCRIPTS_DIR.parent / "requirements-optional.txt").resolve()
-    return FinDataError(
-        f"{fmt_label} requires optional package '{pkg}'. After approval, run outside the investigation session: "
-        f'{dependency_command("--with-doc-libs")} (or python -m pip install -r "{req_file}").'
-    )
+    return FinDataError(doc_lib_missing_message(pkg, fmt_label))
 
 
 def _read_ods_rows(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]]]:
@@ -694,62 +697,32 @@ def _read_pdf_rows(
     # Empty default sentinel, not a credential
     pdf_password: str = "",  # nosec B107
 ) -> tuple[str, list[tuple[Any, list[str]]]]:
-    try:
-        import pdfplumber
-    except ImportError as exc:
-        raise _doc_lib_error("pdfplumber", f"PDF document '{path.name}'") from exc
-
-    scan_pdf_safety(path, error_cls=FinDataError)
-
-    table_rows: list[tuple[Any, list[str]]] = []
-    line_rows: list[tuple[Any, list[str]]] = []
-    total_text_chars = 0
-    text_pages = 0
-    table_pages = 0
-
-    try:
-        pdf_ctx = pdfplumber.open(str(path), password=pdf_password or None)
-    except Exception as exc:
-        err_msg = f"{type(exc).__name__} {exc}".lower()
-        if "password" in err_msg or "encrypted" in err_msg or "decrypt" in err_msg:
-            raise FinDataError(
-                f"[PASSWORD_PROTECTED_PDF] PDF '{path.name}' is password-protected "
-                "Confirm the document password and use --prompt-pdf-password in a local terminal."
-            ) from exc
-        raise
-
-    with pdf_ctx as pdf:
-        for p_idx, original_page in enumerate(pdf.pages, start=1):
-            page = original_page.dedupe_chars()
-            page_text = page.extract_text() or ""
-            total_text_chars += len(page_text.strip())
-            if page_text.strip():
-                text_pages += 1
-            for l_idx, line in enumerate(page_text.splitlines(), start=1):
-                cleaned_line = clean_text_cell(line)
-                if cleaned_line:
-                    line_rows.append((f"p{p_idx}-l{l_idx}", [str(p_idx), str(l_idx), cleaned_line]))
-            tables = page.extract_tables() or []
-            r_seq = 0
-            page_has_table = False
-            for tbl in tables:
-                for row in tbl or []:
-                    r_seq += 1
-                    cleaned = [" ".join(clean_text_cell(c).splitlines()) for c in (row or [])]
-                    while cleaned and not cleaned[-1]:
-                        cleaned.pop()
-                    if any(cleaned):
-                        page_has_table = True
-                        table_rows.append((f"p{p_idx}-r{r_seq}", cleaned))
-            if page_has_table:
-                table_pages += 1
-
+    extracted = extract_digital_pdf_content(
+        path,
+        pdf_password=pdf_password,
+        include_tables=True,
+        include_lines=True,
+    )
+    table_rows: list[tuple[Any, list[str]]] = [
+        (f"p{p_idx}-r{r_idx}", cells)
+        for p_idx, _t_idx, r_idx, cells in extracted["table_rows"]
+    ]
+    line_rows: list[tuple[Any, list[str]]] = [
+        (f"p{p_idx}-l{l_idx}", [str(p_idx), str(l_idx), line_text])
+        for p_idx, l_idx, line_text in extracted["line_rows"]
+    ]
     multi_col_rows = sum(1 for _, r in table_rows if len([c for c in r if c]) >= 2)
-    if prefer_pdf_tables(len(table_rows), multi_col_rows, len(line_rows), table_pages, text_pages):
+    if prefer_pdf_tables(
+        len(table_rows),
+        multi_col_rows,
+        len(line_rows),
+        int(extracted["table_pages"]),
+        int(extracted["text_pages"]),
+    ):
         return "pdf_tables", table_rows
     if line_rows:
         return "pdf_lines", [(1, ["Page", "Line", "Text"])] + line_rows
-    if total_text_chars == 0:
+    if int(extracted["total_text_chars"]) == 0:
         raise FinDataError(
             f"[SCANNED_PDF_UNSUPPORTED] Scanned image-only PDF detected in '{path.name}' "
             "(0 selectable text characters). Run OCR or provide a digital text-layer PDF/CSV/Excel export."
@@ -967,11 +940,12 @@ def _read_raw_table(
             security_warnings.extend(scan_pdf_safety(path, error_cls=FinDataError))
             try:
                 pdf_mode, raw_non_empty = _read_pdf_rows(path, pdf_password=pdf_password)
+                pdf_engine = "pdfplumber" if pdf_reader_status()["pdfplumber"] else "pypdfium2"
                 detected_fmt = pdf_mode
                 conversion_notice = (
-                    "Extracted structured table(s) from digital PDF read-only via pdfplumber (original file untouched)."
+                    f"Extracted structured table(s) from digital PDF read-only via {pdf_engine} (original file untouched)."
                     if pdf_mode == "pdf_tables"
-                    else "Extracted selectable text lines from digital PDF read-only via pdfplumber (no bordered tables detected; original file untouched)."
+                    else f"Extracted selectable text lines from digital PDF read-only via {pdf_engine} (no bordered tables detected; original file untouched)."
                 )
             except FinDataError as exc:
                 if "[SCANNED_PDF_UNSUPPORTED]" in str(exc):

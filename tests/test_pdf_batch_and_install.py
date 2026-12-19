@@ -1,0 +1,314 @@
+"""Focused tests for paired inquiry headings, PDF layout/batch extraction, discovery, and doc-lib install flow."""
+
+from __future__ import annotations
+
+import builtins
+import csv
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from unittest.mock import patch
+
+from pytest_support import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS_DIR = ROOT / "scripts"
+EVAL_DIR = ROOT / "eval"
+for folder in (SCRIPTS_DIR, EVAL_DIR):
+    if str(folder) not in sys.path:
+        sys.path.insert(0, str(folder))
+
+import case_manager  # noqa: E402
+import discover  # noqa: E402
+import document_evidence  # noqa: E402
+import extract_optional  # noqa: E402
+import finmath  # noqa: E402
+import install_skill  # noqa: E402
+import paired_inquiry  # noqa: E402
+import pdf_access  # noqa: E402
+
+
+def _build_minimal_pdf(lines: list[str]) -> bytes:
+    stream_cmds = ["BT", "/F1 10 Tf", "72 720 Td"]
+    for idx, line in enumerate(lines):
+        esc = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+        if idx > 0:
+            stream_cmds.append("0 -14 Td")
+        stream_cmds.append(f"({esc}) Tj")
+    stream_cmds.append("ET")
+    stream_bytes = ("\n".join(stream_cmds) + "\n").encode("latin-1") if lines else b""
+    objs = [
+        b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
+        b"4 0 obj\n<< /Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
+        b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets: list[int] = [0]
+    for obj in objs:
+        offsets.append(len(out))
+        out.extend(obj)
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(offsets)}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(offsets)} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def test_paired_inquiry_prompts_load_current_skill_sections() -> None:
+    base = paired_inquiry.prompts(recheck=False)
+    recheck = paired_inquiry.prompts(recheck=True)
+    assert len(base) == 60
+    assert len(recheck) == 20
+    assert "check the prior handoff" in base[0][2]
+    assert "Test the premise" in recheck[0][2]
+
+
+def test_split_multiline_table_row_splits_stacked_service_rows_only() -> None:
+    stacked = pdf_access.split_multiline_table_row(
+        ["Valve overhaul\nPump calibration", "2\n1", "300.00\n150.00"]
+    )
+    assert stacked == [
+        ["Valve overhaul", "2", "300.00"],
+        ["Pump calibration", "1", "150.00"],
+    ]
+    wrapped = pdf_access.split_multiline_table_row(
+        ["Extended boiler\ninspection service", "1", "450.00"]
+    )
+    assert wrapped == [["Extended boiler inspection service", "1", "450.00"]]
+    assert pdf_access.normalize_pdf_layout_line("  Service A      2     450.00  ") == "Service A  2  450.00"
+
+
+@pytest.mark.skipif(
+    importlib.util.find_spec("pdfplumber") is None or importlib.util.find_spec("pypdfium2") is None,
+    reason="Requires pdfplumber and pypdfium2",
+)
+def test_digital_pdf_pypdfium2_fallback_and_password_guard(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "sample.pdf"
+    pdf_path.write_bytes(_build_minimal_pdf(["Invoice INV-101", "Amount USD 250.00"]))
+
+    real_import = builtins.__import__
+
+    def _no_pdfplumber(name: str, globals=None, locals=None, fromlist=(), level=0):  # type: ignore[no-untyped-def]
+        if name == "pdfplumber":
+            raise ImportError("simulated missing pdfplumber")
+        return real_import(name, globals, locals, fromlist, level)
+
+    with patch.object(builtins, "__import__", side_effect=_no_pdfplumber):
+        extracted = pdf_access.extract_digital_pdf_content(pdf_path)
+    assert extracted["engine"] == "pypdfium2"
+    assert any("250.00" in text for _, _, text in extracted["line_rows"])
+
+    with (
+        patch("pdfplumber.open", side_effect=RuntimeError("File is encrypted")),
+        pytest.raises(finmath.FinDataError, match="PASSWORD_PROTECTED_PDF"),
+    ):
+        pdf_access.extract_digital_pdf_content(pdf_path)
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_pdf_batch_and_discover_prioritizes_tables_over_many_pdfs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "ap_register.csv").write_text("invoice_id,vendor,amount\nINV-1,Acme,125.00\n", encoding="utf-8")
+    for idx in range(1, 25):
+        lines = [] if idx == 2 else [f"Invoice INV-{idx:03d}", f"Amount USD {idx * 10:.2f}"]
+        (inbox / f"doc_{idx:03d}.pdf").write_bytes(_build_minimal_pdf(lines))
+
+    brief = discover.inspect_sources(inputs=[inbox], brief=True)
+    assert brief["file_limit_reached"] is True
+    assert brief["files"][0]["file"] == "ap_register.csv"
+    assert brief["pdf_summary"]["pdf_count"] == 24
+    assert brief["pdf_summary"]["digital_pdf_ready"] is True
+
+    case_dir = ws / "findet-cases" / "case-pdf-batch"
+    assert case_manager.main([
+        "init",
+        "--case-dir",
+        str(case_dir),
+        "--case-id",
+        "case-pdf-batch",
+        "--title",
+        "Batch PDF Case",
+        "--concern",
+        "AP inbox",
+        "--period",
+        "2026-11",
+        "--business",
+        "Acme Ltd",
+        "--objective",
+        "Screen inbox PDFs",
+        "--authorized-root",
+        str(inbox),
+    ]) == 0
+    page_lines = document_evidence.read_document_lines(inbox / "doc_001.pdf", "page-1")
+    assert any("INV-001" in v for v in page_lines.values())
+    out_jsonl = case_dir / "working" / "pdf_batch.jsonl"
+    args = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(inbox),
+        "--out",
+        str(out_jsonl),
+        "--case-dir",
+        str(case_dir),
+    ])
+    rc, payload = extract_optional.cmd_pdf_batch(args)
+    assert rc == 0
+    assert payload["ok_count"] == 23
+    assert payload["scanned_or_empty_count"] == 1
+    rows = [json.loads(line) for line in out_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 24
+    assert any(r["source_file"] == "doc_002.pdf" and r["code"] == "SCANNED_PDF_UNSUPPORTED" for r in rows)
+
+    out_csv = case_dir / "working" / "pdf_lines.csv"
+    args_csv = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(inbox / "doc_001.pdf"),
+        "--out",
+        str(out_csv),
+        "--granularity",
+        "lines",
+        "--case-dir",
+        str(case_dir),
+    ])
+    rc_csv, _ = extract_optional.cmd_pdf_batch(args_csv)
+    assert rc_csv == 0
+    with out_csv.open(encoding="utf-8", newline="") as handle:
+        csv_rows = list(csv.DictReader(handle))
+    assert any("INV-001" in r["text"] for r in csv_rows)
+
+
+def test_in_session_doc_lib_confirmation_gate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+
+    # Without --confirm-in-session, install_skill blocks inside workspace session
+    assert install_skill.main(["--dependencies-only", "--with-doc-libs"]) == 2
+    assert install_skill.main(["--dependencies-only", "--with-ocr-trial", "--confirm-in-session"]) == 2
+
+    with patch.object(install_skill, "_install_req_file", return_value={"status": "installed"}) as inst:
+        assert install_skill.main(["--dependencies-only", "--with-doc-libs", "--confirm-in-session"]) == 0
+        inst.assert_called_once_with(ROOT / "requirements-optional.txt")
+        out = json.loads(capsys.readouterr().out)
+        assert out["doc_libs_install"]["status"] == "installed"
+
+    # Without --confirm, extract_optional ensure-doc-libs refuses auto-install when a doc lib is absent
+    with patch.object(
+        extract_optional,
+        "cmd_check",
+        return_value={
+            "status": "checked",
+            "optional_packages": {"xlrd": True, "pdfplumber": False, "python_calamine": True},
+            "in_session_doc_libs_install_command": "cmd --confirm-in-session",
+        },
+    ):
+        rc, res = extract_optional.cmd_ensure_doc_libs(
+            extract_optional.build_parser().parse_args(["ensure-doc-libs"])
+        )
+        assert rc == 2
+        assert res["status"] == "approval_required"
+        assert res["missing_packages"] == ["pdfplumber"]
+
+        with patch.object(install_skill, "_install_req_file", return_value={"status": "installed"}) as inst2:
+            rc2, res2 = extract_optional.cmd_ensure_doc_libs(
+                extract_optional.build_parser().parse_args(["ensure-doc-libs", "--confirm"])
+            )
+            assert rc2 == 0
+            assert res2["status"] == "installed"
+            inst2.assert_called_once_with(ROOT / "requirements-optional.txt")
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_progressive_period_window_index_only_and_changed_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+
+    records = tmp_path / "records"
+    for folder, fname, lines in (
+        ("2025-11-10", "old.pdf", ["Invoice INV-OLD", "Amount USD 50.00"]),
+        ("2026-09-15", "recent.pdf", ["Invoice INV-SEP", "Please remit to new routing 031309999"]),
+        ("2026-11-06", "dup.pdf", ["Duplicate Copy INV-DUP", "Credit memo adjustment"]),
+    ):
+        dest = records / folder
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / fname).write_bytes(_build_minimal_pdf(lines))
+    (records / "undated.pdf").write_bytes(_build_minimal_pdf(["Standing policy"]))
+    (records / "ledger.csv").write_text(
+        "date,amount\n2025-11-01,10\n2026-09-01,20\n2026-11-01,30\n", encoding="utf-8"
+    )
+
+    brief = discover.inspect_sources(inputs=[records], brief=True, nested=True, recent_months=3)
+    assert brief["window"]["since"] == "2026-09-01"
+    assert brief["excluded_by_window_count"] == 1
+    assert "full financial-year" in brief["period_guidance"]
+    ledger_pkt = next(item for item in brief["files"] if item["file"] == "ledger.csv")
+    assert ledger_pkt["observed_months"][0]["month_counts"] == {
+        "2026-11": 1,
+        "2026-09": 1,
+        "2025-11": 1,
+    }
+
+    idx_out = ws / "working" / "pdf_index.jsonl"
+    args_idx = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(records),
+        "--recursive",
+        "--index-only",
+        "--recent-months",
+        "3",
+        "--out",
+        str(idx_out),
+    ])
+    rc, res = extract_optional.cmd_pdf_batch(args_idx)
+    assert rc == 0
+    assert res["index_only"] is True
+    assert res["excluded_by_window_count"] == 1
+    assert res["undated_kept_count"] == 1
+    assert res["ok_count"] == 3
+    rows = [json.loads(line) for line in idx_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    by_name = {r["source_file"]: r for r in rows}
+    assert "text" not in by_name["recent.pdf"]
+    assert "bank_change" in by_name["recent.pdf"]["signal_flags"]
+    assert "duplicate_or_copy" in by_name["dup.pdf"]["signal_flags"]
+    assert "credit_or_reversal" in by_name["dup.pdf"]["signal_flags"]
+
+    # Repeat drop: add one new PDF, ensure prior 3 unchanged PDFs are skipped
+    (records / "2026-11-06" / "new_fri.pdf").write_bytes(_build_minimal_pdf(["Invoice INV-FRI", "Amount USD 99.00"]))
+    inc_out = ws / "working" / "pdf_inc.jsonl"
+    args_inc = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(records),
+        "--recursive",
+        "--index-only",
+        "--recent-months",
+        "3",
+        "--changed-since",
+        str(idx_out),
+        "--out",
+        str(inc_out),
+    ])
+    rc2, res2 = extract_optional.cmd_pdf_batch(args_inc)
+    assert rc2 == 0
+    assert res2["skipped_unchanged_count"] == 3
+    assert res2["ok_count"] == 1
+    inc_rows = [json.loads(line) for line in inc_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["source_file"] for r in inc_rows] == ["new_fri.pdf"]

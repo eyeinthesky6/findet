@@ -1035,8 +1035,41 @@ def cmd_log(args: argparse.Namespace) -> dict[str, Any]:
         record["tool"] = args.tool
     if args.inputs_json:
         record["inputs"] = json.loads(args.inputs_json, parse_float=Decimal)
+    if getattr(args, "evidence_id", None):
+        ids = list(dict.fromkeys(str(eid).strip() for eid in args.evidence_id if str(eid).strip()))
+        with dir_lock(case_dir):
+            manifest = _read_json(case_dir / "evidence-manifest.json")
+        by_id = {ev["evidence_id"]: ev for ev in manifest.get("evidence", [])}
+        missing = [eid for eid in ids if eid not in by_id]
+        if missing:
+            raise CaseError(f"Unknown evidence ID(s) for this case: {', '.join(missing)}.")
+        sources = [by_id[eid] for eid in ids]
+        if any(r["integrity"] != "ok" for r in _verify_evidence_integrity({"evidence": sources})):
+            raise CaseError("A referenced source changed or is missing. Register the current record before logging.")
+        record["evidence_ids"] = ids
+        record["evidence_hashes"] = {ev["evidence_id"]: ev["sha256"] for ev in sources}
+        paths = [ev["resolved_path"] for ev in sources]
+        if "inputs" not in record:
+            record["inputs"] = paths
+        elif isinstance(record["inputs"], list):
+            record["inputs"] = list(dict.fromkeys([*record["inputs"], *paths]))
+        elif isinstance(record["inputs"], dict):
+            existing = record["inputs"].get("files")
+            merged = list(existing) if isinstance(existing, list) else ([] if existing is None else [existing])
+            record["inputs"] = {**record["inputs"], "files": list(dict.fromkeys([*merged, *paths]))}
     if args.outputs_json:
-        record["outputs"] = json.loads(args.outputs_json, parse_float=Decimal)
+        outputs = json.loads(args.outputs_json, parse_float=Decimal)
+        if isinstance(outputs, dict) and outputs.get("out_file") and not outputs.get("out_sha256"):
+            out_path = Path(str(outputs["out_file"])).expanduser()
+            out_path = out_path.resolve() if out_path.is_absolute() else (case_dir / out_path).resolve()
+            try:
+                out_path.relative_to(case_dir.resolve())
+            except ValueError as exc:
+                raise CaseError("Logged output file must stay inside this case directory.") from exc
+            if out_path.is_file():
+                outputs["out_file"] = str(out_path)
+                outputs["out_sha256"] = sha256_file(out_path)
+        record["outputs"] = outputs
     if task_id := require_case_task(case_dir, getattr(args, "task_id", "")):
         record["task_id"] = task_id
     append_journal_entry(case_dir, record)
@@ -2540,11 +2573,19 @@ def _compute_case_gaps(
         "map_table", "map", "extract_xls", "extract_xlsb", "extract_pdf", "ocr_pdf_trial",
         "duckdb_profile", "duckdb_query", "analyze", "analysis", "custom_check", "triage",
     }
+    evidence_list = manifest.get("evidence", [])
+    ev_by_id = {ev["evidence_id"]: ev for ev in evidence_list}
     touched_paths: set[Path] = set()
     for entry in journal:
         act = str(entry.get("action") or "").strip().lower()
         if not (act.startswith("verify_") or act in _analysis_actions):
             continue
+        for eid in entry.get("evidence_ids") or []:
+            ev = ev_by_id.get(str(eid).strip())
+            if ev is not None:
+                recorded_hashes = entry.get("evidence_hashes") or {}
+                if not recorded_hashes or recorded_hashes.get(ev["evidence_id"]) == ev.get("sha256"):
+                    touched_paths.add(Path(ev["resolved_path"]))
         analysis_inputs = entry.get("inputs")
         if isinstance(analysis_inputs, dict):
             keys = ("tables",) if act == "duckdb_query" else ("input_file", "input_files", "files", "file", "path")
@@ -2557,7 +2598,6 @@ def _compute_case_gaps(
                 except (OSError, ValueError, RuntimeError):
                     continue
 
-    evidence_list = manifest.get("evidence", [])
     uninspected: list[dict[str, Any]] = []
     for ev in evidence_list:
         if Path(ev["resolved_path"]) not in touched_paths:
@@ -3519,6 +3559,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_log.add_argument("--summary", required=True)
     p_log.add_argument("--tool", default="")
     p_log.add_argument("--task-id", default="", help="Associate the journal entry with an existing case task.")
+    p_log.add_argument("--evidence-id", nargs="+", default=[], help="Registered evidence IDs inspected in this step.")
     p_log.add_argument("--inputs-json", default="")
     p_log.add_argument("--outputs-json", default="")
 

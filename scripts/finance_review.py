@@ -160,7 +160,7 @@ def _save(case: Path, entry: Row, **fields: Any) -> None:
 
 
 def keep(case: Path, manifest: Row, path: Path, purpose: str, ids: list[str], task: str = "") -> Row:
-    path = _local(case, path.absolute())
+    path = _local(case, path if path.is_absolute() else case / path)
     relative = path.relative_to(case)
     if (len(relative.parts) < 2 or relative.parts[0] != "working" or relative.parts[1].casefold() == "preserved"
             or not path.is_file() or not purpose.strip() or ":" in path.name):

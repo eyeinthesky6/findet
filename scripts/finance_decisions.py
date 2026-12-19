@@ -221,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--approval-ref", required=True)
     args = parser.parse_args(argv)
     try:
-        decisions = FinanceDecisions(args.case_dir, read_only=args.command == "compare")
+        decisions = FinanceDecisions(args.case_dir, read_only=args.command in {"compare", "list"})
         result: dict[str, Any]
         if args.command == "compare":
             result = decisions.compare(args.decision_id)
@@ -235,7 +235,7 @@ def main(argv: list[str] | None = None) -> int:
             result = {"decision_id": decision_id, "status": "registered", "decision_status": current["status"],
                       "compare_with": current.get("compare_with", [])}
         else:
-            result = {"items": decisions.snapshot()}
+            result = {"items": decisions.snapshot() if decisions.store.db_path.is_file() else []}
         if args.command in {"record", "propose"}:
             append_journal_entry(decisions.case, {
                 "action": "analysis", "tool": f"finance_decisions.py {args.command}",

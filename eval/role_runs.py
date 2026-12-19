@@ -74,7 +74,7 @@ def exercise(root: Path, *, brief: bool = False) -> None:
             assert lead.get("check") and lead in review["needs_attention"]
         assert output["receipt"] == result["receipt"]
         resumed = _run(str(scripts / "finance_operations.py"), "next")
-        assert Path(resumed["workspace_memory"]["active_case"]["case_dir"]) == case
+        assert Path(resumed["workspace_memory"]["active_case"]["case_dir"]).resolve() == case.resolve()
         agenda = _run(str(scripts / "finance_tasks.py"), "agenda", "--case-dir", case)
         assert not agenda["reminders_enabled"] and not agenda["handoffs"]
         if lead in review["needs_attention"]:
@@ -87,4 +87,4 @@ def exercise(root: Path, *, brief: bool = False) -> None:
 
 if __name__ == "__main__":
     with TemporaryDirectory() as directory:
-        exercise(Path(directory), brief="--brief" in sys.argv[1:])
+        exercise(Path(directory).resolve(), brief="--brief" in sys.argv[1:])

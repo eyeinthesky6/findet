@@ -416,6 +416,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also install optional document libraries (xlrd for binary .xls, pdfplumber for digital .pdf, python-calamine for .xlsb/fast Excel) via pip.",
     )
     parser.add_argument(
+        "--confirm-in-session",
+        action="store_true",
+        help="Explicitly confirm installing `--with-doc-libs` with `--dependencies-only` during an authorized run.",
+    )
+    parser.add_argument(
         "--with-ocr-trial",
         action="store_true",
         help="Also install experimental local CPU OCR libraries (pypdfium2, rapidocr-onnxruntime, pillow, numpy) for scanned PDFs and images after user confirmation.",
@@ -492,12 +497,15 @@ def _doc_readiness() -> dict[str, Any]:
         "word_documents_stdlib": True,
         "xlrd_binary_xls": has_xlrd,
         "pdfplumber_digital_pdf": has_pdf,
+        "pypdfium2_digital_pdf": has_pdfium,
+        "digital_pdf_ready": has_pdf or has_pdfium,
         "calamine_xlsb_fast_excel": has_calamine,
         "ocr_trial_scanned_pdf": has_pdfium and has_rapidocr,
         "ocr_trial_images": has_rapidocr,
         "duckdb_scale_analytics": has_duckdb,
         "rapidfuzz_fast_matching": has_rapidfuzz,
         "enable_doc_libs_command": dependency_command("--with-doc-libs"),
+        "enable_doc_libs_in_session_command": f'{dependency_command("--with-doc-libs")} --confirm-in-session',
         "pip_requirements_file": str(req_file),
         "enable_ocr_trial_command": dependency_command("--with-ocr-trial"),
         "ocr_trial_requirements_file": str(ocr_req_file),
@@ -631,7 +639,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         workspace = configured_workspace()
-        if workspace is not None and not args.dry_run and not args.check_update:
+        allow_confirmed_doc_libs = (
+            args.dependencies_only
+            and args.with_doc_libs
+            and args.confirm_in_session
+            and not args.copy
+            and not args.link
+            and not args.rollback
+            and not args.check_update
+            and not args.with_ocr_trial
+            and not args.with_scale_libs
+        )
+        if workspace is not None and not args.dry_run and not args.check_update and not allow_confirmed_doc_libs:
             raise RuntimeError("Install FinDet and its dependencies outside the workspace-bound investigation session.")
         if args.dry_run and (args.rollback or args.check_update):
             raise ValueError("Dry run previews installation only. Run rollback or update checks separately.")

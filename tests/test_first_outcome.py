@@ -86,7 +86,8 @@ def test_compare_shows_later_credit_and_keeps_other_fields_private(tmp_path: Pat
                       ",01/05/26,unknown,Private\n")
     brief = discover.inspect_sources(inputs=[source], brief=True)["files"][0]
     assert brief["observed_months"] == [{"column": "when", "first": "2026-02", "last": "2026-05",
-                                         "distinct": 2, "unparsed_or_blank": 2}]
+                                         "distinct": 2, "unparsed_or_blank": 2,
+                                         "month_counts": {"2026-05": 1, "2026-02": 1}}]
     result = _run("discover.py", "compare", "--input", source, "--row", "2", "--match", "ref",
                   "--show", "when,status")
     assert result["matched"] == 2 and result["examined"] == 4 and result["omitted"] == 0

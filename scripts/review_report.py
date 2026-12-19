@@ -350,10 +350,11 @@ def _add_grounded_decimal(grounded: set[Decimal], val: Decimal) -> None:
 
 def _collect_grounded_decimals(
     obj: Any, grounded: dict[str, set[Decimal]], currency: str = "", *, money_field: bool = False,
+    scale: Decimal = Decimal("1"),
 ) -> None:
     if isinstance(obj, list):
         for item in obj:
-            _collect_grounded_decimals(item, grounded, currency, money_field=money_field)
+            _collect_grounded_decimals(item, grounded, currency, money_field=money_field, scale=scale)
     elif isinstance(obj, dict):
         currency = str(obj.get("currency") or currency).upper()
         for field, value in obj.items():
@@ -361,12 +362,16 @@ def _collect_grounded_decimals(
             if re.fullmatch(r"[A-Z]{3}", field):
                 _collect_grounded_decimals(value, grounded, field, money_field=True)
             else:
-                amount_field = bool(re.search(r"(?:amount|balance|burn|cash|inflow|outflow|impact|itc|tax|spend|total)", field))
+                amount_field = bool(re.search(
+                    r"(?:accrual|amount|balance|burn|cash|cost|difference|impact|inflow|itc|outflow|profit|revenue|spend|tax|total|variance)",
+                    field,
+                ))
                 amount_field = amount_field and not re.search(r"(?:count|rows|pct|rate|weeks|days|ratio|_by_)", field)
-                _collect_grounded_decimals(value, grounded, currency, money_field=amount_field)
+                fld_scale = Decimal("0.01") if re.search(r"_(?:cents|paise)$", field, re.I) else Decimal("1")
+                _collect_grounded_decimals(value, grounded, currency, money_field=amount_field, scale=fld_scale)
     elif currency and money_field and _PURE_NUM_STR_RE.fullmatch(str(obj).strip()):
         with suppress(InvalidOperation):
-            _add_grounded_decimal(grounded.setdefault(currency, set()), Decimal(str(obj).replace(",", "")))
+            _add_grounded_decimal(grounded.setdefault(currency, set()), Decimal(str(obj).replace(",", "")) * scale)
 
 
 def _is_amount_grounded(mention: dict[str, Any], grounded: set[Decimal]) -> bool:
@@ -929,15 +934,18 @@ def review_case_deliverables(
     working_dir = resolved_case_dir / "working"
     working_json_docs: list[dict[str, Any]] = []
     journaled_checks: list[dict[str, Any]] = []
+    journaled_analysis_docs: list[dict[str, Any]] = []
     output_hashes: dict[Path, str] = {}
+    analysis_hashes: dict[Path, str] = {}
     for entry in journal:
-        if strict_evidence or entry.get("action") == "verify_payout_reassessment":
-            outputs = entry.get("outputs") or {}
-            if (
-                str(entry.get("action")).startswith("verify_") and isinstance(outputs, dict)
-                and outputs.get("out_file") and outputs.get("out_sha256")
-            ):
-                output_hashes[Path(outputs["out_file"])] = outputs["out_sha256"]
+        act = str(entry.get("action") or "").strip().lower()
+        outputs = entry.get("outputs") or {}
+        if isinstance(outputs, dict) and outputs.get("out_file") and outputs.get("out_sha256"):
+            out_p = Path(str(outputs["out_file"])).expanduser()
+            if (strict_evidence or act == "verify_payout_reassessment") and act.startswith("verify_"):
+                output_hashes[out_p] = outputs["out_sha256"]
+            elif act in {"analyze", "analysis", "custom_check", "triage", "map_table", "map"}:
+                analysis_hashes[out_p] = outputs["out_sha256"]
     if working_dir.is_dir():
         for wpath in sorted(working_dir.rglob("*")):
             if not wpath.is_file():
@@ -946,12 +954,19 @@ def review_case_deliverables(
                 tracked.setdefault(_norm_path_token(alias), set()).add(wpath)
             if wpath.suffix.lower() == ".json":
                 try:
-                    content = wpath.read_bytes() if wpath in output_hashes else None
+                    resolved_w = wpath.resolve()
+                    known_digest = output_hashes.get(wpath) or output_hashes.get(resolved_w)
+                    ana_digest = analysis_hashes.get(wpath) or analysis_hashes.get(resolved_w)
+                    content = wpath.read_bytes() if (known_digest or ana_digest) else None
                     doc = json.loads(content, parse_float=Decimal) if content is not None else read_json(wpath)
                     if isinstance(doc, dict):
                         working_json_docs.append(doc)
-                        if content is not None and hashlib.sha256(content).hexdigest() == output_hashes[wpath]:
-                            journaled_checks.append(doc)
+                        if content is not None:
+                            actual_digest = hashlib.sha256(content).hexdigest()
+                            if known_digest and actual_digest == known_digest:
+                                journaled_checks.append(doc)
+                            if ana_digest and actual_digest == ana_digest:
+                                journaled_analysis_docs.append(doc)
                 except (CaseError, json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
                     _add_issue(
                         warnings,
@@ -1540,8 +1555,13 @@ def review_case_deliverables(
                     _add_grounded_decimal(grounded_decimals.setdefault(credit_row[5], set()), Decimal(amount))
         for cur, total in impact_by_currency.items():
             _add_grounded_decimal(grounded_decimals.setdefault(cur, set()), total)
+        case_currency = str((manifest.get("case_meta", {}).get("review_scope") or {}).get("currency") or "").upper()
         for wdoc in working_json_docs:
-            _collect_grounded_decimals({key: value for key, value in wdoc.items() if key != "parameters"}, grounded_decimals)
+            _collect_grounded_decimals(
+                {key: value for key, value in wdoc.items() if key != "parameters"},
+                grounded_decimals,
+                currency=case_currency,
+            )
         amounts_by_finding: dict[str, dict[str, set[Decimal]]] = {}
         for finding in validated_findings:
             amounts: dict[str, set[Decimal]] = {}
@@ -1580,9 +1600,44 @@ def review_case_deliverables(
                 issues = [str(exc)]
             for issue in dict.fromkeys(issues):
                 _add_issue(errors, "statement_claim_mismatch", issue)
+        grounded_pcts: set[Decimal] = set()
+        def _collect_pcts(node: Any, *, pct_field: bool = False) -> None:
+            if isinstance(node, list):
+                for item in node:
+                    _collect_pcts(item, pct_field=pct_field)
+            elif isinstance(node, dict):
+                for fk, fv in node.items():
+                    is_pct = bool(re.search(r"(?:pct|percent|margin_pct|rate_pct)$", str(fk), re.I))
+                    _collect_pcts(fv, pct_field=is_pct)
+            elif isinstance(node, (str, int, float, Decimal)):
+                raw_s = str(node).strip()
+                if raw_s.endswith("%") and _PURE_NUM_STR_RE.fullmatch(raw_s[:-1].strip()):
+                    with suppress(InvalidOperation):
+                        grounded_pcts.add(Decimal(raw_s[:-1].strip().replace(",", "")))
+                elif pct_field and _PURE_NUM_STR_RE.fullmatch(raw_s):
+                    with suppress(InvalidOperation):
+                        grounded_pcts.add(Decimal(raw_s.replace(",", "")))
+        for jdoc in journaled_analysis_docs:
+            _collect_pcts({k: v for k, v in jdoc.items() if k != "parameters"})
+
+        qty_text = _mask_checked_bank_references(summary_text, current_closes, tracked, registered_sources)
+        def _pct_matches(raw_num: str) -> bool:
+            try:
+                val = Decimal(raw_num)
+            except InvalidOperation:
+                return False
+            return any(g == val or g.quantize(val, rounding=ROUND_HALF_UP) == val for g in grounded_pcts)
+
+        if grounded_pcts:
+            qty_text = re.sub(
+                r"([+-]?\d+(?:\.\d+)?)\s*(?:%|percent\b)",
+                lambda m: (" " * len(m[0])) if _pct_matches(m[1]) else m[0],
+                qty_text,
+                flags=re.I,
+            )
         if (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
                 or re.search(r"\bpercent\b", summary_text, re.I)) and unverified_quantity(
-            _mask_checked_bank_references(summary_text, current_closes, tracked, registered_sources),
+            qty_text,
             mentions, comparison_count, verified_lines, cit_matches,
             business=manifest.get("case_meta", {}).get("business", "")
         ):
@@ -1641,6 +1696,68 @@ def review_case_deliverables(
                     row=row_num,
                 )
 
+    standalone_deliverables: list[Path] = []
+    if finish:
+        deliv_dir = working_dir / "deliverables"
+        if deliv_dir.is_dir():
+            for dp in sorted(deliv_dir.iterdir()):
+                if dp.is_file() and not dp.name.startswith((".", "~")) and dp.suffix.lower() in {".txt", ".md", ".csv"}:
+                    standalone_deliverables.append(dp)
+        reports_dir = resolved_case_dir / "reports"
+        if reports_dir.is_dir():
+            system_names = {
+                f"{case_id}-report.md",
+                f"{case_id}-report.xlsx",
+                "maker-feedback.json",
+                "maker-feedback.md",
+            }
+            for rp in sorted(reports_dir.iterdir()):
+                if (
+                    rp.is_file()
+                    and not rp.name.startswith((".", "~", "owner-"))
+                    and rp.name not in system_names
+                    and rp.suffix.lower() in {".txt", ".md", ".csv"}
+                ):
+                    standalone_deliverables.append(rp)
+                    _add_issue(
+                        warnings,
+                        "legacy_report_deliverable",
+                        f"Standalone deliverable '{rp.relative_to(resolved_case_dir).as_posix()}' is in reports/; "
+                        "save standalone notes/checklists in working/deliverables/ with the current business date.",
+                        file=rp.name,
+                    )
+        if standalone_deliverables:
+            deliv_grounded: dict[str, set[Decimal]] = {}
+            _collect_grounded_decimals(validated_findings, deliv_grounded)
+            for credit_row in credit_rows:
+                for amount in credit_row[6:10]:
+                    if amount:
+                        _add_grounded_decimal(deliv_grounded.setdefault(credit_row[5], set()), Decimal(amount))
+            for cur, total in impact_by_currency.items():
+                _add_grounded_decimal(deliv_grounded.setdefault(cur, set()), total)
+            deliv_case_currency = str((manifest.get("case_meta", {}).get("review_scope") or {}).get("currency") or "").upper()
+            for wdoc in working_json_docs:
+                _collect_grounded_decimals(
+                    {k: v for k, v in wdoc.items() if k != "parameters"},
+                    deliv_grounded,
+                    currency=deliv_case_currency,
+                )
+            for dp in standalone_deliverables:
+                try:
+                    dtext = dp.read_text(encoding="utf-8")
+                except (OSError, UnicodeDecodeError):
+                    continue
+                for dm in _extract_monetary_mentions(dtext):
+                    if not _is_amount_grounded(dm, deliv_grounded.get(dm["currency"], set())):
+                        rel_dp = dp.relative_to(resolved_case_dir).as_posix()
+                        _add_issue(
+                            errors,
+                            "ungrounded_deliverable_amount",
+                            f"Deliverable '{rel_dp}' cites monetary value '{dm['raw']}' without a matching amount in {dm['currency']}.",
+                            file=rel_dp,
+                            raw=dm["raw"],
+                        )
+
     if finish:
         if not integrity_rows:
             _add_issue(errors, "empty_owner_evidence", "Register the source for the owner answer first.")
@@ -1686,6 +1803,25 @@ def review_case_deliverables(
         "errors": errors,
         "warnings": warnings,
     }
+    if not passed:
+        hints: list[str] = []
+        if not allow_open_tasks and any(
+            e.get("kind") == "unresolved_gap" and e.get("gap_kind") == "incomplete_task"
+            for e in errors
+        ):
+            hints.append(
+                "For an interim checkpoint where remaining owner-action tasks are explicitly disclosed, rerun with --allow-open-tasks."
+            )
+        if any(
+            e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"}
+            for e in errors
+        ):
+            hints.append(
+                "Save deterministic totals with explicit \"currency\" in <case>/working/<analysis>.json and log inspected sources with "
+                "case_manager.py log --action analyze --evidence-id <EV-...> --outputs-json '{\"out_file\": \"working/<analysis>.json\"}'."
+            )
+        if hints:
+            result["next_step_hints"] = hints
 
     if finish and passed and resolved_summary:
         digest = hashlib.sha256(output_bytes).hexdigest()
@@ -1707,6 +1843,13 @@ def review_case_deliverables(
                     raise CaseError("The saved answer changed. Preserve the edit and prepare a new version.")
             else:
                 atomic_write_bytes(target, output_bytes)
+            for rp in standalone_deliverables:
+                if rp.parent.name == "reports" and rp.is_file():
+                    raw_rp = rp.read_bytes()
+                    hist_name = hashlib.sha256(raw_rp).hexdigest() + rp.suffix
+                    hist_path = report_output_path(resolved_case_dir, f"reports/history/{hist_name}", manifest)
+                    if not hist_path.exists():
+                        atomic_write_bytes(hist_path, raw_rp)
             if reused_ids:
                 result.update(rendered_answer=output_bytes.decode("utf8"), reused_fact_ids=reused_ids)
             result.update(owner_file=str(target), owner_sha256=digest)
@@ -1734,6 +1877,7 @@ def review_case_deliverables(
                 "passed": passed,
                 "error_count": len(errors),
                 "warning_count": len(warnings),
+                **({"error_kinds": {k: sum(1 for e in errors if e.get("kind") == k) for k in sorted({str(e.get("kind") or "unknown") for e in errors})}} if errors else {}),
                 "report_path": result["report_path"],
                 "xlsx_path": result["xlsx_path"],
                 "summary_file": result["summary_file"],

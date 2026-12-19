@@ -151,3 +151,60 @@ def test_rejected_wording_can_be_repaired_on_original_request(tmp_path: Path, mo
     assert result["passed"] and _run(*save)["owner_file"] == result["owner_file"]
     tasks = json.loads((case / "tasks.json").read_text())["tasks"]
     assert sorted(t["status"] for t in tasks if t["request_ref"] == ref) == ["blocked", "done"]
+
+
+def test_log_evidence_id_working_json_percentages_and_calendar_dates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    case, _ = _save(tmp_path, monkeypatch)
+    extra = tmp_path / "sep-margin.csv"
+    extra.write_text("month,revenue,cost\nSep,1000,423\n", encoding="utf-8")
+    _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", extra, "--period", "2026-09",
+         "--source-owner", "Books", "--independence", "internal_accounting", "--authorize-file")
+    assert _run("case_manager.py", "check-gaps", "--case-dir", case, "--json")["uninspected_evidence"][0]["filename"] == "sep-margin.csv"
+
+    analysis = case / "working" / "margin.json"
+    analysis.write_text(json.dumps({
+        "currency": "USD", "revenue_cents": 100000, "cost_cents": 42300, "gross_profit_cents": 57700, "gross_margin_pct": "57.7454",
+    }), encoding="utf-8")
+    logged = _run("case_manager.py", "log", "--case-dir", case, "--action", "analyze",
+                  "--summary", "Computed September margin.", "--evidence-id", "EV-002",
+                  "--outputs-json", json.dumps({"out_file": "working/margin.json"}))
+    assert logged["evidence_ids"] == ["EV-002"] and logged["outputs"]["out_sha256"]
+    assert _run("case_manager.py", "check-gaps", "--case-dir", case, "--json")["uninspected_evidence"] == []
+
+    answer = case / "working" / "answer.txt"
+    answer.write_text("As of 30 September, gross margin was 57.7% with USD 577.00 gross profit on USD 1,000.00 revenue.", encoding="utf-8")
+    _run("case_manager.py", "report", "--case-dir", case)
+    ok = _run("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", answer)
+    assert ok["passed"], ok["errors"]
+
+    answer.write_text("As of 30 September, gross margin was 57.7% with 50 unverified items.", encoding="utf-8")
+    bad = _run("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", answer, expected=1)
+    assert "unsupported_quantity" in {e["kind"] for e in bad["errors"]}
+
+
+def test_finish_blocks_ungrounded_deliverables_and_archives_legacy_reports(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case, saved = _save(tmp_path, monkeypatch)
+    deliv = case / "working" / "deliverables"
+    deliv.mkdir(exist_ok=True)
+    bad_note = deliv / "team-note-2026-11-04.txt"
+    bad_note.write_text("Hold USD 9,999.00 pending bank check.", encoding="utf-8")
+    answer = case / "working" / "answer.txt"
+    answer.write_text("Bank balance is still needed before release.", encoding="utf-8")
+    _run("case_manager.py", "report", "--case-dir", case)
+    blocked = _run("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", answer, expected=1)
+    assert "ungrounded_deliverable_amount" in {e["kind"] for e in blocked["errors"]}
+    assert any("working/<analysis>.json" in h for h in blocked.get("next_step_hints", []))
+    import json
+    log_entries = [json.loads(line) for line in (case / "investigation-log.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert log_entries[-1]["error_kinds"]["ungrounded_deliverable_amount"] >= 1
+
+    bad_note.write_text("Hold payment release pending bank check.", encoding="utf-8")
+    legacy = case / "reports" / "manager-note-2026-11-04.txt"
+    legacy.write_text("Keep bank details unchanged until callback.", encoding="utf-8")
+    passed = _run("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", answer)
+    assert passed["passed"], passed["errors"]
+    assert "legacy_report_deliverable" in {w["kind"] for w in passed["warnings"]}
+    import hashlib
+    digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
+    assert (case / "reports" / "history" / f"{digest}.txt").is_file()

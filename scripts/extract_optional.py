@@ -34,9 +34,13 @@ from finmath import FinDataError, atomic_write_text, clean_text_cell, configured
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 from pdf_access import (  # noqa: E402
     add_pdf_password_options,
+    detect_pdf_signal_flags,
     extract_digital_pdf_content,
+    infer_path_date_hint,
+    load_prior_sha_set,
     pdf_reader_status,
     prefer_pdf_tables,
+    resolve_date_window,
     resolve_pdf_password,
 )
 from security_guard import (  # noqa: E402
@@ -387,10 +391,36 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 2, _missing_pkg_error("pdfplumber", "batch digital text PDF screening")
 
     pdfs = _collect_batch_pdfs(args.input, recursive=args.recursive, max_files=max(1, int(args.max_files)))
-    check_intake(pdfs)
+    dated_hints = [hint for p in pdfs if (hint := infer_path_date_hint(p))]
+    anchor_date = date.fromisoformat(max(dated_hints)) if dated_hints else None
+    since_iso, until_iso = resolve_date_window(
+        since=args.since,
+        until=args.until,
+        recent_months=int(args.recent_months or 0),
+        anchor_date=anchor_date,
+    )
+    prior_shas = load_prior_sha_set(Path(args.changed_since)) if args.changed_since else set()
+
+    selected_pdfs: list[Path] = []
+    excluded_by_window = 0
+    undated_kept = 0
+    for pdf_path in pdfs:
+        hint = infer_path_date_hint(pdf_path)
+        if not hint:
+            undated_kept += 1
+            selected_pdfs.append(pdf_path)
+            continue
+        if (since_iso and hint < since_iso) or (until_iso and hint > until_iso):
+            excluded_by_window += 1
+            continue
+        selected_pdfs.append(pdf_path)
+
+    if selected_pdfs:
+        check_intake(selected_pdfs)
 
     out_path = workspace_output_path(args.out, args.case_dir)
-    protect_inputs(out_path, pdfs)
+    if selected_pdfs:
+        protect_inputs(out_path, selected_pdfs)
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = resolve_pdf_password(args)
 
@@ -399,10 +429,15 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     ok_count = 0
     scanned_count = 0
     error_count = 0
+    skipped_unchanged = 0
     engines: set[str] = set()
 
-    for pdf_path in pdfs:
+    for pdf_path in selected_pdfs:
         digest = sha256_file(pdf_path)
+        date_hint = infer_path_date_hint(pdf_path)
+        if prior_shas and digest.lower() in prior_shas:
+            skipped_unchanged += 1
+            continue
         try:
             extracted = extract_digital_pdf_content(
                 pdf_path,
@@ -420,14 +455,16 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "source_file": pdf_path.name,
                 "resolved_path": str(pdf_path),
                 "input_sha256": digest,
+                "date_hint": date_hint,
                 "status": "error",
                 "code": code,
                 "error": msg,
                 "pages": 0,
                 "mode": "",
                 "line_count": 0,
-                "text": "",
-                "tables": [],
+                "signal_flags": [],
+                "text": "" if not args.index_only else None,
+                "tables": [] if not args.index_only else None,
                 "security_warnings": [],
             })
             continue
@@ -447,14 +484,14 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "source_file": pdf_path.name,
                 "resolved_path": str(pdf_path),
                 "input_sha256": digest,
+                "date_hint": date_hint,
                 "status": "scanned_or_empty",
                 "code": "SCANNED_PDF_UNSUPPORTED",
                 "error": "0 selectable text characters.",
                 "pages": int(extracted["page_count"]),
                 "mode": "",
                 "line_count": 0,
-                "text": "",
-                "tables": [],
+                "signal_flags": [],
                 "security_warnings": list(extracted["security_warnings"]),
             })
             continue
@@ -471,63 +508,103 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             )
             mode = "tables" if use_tables or not lines else "lines"
 
+        full_text = "\n".join(lines)
         ok_count += 1
-        doc_rec = {
+        doc_rec: dict[str, Any] = {
             "source_file": pdf_path.name,
             "resolved_path": str(pdf_path),
             "input_sha256": digest,
+            "date_hint": date_hint,
             "status": "ok",
             "pages": int(extracted["page_count"]),
             "mode": mode,
             "line_count": len(lines),
             "table_row_count": len(tables_out),
-            "text": "\n".join(lines),
-            "tables": tables_out if args.include_tables else [],
+            "first_line": lines[0][:160] if lines else "",
+            "signal_flags": detect_pdf_signal_flags(full_text),
             "security_warnings": list(extracted["security_warnings"]),
         }
+        if not args.index_only:
+            doc_rec["text"] = full_text
+            doc_rec["tables"] = tables_out if args.include_tables else []
         documents.append(doc_rec)
-        for p_idx, l_idx, line_text in extracted["line_rows"]:
-            line_records.append({
-                "source_file": pdf_path.name,
-                "input_sha256": digest,
-                "source_page": p_idx,
-                "line_no": l_idx,
-                "text": line_text,
-            })
+        if not args.index_only:
+            for p_idx, l_idx, line_text in extracted["line_rows"]:
+                line_records.append({
+                    "source_file": pdf_path.name,
+                    "input_sha256": digest,
+                    "source_page": p_idx,
+                    "line_no": l_idx,
+                    "text": line_text,
+                })
 
-    summary = {
+    summary: dict[str, Any] = {
         "files_total": len(pdfs),
+        "files_selected": len(selected_pdfs),
         "ok_count": ok_count,
         "scanned_or_empty_count": scanned_count,
         "error_count": error_count,
+        "skipped_unchanged_count": skipped_unchanged,
+        "excluded_by_window_count": excluded_by_window,
+        "undated_kept_count": undated_kept,
+        "index_only": bool(args.index_only),
         "engines": sorted(engines),
     }
+    if since_iso or until_iso:
+        summary["window"] = {
+            "since": since_iso,
+            "until": until_iso,
+            "recent_months": int(args.recent_months or 0),
+        }
 
     ext = out_path.suffix.lower()
     if ext == ".csv":
         buf = io.StringIO()
-        if args.granularity == "lines":
+        if args.granularity == "lines" and not args.index_only:
             writer = csv.DictWriter(
                 buf, fieldnames=["source_file", "input_sha256", "source_page", "line_no", "text"], lineterminator="\n"
             )
             writer.writeheader()
             writer.writerows(line_records)
         else:
-            fieldnames = [
-                "source_file",
-                "resolved_path",
-                "input_sha256",
-                "status",
-                "pages",
-                "mode",
-                "line_count",
-                "text",
-                "error",
-            ]
+            fieldnames = (
+                [
+                    "source_file",
+                    "resolved_path",
+                    "input_sha256",
+                    "date_hint",
+                    "status",
+                    "pages",
+                    "mode",
+                    "line_count",
+                    "table_row_count",
+                    "first_line",
+                    "signal_flags",
+                    "error",
+                ]
+                if args.index_only
+                else [
+                    "source_file",
+                    "resolved_path",
+                    "input_sha256",
+                    "date_hint",
+                    "status",
+                    "pages",
+                    "mode",
+                    "line_count",
+                    "signal_flags",
+                    "text",
+                    "error",
+                ]
+            )
             writer = csv.DictWriter(buf, fieldnames=fieldnames, lineterminator="\n", extrasaction="ignore")
             writer.writeheader()
             for doc in documents:
-                writer.writerow({**doc, "error": doc.get("error", "")})
+                writer.writerow({
+                    **doc,
+                    "signal_flags": ",".join(doc.get("signal_flags") or []),
+                    "error": doc.get("error", ""),
+                })
         atomic_write_text(out_path, buf.getvalue())
     elif ext == ".jsonl":
         content = "".join(json.dumps(doc, ensure_ascii=False) + "\n" for doc in documents)
@@ -1108,6 +1185,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf_batch.add_argument("--granularity", choices=("document", "lines"), default="document",
                              help="CSV row granularity when --out is .csv.")
     p_pdf_batch.add_argument("--include-tables", action="store_true", help="Include extracted table arrays in JSON/JSONL records.")
+    p_pdf_batch.add_argument("--index-only", action="store_true", help="Emit compact metadata, date hints, and signal flags without full PDF text.")
+    p_pdf_batch.add_argument("--changed-since", default="", help="Prior pdf-batch JSON/JSONL or manifest file; skip unchanged PDFs by SHA-256.")
+    p_pdf_batch.add_argument("--since", default="", help="Only process PDFs dated on or after YYYY-MM-DD (undated PDFs stay included).")
+    p_pdf_batch.add_argument("--until", default="", help="Only process PDFs dated on or before YYYY-MM-DD (undated PDFs stay included).")
+    p_pdf_batch.add_argument("--recent-months", type=int, default=0, help="Convenience calendar-month window ending at --until or latest dated PDF.")
     p_pdf_batch.add_argument("--max-files", type=int, default=500, help="Maximum PDFs per batch command (default: 500).")
     add_pdf_password_options(p_pdf_batch)
     p_pdf_batch.add_argument("--case-dir", default="")

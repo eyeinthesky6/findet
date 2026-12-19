@@ -230,3 +230,85 @@ def test_in_session_doc_lib_confirmation_gate(
             assert rc2 == 0
             assert res2["status"] == "installed"
             inst2.assert_called_once_with(ROOT / "requirements-optional.txt")
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_progressive_period_window_index_only_and_changed_since(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+
+    records = tmp_path / "records"
+    for folder, fname, lines in (
+        ("2025-11-10", "old.pdf", ["Invoice INV-OLD", "Amount USD 50.00"]),
+        ("2026-09-15", "recent.pdf", ["Invoice INV-SEP", "Please remit to new routing 031309999"]),
+        ("2026-11-06", "dup.pdf", ["Duplicate Copy INV-DUP", "Credit memo adjustment"]),
+    ):
+        dest = records / folder
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / fname).write_bytes(_build_minimal_pdf(lines))
+    (records / "undated.pdf").write_bytes(_build_minimal_pdf(["Standing policy"]))
+    (records / "ledger.csv").write_text(
+        "date,amount\n2025-11-01,10\n2026-09-01,20\n2026-11-01,30\n", encoding="utf-8"
+    )
+
+    brief = discover.inspect_sources(inputs=[records], brief=True, nested=True, recent_months=3)
+    assert brief["window"]["since"] == "2026-09-01"
+    assert brief["excluded_by_window_count"] == 1
+    assert "full financial-year" in brief["period_guidance"]
+    ledger_pkt = next(item for item in brief["files"] if item["file"] == "ledger.csv")
+    assert ledger_pkt["observed_months"][0]["month_counts"] == {
+        "2026-11": 1,
+        "2026-09": 1,
+        "2025-11": 1,
+    }
+
+    idx_out = ws / "working" / "pdf_index.jsonl"
+    args_idx = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(records),
+        "--recursive",
+        "--index-only",
+        "--recent-months",
+        "3",
+        "--out",
+        str(idx_out),
+    ])
+    rc, res = extract_optional.cmd_pdf_batch(args_idx)
+    assert rc == 0
+    assert res["index_only"] is True
+    assert res["excluded_by_window_count"] == 1
+    assert res["undated_kept_count"] == 1
+    assert res["ok_count"] == 3
+    rows = [json.loads(line) for line in idx_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    by_name = {r["source_file"]: r for r in rows}
+    assert "text" not in by_name["recent.pdf"]
+    assert "bank_change" in by_name["recent.pdf"]["signal_flags"]
+    assert "duplicate_or_copy" in by_name["dup.pdf"]["signal_flags"]
+    assert "credit_or_reversal" in by_name["dup.pdf"]["signal_flags"]
+
+    # Repeat drop: add one new PDF, ensure prior 3 unchanged PDFs are skipped
+    (records / "2026-11-06" / "new_fri.pdf").write_bytes(_build_minimal_pdf(["Invoice INV-FRI", "Amount USD 99.00"]))
+    inc_out = ws / "working" / "pdf_inc.jsonl"
+    args_inc = extract_optional.build_parser().parse_args([
+        "pdf-batch",
+        "--input",
+        str(records),
+        "--recursive",
+        "--index-only",
+        "--recent-months",
+        "3",
+        "--changed-since",
+        str(idx_out),
+        "--out",
+        str(inc_out),
+    ])
+    rc2, res2 = extract_optional.cmd_pdf_batch(args_inc)
+    assert rc2 == 0
+    assert res2["skipped_unchanged_count"] == 3
+    assert res2["ok_count"] == 1
+    inc_rows = [json.loads(line) for line in inc_out.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert [r["source_file"] for r in inc_rows] == ["new_fri.pdf"]

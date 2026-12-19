@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import getpass
 import importlib.util
+import json
 import os
 import re
 import sys
 import warnings
 from collections.abc import Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,97 @@ from skill_package import dependency_command
 
 _SKILLS_REQ_FILE = Path(__file__).resolve().parent.parent / "requirements-optional.txt"
 _MULTI_GAP_RE = re.compile(r" {3,}")
+_ISO_DATE_RE = re.compile(r"(?<!\d)(20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)")
+_PDF_SIGNAL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("bank_change", re.compile(r"\b(?:routing|bank account|remit to|wire transfer|ifsc|account number)\b", re.IGNORECASE)),
+    ("credit_or_reversal", re.compile(r"\b(?:credit memo|credit note|cancelled|canceled|revised|corrected|replacement)\b", re.IGNORECASE)),
+    ("duplicate_or_copy", re.compile(r"\b(?:duplicate|copy)\b", re.IGNORECASE)),
+)
+
+
+def infer_path_date_hint(path: Path) -> str:
+    """Return the last unambiguous YYYY-MM-DD date appearing in a file or folder path."""
+    matches = _ISO_DATE_RE.findall(path.as_posix())
+    for candidate in reversed(matches):
+        try:
+            date.fromisoformat(candidate)
+            return str(candidate)
+        except ValueError:
+            continue
+    return ""
+
+
+def resolve_date_window(
+    *,
+    since: str = "",
+    until: str = "",
+    recent_months: int = 0,
+    anchor_date: date | None = None,
+) -> tuple[str, str]:
+    """Validate optional ISO date bounds or compute a calendar-month recent window."""
+    since_clean = since.strip()
+    until_clean = until.strip()
+    if since_clean:
+        try:
+            date.fromisoformat(since_clean)
+        except ValueError as exc:
+            raise FinDataError(f"Invalid --since date '{since_clean}'. Use YYYY-MM-DD.") from exc
+    if until_clean:
+        try:
+            date.fromisoformat(until_clean)
+        except ValueError as exc:
+            raise FinDataError(f"Invalid --until date '{until_clean}'. Use YYYY-MM-DD.") from exc
+    if recent_months < 0:
+        raise FinDataError("--recent-months must be zero or positive.")
+    if recent_months > 0 and not since_clean:
+        ref = date.fromisoformat(until_clean) if until_clean else (anchor_date or date.today())
+        total_months = (ref.year * 12 + (ref.month - 1)) - (recent_months - 1)
+        year, month_idx = divmod(total_months, 12)
+        since_clean = date(year, month_idx + 1, 1).isoformat()
+    if since_clean and until_clean and since_clean > until_clean:
+        raise FinDataError(f"Invalid date window: --since '{since_clean}' is after --until '{until_clean}'.")
+    return since_clean, until_clean
+
+
+def load_prior_sha_set(prior_path: Path) -> set[str]:
+    """Load SHA-256 hashes from a prior pdf-batch JSON/JSONL or manifest JSON file."""
+    target = prior_path.expanduser().resolve()
+    if not target.is_file():
+        raise FinDataError(f"--changed-since file not found: '{target}'.")
+    raw = target.read_text(encoding="utf-8")
+    items: list[Any]
+    if target.suffix.lower() == ".jsonl":
+        items = [json.loads(line) for line in raw.splitlines() if line.strip()]
+    else:
+        loaded = json.loads(raw)
+        if isinstance(loaded, dict):
+            if isinstance(loaded.get("documents"), list):
+                items = loaded["documents"]
+            elif isinstance(loaded.get("files"), list):
+                items = loaded["files"]
+            elif isinstance(loaded.get("evidence"), list):
+                items = loaded["evidence"]
+            else:
+                items = []
+        elif isinstance(loaded, list):
+            items = loaded
+        else:
+            items = []
+    hashes: set[str] = set()
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        digest = str(entry.get("input_sha256") or entry.get("sha256") or "").strip().lower()
+        if digest:
+            hashes.add(digest)
+    return hashes
+
+
+def detect_pdf_signal_flags(text: str) -> list[str]:
+    """Return lightweight keyword leads from extracted PDF text without making conduct claims."""
+    if not text:
+        return []
+    return [name for name, pattern in _PDF_SIGNAL_RULES if pattern.search(text)]
 
 
 def pdf_reader_status() -> dict[str, bool]:

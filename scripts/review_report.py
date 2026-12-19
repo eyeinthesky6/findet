@@ -164,7 +164,7 @@ _CURRENCY_PREFIX_RE = re.compile(
 )
 
 _CURRENCY_SUFFIX_RE = re.compile(
-    rf"{_MONEY_NUMBER}"
+    rf"(?<![A-Za-z0-9_.]){_MONEY_NUMBER}"
     r"(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?|k\b))?"
     rf"\s+(?P<code>{CURRENCY_CODE_PATTERN})\b",
     re.IGNORECASE,

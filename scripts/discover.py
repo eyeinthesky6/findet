@@ -267,7 +267,14 @@ def _brief_sources(inputs: list[Path | str], nested: bool = False) -> dict[str, 
     pdf_count = 0
     for input_number, item in enumerate(inputs, 1):
         path = Path(item).expanduser()
-        for src in _brief_entries(path, nested):
+        entries = sorted(
+            _brief_entries(path, nested),
+            key=lambda src: (
+                not src.is_dir() and src.suffix.lower() == ".pdf",
+                (src.relative_to(path).as_posix() if path != src else src.name).casefold(),
+            ),
+        )
+        for src in entries:
             is_pdf = not src.is_dir() and src.suffix.lower() == ".pdf"
             if is_pdf:
                 pdf_count += 1

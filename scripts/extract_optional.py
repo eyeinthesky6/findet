@@ -618,6 +618,11 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         **summary,
         "coverage": "Verify column mapping, units, signs and exceptions against individual PDFs before relying on batch extracts.",
     }
+    if not args.index_only and len(selected_pdfs) >= 25:
+        res["tip"] = (
+            "For large or repeated PDF folders, pass --index-only first (and --changed-since on repeat drops) "
+            "to screen metadata and signal flags without emitting full text payloads."
+        )
     if args.case_dir:
         append_journal_entry(
             Path(args.case_dir).expanduser(),

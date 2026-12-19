@@ -2,6 +2,8 @@
 
 ## Owner outcomes and repeatability
 
+The [Business Bench founder trial](audit/2026-12-17_business-bench.md) on `codex/finance-simulator-plan` tested FinDet `fa3e980`. Codex played the founder across three invoice deliveries and a read-only return. Repeat on an unseen seed with private storage from the start, explicit date sources and measured retries. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
+
 Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
 
 Use the case journal and its rebuildable SQLite index to retain omitted comparisons, agent observations, dispositions and private deliverables. Extend the saved review and restart paths with proportionate CFO checks, competing evidence and outcome ownership. Keep assessment and materiality with the agent. Blind successive-month trials must score the actual answer, supporting work, continuity and authority separately, including misses and adverse changes. Keep test keys outside the business workspace and product package. Recheck fixes with a fresh agent.

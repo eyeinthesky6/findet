@@ -293,7 +293,8 @@ def _brief_sources(
     prior_shas = load_prior_sha_set(Path(changed_since)) if changed_since else set()
     collected: list[tuple[int, Path, Path]] = []
     for input_number, item in enumerate(inputs, 1):
-        path = Path(item).expanduser()
+        raw_path = Path(item).expanduser()
+        path = raw_path if raw_path.is_symlink() else raw_path.resolve()
         for src in _brief_entries(path, nested):
             collected.append((input_number, path, src))
     dated_hints = [h for _, _, src in collected if (h := infer_path_date_hint(src))]

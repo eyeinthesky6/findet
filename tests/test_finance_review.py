@@ -194,6 +194,10 @@ def test_finish_blocks_ungrounded_deliverables_and_archives_legacy_reports(tmp_p
     _run("case_manager.py", "report", "--case-dir", case)
     blocked = _run("review_report.py", "--case-dir", case, "--finish", "--allow-open-tasks", "--summary-file", answer, expected=1)
     assert "ungrounded_deliverable_amount" in {e["kind"] for e in blocked["errors"]}
+    assert any("working/<analysis>.json" in h for h in blocked.get("next_step_hints", []))
+    import json
+    log_entries = [json.loads(line) for line in (case / "investigation-log.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert log_entries[-1]["error_kinds"]["ungrounded_deliverable_amount"] >= 1
 
     bad_note.write_text("Hold payment release pending bank check.", encoding="utf-8")
     legacy = case / "reports" / "manager-note-2026-11-04.txt"

@@ -1803,6 +1803,25 @@ def review_case_deliverables(
         "errors": errors,
         "warnings": warnings,
     }
+    if not passed:
+        hints: list[str] = []
+        if not allow_open_tasks and any(
+            e.get("kind") == "unresolved_gap" and e.get("gap_kind") == "incomplete_task"
+            for e in errors
+        ):
+            hints.append(
+                "For an interim checkpoint where remaining owner-action tasks are explicitly disclosed, rerun with --allow-open-tasks."
+            )
+        if any(
+            e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"}
+            for e in errors
+        ):
+            hints.append(
+                "Save deterministic totals with explicit \"currency\" in <case>/working/<analysis>.json and log inspected sources with "
+                "case_manager.py log --action analyze --evidence-id <EV-...> --outputs-json '{\"out_file\": \"working/<analysis>.json\"}'."
+            )
+        if hints:
+            result["next_step_hints"] = hints
 
     if finish and passed and resolved_summary:
         digest = hashlib.sha256(output_bytes).hexdigest()
@@ -1858,6 +1877,7 @@ def review_case_deliverables(
                 "passed": passed,
                 "error_count": len(errors),
                 "warning_count": len(warnings),
+                **({"error_kinds": {k: sum(1 for e in errors if e.get("kind") == k) for k in sorted({str(e.get("kind") or "unknown") for e in errors})}} if errors else {}),
                 "report_path": result["report_path"],
                 "xlsx_path": result["xlsx_path"],
                 "summary_file": result["summary_file"],

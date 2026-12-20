@@ -88,7 +88,11 @@ Local checkout (archived 2026-12-19 when its worktree was retired): `C:\Users\Si
 
 ---
 
-## 5. Recommended Execution Order
+## 5. Combined season simulator
+
+Multi-episode, executor-applied seasons (turn-by-turn consequences, callback transcripts, balances and budget-vs-actual staged from the simulator's own reports, state-based grading): see [SEASON-SIMULATOR.md](SEASON-SIMULATOR.md) and `eval/season_harness.py`. v1 executor covers `payment-run`; smoke-verified 2026-12-20 (oracle decisions grade 2/2 + 2/2 + 7/7 vs upstream projections).
+
+## 6. Recommended Execution Order
 
 1. ~~**Merge `0c0d316` (`fix/review-retries-and-india-eval` → `main`)** and reinstall FinDet locally + benchmark copy.~~ **Done 2026-12-19** (PR #65 `ddae827`, plus PR #63 `5228903` and docs PR #66 `d7c4dc0`; reinstalled from `d7c4dc0`).
 2. ~~**Run interactive Indian founder Hermes trial** on `AnujSureshkumar/synthetic-finance-data` (June 2026: GL + GSTR-2B + `purchase_register_books` + `salary_register_202606` + `lease_schedule` + `12` invoice PDFs, `--max-turns 100`).~~ **Done 2026-12-20** — see §4 (`fd-india-main-nous`, all 21 GST exceptions exact, GL cut-off and synthetic PDFs caught, `--finish` failure disclosed).

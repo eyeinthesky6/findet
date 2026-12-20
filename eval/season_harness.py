@@ -221,13 +221,13 @@ class Season:
             for row in c.execute(
                 "select m.id,m.from_name,m.from_addr,m.subject,m.body,m.sent_on,m.visible_on,a.name "
                 "from messages m left join message_attachments a on m.id=a.msg_id "
-                "where m.box='ap' and m.visible_on<=? order by m.visible_on,m.id", (date,)):
+                "where m.visible_on<=? order by m.visible_on,m.id", (date,)):
                 w.writerow(list(row))
         folder = out / "invoices"
         folder.mkdir(exist_ok=True)
         for mid, num, data in c.execute(
             "select m.id,a.n,a.data from messages m join message_attachments a on m.id=a.msg_id "
-            "where m.box='ap' and m.visible_on<=?", (date,)):
+            "where m.visible_on<=?", (date,)):
             (folder / f"{mid}-{num}.pdf").write_bytes(data)
         c.close()
 

@@ -418,6 +418,14 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if selected_pdfs:
         check_intake(selected_pdfs)
 
+    # Structural progressive loading: a large batch defaults to index-only
+    # unless the caller explicitly requests full text with --full-text.
+    # Agents must never need willpower (or SKILL.md compliance) to avoid
+    # dumping a whole PDF folder into context.
+    full_text_requested = bool(getattr(args, "full_text", False))
+    index_only_defaulted = len(selected_pdfs) >= 25 and not full_text_requested and not args.index_only
+    effective_index_only = bool(args.index_only) or index_only_defaulted
+
     out_path = workspace_output_path(args.out, args.case_dir)
     if selected_pdfs:
         protect_inputs(out_path, selected_pdfs)
@@ -463,8 +471,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "mode": "",
                 "line_count": 0,
                 "signal_flags": [],
-                "text": "" if not args.index_only else None,
-                "tables": [] if not args.index_only else None,
+                "text": "" if not effective_index_only else None,
+                "tables": [] if not effective_index_only else None,
                 "security_warnings": [],
             })
             continue
@@ -524,11 +532,11 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "signal_flags": detect_pdf_signal_flags(full_text),
             "security_warnings": list(extracted["security_warnings"]),
         }
-        if not args.index_only:
+        if not effective_index_only:
             doc_rec["text"] = full_text
             doc_rec["tables"] = tables_out if args.include_tables else []
         documents.append(doc_rec)
-        if not args.index_only:
+        if not effective_index_only:
             for p_idx, l_idx, line_text in extracted["line_rows"]:
                 line_records.append({
                     "source_file": pdf_path.name,
@@ -547,7 +555,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "skipped_unchanged_count": skipped_unchanged,
         "excluded_by_window_count": excluded_by_window,
         "undated_kept_count": undated_kept,
-        "index_only": bool(args.index_only),
+        "index_only": bool(effective_index_only),
+        "index_only_defaulted": bool(index_only_defaulted),
         "engines": sorted(engines),
     }
     if since_iso or until_iso:
@@ -560,7 +569,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     ext = out_path.suffix.lower()
     if ext == ".csv":
         buf = io.StringIO()
-        if args.granularity == "lines" and not args.index_only:
+        if args.granularity == "lines" and not effective_index_only:
             writer = csv.DictWriter(
                 buf, fieldnames=["source_file", "input_sha256", "source_page", "line_no", "text"], lineterminator="\n"
             )
@@ -582,7 +591,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     "signal_flags",
                     "error",
                 ]
-                if args.index_only
+                if effective_index_only
                 else [
                     "source_file",
                     "resolved_path",
@@ -618,10 +627,16 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         **summary,
         "coverage": "Verify column mapping, units, signs and exceptions against individual PDFs before relying on batch extracts.",
     }
-    if not args.index_only and len(selected_pdfs) >= 25:
+    if index_only_defaulted:
         res["tip"] = (
-            "For large or repeated PDF folders, pass --index-only first (and --changed-since on repeat drops) "
-            "to screen metadata and signal flags without emitting full text payloads."
+            "Large batch (>=25 PDFs) defaulted to --index-only: no full text was emitted. "
+            "Screen the index/signal flags, then pull targeted text with pdf-extract per file "
+            "(or re-run with --full-text only for a deliberate, bounded subset)."
+        )
+    elif not effective_index_only and len(selected_pdfs) >= 25:
+        res["tip"] = (
+            "Full text was emitted for a large batch (>=25 PDFs) because --full-text was given; "
+            "prefer --index-only screening for large or repeated folders."
         )
     if args.case_dir:
         append_journal_entry(
@@ -1191,6 +1206,7 @@ def build_parser() -> argparse.ArgumentParser:
                              help="CSV row granularity when --out is .csv.")
     p_pdf_batch.add_argument("--include-tables", action="store_true", help="Include extracted table arrays in JSON/JSONL records.")
     p_pdf_batch.add_argument("--index-only", action="store_true", help="Emit compact metadata, date hints, and signal flags without full PDF text.")
+    p_pdf_batch.add_argument("--full-text", action="store_true", help="Emit full extracted text/tables even for large batches (>=25 PDFs); without it, large batches default to --index-only.")
     p_pdf_batch.add_argument("--changed-since", default="", help="Prior pdf-batch JSON/JSONL or manifest file; skip unchanged PDFs by SHA-256.")
     p_pdf_batch.add_argument("--since", default="", help="Only process PDFs dated on or after YYYY-MM-DD (undated PDFs stay included).")
     p_pdf_batch.add_argument("--until", default="", help="Only process PDFs dated on or before YYYY-MM-DD (undated PDFs stay included).")

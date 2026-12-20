@@ -189,6 +189,45 @@ def test_pdf_batch_and_discover_prioritizes_tables_over_many_pdfs(
     assert any("INV-001" in r["text"] for r in csv_rows)
 
 
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_pdf_batch_large_batch_defaults_to_index_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for idx in range(1, 26):
+        (inbox / f"doc_{idx:03d}.pdf").write_bytes(
+            _build_minimal_pdf([f"Invoice INV-{idx:03d}", f"Amount USD {idx * 10:.2f}"]))
+
+    out_jsonl = ws / "batch.jsonl"
+    args = extract_optional.build_parser().parse_args([
+        "pdf-batch", "--input", str(inbox), "--out", str(out_jsonl),
+        "--allow-non-private-dir",
+    ])
+    rc, payload = extract_optional.cmd_pdf_batch(args)
+    assert rc == 0
+    assert payload["index_only"] is True
+    assert payload["index_only_defaulted"] is True
+    rows = [json.loads(line) for line in out_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows) == 25
+    assert all("text" not in r or r.get("text") in (None, "") for r in rows)
+
+    args_full = extract_optional.build_parser().parse_args([
+        "pdf-batch", "--input", str(inbox), "--out", str(ws / "batch_full.jsonl"),
+        "--allow-non-private-dir", "--full-text",
+    ])
+    rc_full, payload_full = extract_optional.cmd_pdf_batch(args_full)
+    assert rc_full == 0
+    assert payload_full["index_only"] is False
+    assert payload_full["index_only_defaulted"] is False
+    rows_full = [json.loads(line) for line in
+                 (ws / "batch_full.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert any("INV-001" in (r.get("text") or "") for r in rows_full)
+
+
 def test_in_session_doc_lib_confirmation_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

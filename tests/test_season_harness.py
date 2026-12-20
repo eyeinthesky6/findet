@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-import pytest
+from pytest_support import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
 from season_harness import Season, compare_projections  # noqa: E402

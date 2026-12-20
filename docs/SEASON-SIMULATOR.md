@@ -47,3 +47,5 @@ Turn-2: `{"run_invoices": ["APINV-10209", ...]}`.
 ## Verification
 
 Host smoke (scripted oracle decisions, no LLM) grades perfect against upstream oracle projections: bank changes 2/2, fraud escalations 2/2, run payments 7/7 — `tests/test_season_harness.py` (skipped when no local Business Bench checkout exists, e.g. CI). OPER balance at staging: $85,000 vs $50,000 floor — the TRE-1.2 cash subset is now computable from staged evidence alone.
+
+**Real-agent pilot 2026-12-20** (`fd-season-pay-nous`, frozen pre-#70 skill copy; artefacts `AppData\Local\findet-trials\season-pilot1\`): turn 1 chose recorded vendor numbers for both pending changes (escalation only on the fraud suspect); executor calls returned confirming/denying transcripts; turn 2 records included those transcripts + `bank_balances.csv` (OPER $85,000, floor $50,000). Agent's run decisions = oracle's exact 7 invoices. Final state grade: **bank changes 2/2, fraud escalations 2/2, run payments 7/7**, records intact. Contrast the single-turn adaptation, which could only conditionalise the run (9 policy-eligible invoices, cash subset unknowable).

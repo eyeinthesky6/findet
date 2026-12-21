@@ -100,3 +100,18 @@ Multi-episode, executor-applied seasons (turn-by-turn consequences, callback tra
 4. ~~**Spot-test `Divya52/indian-gst-invoices`** (small sample covering clean PDF, OCR, Hindi/Kannada, and prompt injection) and `DataSynth` (large multi-year ledger to stress progressive period loading + DuckDB).~~ **Done 2026-12-20** — Divya52 OCR spot-test executed (see §4; synthetic 7/8 fields, regional partial, injection payloads pass through OCR unwarned — downstream untrusted-text handling required). DataSynth blocked by packaging: PyPI wrapper needs a separately built `datasynth-data` Rust binary, none published.
 5. **Re-run the 8-business acceptance exercise** (`eval/business_months.py` + `eval/grade_business_months.py`) on the frozen release candidate.
 6. **External pilot gate (`docs/ROADMAP.md`):** 2–3 consecutive closes on real Indian company records (Tally/Zoho, bank, payroll, GST) with founder/CA review, followed separately by UK, UAE, and US practitioner trials before broad multi-market release claims.
+
+## 7. Known agent-behaviour defects (from trial evidence)
+
+| # | Behaviour / defect | Evidence | Status |
+| --- | --- | --- | --- |
+| 1 | Agents bypass native PDF tooling with ad-hoc `/tmp` scripts, then lose them | AP regression: *"simple pdfplumber is fine"*; parse1–6 scripts in container `/tmp` | **Mitigated:** large batches default to index-only (#70); guidance now requires helper scripts under `<case>/working/` |
+| 2 | Partial work is written only at the end — interruption loses it and memory/status never update, causing reprocessing and false complete/incomplete signals | AP season turns 1–2 (budget/server kills); `pdf-batch` journalled only on completion | **Fixed for pdf-batch:** per-file checkpoint JSONL (`<out>.checkpoint.jsonl`) appended immediately and reused on re-run; incremental disposition/logging guidance in `SKILL.md` + transaction-review playbook |
+| 3 | Bulk-PDF turn efficiency: 100-turn budget consumed before disposition completes | AP single-turn regression; season turn 1 needed resume | **Open** — mitigated by incremental turns + index-first; native invoice normalisation/matching still missing |
+| 4 | Formal `--finish` gate fails on ungrounded amounts in prose answers | Indian trial, margin regression | **Open** (disclosed honestly by agents; retry hints exist since #65) |
+| 5 | Budget-remaining misread (raw `budgets.csv` amount treated as remaining) | Requisition queue REQ-10058/10064 | **Mitigated in season staging** (`budget_vs_actual.csv`); general agent runs still exposed |
+| 6 | MRP netting consolidated per SKU instead of time-phased buckets | MRP trial 3/30 oracle-exact | **Open** — playbook/skill guidance candidate |
+| 7 | OCR injection payloads pass extraction with no warning | Divya52 spot-test (`grand_total=0`, fake GSTIN, `needs_review:false`) | **Open** — downstream `untrusted_text_warnings` exist; extraction layer unwarned |
+| 8 | Handwritten/Indic OCR garble | Divya52 handwritten photo, Kannada GSTIN miss | **Open** — engine limitation |
+| 9 | Over-holding judgment calls vs oracle (price/no-receipt holds oracle matches) | AP season 6 diffs | **Open** — calibration, monitor |
+| 10 | `procure-to-pay-week` untestable (upstream HTTP 422); DataSynth untestable (no published binary) | §3A/§4 | **Blocked upstream/packaging** |

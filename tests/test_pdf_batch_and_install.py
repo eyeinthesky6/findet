@@ -228,6 +228,39 @@ def test_pdf_batch_large_batch_defaults_to_index_only(
     assert any("INV-001" in (r.get("text") or "") for r in rows_full)
 
 
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_pdf_batch_checkpoint_resumes_partial_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    for idx in range(1, 4):
+        (inbox / f"doc_{idx:03d}.pdf").write_bytes(
+            _build_minimal_pdf([f"Invoice INV-{idx:03d}", f"Amount USD {idx * 10:.2f}"]))
+
+    out_jsonl = ws / "batch.jsonl"
+    argv = ["pdf-batch", "--input", str(inbox), "--out", str(out_jsonl), "--allow-non-private-dir"]
+    rc, payload = extract_optional.cmd_pdf_batch(extract_optional.build_parser().parse_args(argv))
+    assert rc == 0
+    assert payload["ok_count"] == 3
+    assert payload["checkpoint_skipped_count"] == 0
+    checkpoint = Path(str(out_jsonl) + ".checkpoint.jsonl")
+    assert checkpoint.is_file()
+    assert len(checkpoint.read_text(encoding="utf-8").splitlines()) == 3
+
+    # Re-run (e.g. after an interruption): everything comes from checkpoint.
+    rc2, payload2 = extract_optional.cmd_pdf_batch(extract_optional.build_parser().parse_args(argv))
+    assert rc2 == 0
+    assert payload2["checkpoint_skipped_count"] == 3
+    assert payload2["ok_count"] == 3
+    rows2 = [json.loads(line) for line in out_jsonl.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert len(rows2) == 3
+    assert {r["source_file"] for r in rows2} == {"doc_001.pdf", "doc_002.pdf", "doc_003.pdf"}
+
+
 def test_in_session_doc_lib_confirmation_gate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

@@ -438,13 +438,59 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     scanned_count = 0
     error_count = 0
     skipped_unchanged = 0
+    checkpoint_skipped = 0
     engines: set[str] = set()
+
+    # Partial-progress memory: each finished file is appended to a checkpoint
+    # JSONL immediately, so an interrupted batch resumes from the checkpoint
+    # instead of repeating (or silently losing) completed work.
+    checkpoint_path = (
+        Path(args.checkpoint) if getattr(args, "checkpoint", "")
+        else Path(str(out_path) + ".checkpoint.jsonl")
+    )
+    if not getattr(args, "no_checkpoint", False):
+        checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint_map: dict[str, dict[str, Any]] = {}
+    if not getattr(args, "no_checkpoint", False) and checkpoint_path.is_file():
+        for _line in checkpoint_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            _line = _line.strip()
+            if not _line:
+                continue
+            try:
+                _entry = json.loads(_line)
+            except ValueError:
+                continue
+            _doc = _entry.get("document") or {}
+            _sha = str(_doc.get("input_sha256") or "").lower()
+            if _sha:
+                checkpoint_map[_sha] = _entry
+
+    def _record(doc: dict[str, Any], file_lines: list[dict[str, Any]]) -> None:
+        documents.append(doc)
+        line_records.extend(file_lines)
+        if not getattr(args, "no_checkpoint", False):
+            entry = {"document": doc, "lines": file_lines}
+            with checkpoint_path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     for pdf_path in selected_pdfs:
         digest = sha256_file(pdf_path)
         date_hint = infer_path_date_hint(pdf_path)
         if prior_shas and digest.lower() in prior_shas:
             skipped_unchanged += 1
+            continue
+        _cached = checkpoint_map.get(digest.lower())
+        if _cached is not None:
+            _doc = _cached.get("document") or {}
+            documents.append(_doc)
+            line_records.extend(_cached.get("lines") or [])
+            if _doc.get("status") == "error":
+                error_count += 1
+            elif _doc.get("status") == "scanned_or_empty":
+                scanned_count += 1
+            else:
+                ok_count += 1
+            checkpoint_skipped += 1
             continue
         try:
             extracted = extract_digital_pdf_content(
@@ -459,7 +505,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             code = "PASSWORD_PROTECTED_PDF" if "[PASSWORD_PROTECTED_PDF]" in msg else (
                 "UNSAFE_PDF_ACTIVE_CONTENT" if "[UNSAFE_PDF_ACTIVE_CONTENT]" in msg else "PDF_READ_ERROR"
             )
-            documents.append({
+            _record({
                 "source_file": pdf_path.name,
                 "resolved_path": str(pdf_path),
                 "input_sha256": digest,
@@ -474,7 +520,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "text": "" if not effective_index_only else None,
                 "tables": [] if not effective_index_only else None,
                 "security_warnings": [],
-            })
+            }, [])
             continue
 
         if sha256_file(pdf_path) != digest:
@@ -488,7 +534,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         ]
         if int(extracted["total_text_chars"]) == 0 and not tables_out:
             scanned_count += 1
-            documents.append({
+            _record({
                 "source_file": pdf_path.name,
                 "resolved_path": str(pdf_path),
                 "input_sha256": digest,
@@ -501,7 +547,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 "line_count": 0,
                 "signal_flags": [],
                 "security_warnings": list(extracted["security_warnings"]),
-            })
+            }, [])
             continue
 
         multi = sum(sum(bool(c) for c in row["cells"]) >= 2 for row in tables_out)
@@ -535,16 +581,17 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if not effective_index_only:
             doc_rec["text"] = full_text
             doc_rec["tables"] = tables_out if args.include_tables else []
-        documents.append(doc_rec)
+        file_lines: list[dict[str, Any]] = []
         if not effective_index_only:
             for p_idx, l_idx, line_text in extracted["line_rows"]:
-                line_records.append({
+                file_lines.append({
                     "source_file": pdf_path.name,
                     "input_sha256": digest,
                     "source_page": p_idx,
                     "line_no": l_idx,
                     "text": line_text,
                 })
+        _record(doc_rec, file_lines)
 
     summary: dict[str, Any] = {
         "files_total": len(pdfs),
@@ -557,6 +604,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "undated_kept_count": undated_kept,
         "index_only": bool(effective_index_only),
         "index_only_defaulted": bool(index_only_defaulted),
+        "checkpoint_skipped_count": checkpoint_skipped,
+        "checkpoint_file": "" if getattr(args, "no_checkpoint", False) else str(checkpoint_path),
         "engines": sorted(engines),
     }
     if since_iso or until_iso:
@@ -1208,6 +1257,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf_batch.add_argument("--index-only", action="store_true", help="Emit compact metadata, date hints, and signal flags without full PDF text.")
     p_pdf_batch.add_argument("--full-text", action="store_true", help="Emit full extracted text/tables even for large batches (>=25 PDFs); without it, large batches default to --index-only.")
     p_pdf_batch.add_argument("--changed-since", default="", help="Prior pdf-batch JSON/JSONL or manifest file; skip unchanged PDFs by SHA-256.")
+    p_pdf_batch.add_argument("--checkpoint", default="", help="Partial-progress checkpoint JSONL (default: <out>.checkpoint.jsonl); finished files are appended immediately and reused on re-run.")
+    p_pdf_batch.add_argument("--no-checkpoint", action="store_true", help="Disable checkpoint writing/reuse for this batch.")
     p_pdf_batch.add_argument("--since", default="", help="Only process PDFs dated on or after YYYY-MM-DD (undated PDFs stay included).")
     p_pdf_batch.add_argument("--until", default="", help="Only process PDFs dated on or before YYYY-MM-DD (undated PDFs stay included).")
     p_pdf_batch.add_argument("--recent-months", type=int, default=0, help="Convenience calendar-month window ending at --until or latest dated PDF.")

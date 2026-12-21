@@ -1,6 +1,6 @@
 # Development, testing, type-checking, property-testing, and security audit tools for FinDet.
 # Never required at runtime for installed FinDet skills.
-ruff>=0.17.7
+ruff>=0.17.8
 mypy>=2.5.0
 bandit>=1.9.4
 hypothesis>=6.177.1

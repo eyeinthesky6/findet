@@ -336,6 +336,23 @@ def test_new_payout_explanation_retires_exact_legacy_lead_and_blocks_replay(tmp_
     assert "superseded_bulk_payout_finding" in _run("review_report.py", "--case-dir", case).stdout
 
 
+def test_grounding_collects_ebitda_income_expense_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    review = _import_mutation_target("review_report", monkeypatch)
+    grounded: dict[str, set[Decimal]] = {}
+    review._collect_grounded_decimals(
+        {"currency": "INR", "gl": {"ebitda": "16146401", "core_ebitda": "6381137",
+                                   "other_income": "9765264", "operating_expenses": "227667593",
+                                   "product_core_ebitda": "-414666"}},
+        grounded, currency="")
+    assert Decimal("16146401") in grounded["INR"]
+    assert Decimal("6381137") in grounded["INR"]
+    assert Decimal("9765264") in grounded["INR"]
+    assert Decimal("227667593") in grounded["INR"]
+    # Magnitude cited for a negative-carried loss still grounds.
+    mention = {"value": Decimal("414666"), "scaled": False, "tolerance": Decimal("0")}
+    assert review._is_amount_grounded(mention, grounded["INR"])
+
+
 @pytest.mark.parametrize(("changes", "expected"), [
     ([{**CHANGE, "approved_by": "MAKER"}], "self_approved_change"),
     ([{**CHANGE, "approval_date": "2026-04-10"}], "event_order_unresolved"),

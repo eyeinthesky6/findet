@@ -35,6 +35,7 @@ from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: 
 from pdf_access import (  # noqa: E402
     add_pdf_password_options,
     detect_pdf_signal_flags,
+    detect_untrusted_instruction_text,
     extract_digital_pdf_content,
     infer_path_date_hint,
     load_prior_sha_set,
@@ -781,6 +782,11 @@ def cmd_ocr_pdf(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         }
         for _, vals in rows_with_hdr[1:]
     ]
+    _ocr_text_by_page: dict[int, str] = {}
+    for _rec in records:
+        _ocr_text_by_page.setdefault(int(_rec["source_page"]), "")
+        _ocr_text_by_page[int(_rec["source_page"])] += str(_rec["text"]) + "\n"
+    security_warnings.extend(detect_untrusted_instruction_text(_ocr_text_by_page))
     confs = [float(r["confidence"]) for r in records]
     avg_conf = round(sum(confs) / len(confs), 3) if confs else 0.0
     low_conf = sum(1 for c in confs if c < 0.80)

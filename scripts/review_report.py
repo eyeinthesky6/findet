@@ -1816,13 +1816,19 @@ def review_case_deliverables(
             hints.append(
                 "For an interim checkpoint where remaining owner-action tasks are explicitly disclosed, rerun with --allow-open-tasks."
             )
-        if any(
-            e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"}
+        ungrounded_raws = list(dict.fromkeys(
+            str(e.get("raw"))
             for e in errors
-        ):
+            if e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"} and e.get("raw")
+        ))
+        if ungrounded_raws:
+            shown = ", ".join(ungrounded_raws[:8])
+            more = f" and {len(ungrounded_raws) - 8} more" if len(ungrounded_raws) > 8 else ""
             hints.append(
-                "Save deterministic totals with explicit \"currency\" in <case>/working/<analysis>.json and log inspected sources with "
-                "case_manager.py log --action analyze --evidence-id <EV-...> --outputs-json '{\"out_file\": \"working/<analysis>.json\"}'."
+                f"Ungrounded amounts already in the draft: {shown}{more}. Add each as a numeric money field "
+                "(for example \"total\": 123456) with explicit \"currency\" in <case>/working/<analysis>.json, "
+                "log it with case_manager.py log --action analyze --evidence-id <EV-...> "
+                "--outputs-json '{\"out_file\": \"working/<analysis>.json\"}', then rerun --finish."
             )
         if hints:
             result["next_step_hints"] = hints

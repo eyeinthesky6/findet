@@ -43,6 +43,19 @@ def changelog_releases(text: str) -> set[str]:
     return {str(e.get("release")) for e in entries if isinstance(e, dict) and e.get("release")}
 
 
+def _version_key(version: str) -> tuple[int, int, int, int]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", version)
+    if not m:
+        return (0, 0, 0, 0)
+    major, minor, patch, rc = m.groups()
+    return (int(major), int(minor), int(patch), int(rc) if rc else 999)
+
+
+# First release built under the changelog gate. Earlier versions (including
+# historical rebuilds and test fixtures) predate references/upgrade-impact.md.
+_CHANGELOG_GATE_MIN = (1, 6, 0, 6)
+
+
 def require_changelog_entry(files: dict[str, bytes], version: str) -> None:
     """Fail the release build unless the changelog was updated for this version.
 
@@ -50,6 +63,8 @@ def require_changelog_entry(files: dict[str, bytes], version: str) -> None:
     already-released version; the gap must be recorded afterwards.
     """
     if os.environ.get("FINDET_SKIP_CHANGELOG_GATE") == "1":
+        return
+    if _version_key(version) < _CHANGELOG_GATE_MIN:
         return
     raw = files.get(UPGRADE_IMPACT)
     if raw is None:

@@ -1,0 +1,17 @@
+# OSV-Scanner vulnerability ignores.
+#
+# Each entry must name the advisory, why FinDet is not exposed, and a review
+# date. Remove the entry as soon as a fixed upstream release exists and the
+# manifests can require it.
+
+# GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940): Pillow ImageMath INT32_MIN/-1
+# overflow. Affected: Pillow <= 13.0.0 (last_affected), which is also the
+# latest published release at the time of writing -- no fixed version exists
+# yet. FinDet never calls PIL.ImageMath (grep: no ImageMath imports in
+# scripts/ or tools/); Pillow is used via pdfplumber/pypdfium2 rendering and
+# PIL.Image/ImageOps in the local OCR trial path, never ImageMath divide or
+# modulo on untrusted mode-I images. Review by 2027-01-31: bump the Pillow
+# floor in requirements-*.txt to the first fixed release and delete this.
+[[IgnoredVulns]]
+id = "GHSA-rr9w-vmjp-9cg9"
+reason = "No fixed Pillow release published yet (13.0.0 is latest and last_affected). FinDet does not use PIL.ImageMath, the only affected API. Review by 2027-01-31 and remove once manifests can require the fixed release."

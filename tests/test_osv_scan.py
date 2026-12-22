@@ -7,7 +7,22 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
-from run_osv_scan import _check_coverage, _pin
+from run_osv_scan import _check_coverage, _copy_ignore_config, _pin
+
+
+class TestIgnoreConfigCopy(unittest.TestCase):
+    def test_copies_config_when_present_and_noops_when_absent(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, snaps = Path(tmp) / "root", Path(tmp) / "snaps"
+            root.mkdir()
+            snaps.mkdir()
+            _copy_ignore_config(root, snaps)
+            self.assertFalse((snaps / "osv-scanner.toml").exists())
+            (root / "osv-scanner.toml").write_text('[[IgnoredVulns]]\nid = "X"\n', encoding="utf-8")
+            _copy_ignore_config(root, snaps)
+            self.assertTrue((snaps / "osv-scanner.toml").is_file())
 
 
 class TestDependencyCoverage(unittest.TestCase):

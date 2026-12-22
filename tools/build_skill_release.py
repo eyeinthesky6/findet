@@ -27,6 +27,53 @@ from skill_package import (  # noqa: E402
 
 VERSION = re.compile(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-rc\.[1-9]\d*)?", re.ASCII)
 
+UPGRADE_IMPACT = "references/upgrade-impact.md"
+
+
+def changelog_releases(text: str) -> set[str]:
+    """Release versions named in the upgrade-impact JSON entries."""
+    import json as _json
+
+    match = re.search(r"```json\n(.*?)```", text, re.S)
+    if not match:
+        raise ValueError(f"{UPGRADE_IMPACT} has no machine-readable JSON block.")
+    entries = _json.loads(match.group(1))
+    if not isinstance(entries, list):
+        raise ValueError(f"{UPGRADE_IMPACT} JSON block must be a list of entries.")
+    return {str(e.get("release")) for e in entries if isinstance(e, dict) and e.get("release")}
+
+
+def _version_key(version: str) -> tuple[int, int, int, int]:
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-rc\.(\d+))?", version)
+    if not m:
+        return (0, 0, 0, 0)
+    major, minor, patch, rc = m.groups()
+    return (int(major), int(minor), int(patch), int(rc) if rc else 999)
+
+
+# First release built under the changelog gate. Earlier versions (including
+# historical rebuilds and test fixtures) predate references/upgrade-impact.md.
+_CHANGELOG_GATE_MIN = (1, 6, 0, 6)
+
+
+def require_changelog_entry(files: dict[str, bytes], version: str) -> None:
+    """Fail the release build unless the changelog was updated for this version.
+
+    Set FINDET_SKIP_CHANGELOG_GATE=1 only for an emergency rebuild of an
+    already-released version; the gap must be recorded afterwards.
+    """
+    if os.environ.get("FINDET_SKIP_CHANGELOG_GATE") == "1":
+        return
+    if _version_key(version) < _CHANGELOG_GATE_MIN:
+        return
+    raw = files.get(UPGRADE_IMPACT)
+    if raw is None:
+        raise ValueError(f"Release is missing {UPGRADE_IMPACT}; agents would have no upgrade instructions.")
+    if version not in changelog_releases(raw.decode("utf-8")):
+        raise ValueError(
+            f"No {UPGRADE_IMPACT} entry for release {version}. "
+            "Append entries describing this release's changes (redo/verify, in order) before building.")
+
 
 def git(*args: str) -> bytes:
     # Windows may drop native empty variables after a Python environment restore.
@@ -75,6 +122,7 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
         raise ValueError("Git archive omitted one or more release files.")
 
     link_development_notes(files, tracked, commit)
+    require_changelog_entry(files, version)
 
     opening, frontmatter, body = files["SKILL.md"].decode("utf-8").split("---\n", 2)
     if opening or not re.search(r"^name: findet$", frontmatter, re.MULTILINE) or "metadata:" in frontmatter:

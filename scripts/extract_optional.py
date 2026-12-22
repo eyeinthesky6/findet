@@ -39,6 +39,7 @@ from pdf_access import (  # noqa: E402
     extract_digital_pdf_content,
     infer_path_date_hint,
     load_prior_sha_set,
+    normalize_invoice_record,
     pdf_reader_status,
     prefer_pdf_tables,
     resolve_date_window,
@@ -553,7 +554,9 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
         multi = sum(sum(bool(c) for c in row["cells"]) >= 2 for row in tables_out)
         mode = args.mode
-        if mode == "auto":
+        if mode == "invoices":
+            pass
+        elif mode == "auto":
             use_tables = prefer_pdf_tables(
                 len(tables_out),
                 multi,
@@ -582,6 +585,12 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if not effective_index_only:
             doc_rec["text"] = full_text
             doc_rec["tables"] = tables_out if args.include_tables else []
+        if mode == "invoices":
+            grouped: dict[tuple[int, int], list[list[str]]] = {}
+            for trow in tables_out:
+                grouped.setdefault((int(trow["source_page"]), int(trow["table_index"])), []).append(
+                    [str(c) for c in trow["cells"]])
+            doc_rec["invoice"] = normalize_invoice_record(lines, list(grouped.values()))
         file_lines: list[dict[str, Any]] = []
         if not effective_index_only:
             for p_idx, l_idx, line_text in extracted["line_rows"]:
@@ -1256,7 +1265,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pdf_batch.add_argument("--input", action="append", required=True, help="PDF file or directory path (repeatable).")
     p_pdf_batch.add_argument("--out", required=True, help="Output .jsonl, .json, or .csv inside safe private workspace.")
     p_pdf_batch.add_argument("--recursive", action="store_true", help="Recurse subdirectories when scanning PDF folders.")
-    p_pdf_batch.add_argument("--mode", choices=("auto", "tables", "lines"), default="auto")
+    p_pdf_batch.add_argument("--mode", choices=("auto", "tables", "lines", "invoices"), default="auto", help="invoices adds a normalized invoice record (number/date/supplier/lines/totals, heuristic) per document.")
     p_pdf_batch.add_argument("--granularity", choices=("document", "lines"), default="document",
                              help="CSV row granularity when --out is .csv.")
     p_pdf_batch.add_argument("--include-tables", action="store_true", help="Include extracted table arrays in JSON/JSONL records.")

@@ -546,7 +546,12 @@ def reusable_facts(case: Path, manifest: dict[str, Any], journal: list[dict[str,
     result = {}
     for ref in chosen:
         if ref not in index:
-            raise FinDataError("Unknown fact or changed scope. List current --facts in the original case.")
+            scope_period = str((manifest.get("case_meta", {}).get("review_scope") or {}).get("period")
+                               or manifest.get("case_meta", {}).get("period") or "")
+            raise FinDataError(
+                f"Unknown fact or scope changed (review_scope period: {scope_period!r})."
+                f" Run transaction_review.py --case-dir ... --request to generate new facts for the current period."
+            )
         receipt, key, digest = index[ref]
         if digest not in checked:
             path = owner_answer_path(case, issued[digest])
@@ -631,10 +636,11 @@ def reviewed_lines(text: str, manifest: dict[str, Any], journal: list[dict[str, 
     return text[:-len(suffix)], len(lines)
 
 
-def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
-                        verified_lines: set[str] | None = None,
-                        references: list[re.Match[str]] | None = None, *, business: str = "") -> bool:
-    """Identify unbound numeric claims without guessing what a business metric means."""
+def _strip_unverified_quantity_text(
+    text: str, mentions: list[dict[str, Any]], checked: int,
+    verified_lines: set[str] | None, references: list[re.Match[str]] | None, *, business: str = ""
+) -> str:
+    """Apply the same stripping logic as unverified_quantity and return the remaining text."""
     if verified_lines:
         text = "".join(" " * len(line) if line.strip() in verified_lines else line for line in text.splitlines(True))
     for ref in references or []:
@@ -661,4 +667,30 @@ def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
         flags=re.I,
     )
     text = re.sub(r"\b(?:EV|F|INP|H|T)-\d+\b", "", text)
-    return bool(re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", text, re.I))
+    # Grouped numbers (1,000-style) checked separately by ambiguous_owner_number; suppress here
+    # to avoid double-flagging the same token.
+    text = re.sub(r"(?<![\w/-])\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?(?![\w/-])", "", text)
+    return text
+
+
+def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
+                        verified_lines: set[str] | None = None,
+                        references: list[re.Match[str]] | None = None, *, business: str = "") -> bool:
+    """Identify unbound numeric claims without guessing what a business metric means."""
+    stripped = _strip_unverified_quantity_text(text, mentions, checked, verified_lines, references, business=business)
+    return bool(re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", stripped, re.I))
+
+
+def first_unverified_quantity_text(text: str, mentions: list[dict[str, Any]], checked: int,
+                                   verified_lines: set[str] | None = None,
+                                   references: list[re.Match[str]] | None = None,
+                                   *, business: str = "") -> str:
+    """Return the first offending token that triggers unsupported_quantity, or empty string."""
+    stripped = _strip_unverified_quantity_text(text, mentions, checked, verified_lines, references, business=business)
+    m = re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", stripped, re.I)
+    if not m:
+        return ""
+    # Return a short context window around the match from the stripped text
+    start = max(0, m.start() - 15)
+    end = min(len(stripped), m.end() + 15)
+    return stripped[start:end].strip()

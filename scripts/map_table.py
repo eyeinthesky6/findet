@@ -856,6 +856,54 @@ def _read_raw_table(
     if detected_fmt in {"csv", "tsv"}:
         delim = "\t" if detected_fmt == "tsv" else ","
         text, encoding_detected = read_text_auto(path)
+        # Conservative semicolon-delimited CSV detection: header has >= 2 semicolons and
+        # zero commas, and at least 3 data rows split consistently to the same column count.
+        if detected_fmt == "csv" and delim == ",":
+            lines = [ln for ln in text.splitlines() if ln.strip()]
+            if lines:
+                hdr_line = lines[0]
+                hdr_semis = hdr_line.count(";")
+                hdr_commas = hdr_line.count(",")
+                if hdr_semis >= 2 and hdr_commas == 0:
+                    expected_cols = hdr_semis + 1
+                    consistent = sum(
+                        1 for ln in lines[1:min(10, len(lines))]
+                        if ln.count(";") + 1 == expected_cols
+                    )
+                    if consistent >= min(3, len(lines) - 1):
+                        delim = ";"
+                        # Scan data rows for cells that look like European-format
+                        # comma-decimals (e.g. "12,50", "1,234").  "1,234" is
+                        # ambiguous — it could be 1234 (thousands) or 1.234
+                        # (European decimal) — and must be flagged rather than
+                        # silently parsed as either value.
+                        import re as _re
+                        _COMMA_DEC_RE = _re.compile(
+                            r"^-?[0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2}$"  # e.g. 1.234,56 / 12,50
+                            r"|^-?[0-9]{1,3},[0-9]{2,3}$"  # e.g. 1,23 / 1,234 (ambiguous)
+                        )
+                        ambiguous_examples: list[str] = []
+                        for ln in lines[1:min(50, len(lines))]:
+                            for cell in ln.split(";"):
+                                cell = cell.strip().strip('"')
+                                if cell and _COMMA_DEC_RE.match(cell) and len(ambiguous_examples) < 3:
+                                    ambiguous_examples.append(cell)
+                        if ambiguous_examples:
+                            conversion_notice = (
+                                "Semicolon-delimited CSV detected. "
+                                f"Possible comma-decimal (European format) values found: "
+                                f"{ambiguous_examples}. "
+                                "Values like '1,234' are ambiguous (1234 or 1.234?) and cannot be "
+                                "parsed safely without knowing the decimal convention. "
+                                "Use --columns-json to supply a decimal_separator mapping before "
+                                "treating these amounts as verified figures."
+                            )
+                        else:
+                            conversion_notice = (
+                                "Semicolon-delimited CSV detected and read as a multi-column table. "
+                                "Note: comma-decimal amounts (e.g. 1.234,56) are not supported and "
+                                "will be flagged as unconverted cells if present."
+                            )
         all_rows = read_csv_rows(text, delimiter=delim)
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)

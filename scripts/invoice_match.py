@@ -28,15 +28,27 @@ from finmath import FinDataError, atomic_write_text, read_text_auto  # noqa: E40
 
 
 def _dec(value: Any) -> Decimal | None:
+    """Return a finite Decimal, or None if absent, unreadable, or non-finite."""
     if value is None:
         return None
     text = str(value).replace(",", "").replace("$", "").strip()
     if not text:
         return None
     try:
-        return Decimal(text)
+        d = Decimal(text)
+        return d if d.is_finite() else None
     except InvalidOperation:
         return None
+
+
+def _is_unreadable(value: Any) -> bool:
+    """Return True if value is present but does not parse as a finite Decimal.
+
+    Use this to flag non-finite or corrupt prices/quantities in line results
+    so reviewers see them rather than having them silently treated as absent.
+    """
+    supplied = value is not None and bool(str(value).replace(",", "").replace("$", "").strip())
+    return supplied and _dec(value) is None
 
 
 def _pick(row: dict[str, Any], *names: str) -> Any:
@@ -102,8 +114,13 @@ def match_invoices(
         any_exception = False
         for line in inv.get("lines") or []:
             desc = str(line.get("description") or "")
-            inv_price = _dec(line.get("unit_price"))
-            inv_qty = _dec(line.get("quantity"))
+            raw_price = line.get("unit_price")
+            raw_qty = line.get("quantity")
+            inv_price = _dec(raw_price)
+            inv_qty = _dec(raw_qty)
+            # Non-finite or corrupt prices/quantities must be visible, not silently absent.
+            price_unreadable = _is_unreadable(raw_price)
+            qty_unreadable = _is_unreadable(raw_qty)
             candidates = [p for p in po_index if not po_ref or p["po_id"] == po_ref]
             desc_tokens = _tokens(desc)
             scored = []
@@ -118,30 +135,48 @@ def match_invoices(
             scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
             best = scored[0] if scored and (scored[0][0] > 0 or scored[0][1]) else None
             if best is None:
-                line_results.append({"description": desc, "status": "no_po_match",
-                                     "invoice_qty": str(inv_qty) if inv_qty is not None else None,
-                                     "invoice_unit_price": str(inv_price) if inv_price is not None else None})
+                entry: dict[str, Any] = {
+                    "description": desc, "status": "no_po_match",
+                    "invoice_qty": str(inv_qty) if inv_qty is not None else None,
+                    "invoice_unit_price": str(inv_price) if inv_price is not None else None,
+                }
+                if price_unreadable:
+                    entry["unreadable_price"] = str(raw_price)
+                if qty_unreadable:
+                    entry["unreadable_qty"] = str(raw_qty)
+                line_results.append(entry)
                 continue
             any_matched = True
             cand = best[2]
             reasons: list[str] = []
-            if (inv_price is not None and cand["unit_price"] is not None
+            if price_unreadable:
+                reasons.append("unreadable_price")
+            elif (inv_price is not None and cand["unit_price"] is not None
                     and abs(inv_price - cand["unit_price"])
                     > abs(cand["unit_price"]) * price_tolerance_pct / Decimal("100")):
                 reasons.append("price_diff")
-            received = received_by_po_line.get((cand["po_id"], cand["line"]))
-            if received is not None and inv_qty is not None and inv_qty > received + qty_tolerance:
-                reasons.append("qty_over_received")
+            if qty_unreadable:
+                reasons.append("unreadable_qty")
+            else:
+                received = received_by_po_line.get((cand["po_id"], cand["line"]))
+                if received is not None and inv_qty is not None and inv_qty > received + qty_tolerance:
+                    reasons.append("qty_over_received")
             status = "matched" if not reasons else "exception"
             any_exception = any_exception or bool(reasons)
-            line_results.append({
+            matched_entry: dict[str, Any] = {
                 "description": desc, "status": status, "reasons": reasons,
                 "po_id": cand["po_id"], "po_line": cand["line"],
                 "po_unit_price": str(cand["unit_price"]) if cand["unit_price"] is not None else None,
-                "received_qty": str(received) if received is not None else None,
+                "received_qty": str(received_by_po_line.get((cand["po_id"], cand["line"])))
+                    if received_by_po_line.get((cand["po_id"], cand["line"])) is not None else None,
                 "invoice_qty": str(inv_qty) if inv_qty is not None else None,
                 "invoice_unit_price": str(inv_price) if inv_price is not None else None,
-            })
+            }
+            if price_unreadable:
+                matched_entry["unreadable_price"] = str(raw_price)
+            if qty_unreadable:
+                matched_entry["unreadable_qty"] = str(raw_qty)
+            line_results.append(matched_entry)
         if not line_results:
             status = "no_lines"
         elif not any_matched:

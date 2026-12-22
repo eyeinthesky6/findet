@@ -39,7 +39,6 @@ from case_manager import (  # noqa: E402
     evidence_retrieval_report_lines,
     case_taskboard_rows,
     check_safe_private_dir,
-    cmd_report,
     compute_supplier_credit,
     dir_lock,
     largest_active_impact_by_currency,
@@ -59,13 +58,16 @@ from case_manager import (  # noqa: E402
     superseded_payout_findings,
     utc_now,
     validate_common_cause_tests,
+    refresh_report_helper,
 )
 from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
 from statement_claims import check_claims, confirmed_columns  # noqa: E402
-from transaction_claims import fact_paragraphs, fact_scope, reviewed_lines, unverified_quantity  # noqa: E402
+from transaction_claims import (  # noqa: E402
+    fact_paragraphs, fact_scope, first_unverified_quantity_text, reviewed_lines, unverified_quantity,
+)
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -179,6 +181,28 @@ _CITATION_IN_TEXT_RE = re.compile(
 )
 
 _PURE_NUM_STR_RE = re.compile(r"^[+-]?\d[\d,]*(?:\.\d+)?$")
+
+
+def calculations_outside_scope(
+    manifest: dict[str, Any], journal: list[dict[str, Any]], *, statement_used: bool,
+) -> list[str]:
+    """Return the months behind recorded calculations when none is the reviewed month but its records are registered.
+
+    Returns an empty list when a period is missing or is not a calendar month, because the comparison is then unknown.
+    """
+    meta = manifest.get("case_meta", {})
+    month = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])(?:-\d{2})?")
+    scope = str((meta.get("review_scope") or {}).get("period") or meta.get("period") or "").strip()
+    periods = {ev["evidence_id"]: str(ev.get("period") or "").strip() for ev in manifest.get("evidence", [])}
+    if not month.fullmatch(scope) or not any(month.fullmatch(p) and p[:7] == scope[:7] for p in periods.values()):
+        return []
+    used = [periods.get((entry.get("calculation") or {}).get("evidence_id"), "")
+            for entry in journal if entry.get("action") == "analysis" and entry.get("calculation")]
+    if statement_used:
+        used.append(str(meta.get("statement_end") or ""))
+    if not used or any(not month.fullmatch(p) or p[:7] == scope[:7] for p in used):
+        return []
+    return sorted({p[:7] for p in used})
 
 
 def _add_issue(
@@ -661,8 +685,12 @@ def _extract_aggregate_total_line(report_text: str) -> str:
 
 
 def _source_quote_matches(line: str, mention: dict[str, Any], tracked: dict[str, set[Path]],
-                          manifest: dict[str, Any]) -> bool:
-    """A standalone transcription from a scoped original, never proof of a finding or total."""
+                          manifest: dict[str, Any]) -> bool | str:
+    """A standalone transcription from a scoped original, never proof of a finding or total.
+
+    Returns True on a valid match, False on a generic mismatch, or a non-empty str with the
+    rejection reason when the evidence file exists but belongs to the wrong period (gate-02).
+    """
     match = re.fullmatch(
         r"Source amount " + re.escape(mention["raw"]) +
         r" \[([A-Za-z0-9_.-]+\.(?:csv|tsv)):(\d+) \| ((?:[a-z]+_)*(?:amount|total|balance|value))\]",
@@ -673,10 +701,23 @@ def _source_quote_matches(line: str, mention: dict[str, Any], tracked: dict[str,
     name, number, field = match.groups()
     ref = _resolve_citation(name, tracked)
     scope = manifest.get("case_meta", {}).get("review_scope") or {}
-    if not ref or scope.get("currency") != mention["currency"] or not any(
-        Path(ev["resolved_path"]) == ref[0] and ev.get("period") == scope.get("period")
-        for ev in manifest.get("evidence", [])
-    ):
+    scope_period = scope.get("period", "")
+    if not ref or scope.get("currency") != mention["currency"]:
+        return False
+    # Check if evidence is registered for this file; detect period mismatch explicitly.
+    ev_period: str | None = None
+    matched_ev = False
+    for ev in manifest.get("evidence", []):
+        if Path(ev["resolved_path"]) == ref[0]:
+            if ev.get("period") == scope_period:
+                matched_ev = True
+                break
+            ev_period = ev.get("period") or ev_period
+    if not matched_ev:
+        if ev_period and scope_period and ev_period != scope_period:
+            return (f"Source citation rejected: evidence '{name}' belongs to period {ev_period!r}"
+                    f" but the review scope is {scope_period!r}."
+                    f" Register or cite evidence for period {scope_period!r} instead.")
         return False
     text, _ = read_text_auto(ref[0])
     rows = read_csv_rows(text, delimiter="\t" if name.endswith(".tsv") else ",")
@@ -724,6 +765,8 @@ def review_case_deliverables(
     resolved_case_dir = case_dir.expanduser().resolve()
     _ensure_case_exists(resolved_case_dir)
     draft_bytes = b""
+    refresh_notice: str | None = None
+    _pre_refresh_report_text = ""  # Populated before refresh; used for gap disclosure check.
     if finish:
         if not summary_file or not log_review or markdown_only or report_path or xlsx_path:
             raise CaseError("Use --finish with --summary-file working/answer.txt and the standard logged case review.")
@@ -736,12 +779,20 @@ def review_case_deliverables(
             raise CaseError("Give the owner a useful answer before finishing.")
         summary_file = str(draft)
         initial = read_json(resolved_case_dir / "evidence-manifest.json")
-        workpaper = _resolve_report_path(resolved_case_dir, initial["case_id"], None)
-        if workpaper is None or not workpaper.exists():
-            cmd_report(argparse.Namespace(case_dir=str(resolved_case_dir), out=""))
+        # Capture the pre-refresh report text so the gap-disclosure check
+        # sees only evidence that was in the report BEFORE this finish run,
+        # not evidence that the refresh will add.
+        _pre_refresh_report = _resolve_report_path(resolved_case_dir, initial["case_id"], None)
+        if _pre_refresh_report and _pre_refresh_report.is_file():
+            with suppress(OSError, UnicodeDecodeError):
+                _pre_refresh_report_text, _ = read_text_auto(_pre_refresh_report)
+        with dir_lock(resolved_case_dir):
+            refresh_notice = refresh_report_helper(resolved_case_dir, initial)
 
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
+    if refresh_notice:
+        _add_issue(warnings, "report_rebuilt_without_edit_check", refresh_notice)
 
     with dir_lock(resolved_case_dir):
         manifest = read_json(resolved_case_dir / "evidence-manifest.json")
@@ -763,6 +814,27 @@ def review_case_deliverables(
         user_inputs=user_inputs,
     )
     taskboard = case_taskboard_rows(tasks_doc.get("tasks", []), gap_summary["unmet_task_dependencies"])
+
+    # Month binding: warn when later-period evidence is registered for an earlier-scoped review (gate month-binding)
+    if finish:
+        scope_period = str(
+            (manifest.get("case_meta", {}).get("review_scope") or {}).get("period")
+            or manifest.get("case_meta", {}).get("period") or ""
+        ).strip()
+        if re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", scope_period):
+            later_ev_periods = sorted({
+                ev["period"] for ev in manifest.get("evidence", [])
+                if ev.get("period") and re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", ev["period"])
+                and ev["period"] > scope_period
+            })
+            if later_ev_periods:
+                _add_issue(
+                    warnings,
+                    "evidence_period_mismatch",
+                    f"Evidence for period(s) {', '.join(later_ev_periods)} is registered but the review scope is {scope_period!r}."
+                    f" Confirm the answer uses only {scope_period!r} data, or update the review scope."
+                    f" Run transaction_review.py --case-dir for the later period to generate scoped facts.",
+                )
 
     resolved_report = _resolve_report_path(resolved_case_dir, case_id, report_path)
     report_location = str(resolved_report.resolve()) if resolved_report else None
@@ -823,7 +895,8 @@ def review_case_deliverables(
                     prior_valid = sha256_file(prior) == previous.get("sha256")
             if not prior_valid:
                 _add_issue(errors, "bank_close_previous_receipt_invalid",
-                           f"The previous close {prior.name} changed or was superseded. Rerun the affected close using the latest verified receipt.")
+                           f"The previous close {prior.name} changed or was superseded. Rerun the affected close using the latest verified receipt."
+                           " If you re-ran the prior period close after adding evidence, re-run this period close to reference its latest receipt.")
     cash_register = next((outputs for check, _, outputs in bank_runs if check == "bank-register"), {})
     for consumer_name in ("bank-review", "cfo-cashflow"):
         latest_outputs: dict[str, Any] = next(
@@ -866,7 +939,11 @@ def review_case_deliverables(
             else:
                 summary_text, _ = read_text_auto(resolved_summary)
 
-    combined_text_lower = (report_text + "\n" + summary_text).lower()
+    # For the gap disclosure check, use the pre-refresh report text when in --finish mode:
+    # the refresh may have added newly-registered evidence to the report, which would
+    # falsely satisfy the uninspected_evidence disclosure requirement.
+    disclosure_report_text = _pre_refresh_report_text if (finish and _pre_refresh_report_text) else report_text
+    disclosure_combined_lower = (disclosure_report_text + "\n" + summary_text).lower()
 
     # 1. Evidence SHA-256 integrity
     for row in integrity_rows:
@@ -881,14 +958,44 @@ def review_case_deliverables(
             )
 
     # 2. Anti-gap completeness
+    _case_dir_arg = f"--case-dir {resolved_case_dir}"
     for gap in gap_summary["gaps"]:
         if gap["kind"] == "evidence_integrity_alert":
             continue
         if not allow_open_tasks or gap["kind"] == "payout_reassessment_incomplete":
+            # Append a resolution command and an honest disclosure alternative to every gap message.
+            _resolve_hint = ""
+            _gap_kind = gap["kind"]
+            if _gap_kind == "uninspected_evidence":
+                # Find the evidence filename from the gap summary
+                _ev_file = next(
+                    (ev["filename"] for ev in gap_summary.get("uninspected_evidence", [])
+                     if ev["evidence_id"] == gap["id"]), "")
+                _ev_arg = f" --input <path-to/{_ev_file}>" if _ev_file else ""
+                _resolve_hint = (
+                    f" Run: transaction_review.py {_case_dir_arg}{_ev_arg} to analyze it."
+                    f" Or pass --allow-open-tasks and add '{gap['id']}' to the report to disclose the gap."
+                )
+            elif _gap_kind in {"incomplete_task", "blocked_task", "task_needs_recheck"}:
+                _resolve_hint = (
+                    f" Complete the required owner action to close this task."
+                    f" Or pass --allow-open-tasks and add '{gap['id']}' to the report to disclose the open state."
+                )
+            elif _gap_kind == "open_hypothesis":
+                _resolve_hint = (
+                    f" Verify the hypothesis against evidence to close it, or dismiss it with case_manager.py."
+                    f" Or pass --allow-open-tasks and add '{gap['id']}' to the report to disclose it."
+                )
+            elif _gap_kind in {"untracked_follow_up", "untracked_request"}:
+                _resolve_hint = (
+                    f" Run: transaction_review.py {_case_dir_arg} --request-ref {gap['id']} to link it to a task."
+                )
+            elif _gap_kind == "payout_reassessment_incomplete":
+                _resolve_hint = " Run: case_manager.py reassess-payout to complete the interrupted reassessment."
             _add_issue(
                 errors,
                 "unresolved_gap",
-                gap["detail"],
+                gap["detail"] + _resolve_hint,
                 gap_kind=gap["kind"],
                 gap_id=gap["id"],
             )
@@ -901,10 +1008,24 @@ def review_case_deliverables(
                     if ev["evidence_id"] == gap["id"]:
                         extra_token = str(ev["filename"]).lower()
                         break
-            disclosed_id = bool(
-                id_token and re.search(rf"(?<![a-z0-9_-]){re.escape(id_token)}(?![a-z0-9_-])", combined_text_lower)
-            )
-            disclosed_extra = bool(extra_token and extra_token in combined_text_lower)
+            # Use the pre-refresh report text for disclosure: in --finish mode the report may have
+            # been regenerated to include newly-registered evidence, which should not by itself
+            # satisfy the disclosure requirement. For all gap types use the same haystack.
+            # In --finish mode the Evidence Inventory table in the auto-generated report always
+            # lists every registered evidence ID, so an ID match in the report alone cannot
+            # constitute deliberate disclosure for uninspected_evidence gaps. Only the
+            # agent-written summary text counts in that mode.
+            if finish and gap["kind"] == "uninspected_evidence":
+                summary_lower = summary_text.lower()
+                disclosed_id = bool(
+                    id_token and re.search(rf"(?<![a-z0-9_-]){re.escape(id_token)}(?![a-z0-9_-])", summary_lower)
+                )
+                disclosed_extra = bool(extra_token and extra_token in summary_lower)
+            else:
+                disclosed_id = bool(
+                    id_token and re.search(rf"(?<![a-z0-9_-]){re.escape(id_token)}(?![a-z0-9_-])", disclosure_combined_lower)
+                )
+                disclosed_extra = bool(extra_token and extra_token in disclosure_combined_lower)
             disclosed = disclosed_id or disclosed_extra
             if disclosed:
                 _add_issue(
@@ -918,7 +1039,8 @@ def review_case_deliverables(
                 _add_issue(
                     errors,
                     "undisclosed_open_gap",
-                    f"--allow-open-tasks specified, but gap '{gap['id']}' ({gap['detail']}) is not disclosed in report/summary.",
+                    f"--allow-open-tasks specified, but gap '{gap['id']}' ({gap['detail']}) is not disclosed in report/summary."
+                    f" Add '{gap['id']}' as a word in the report or summary text to disclose it.",
                     gap_kind=gap["kind"],
                     gap_id=gap["id"],
                 )
@@ -1591,6 +1713,7 @@ def review_case_deliverables(
         cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         checked_spans: set[int] = set()
         verified_lines: set[str] = set()
+        column_drift = False
         if mentions or "%" in summary_text or "percent" in summary_text.lower():
             references = {f"{m['quoted_file'] or m['file']}:{m['quoted_row'] or m['row']}" for m in cit_matches}
             statement_scope = manifest.get("case_meta", {}).get("review_scope") or {}
@@ -1602,8 +1725,22 @@ def review_case_deliverables(
                     statement_scope.get("currency", ""), confirmed_columns(manifest, journal), verified_lines)
             except (OSError, ValueError, FinDataError, DecimalException) as exc:
                 issues = [str(exc)]
+                column_drift = True
             for issue in dict.fromkeys(issues):
                 _add_issue(errors, "statement_claim_mismatch", issue)
+
+        # Month binding: the reviewed month's records are registered, but no calculation used them.
+        if finish and (transaction_count or comparison_count):
+            wrong_periods = calculations_outside_scope(manifest, journal, statement_used=bool(comparison_count))
+            if wrong_periods:
+                _add_issue(
+                    errors,
+                    "evidence_period_mismatch",
+                    f"The calculations in the answer used records for {', '.join(wrong_periods)} only, although records for the "
+                    "reviewed month are registered. Run transaction_review.py --case-dir on the reviewed month's records, "
+                    "or change the review scope to match.",
+                )
+
         grounded_pcts: set[Decimal] = set()
         def _collect_pcts(node: Any, *, pct_field: bool = False) -> None:
             if isinstance(node, list):
@@ -1639,19 +1776,43 @@ def review_case_deliverables(
                 qty_text,
                 flags=re.I,
             )
-        if (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
+        if not column_drift and (finish or transaction_count or (not mentions and not validated_findings) or "%" in summary_text
                 or re.search(r"\bpercent\b", summary_text, re.I)) and unverified_quantity(
             qty_text,
             mentions, comparison_count, verified_lines, cit_matches,
             business=manifest.get("case_meta", {}).get("business", "")
         ):
+            _biz = manifest.get("case_meta", {}).get("business", "")
+            _offender = first_unverified_quantity_text(
+                qty_text, mentions, comparison_count, verified_lines, cit_matches, business=_biz)
+            _offender_clause = f" (offending text: {_offender!r})" if _offender else ""
             _add_issue(errors, "unsupported_quantity",
+                       f"Unverified quantity in answer{_offender_clause}. "
                        "Select transaction_review.py facts for counts and rates, or cite the matching statement comparison. "
                        "Keep unverified quantities out of the advice.")
         if re.search(r"\b(?:we|you|the owner|management)\s+(?:have\s+)?(?:approved|decided|agreed|accepted|authorized)\b",
                      summary_text, re.I):
             _add_issue(errors, "unbound_decision",
                        "Describe a recommendation as proposed. Quote any actual owner choice separately from its decision record.")
+        # gate-04: build a map of amounts grounded by working JSON docs that have a known period.
+        # {(currency, Decimal): set[period_str]} — only populated from JSONs that have a "period" field.
+        _wjson_period_amounts: dict[tuple[str, Decimal], set[str]] = {}
+        for _wdoc in working_json_docs:
+            _wdoc_period = str(_wdoc.get("period") or _wdoc.get("month") or "").strip()
+            if _wdoc_period and re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", _wdoc_period):
+                _wdoc_amounts: dict[str, set[Decimal]] = {}
+                _collect_grounded_decimals(
+                    {key: value for key, value in _wdoc.items() if key not in {"parameters", "period", "month"}},
+                    _wdoc_amounts, currency=case_currency,
+                )
+                for _cur, _vals in _wdoc_amounts.items():
+                    for _val in _vals:
+                        _wjson_period_amounts.setdefault((_cur, _val), set()).add(_wdoc_period)
+        _scope_period_for_gate04 = str(
+            (manifest.get("case_meta", {}).get("review_scope") or {}).get("period")
+            or manifest.get("case_meta", {}).get("period") or ""
+        ).strip()
+
         for mention in mentions:
             start, end = mention["span"]
             line_end = summary_text.find("\n", end)
@@ -1663,14 +1824,52 @@ def review_case_deliverables(
                 if ids else grounded_decimals.get(currency, set())
             )
             grounded = (not ids and start in checked_spans) or _is_amount_grounded(mention, candidates)
+            # gate-04: warn when grounded only by a working JSON that declares a different period.
+            if grounded and not ids and start not in checked_spans and _scope_period_for_gate04:
+                _mention_val = mention.get("value")
+                try:
+                    _mention_dec = Decimal(str(_mention_val)).normalize() if _mention_val is not None else None
+                except InvalidOperation:
+                    _mention_dec = None
+                if _mention_dec is not None:
+                    _wjson_periods = _wjson_period_amounts.get((currency, _mention_dec), set())
+                    # Check if the finding or transaction evidence covers it; if not → it came from wjson only.
+                    _finding_amounts: set[Decimal] = set()
+                    _finding_amounts_tmp: dict[str, set[Decimal]] = {}
+                    _collect_grounded_decimals(validated_findings, _finding_amounts_tmp)
+                    _finding_amounts = set().union(*(_finding_amounts_tmp.get(c, set()) for c in _finding_amounts_tmp))
+                    _other_grounded = _is_amount_grounded(mention, _finding_amounts)
+                    if _wjson_periods and not _other_grounded:
+                        _wrong_periods = {p for p in _wjson_periods
+                                          if not p.startswith(_scope_period_for_gate04)
+                                          and not _scope_period_for_gate04.startswith(p)}
+                        if _wrong_periods and not re.search(
+                            "|".join(re.escape(p[:7]) for p in _wrong_periods), line
+                        ):
+                            _add_issue(
+                                warnings,
+                                "working_json_period_mismatch",
+                                f"Amount '{mention['raw']}' is grounded only by a working JSON for period(s)"
+                                f" {', '.join(sorted(_wrong_periods))} but the review scope is {_scope_period_for_gate04!r}."
+                                f" Confirm this amount applies to {_scope_period_for_gate04!r} or name the period in the line.",
+                                raw=mention["raw"],
+                            )
+            period_rejection: str = ""
             if line.strip().startswith("Source amount "):
-                grounded = not ids and _source_quote_matches(line, mention, tracked, manifest)
+                sq_result = not ids and _source_quote_matches(line, mention, tracked, manifest)
+                if isinstance(sq_result, str):
+                    period_rejection = sq_result
+                    grounded = False
+                else:
+                    grounded = bool(sq_result)
             if not grounded:
+                detail = (period_rejection if period_rejection
+                          else f"Draft summary cites monetary value '{mention['raw']}' without a matching amount in the same currency."
+                          + (f" Check referenced findings {', '.join(ids)}." if ids else ""))
                 _add_issue(
                     errors,
                     "ungrounded_summary_amount",
-                    f"Draft summary cites monetary value '{mention['raw']}' without a matching amount in the same currency."
-                    + (f" Check referenced findings {', '.join(ids)}." if ids else ""),
+                    detail,
                     raw=mention["raw"],
                     parsed_value=str(mention["value"]),
                 )
@@ -1772,7 +1971,9 @@ def review_case_deliverables(
             if not any(item["span"][0] <= number.start() and item["span"][1] >= number.end()
                        for item in mentions):
                 _add_issue(errors, "ambiguous_owner_number",
-                           "State and verify the currency for a grouped amount. Write counts without grouping.")
+                           f"Grouped amount '{number.group()}' has no currency. "
+                           "State and verify the currency for a grouped amount (e.g. 'INR 15,000'), "
+                           "or write counts without grouping (e.g. '15000 items').")
                 break
     passed = len(errors) == 0
     result: dict[str, Any] = {

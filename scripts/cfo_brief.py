@@ -90,9 +90,49 @@ def _scope_brief_rows(
     return selected
 
 
+def _cfo_norm_key(s: str) -> str:
+    """Normalize column name for case/space/underscore-insensitive matching inside cfo_brief."""
+    return s.casefold().replace(" ", "").replace("_", "")
+
+
+def _cfo_first_supplied(row: dict[str, Any], *fields: str | None) -> Any:
+    """Like first_supplied, but also tries case/space/underscore-normalized keys.
+
+    Exact match wins first; normalization is a fallback.  When two or more row
+    columns normalize to the same key AND none of them is an exact match for the
+    requested field, the lookup returns None rather than silently picking the first
+    match — the caller must treat the value as unmatched and name the collision.
+    Does NOT change global first_supplied.
+    """
+    # Build normalized key index: normalized_key -> list of all row column names.
+    norm_index: dict[str, list[str]] = {}
+    for k in row:
+        nk = _cfo_norm_key(k)
+        norm_index.setdefault(nk, []).append(k)
+
+    for f in fields:
+        if f is None:
+            continue
+        # Exact match first (always wins, even when other columns share the norm key).
+        if f in row:
+            v = row[f]
+            if v is not None and not (isinstance(v, str) and not v.strip()):
+                return v
+        # Normalized fallback: use only when exactly one row column shares the norm key
+        # with the requested field, and that column is not the field itself (already tried).
+        nf = _cfo_norm_key(f)
+        candidates = [c for c in norm_index.get(nf, []) if c != f]
+        if len(candidates) == 1:
+            v = row[candidates[0]]
+            if v is not None and not (isinstance(v, str) and not v.strip()):
+                return v
+        # len(candidates) > 1: ambiguous — do not pick silently; fall through.
+    return None
+
+
 def _mapped_value(row: dict[str, Any], columns: dict[str, str], field: str, *aliases: str) -> Any:
     column = columns.get(field)
-    return first_supplied(row, column) if column else first_supplied(row, *aliases)
+    return _cfo_first_supplied(row, column) if column else _cfo_first_supplied(row, *aliases)
 
 
 def _known_decimal(value: Any, field: str) -> Decimal | None:
@@ -707,8 +747,25 @@ def build_cfo_brief(
     ar_age_known = True
     ap_age_known = True
     side_locations: dict[str, str] = {}
+    # Track blank-amount rows per side for limitation messages
+    blank_ar_rows: list[int] = []
+    blank_ap_rows: list[int] = []
+    ar_readable_subtotal = Decimal("0")
+    ap_readable_subtotal = Decimal("0")
+    arap_source_files: set[str] = set()
+    arap_all_columns: set[str] = set()
+    # Track unmapped side values and whether any recognizable AR/AP side appeared.
+    unmapped_side_values: dict[str, int] = {}
+    any_recognized_side = False
     if ar_ap_rows:
         for row in ar_ap_rows:
+            # Collect file and column metadata for limitation messages
+            sf = first_supplied(row, "_source_file", "source_file", "file")
+            if sf:
+                arap_source_files.add(str(sf))
+            for k in row:
+                if not k.startswith("_"):
+                    arap_all_columns.add(str(k)[:64])
             raw_side = str(_mapped_value(row, eff_col_map, "ledger_side", "ledger_side", "side", "type") or "").strip()
             norm_side = " ".join(raw_side.lower().split())
             side = eff_sides.get(norm_side, raw_side.upper())
@@ -717,12 +774,25 @@ def build_cfo_brief(
             elif side in {"AP", "PAYABLE", "VENDOR"}:
                 side = "AP"
             else:
+                # Unmapped side: record the original value for diagnostics.
+                # Only record non-empty raw_side values as "unmapped"; an empty value
+                # means the side column was absent or blank, which is a column-mapping
+                # issue (not an unrecognised side label).
+                if raw_side:
+                    unmapped_side_values[raw_side] = unmapped_side_values.get(raw_side, 0) + 1
                 incomplete_sides.update(("AR", "AP"))
                 continue
+            any_recognized_side = True
             seen_sides.add(side)
             raw_amt = _mapped_value(row, eff_col_map, "open_amount", "open_amount", "amount", "balance")
             if raw_amt is None:
                 incomplete_sides.add(side)
+                row_num = first_supplied(row, "_source_row", "source_row", "row")
+                rn = int(row_num) if row_num is not None else 0
+                if side == "AR" and len(blank_ar_rows) < 10:
+                    blank_ar_rows.append(rn)
+                elif side == "AP" and len(blank_ap_rows) < 10:
+                    blank_ap_rows.append(rn)
                 continue
             require_amount_currency(raw_amt, cur, "Open balance")
             amt = parse_optional_decimal(raw_amt, "amount")
@@ -733,21 +803,75 @@ def build_cfo_brief(
             days_past = parse_optional_decimal(raw_days, "days_overdue")
             if side == "AR":
                 ar_total += amt
+                ar_readable_subtotal += amt
                 ar_age_known = ar_age_known and raw_days is not None
                 if days_past > 0:
                     ar_overdue += amt
             else:
                 ap_total += amt
+                ap_readable_subtotal += amt
                 ap_age_known = ap_age_known and raw_days is not None
                 if days_past > 0:
                     ap_overdue += amt
     known_sides = seen_sides - incomplete_sides
     has_ar = "AR" in known_sides
     has_ap = "AP" in known_sides
+    # Build informative limitation messages for missing sides
+    _arap_cols_summary = (
+        (", ".join(sorted(arap_all_columns)[:8]) + (" …" if len(arap_all_columns) > 8 else ""))
+        if arap_all_columns else "no columns found"
+    )
+    _arap_files_summary = (", ".join(sorted(arap_source_files)) or "the supplied rows")
+    # Unmapped-side summary for limitation messages.
+    _unmapped_summary = (
+        ", ".join(f"{v!r} ({n} row{'s' if n != 1 else ''})" for v, n in list(unmapped_side_values.items())[:5])
+        if unmapped_side_values else ""
+    )
+
+    def _side_limitation(side_label: str, blank_rows: list[int], readable_sub: Decimal) -> str:
+        """Return the most informative limitation message for a missing AR or AP balance."""
+        if blank_rows:
+            return (
+                f"Open {side_label} balance is unknown: {len(blank_rows)} row(s) have a blank amount "
+                f"(rows {blank_rows[:5]}). Readable-row subtotal is {str(readable_sub)} (incomplete). "
+                "Fix missing amounts and rerun, or exclude those rows explicitly."
+            )
+        if unmapped_side_values and not any_recognized_side:
+            # Side column was present but no row mapped to AR or AP.
+            return (
+                f"Open {side_label} balance is unknown. "
+                f"Rows were read but their side values could not be mapped to AR or AP: {_unmapped_summary}. "
+                "Check the side/type column values and map them with --columns-json."
+            )
+        if any_recognized_side:
+            if unmapped_side_values:
+                # Some rows were mapped; some have unrecognised side values.
+                return (
+                    f"Open {side_label} balance is unknown. "
+                    f"No {side_label} rows were found in the file. "
+                    f"Note: {sum(unmapped_side_values.values())} row(s) have unrecognised side values "
+                    f"({_unmapped_summary}); check whether any of those are {side_label}."
+                )
+            else:
+                # Side column parsed fine — there simply are no payables/receivables rows.
+                return (
+                    f"Open {side_label} balance is unknown. "
+                    f"No {side_label} rows were found in {_arap_files_summary!r}. "
+                    "If the file contains both sides, check the ledger_side/side/type column values."
+                )
+        if ar_ap_rows:
+            return (
+                f"Open {side_label} balance is unknown. "
+                f"File {_arap_files_summary!r} was read with columns: {_arap_cols_summary}. "
+                "The expected fields (open_amount/amount/balance and ledger_side/side/type) were not matched. "
+                "Use --columns-json to map the correct column names."
+            )
+        return f"Open {side_label} balance is unknown. Supply complete mapped {side_label.lower()}."
+
     if not has_ar:
-        limitations.append("Open receivables balance is unknown. Supply complete mapped receivables.")
+        limitations.append(_side_limitation("receivables", blank_ar_rows, ar_readable_subtotal))
     if not has_ap:
-        limitations.append("Open payables balance is unknown. Supply complete mapped payables.")
+        limitations.append(_side_limitation("payables", blank_ap_rows, ap_readable_subtotal))
     if (has_ar and not ar_age_known) or (has_ap and not ap_age_known):
         limitations.append("Some open items have no ageing value; the affected overdue total is unknown.")
 

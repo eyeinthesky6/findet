@@ -7,11 +7,23 @@ about it, and in what order.
 
 ## How to detect affected work
 
-1. Every case journal entry now carries `engine` (e.g. `findet-v1.5.0`).
+1. Every case journal entry now carries `engine` (e.g. `findet-v1.6.0+r1`).
    Entries without it predate journal stamping — treat them as older.
+   An entry whose `engine` field is present but has no `+rN` suffix was stamped
+   before engine revisions were introduced — treat it as revision 0 (older than
+   any entry with `engine_revision >= 1`).
+   **Note on findet-v1.5.0 stamps:** a journal entry stamped `findet-v1.5.0`
+   could have been written either before or after the 21–22 Dec 2026 changes
+   (rc.6). Those stamps carry no revision number, so they cannot be reliably
+   placed on either side of that boundary — treat all `findet-v1.5.0` entries
+   as predating the current engine revision.
 2. On the first run after an upgrade (install record version/source-revision
    changed, or journal engines differ from the current `ENGINE_TAG`), scan
    each open case's `investigation-log.jsonl` for the actions named below.
+   An entry is **affected** by a changelog row when any of these is true:
+   - The journal entry has no `engine` field (predates stamping).
+   - The journal entry's `engine` has no `+rN` suffix (predates revisions).
+   - The `N` from `+rN` is lower than the row's `engine_revision`.
 3. Work through the entries in **order**: correctness first (injection
    re-checks, matching diffs, MRP redo), then finish-gate retries, then
    efficiency-only items. Log each re-verification with `case_manager.py log`
@@ -28,6 +40,7 @@ about it, and in what order.
     "action": "redo",
     "release": "1.6.0-rc.6",
     "order": 1,
+    "engine_revision": 1,
     "detect": "Journal actions ocr_pdf_trial / extract_pdf_batch / extract_pdf before 2026-12-21, or working OCR outputs with no security_warnings field. Re-extract those sources; if warnings appear, re-check every conclusion drawn from the flagged passages."
   },
   {
@@ -37,6 +50,7 @@ about it, and in what order.
     "action": "verify",
     "release": "1.6.0-rc.6",
     "order": 2,
+    "engine_revision": 1,
     "detect": "Working folders with hand-written parse/match scripts, or dispositions with no invoice_match journal entry. Re-run pdf-batch --mode invoices + invoice_match on the same PDFs/registers and diff the dispositions; redo any invoice whose status changes."
   },
   {
@@ -46,6 +60,7 @@ about it, and in what order.
     "action": "redo",
     "release": "1.6.0-rc.6",
     "order": 3,
+    "engine_revision": 1,
     "detect": "Planning analyses with no mrp_netting journal entry. Rebuild the demand file stating the additive-vs-max rule explicitly, rerun netting, and re-issue affected release/expedite decisions."
   },
   {
@@ -55,6 +70,7 @@ about it, and in what order.
     "action": "verify",
     "release": "1.6.0-rc.6",
     "order": 4,
+    "engine_revision": 1,
     "detect": "Journal review_report failures before 2026-12-21 with error_kinds containing ungrounded_summary_amount/unsupported_quantity. Rerun --finish; amounts still ungrounded must be written into a working JSON money field and journaled (see the hint text), not cited from memory."
   },
   {
@@ -64,6 +80,7 @@ about it, and in what order.
     "action": "verify",
     "release": "1.6.0-rc.6",
     "order": 5,
+    "engine_revision": 1,
     "detect": "Journal extract_pdf_batch entries before 2026-12-20 with index_only=false and files_total>=25. No redo required unless the old conclusions relied on dumped text without targeted per-file checks."
   },
   {
@@ -73,6 +90,7 @@ about it, and in what order.
     "action": "redo",
     "release": "1.6.0-rc.6",
     "order": 6,
+    "engine_revision": 1,
     "detect": "extract_pdf_batch journal entries with no completion, or cases noting an abandoned batch. Rerun the same command; it now resumes instead of repeating."
   },
   {
@@ -82,7 +100,28 @@ about it, and in what order.
     "action": "verify",
     "release": "1.6.0-rc.6",
     "order": 7,
+    "engine_revision": 1,
     "detect": "Existing <out>.checkpoint.jsonl whose entries lack checkpoint_version. Automatic on rerun (stale entries ignored); no manual cleanup needed."
+  },
+  {
+    "date": "2026-12-22",
+    "change": "Open control gaps from prior periods now carry forward into the CFO context (load_cfo_context query changed from = to <= on period). Previously, a gap recorded for January would not appear in a February CFO brief.",
+    "affects": "CFO briefs and control-context summaries where open control gaps from earlier periods were silently absent. Any cfo_brief.py run or case_manager.py control-context call that reported zero open gaps while prior-period gaps existed.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 8,
+    "engine_revision": 1,
+    "detect": "Journal cfo_brief or control_context entries before 2026-12-22 that show open_control_gaps=[] for a period that had open gaps in a prior period. Re-run cfo_brief.py for the affected period and check whether open_control_gaps is now non-empty; if so, revise any recommendation that treated the gaps as resolved."
+  },
+  {
+    "date": "2026-12-22",
+    "change": "First-look repeat-amount detection now correctly flags a column where a single amount appears on two or more rows (the outer guard previously required two distinct values). Indian lakh-notation amounts (1,20,000) and day-first dates (DD-MM-YYYY) are now detected. Cases that ran inspect --brief and reported no repeat leads may have missed classic duplicate-payment patterns.",
+    "affects": "discover.py inspect --brief runs whose repeat_leads was empty despite repeated equal amounts, lakh-formatted amounts, or DD-MM-YYYY date columns in the input.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 9,
+    "engine_revision": 1,
+    "detect": "Journal discover_inspect_brief entries before 2026-12-22 that show repeat_leads=[] or no observed_months. Re-run discover.py inspect --brief on the same folder. If repeat_leads is now non-empty or observed_months appears for a DD-MM-YYYY date column, treat the new leads as open and investigate before closing the case."
   }
 ]
 ```
@@ -90,10 +129,14 @@ about it, and in what order.
 ## Standing rules
 
 - New entries are appended at release time with the same fields, including
-  `"release": "<version>"` for the archive being built. `tools/build_skill_release.py`
-  refuses to build a release whose version has no entry here (emergency bypass:
-  `FINDET_SKIP_CHANGELOG_GATE=1`, recorded afterwards). Never edit past entries;
-  add corrections as new dated entries.
+  `"release": "<version>"` and `"engine_revision": <N>` for the archive being
+  built. `tools/build_skill_release.py` refuses to build a release whose version
+  has no entry here (emergency bypass: `FINDET_SKIP_CHANGELOG_GATE=1`, recorded
+  afterwards). Never edit past entries; add corrections as new dated entries.
+- When an entry changes algorithm behaviour that could alter a past conclusion,
+  set `engine_revision` to the current `ENGINE_REVISION` from `scripts/finmath.py`.
+  Bump `ENGINE_REVISION` in `scripts/finmath.py` when you add such an entry, so
+  that `max(engine_revision) == ENGINE_REVISION` holds and the test enforces it.
 - `action: redo` means the past conclusion is not trusted until re-derived.
   `action: verify` means compare and only redo where results differ.
 - If in doubt, re-verify: a re-check that agrees is cheap; a stale wrong

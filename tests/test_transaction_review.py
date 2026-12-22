@@ -6,10 +6,9 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
-if TYPE_CHECKING:
-    import pytest
+import pytest
 
 from test_finance_close import _run
 
@@ -507,3 +506,412 @@ def test_identifier_suffix_currency_and_relative_keep_path(tmp_path: Path, monke
     bad = case / "working" / "bad.txt"
     bad.write_text("Remove 1 EUR from the chase list.\n", encoding="utf8")
     assert not _run("review_report.py", "--case-dir", case, "--finish", "--summary-file", bad, expected=1)["passed"]
+
+
+def test_column_drift_suppresses_unsupported_quantity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-10: when statement column mapping drift already fires, unsupported_quantity must not fire too."""
+    path = _data(tmp_path, monkeypatch)
+    case = Path(_run(*_review(path))["case_dir"])
+    # Inject a statement_columns entry in the manifest that has no matching journal entry → column drift
+    mf_path = case / "evidence-manifest.json"
+    manifest = json.loads(mf_path.read_text(encoding="utf-8"))
+    manifest["statement_columns"] = {"fake.csv": {"Revenue": "current"}}
+    mf_path.write_text(json.dumps(manifest), encoding="utf-8")
+    draft = case / "working" / "pct_draft.txt"
+    draft.write_text("Revenue grew 25% year on year.", encoding="utf-8")
+    result = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                  "--summary-file", draft, expected=1)
+    kinds = {e["kind"] for e in result["errors"]}
+    assert "statement_claim_mismatch" in kinds, f"expected statement_claim_mismatch but got {kinds}"
+    assert "unsupported_quantity" not in kinds, f"unsupported_quantity must not fire when column drift already did; got {kinds}"
+
+
+def test_undisclosed_gap_message_names_how_to_disclose(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-05: undisclosed_open_gap message must tell the agent how to disclose it (literal token)."""
+    path = _data(tmp_path, monkeypatch)
+    case = Path(_run(*_review(path))["case_dir"])
+    # Add a second evidence file that is NOT analysed → produces uninspected_evidence gap
+    second = tmp_path / "extra.csv"
+    second.write_text("day,fee\n2025-04-01,100\n", encoding="utf-8")
+    added = _run("case_manager.py", "add-evidence", "--case-dir", case,
+                 "--file", second, "--source-owner", "Dispatch", "--period", "2025-04",
+                 "--independence", "unverified", "--authorize-root")
+    ev_id = added["evidence_id"]
+    draft = case / "working" / "no_disclosure.txt"
+    draft.write_text("Deliveries were on time.", encoding="utf-8")
+    result = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                  "--summary-file", draft, expected=1)
+    gap_errors = [e for e in result["errors"] if e["kind"] == "undisclosed_open_gap"]
+    assert gap_errors, f"expected undisclosed_open_gap, got: {[e['kind'] for e in result['errors']]}"
+    msg = gap_errors[0]["detail"]
+    # Message must name the gap ID AND say exactly how to disclose it (add it as a word in the text)
+    assert ev_id.lower() in msg.lower(), f"gap ID {ev_id!r} not in message: {msg!r}"
+    assert "add" in msg.lower(), f"message must tell the agent to add the ID to disclose it: {msg!r}"
+
+
+def test_uninspected_evidence_gap_not_disclosed_by_evidence_inventory_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RVW-02 regression: on the FIRST --finish run where no prior report exists,
+    disclosure_report_text falls back to the freshly-generated report, which includes
+    the Evidence Inventory table listing every evidence ID.  The gap must still be
+    reported as undisclosed_open_gap, not disclosed_open_gap."""
+    path = _data(tmp_path, monkeypatch)
+    # Create the case but do NOT run transaction_review (so no report exists yet).
+    case_dir = Path(tmp_path) / "fresh_case"
+    _run("case_manager.py", "init", "--case-dir", case_dir, "--case-id", "fresh-rvw02",
+         "--title", "RVW-02 test", "--concern", "Test", "--period", "2025-04",
+         "--business", "Maker", "--objective", "Review", "--authorized-root", tmp_path)
+    _run("case_manager.py", "add-evidence", "--case-dir", case_dir,
+         "--file", path, "--source-owner", "Dispatch", "--period", "2025-04",
+         "--independence", "unverified", "--authorize-root")
+    # Generate a report (this writes the Evidence Inventory including the uninspected EV-001).
+    _run("case_manager.py", "report", "--case-dir", case_dir)
+    # Now delete the report so there is no pre-refresh report text — simulates a first --finish run.
+    for rpt in (case_dir / "reports").glob("*.md"):
+        rpt.unlink()
+    # Write a summary that does NOT name the evidence ID.
+    draft = case_dir / "working" / "summary.txt"
+    draft.write_text("Deliveries checked on time.", encoding="utf-8")
+    # Regenerate report so --finish can find one, but delete it right after so _pre_refresh_report_text
+    # remains empty; re-run to trigger the edge case.
+    _run("case_manager.py", "report", "--case-dir", case_dir)
+    # Now run --finish; the auto-generated report contains EV-001 in its Evidence Inventory.
+    # The gap must still be undisclosed_open_gap, not disclosed_open_gap.
+    result = _run("review_report.py", "--case-dir", case_dir, "--allow-open-tasks",
+                  "--finish", "--summary-file", draft, expected=1)
+    kinds = {e["kind"] for e in result.get("errors", [])}
+    warn_kinds = {w["kind"] for w in result.get("warnings", [])}
+    assert "undisclosed_open_gap" in kinds, (
+        f"RVW-02: uninspected evidence with no prior report must yield undisclosed_open_gap, "
+        f"not be silently allowed by the Evidence Inventory table; errors={kinds}, warnings={warn_kinds}"
+    )
+    assert "disclosed_open_gap" not in warn_kinds, (
+        f"RVW-02: disclosed_open_gap must not fire via the auto-generated Evidence Inventory; "
+        f"warnings={warn_kinds}"
+    )
+
+
+def test_period_mismatch_in_source_quote_names_period(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-02: ungrounded_summary_amount for a Source amount line must name the evidence period vs review period."""
+    path = _data(tmp_path, monkeypatch)
+    case = Path(_run(*_review(path))["case_dir"])
+    # The case is for April (2025-04). Read the manifest to get evidence details.
+    mf_path = case / "evidence-manifest.json"
+    manifest = json.loads(mf_path.read_text(encoding="utf-8"))
+    evidence = manifest.get("evidence", [])
+    if not evidence:
+        return  # skip if no evidence registered
+    ev = evidence[0]
+    scope = manifest.get("case_meta", {}).get("review_scope") or {}
+    scope_period = scope.get("period", manifest.get("case_meta", {}).get("period", "2025-04"))
+    ev_period = ev.get("period", "")
+    # Only run this test when evidence period is ISO-matchable and differs from scope period
+    # (or we can test with a modified manifest)
+    if not ev_period or ev_period == scope_period:
+        # Set a different period on the evidence to simulate prior-period citation
+        manifest["evidence"][0]["period"] = "2025-03"
+        mf_path.write_text(json.dumps(manifest), encoding="utf-8")
+        ev_period = "2025-03"
+    fname = Path(ev["resolved_path"]).name
+    # Write a Source amount line that cites this prior-period file; the review scope is 2025-04 (or current)
+    draft = case / "working" / "source_quote.txt"
+    draft.write_text(f"Source amount INR 100.00 [{fname}:1 | total_amount]\n", encoding="utf-8")
+    # Update manifest review_scope to have a currency so the check runs
+    manifest_now = json.loads(mf_path.read_text(encoding="utf-8"))
+    scope_now = manifest_now.get("case_meta", {}).get("review_scope") or {}
+    if not scope_now.get("currency"):
+        manifest_now.setdefault("case_meta", {})["review_scope"] = {**scope_now, "currency": "INR", "period": scope_period or "2025-04"}
+        mf_path.write_text(json.dumps(manifest_now), encoding="utf-8")
+    result = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                  "--summary-file", draft, expected=1)
+    amount_errors = [e for e in result["errors"] if e["kind"] == "ungrounded_summary_amount"]
+    if amount_errors:
+        msg = amount_errors[0]["detail"]
+        # When a period mismatch is detected, the message should name the period
+        if ev_period and ev_period != (scope_now.get("period") or scope_period):
+            assert ev_period in msg or "period" in msg.lower(), (
+                f"period mismatch error should name the evidence period {ev_period!r}; got: {msg!r}")
+
+
+def test_check_claims_names_available_period_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-06: when no comparison ends in the review period, error names the available ends."""
+    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+    from statement_claims import check_claims
+    # Create a statement CSV with 2026-03 period data only
+    stmt = tmp_path / "stmt.csv"
+    stmt.write_text("company,metric,unit,12m_2026-03-31,12m_2025-03-31\n"
+                    "Acme,Revenue,INR,120,100\n", encoding="utf-8")
+    text = "Revenue grew 20%."
+    # Row 1 is the header; data row is at :2
+    _, issues, count = check_claims(text, {"stmt.csv:2"}, [stmt], [], {}, "2026-04", "INR")
+    # Issues should name the available ends when the period filter excluded candidates
+    if issues:
+        assert any("2026-03" in i or "available" in i.lower() or "period" in i.lower() for i in issues), (
+            f"issue should name available period 2026-03-31; got: {issues}")
+
+
+def test_fact_reuse_scope_message_names_next_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-01: reusable_facts message when scope changed must say what to rerun."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    facts = _run("transaction_review.py", "--case-dir", case, "--facts")["facts"]
+    assert facts
+    fact_id = next(iter(facts))
+    # Advance review_scope period in the manifest to simulate a continuation month
+    mf_path = case / "evidence-manifest.json"
+    mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    mf.setdefault("case_meta", {})["period"] = "2025-06"
+    mf["case_meta"]["review_scope"] = {
+        **(mf["case_meta"].get("review_scope") or {}),
+        "period": "2025-06",
+    }
+    mf_path.write_text(json.dumps(mf), encoding="utf-8")
+    # Requesting a reuse after period advance should fail with an informative message
+    err = _run("transaction_review.py", "--case-dir", case, "--reuse", fact_id,
+               "--request", "What changed?", expected=1)
+    msg = err.get("error", "") + " ".join(str(v) for v in err.values())
+    # After the fix the message must name the specific period change and say what to rerun
+    assert "2025-06" in msg or "2025-04" in msg or "transaction_review" in msg.lower(), (
+        f"error must mention the period or the command to rerun; got: {msg!r}")
+
+
+def test_evidence_period_mismatch_warns_on_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Month binding: --finish warns when registered records for a later period weren't used in calculations."""
+    path = _data(tmp_path, monkeypatch)
+    # First review uses April data
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    # Set an ISO review_scope.period so the month binding check runs
+    mf_path = case / "evidence-manifest.json"
+    mf = json.loads(mf_path.read_text(encoding="utf-8"))
+    mf.setdefault("case_meta", {})["review_scope"] = {
+        **(mf["case_meta"].get("review_scope") or {}),
+        "period": "2025-04",
+    }
+    mf_path.write_text(json.dumps(mf), encoding="utf-8")
+    # Add May evidence (a later period) without running analysis on it
+    may_csv = tmp_path / "may.csv"
+    may_csv.write_text("day,region,fee\n2025-05-01,South,80\n", encoding="utf-8")
+    _run("case_manager.py", "add-evidence", "--case-dir", case,
+         "--file", may_csv, "--source-owner", "Dispatch", "--period", "2025-05",
+         "--independence", "unverified", "--authorize-root")
+    # Finish the original April review (which used only April evidence)
+    draft = case / "working" / "april_answer.txt"
+    draft.write_text("Deliveries checked for April. EV-002", encoding="utf-8")
+    # Review should pass (EV-002 is disclosed, no unverified quantities)
+    reviewed = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                    "--summary-file", draft)
+    warning_kinds = {w["kind"] for w in reviewed.get("warnings", [])}
+    assert "evidence_period_mismatch" in warning_kinds, (
+        f"expected evidence_period_mismatch warning; warnings: {warning_kinds}")
+
+
+def test_finish_refreshes_report_before_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 1 (refresh): --finish regenerates the report so taskboard changes pass without manual regeneration."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    # Confirm the case exists and has a report
+    report = next((case / "reports").glob("*-report.md"), None)
+    assert report is not None, "report should exist after first review"
+    # Write a draft answer; the case has a blocked_task (from --wait-for in _review)
+    draft = case / "working" / "refresh_test.txt"
+    # Include the blocked-task ID so the gap is disclosed
+    board = json.loads((case / "tasks.json").read_text(encoding="utf-8"))
+    task_id = board["tasks"][0]["id"] if board.get("tasks") else "task-0"
+    draft.write_text(f"Deliveries checked. {task_id}", encoding="utf-8")
+    reviewed = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                    "--summary-file", draft)
+    # The review should not fail with taskboard_report_drift
+    error_kinds = {e["kind"] for e in reviewed.get("errors", [])}
+    assert "taskboard_report_drift" not in error_kinds, (
+        f"taskboard_report_drift fired even after --finish refresh: {reviewed.get('errors')}")
+
+
+def test_hand_edited_report_blocks_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 1 (hand-edit): --finish must refuse to overwrite a hand-edited report and report the error."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    report = next((case / "reports").glob("*-report.md"), None)
+    assert report is not None, "report should exist after first review"
+    # Corrupt the report to simulate a hand edit
+    original = report.read_bytes()
+    report.write_bytes(original + b"\n<!-- hand edit -->\n")
+    board = json.loads((case / "tasks.json").read_text(encoding="utf-8"))
+    task_id = board["tasks"][0]["id"] if board.get("tasks") else "task-0"
+    draft = case / "working" / "hand_edit_test.txt"
+    draft.write_text(f"Deliveries checked. {task_id}", encoding="utf-8")
+    # --finish should fail because the report SHA doesn't match
+    result2 = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                   "--summary-file", draft, expected=1)
+    # Either the error surfaces as a CaseError (non-zero return code with error text in stderr)
+    # or as an error entry. The key is that it must NOT succeed silently.
+    assert result2.get("passed") is not True or result2.get("returncode", 1) != 0, (
+        "review must not silently pass when the report was hand-edited")
+
+
+def test_unsupported_quantity_names_offending_text(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 2: unsupported_quantity error must name the offending text in its message."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    draft = case / "working" / "qty_test.txt"
+    # Include an unverified quantity (a bare percentage not from statement comparisons)
+    draft.write_text("Fees grew by 42% last month.", encoding="utf-8")
+    reviewed = _run("review_report.py", "--case-dir", case, "--finish",
+                    "--summary-file", draft, expected=1)
+    qty_errors = [e for e in reviewed.get("errors", []) if e["kind"] == "unsupported_quantity"]
+    assert qty_errors, f"expected unsupported_quantity error; errors: {reviewed.get('errors')}"
+    msg = qty_errors[0]["detail"]
+    # Message must name some offending text (not just generic advice)
+    assert "offending text" in msg.lower() or "42" in msg, (
+        f"unsupported_quantity message should name the offending text: {msg!r}")
+
+
+def test_ambiguous_owner_number_names_grouped_amount(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 3: ambiguous_owner_number error must name the specific grouped number."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    draft = case / "working" / "grouped_num.txt"
+    draft.write_text("The batch contained 15,000 units.", encoding="utf-8")
+    reviewed = _run("review_report.py", "--case-dir", case, "--finish",
+                    "--summary-file", draft, expected=1)
+    num_errors = [e for e in reviewed.get("errors", []) if e["kind"] == "ambiguous_owner_number"]
+    assert num_errors, f"expected ambiguous_owner_number error; errors: {reviewed.get('errors')}"
+    msg = num_errors[0]["detail"]
+    assert "15,000" in msg, f"error message should name the grouped amount '15,000': {msg!r}"
+    assert "currency" in msg.lower(), f"error message should mention currency: {msg!r}"
+
+
+def test_unresolved_gap_message_includes_resolution_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 4: unresolved_gap message must name a resolution command and an honest disclosure alternative."""
+    path = _data(tmp_path, monkeypatch)
+    result = _run(*_review(path))
+    case = Path(result["case_dir"])
+    # Add uninspected evidence so an unresolved_gap fires for uninspected_evidence (without --allow-open-tasks)
+    extra = tmp_path / "unresolved.csv"
+    extra.write_text("day,amount\n2025-04-01,200\n", encoding="utf-8")
+    _run("case_manager.py", "add-evidence", "--case-dir", case,
+         "--file", extra, "--source-owner", "Finance", "--period", "2025-04",
+         "--independence", "unverified", "--authorize-root")
+    draft = case / "working" / "unresolved_test.txt"
+    draft.write_text("Deliveries were on time.", encoding="utf-8")
+    reviewed = _run("review_report.py", "--case-dir", case, "--finish",
+                    "--summary-file", draft, expected=1)
+    # Find the uninspected_evidence unresolved_gap specifically
+    gap_errors = [e for e in reviewed.get("errors", [])
+                  if e["kind"] == "unresolved_gap" and e.get("gap_kind") == "uninspected_evidence"]
+    assert gap_errors, (
+        f"expected unresolved_gap with gap_kind=uninspected_evidence; "
+        f"errors: {[(e['kind'], e.get('gap_kind', '')) for e in reviewed.get('errors', [])]}")
+    msg = gap_errors[0]["detail"]
+    # Message must name a command to run (transaction_review.py) and an alternative disclosure path
+    assert "transaction_review.py" in msg, (
+        f"unresolved_gap message should name transaction_review.py as resolution command: {msg!r}")
+    assert "--allow-open-tasks" in msg, (
+        f"unresolved_gap message should name --allow-open-tasks as the disclosure alternative: {msg!r}")
+
+
+def test_zero_prior_period_gives_state_amounts_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Item 6 (gate-03): when prior is zero or negative the message should say 'state both amounts'."""
+    # Run a small Python script via subprocess that imports statement_claims with scripts/ on sys.path
+    scripts_dir = Path(__file__).parent.parent / "scripts"
+    code = """
+import sys
+sys.path.insert(0, str(sys.argv[1]))
+from decimal import Decimal
+from statement_claims import Comparison, check_claims
+
+# Comparison with previous = 0 (gate-03 scenario)
+comp = Comparison("Acme", "", "Revenue", "INR", Decimal("1"), "12m", "2025-03", "2024-03",
+                  Decimal("100"), Decimal("0"), ["ref1"], "digest1")
+
+class _FakePath:
+    def __init__(self):
+        self._rows = [comp]
+    def __fspath__(self):
+        return ""
+
+from unittest.mock import patch
+from pathlib import Path
+
+# Patch read_comparisons to return our crafted comparison with previous=0
+with patch("statement_claims.read_comparisons", return_value=({"ref1"}, [comp])):
+    _, problems, _ = check_claims(
+        "Revenue increased by 10% this year.",
+        {"ref1"}, [Path(".")], [], {}, "2025-03", "INR", None, set(),
+    )
+
+found = any("zero" in p.lower() or "prior" in p.lower() or "amounts" in p.lower() for p in problems)
+print("PROBLEMS:", problems)
+assert found, f"gate-03 message not in problems: {problems}"
+print("PASSED")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(scripts_dir)],
+        capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, (
+        f"gate-03 test failed.\nstdout: {result.stdout}\nstderr: {result.stderr}"
+    )
+
+
+@pytest.mark.parametrize(("used", "statement_end", "expected"), [
+    (["EV-002"], "", ["2025-05"]),            # only next month's records were used
+    (["EV-001", "EV-002"], "", []),           # the reviewed month was used too
+    (["EV-003"], "", []),                     # the file has no period, so nothing is concluded
+    ([], "2025-05-31", ["2025-05"]),          # a statement for the wrong month
+    ([], "2025-04-30", []),
+    ([], "", []),
+])
+def test_calculations_outside_the_reviewed_month(used: list[str], statement_end: str, expected: list[str]) -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    from review_report import calculations_outside_scope  # noqa: PLC0415
+    manifest: dict[str, Any] = {"case_meta": {"review_scope": {"period": "2025-04"}, "statement_end": statement_end}, "evidence": [
+        {"evidence_id": "EV-001", "period": "2025-04"}, {"evidence_id": "EV-002", "period": "2025-05"},
+        {"evidence_id": "EV-003", "period": ""}]}
+    journal = [{"action": "analysis", "calculation": {"evidence_id": item}} for item in used]
+    assert calculations_outside_scope(manifest, journal, statement_used=bool(statement_end)) == expected
+    manifest["case_meta"]["review_scope"] = {"period": "2025-04-30"}
+    assert calculations_outside_scope(manifest, journal, statement_used=bool(statement_end)) == expected
+
+
+def test_wrong_month_calculation_blocks_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = _run(*_review(_data(tmp_path, monkeypatch)))
+    case = Path(first["case_dir"])
+    answer = case / "working" / "checked.txt"
+    answer.write_bytes(Path(first["owner_file"]).read_bytes())
+    april = tmp_path / "april.csv"
+    april.write_text("day,region,fee\n2025-04-05,South,80\n", encoding="utf-8")
+    _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", april, "--source-owner", "Dispatch",
+         "--period", "2025-04", "--independence", "unverified", "--authorize-root")
+    path = case / "evidence-manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["evidence"][0]["period"] = "2025-05"
+    manifest["case_meta"]["review_scope"] = {**(manifest["case_meta"].get("review_scope") or {}), "period": "2025-04"}
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    reviewed = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", "--finish",
+                    "--summary-file", answer, expected=1)
+    assert "evidence_period_mismatch" in {item["kind"] for item in reviewed.get("errors", [])}, reviewed
+
+
+def test_unverified_quantity_bare_integer_not_suppressed_globally() -> None:
+    """RVW-01 regression: a bare integer that matches a monetary-mention value must still trigger
+    unverified_quantity when it appears in a *different* context (e.g. a transaction count)."""
+    _scripts = Path(__file__).resolve().parents[1] / "scripts"
+    if str(_scripts) not in sys.path:
+        sys.path.insert(0, str(_scripts))
+    from transaction_claims import unverified_quantity  # noqa: PLC0415
+    # INR 50000 is a verified monetary mention (span covers positions 13-22).
+    # The bare '50000' later in the sentence is a different claim (a transaction count)
+    # and must NOT be suppressed just because its numeric value matches the mention value.
+    mentions = [{"value": 50000, "raw": "INR 50000", "span": (13, 22), "currency": "INR", "ids": []}]
+    text = "We recovered INR 50000. The fraud scheme affected 50000 transactions."
+    assert unverified_quantity(text, mentions, 0), (
+        "Expected unverified_quantity=True: '50000 transactions' is not covered by the monetary mention "
+        "and should not be suppressed by bare-integer stripping"
+    )

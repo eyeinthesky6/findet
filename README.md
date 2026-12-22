@@ -6,6 +6,10 @@ Ask a finance question and start with one record you already have. FinDet helps 
 [![Agent Skills for Claude Code and Codex](https://img.shields.io/badge/agent%20skills-Claude%20Code%20%26%20Codex-blueviolet.svg)](SKILL.md)
 [![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
+## Status
+
+Beta. Tested on synthetic data, public company records, and simulated businesses. Not yet validated on a real company's consecutive monthly closes or reviewed by a founder or CA in a live engagement. Run it on copies of your records with a finance person reviewing the output. No published stable release. UK, UAE, and US practitioner validation is open. See [candidate readiness notes](docs/audit/2026-12-16_candidate-readiness.txt).
+
 ## Start with one question
 
 Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.

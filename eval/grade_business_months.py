@@ -99,10 +99,23 @@ def audit(root: Path, month: int) -> dict[str, Any]:
         return {name: inspect_firm(root / name, target / name / "records") for name in DATA}
 
 
-if __name__ == "__main__":
+def main() -> int:
+    """Run the grader and return a nonzero exit code when any firm has failures."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("month", choices=(1, 2, 3), type=int)
     args = parser.parse_args()
-    for name, result in audit(args.root.resolve(), args.month).items():
+    results = audit(args.root.resolve(), args.month)
+    any_failure = False
+    for name, result in results.items():
         print(name, json.dumps(result))
+        if (result.get("failed_attempts", 0)
+                or result.get("missing_checked_months")
+                or result.get("missing_requested_files")
+                or result.get("changed_originals")):
+            any_failure = True
+    return int(any_failure)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

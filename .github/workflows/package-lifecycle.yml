@@ -5,7 +5,7 @@ on:
     inputs:
       version:
         description: Version printed in the candidate archive
-        default: 1.6.0-rc.1
+        default: 1.6.0-rc.7
         type: string
         required: true
       previous_revision:

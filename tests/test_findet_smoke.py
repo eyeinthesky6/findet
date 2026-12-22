@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import types
 import unittest
 import zipfile
@@ -1555,7 +1556,9 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
         self.assertEqual(violated_ids, {("R-MAX", "BAD-1"), ("R-REQ", "BAD-1"), ("R-FEE", "BAD-FEE")})
 
     def test_intake_xml_ods_html_date1904_drcr_and_gstin_hardening(self) -> None:
-        self.assertEqual(FINDET_VERSION, "1.5.0")
+        with open(REPO_ROOT / "pyproject.toml", "rb") as _f:
+            _pyproject_version = tomllib.load(_f)["project"]["version"]
+        self.assertEqual(FINDET_VERSION, _pyproject_version)
         self.assertEqual(parse_decimal("(1,25,000)/-"), Decimal("-125000"))
         self.assertEqual(parse_decimal("1250-"), Decimal("-1250"))
         self.assertEqual(parse_decimal("INR1250"), Decimal("1250"))

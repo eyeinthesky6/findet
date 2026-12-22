@@ -43,10 +43,13 @@ def inspect_firm(base: Path, originals: Path) -> dict[str, Any]:
         if not log.is_file() or log.resolve() != log:
             continue
         manifest = json.loads((case / "evidence-manifest.json").read_text(encoding="utf8"))
+        # Container trials record /workspace/records/... paths; accept any
+        # records/<filename> suffix (content identity is pinned by SHA-256).
         periods = {e["evidence_id"]: e["filename"] for e in manifest["evidence"]
                    if e["filename"] in expected and e["filename"] not in altered
                    and e["sha256"] == expected[e["filename"]]
-                   and Path(e["resolved_path"]) == base / "records" / e["filename"]}
+                   and Path(e["resolved_path"]).name == e["filename"]
+                   and Path(e["resolved_path"]).parent.name == "records"}
         checks: dict[str, str] = {}
         seen_case = False
         for raw in log.read_text(encoding="utf8").splitlines():

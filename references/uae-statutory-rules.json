@@ -1,0 +1,272 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.6.0",
+  "last_verified": "2026-12-22",
+  "jurisdiction": "United Arab Emirates",
+  "review_status": "unvalidated_pending_practitioner_review",
+  "disclaimer": "Screening reference only. Rules were read from official English translations, which are not the legally binding text. Confirm the current rule and the entity's facts with an FTA-registered tax agent before filing, paying or registering.",
+  "evidence_basis_values": {
+    "read_in_official_english_text": "The clause was read in the official English document at source_url.",
+    "quoted_by_search_from_official_document_not_opened": "A search service quoted the official document. The document itself could not be opened. Confirm it before relying on the result.",
+    "official_announcement_not_decision_text": "An official announcement was read, not the decision itself. Not used in calculations."
+  },
+  "vat": {
+    "standard_rate": [
+      {
+        "rate_pct": "5",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 3",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Federal%20Decree-Law%20No.%208%20of%202017%20and%20amendments%20-%20publishing%2028%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "registration": [
+      {
+        "mandatory_aed": "375000",
+        "voluntary_aed": "187500",
+        "lookback_months": 12,
+        "forward_days": 30,
+        "application_days": 30,
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Articles 13, 17 and 19; Executive Regulation Articles 7 and 8",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "return_due_days_after_period_end": [
+      {
+        "days": 28,
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "Executive Regulation Article 64(1), or another date directed by the FTA",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "tax_invoice_issue_days": [
+      {
+        "days": 14,
+        "effective_from": "2023-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 67(1); Executive Regulation Article 59(13) sets different timing for simplified and summary invoices",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Federal%20Decree-Law%20No.%208%20of%202017%20and%20amendments%20-%20publishing%2028%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "simplified_invoice": [
+      {
+        "registered_buyer_limit_aed": "10000",
+        "note": "Allowed for an unregistered buyer, or a registered buyer up to AED 10,000. Not available under the reverse charge. The FTA may name cases that need a full invoice.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "Executive Regulation Article 59(5), as amended by Cabinet Decision 100 of 2025",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "credit_note_issue_days": [
+      {
+        "days": 14,
+        "effective_from": "2023-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 62(2)",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Federal%20Decree-Law%20No.%208%20of%202017%20and%20amendments%20-%20publishing%2028%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "blocked_input_tax": [
+      {
+        "motor_vehicle_max_people": 10,
+        "vehicle_exceptions": [
+          "rental_to_customer",
+          "licensed_taxi",
+          "emergency"
+        ],
+        "note": "Entertainment of non-employees, and vehicles available for personal use, are blocked. A vehicle rented to customers by a rental business is an exception.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "Executive Regulation Article 53",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "local_passenger_transport": [
+      {
+        "treatment": "exempt",
+        "note": "Carrying passengers within the UAE is exempt. Renting a vehicle to a driver or a business is a different supply. Confirm which one the contract describes.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 46(4); Executive Regulation Article 45",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "excess_input_tax_carry_forward": [
+      {
+        "years": 5,
+        "effective_from": "2026-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 74(3)",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Federal%20Decree-Law%20No.%208%20of%202017%20and%20amendments%20-%20publishing%2028%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "record_retention": [
+      {
+        "capital_asset_years": 10,
+        "real_estate_years": 15,
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "VAT Law Article 60(2) for capital assets; Executive Regulation Article 71(2) for real estate",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Federal%20Decree-Law%20No.%208%20of%202017%20and%20amendments%20-%20publishing%2028%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ]
+  },
+  "corporate_tax": {
+    "rates": [
+      {
+        "nil_band_aed": "375000",
+        "rate_pct": "9",
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Corporate Tax Law Article 3; threshold shown in the FTA Corporate Tax General Guide",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "small_business_relief": [
+      {
+        "revenue_limit_aed": "3000000",
+        "group_revenue_limit_aed": "3150000000",
+        "guide_url": "https://tax.gov.ae/DataFolder/Files/Guides/CT/Small%20Business%20Relief%20Guide%20-%20EN%20-%2027%2008%202023.pdf",
+        "note": "An election. Revenue must stay within the limit in this and every earlier tax period. Not available to a Qualifying Free Zone Person or a member of a multinational group above the group limit.",
+        "effective_from": "2023-06-01",
+        "effective_to": "2029-12-31",
+        "citation": "Corporate Tax Law Article 21; Ministerial Decision 73 of 2023 as amended by 131 of 2026; FTA Small Business Relief guide",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/08/Ministerial-Decision-No.-131-of-2026-Amending-Certain-Provisions-of-Ministerial-Decision-No.-73-of-2023-on-Small-Business-Relief-for-the-Purposes-of-Federal-Decree-Law-No.-47-of-2022-EN.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "return_and_payment_months": [
+      {
+        "months": 9,
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Corporate Tax Law Articles 48 and 53, or another date set by the FTA",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "loss_offset_cap": [
+      {
+        "pct": "75",
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Corporate Tax Law Article 37(2)",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "entertainment_deduction": [
+      {
+        "pct": "50",
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Corporate Tax Law Article 32",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "audited_statements": [
+      {
+        "revenue_above_aed": "50000000",
+        "qualifying_free_zone_person_always": true,
+        "effective_from": "2025-01-01",
+        "effective_to": null,
+        "citation": "Ministerial Decision 84 of 2025 Article 2, for tax periods starting on or after this date",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Pdf/2025/MD-No-84-of-2025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "natural_person_turnover": [
+      {
+        "above_aed": "1000000",
+        "note": "Per calendar year. Wages, personal investment and unlicensed real-estate income are excluded.",
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Cabinet Decision 49 of 2023 Article 2",
+        "source_url": "https://tax.gov.ae/DataFolder/Files/Legislation/05-06-2023/3/Cabinet%20Decision%20No.%2049%20of%202023%20-%20for%20publishing.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ],
+    "record_retention": [
+      {
+        "years": 7,
+        "effective_from": "2023-06-01",
+        "effective_to": null,
+        "citation": "Corporate Tax Law Article 56",
+        "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ]
+  },
+  "penalties": {
+    "vat_and_procedures": [
+      {
+        "late_registration_aed": "10000",
+        "late_return_first_aed": "1000",
+        "late_return_repeat_24_months_aed": "2000",
+        "late_payment_annual_pct": "14",
+        "tax_invoice_not_issued_aed": "2500",
+        "effective_from": "2026-04-14",
+        "effective_to": null,
+        "citation": "Cabinet Decision 40 of 2017, tables 1 and 3, as amended by 129 of 2025",
+        "source_url": "https://tax.gov.ae/Datafolder/Files/Legislation/2025/Cabinet%20Decision%20No.%2040%20of%202017%20and%20its%20amendments%20-%20publishing%2011%202025.pdf",
+        "evidence_basis": "read_in_official_english_text"
+      }
+    ]
+  },
+  "payroll": {
+    "wage_protection": [
+      {
+        "due_day_of_following_month": 1,
+        "establishment_threshold_pct": "85",
+        "effective_from": "2026-06-01",
+        "effective_to": null,
+        "citation": "Ministerial Resolution 340 of 2026",
+        "source_url": "https://www.mohre.gov.ae/assets/download/1f19ab7b/Ministerial%20Resolution%20No.%200340%20of%202026.pdf.aspx",
+        "evidence_basis": "quoted_by_search_from_official_document_not_opened"
+      }
+    ]
+  },
+  "upcoming": [
+    {
+      "topic": "Electronic invoicing",
+      "detail": "Businesses with revenue of AED 50,000,000 or more must have appointed an accredited provider by 30 October 2026 and implement e-invoicing by 1 January 2027.",
+      "effective_from": "2027-01-01",
+      "effective_to": null,
+      "citation": "Ministerial Decision 66 of 2026",
+      "source_url": "https://mof.gov.ae/wp-content/uploads/2026/05/Ministerial-Resolution-No.-66-of-2026-Amending-Certain-Provisions-of-Ministerial-Resolution-No.-244-of-2025-Regarding-the-Implementation-of-the-Electronic-Invoicing-System-En-20260514.pdf",
+      "evidence_basis": "read_in_official_english_text"
+    },
+    {
+      "topic": "Input tax on large cash payments",
+      "detail": "Input tax recovery is restricted for cash-paid supplies above AED 100,000 each, or AED 1,000,000 in total over 12 months. Read the decision before applying it.",
+      "effective_from": "2027-01-01",
+      "effective_to": null,
+      "citation": "Ministry of Finance announcement; Executive Regulation Article 54(3) allows the restriction",
+      "source_url": "https://mof.gov.ae/en/news/ministry-of-finance-issues-decision-setting-out-financial-threshold-and-controls-governing-input-tax-recovery-for-cash-payments/",
+      "evidence_basis": "official_announcement_not_decision_text"
+    }
+  ],
+  "not_covered": [
+    "End-of-service gratuity, pension contributions, unemployment insurance and Emiratisation: the official texts could not be opened.",
+    "Wage timing before June 2026.",
+    "Free-zone qualifying income, transfer pricing, interest limits, tax groups and top-up tax.",
+    "Designated zones, reverse-charge entitlement, partial exemption and excise tax.",
+    "Corporate tax penalties: the official schedule could not be opened."
+  ]
+}

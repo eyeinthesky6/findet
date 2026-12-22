@@ -490,12 +490,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_uk.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_uk)
 
-    p_uae = sub.add_parser("uae-audit", help="Run UAE TRN, VAT 201, Corporate Tax scope, and WPS checks (AED).")
+    p_uae = sub.add_parser("uae-audit", help="Run UAE VAT, VAT registration, Corporate Tax and WPS checks (AED).")
     p_uae.add_argument("--vat-books", default="")
     p_uae.add_argument("--vat-return", default="")
     p_uae.add_argument("--tax-summary", default="")
     p_uae.add_argument("--payroll-register", default="")
     p_uae.add_argument("--wps-transfers", default="")
+    p_uae.add_argument("--revenue", default="", help="Monthly supplies for an unregistered entity, ideally 12 months or more.")
     p_uae.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_uae)
 
@@ -1181,6 +1182,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             tax_summary=load_records(args.tax_summary) if args.tax_summary else None,
             payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
             wps_transfers=load_records(args.wps_transfers) if args.wps_transfers else None,
+            revenue=load_records(args.revenue) if args.revenue else None,
             default_currency=default_cur or "AED",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
         )
@@ -1513,7 +1515,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "payroll_register", "bank_payments", "prior_payroll", "challans", "fnf",
         "sales_register", "gstr1", "gstr3b", "books_tds", "portal_26as", "tds_challans",
         "vendor_payments", "sales_tax_books", "sales_tax_returns", "form_941_payments",
-        "vat_books", "vat_return", "rti_remittances", "dormant_entities", "tax_summary", "wps_transfers",
+        "vat_books", "vat_return", "rti_remittances", "dormant_entities", "tax_summary", "wps_transfers", "revenue",
         "ar_receipts", "ar_credit_notes", "ar_invoices", "receipt_allocations", "bank_credits", "fixed_assets",
         "budget", "actual", "contracts", "orders", "settlements",
         "transactions", "relationship_register", "rpt_approvals", "msme_payables", "dp_inputs",

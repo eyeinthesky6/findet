@@ -89,6 +89,9 @@ _SYSTEMIC_NEGLIGENCE_KINDS = {
     "uk_dormant_account_activity",
     "uae_vat_return_mismatch",
     "uae_wps_salary_mismatch",
+    "uae_wps_employee_mismatch",
+    "uae_vat_registration_required",
+    "uae_small_business_relief_ineligible",
     "us_sales_tax_mismatch",
     "us_payroll_941_mismatch",
     "process_gap_same_actor_approval_release",
@@ -524,6 +527,26 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"UAE Corporate Tax provision gap for '{raw.get('entity')}'"
     if kind == "uae_wps_salary_mismatch":
         return f"UAE WPS payroll transfer mismatch ({raw.get('period')})"
+    if kind == "uae_wps_employee_mismatch":
+        return f"UAE WPS pay difference for employee '{raw.get('employee_id')}' ({raw.get('period')})"
+    if kind == "uae_wps_late_transfer":
+        return f"UAE wages transferred late ({raw.get('period')})"
+    if kind == "uae_vat_registration_required":
+        return f"UAE VAT registration limit crossed by '{raw.get('entity')}'"
+    if kind == "uae_vat_registration_unclear":
+        return f"UAE VAT registration may be needed for '{raw.get('entity')}'"
+    if kind == "uae_vat_voluntary_registration_available":
+        return f"UAE voluntary VAT registration is open to '{raw.get('entity')}'"
+    if kind == "uae_input_vat_without_supplier_trn":
+        return f"UAE input VAT claimed without a supplier TRN on {raw.get('invoice_id', fid)}"
+    if kind == "uae_blocked_input_vat":
+        return f"UAE input VAT that may be blocked on {raw.get('invoice_id', fid)}"
+    if kind == "uae_tax_invoice_issued_late":
+        return f"UAE tax invoice issued late: {raw.get('invoice_id', fid)}"
+    if kind == "uae_vat_return_filed_late":
+        return f"UAE VAT return filed late ({raw.get('period')})"
+    if kind == "uae_small_business_relief_ineligible":
+        return f"UAE Small Business Relief conditions not met by '{raw.get('entity')}'"
     if kind == "us_invalid_ein":
         return f"Invalid US EIN '{raw.get('ein')}' for {raw.get('vendor_name', fid)}"
     if kind == "us_1099_threshold_exception":

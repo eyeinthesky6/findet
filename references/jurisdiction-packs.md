@@ -41,6 +41,22 @@ When the document supplies a role that its columns cannot establish, add an `evi
 
 For UK and UAE paired checks, provide a common `entity_id`, `currency` and `period` in both records. VAT also needs `filing_registration_id` or `vat_registration_id`, identifying the registration on the return and its books. Preserve any dates, amounts, scope and role citation when making these assignments.
 
+### UAE rules and checks
+
+`uae-audit` reads dated rules from [the UAE rules file](uae-statutory-rules.json). Each rule gives its official source, its start date, and whether the text itself was read. The results still need review by an FTA-registered tax agent.
+
+| Question | Records to supply | What the check does |
+| --- | --- | --- |
+| Do we need to register for VAT? | `--revenue`: `entity`, `period` (YYYY-MM), `amount`, `vat_treatment`; add `own_trn` if registered | Adds taxable supplies for each rolling 12 months and compares them with AED 375,000 and AED 187,500 |
+| Is VAT on our bills right? | `--vat-books`: `side`, `net_amount`, `vat_amount`, `vat_treatment`, `trn`; optional `expense_category`, `vehicle_use`, `personal_use_available`, `supply_date`, `invoice_date` | Checks the rate against the stated treatment, supplier TRNs, blocked input VAT and late invoices |
+| Does the return match, and when is it due? | `--vat-return`: `period`, `output_vat`, `input_vat`; optional `period_end`, `filed_date` | Compares each figure shown on the return and gives the due date |
+| How much Corporate Tax should we set aside? | `--tax-summary`: `entity`, `regime`, `taxable_income`, `ct_provision`; optional `losses_brought_forward`, `revenue`, `highest_prior_period_revenue`, `small_business_relief`, `period_end` | Estimates mainland tax, tests Small Business Relief conditions and gives the due date |
+| Were wages paid in full and on time? | `--payroll-register` and `--wps-transfers`: `period`, `employee_id`, amount; optional `transfer_date` | Compares each employee and the total, and checks timing for wages from June 2026 |
+
+Read `obligations`, `upcoming_rules`, `not_covered` and `coverage_limitations` in the result as well as the findings. A missing figure stays unknown. Gratuity, pension, free-zone qualifying income, designated zones and transfer pricing are not calculated. For those, prepare the records and the question for a UAE practitioner.
+
+The wage timing rule comes from quoted extracts because the ministry's document could not be opened. Confirm it before acting on a late-payment finding. With `--scope-json`, revenue is limited to the scoped period, so run the registration check on the full revenue history without it.
+
 ### Multi-country investigations
 
 Start one case for the business objective. A US supplier, a UK bank account and a UAE filing registration can belong to one operation and still answer different questions. Use the governing entity or filing registration for the check. Keep management consolidations, standalone books and equity-accounted investments as separate reporting scopes. Identify a branch or subsidiary where its evidence can affect the answer. Keep statutory packs limited to the relevant jurisdiction. Other explicitly named two-letter country codes can use universal scoped checks.

@@ -260,6 +260,17 @@ def test_pdf_batch_checkpoint_resumes_partial_work(
     assert len(rows2) == 3
     assert {r["source_file"] for r in rows2} == {"doc_001.pdf", "doc_002.pdf", "doc_003.pdf"}
 
+    # Stale-version checkpoint entries (pre-upgrade format) are ignored and
+    # those files reprocessed instead of silently reusing old-logic records.
+    stale = [dict(json.loads(line)) for line in checkpoint.read_text(encoding="utf-8").splitlines()]
+    for entry in stale:
+        entry.pop("checkpoint_version", None)
+    checkpoint.write_text("".join(json.dumps(e) + "\n" for e in stale), encoding="utf-8")
+    rc3, payload3 = extract_optional.cmd_pdf_batch(extract_optional.build_parser().parse_args(argv))
+    assert rc3 == 0
+    assert payload3["checkpoint_skipped_count"] == 0
+    assert payload3["ok_count"] == 3
+
 
 @pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
 def test_pdf_extraction_warns_on_instruction_text(tmp_path: Path) -> None:

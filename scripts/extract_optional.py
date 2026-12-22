@@ -387,6 +387,9 @@ def _collect_batch_pdfs(raw_inputs: list[str], *, recursive: bool, max_files: in
     return found
 
 
+_CHECKPOINT_VERSION = 1
+
+
 def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     """Extract selectable text/tables from a folder or list of digital PDFs in one auditable pass."""
     if not pdf_reader_status()["digital_pdf_ready"]:
@@ -452,6 +455,9 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     )
     if not getattr(args, "no_checkpoint", False):
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
+    # Checkpoint entries are versioned: after an upgrade that changes
+    # extraction, stale entries are ignored and those files reprocessed
+    # instead of silently reusing old-logic records.
     checkpoint_map: dict[str, dict[str, Any]] = {}
     if not getattr(args, "no_checkpoint", False) and checkpoint_path.is_file():
         for _line in checkpoint_path.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -462,6 +468,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 _entry = json.loads(_line)
             except ValueError:
                 continue
+            if _entry.get("checkpoint_version") != _CHECKPOINT_VERSION:
+                continue
             _doc = _entry.get("document") or {}
             _sha = str(_doc.get("input_sha256") or "").lower()
             if _sha:
@@ -471,7 +479,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         documents.append(doc)
         line_records.extend(file_lines)
         if not getattr(args, "no_checkpoint", False):
-            entry = {"document": doc, "lines": file_lines}
+            entry = {"checkpoint_version": _CHECKPOINT_VERSION, "document": doc, "lines": file_lines}
             with checkpoint_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 

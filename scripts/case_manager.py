@@ -563,6 +563,11 @@ def _ensure_case_exists(case_dir: Path) -> None:
 def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
     """Validate case directory and append a structured entry to investigation-log.jsonl."""
     _ensure_case_exists(case_dir)
+    if "engine" not in record:
+        # Version provenance on every journal entry: after an upgrade, agents
+        # compare entry engines with the current ENGINE_TAG to decide which
+        # past work needs re-verification (see references/upgrade-impact.md).
+        record = {"engine": ENGINE_TAG, **record}
     with dir_lock(case_dir):
         entry = _append_jsonl(case_dir / "investigation-log.jsonl", record)
     if configured_workspace() is not None and memory_indexable(entry):

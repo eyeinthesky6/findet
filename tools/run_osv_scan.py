@@ -59,6 +59,18 @@ def _check_coverage(expected: dict[str, set[str]], output: bytes) -> None:
             raise ValueError(f"OSV omitted packages in {filename}: {', '.join(sorted(missing))}")
 
 
+def _copy_ignore_config(root: Path, snapshots: Path) -> None:
+    """Copy the repo's osv-scanner.toml ignore list into the scan snapshot dir.
+
+    Resolve mode scans a temporary directory, where osv-scanner would not
+    discover the repo-root config on its own. Non-resolve mode scans the
+    repo root directly and needs no copy.
+    """
+    config = root / "osv-scanner.toml"
+    if config.is_file():
+        shutil.copyfile(config, snapshots / "osv-scanner.toml")
+
+
 def run_osv_scan(
     repo_root: Path | None = None, *, require_osv: bool = False, resolve: bool = False,
 ) -> int:
@@ -86,6 +98,7 @@ def run_osv_scan(
 
     with tempfile.TemporaryDirectory(prefix="findet-osv-") as directory:
         snapshots = Path(directory)
+        _copy_ignore_config(root, snapshots)
         flags = []
         expected = {}
         for manifest in manifests:

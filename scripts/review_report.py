@@ -363,7 +363,7 @@ def _collect_grounded_decimals(
                 _collect_grounded_decimals(value, grounded, field, money_field=True)
             else:
                 amount_field = bool(re.search(
-                    r"(?:accrual|amount|balance|burn|cash|cost|difference|impact|inflow|itc|outflow|profit|revenue|spend|tax|total|variance)",
+                    r"(?:accrual|amount|balance|burn|cash|cost|difference|ebitda|expense|impact|income|inflow|itc|loss|margin|outflow|payroll|profit|receipt|rent|returns|revenue|salary|sales|spend|tax|total|variance|wage)",
                     field,
                 ))
                 amount_field = amount_field and not re.search(r"(?:count|rows|pct|rate|weeks|days|ratio|_by_)", field)
@@ -379,6 +379,10 @@ def _is_amount_grounded(mention: dict[str, Any], grounded: set[Decimal]) -> bool
     if val is None:
         return False
     if val in grounded:
+        return True
+    if -val in grounded:
+        # Amounts grounded with the opposite sign convention (e.g. a loss
+        # carried negative) still ground the cited magnitude.
         return True
     if mention["scaled"] and mention["tolerance"] > Decimal("0"):
         step: Decimal = mention["tolerance"] * 2
@@ -1617,7 +1621,7 @@ def review_case_deliverables(
                 elif pct_field and _PURE_NUM_STR_RE.fullmatch(raw_s):
                     with suppress(InvalidOperation):
                         grounded_pcts.add(Decimal(raw_s.replace(",", "")))
-        for jdoc in journaled_analysis_docs:
+        for jdoc in working_json_docs:
             _collect_pcts({k: v for k, v in jdoc.items() if k != "parameters"})
 
         qty_text = _mask_checked_bank_references(summary_text, current_closes, tracked, registered_sources)
@@ -1812,13 +1816,19 @@ def review_case_deliverables(
             hints.append(
                 "For an interim checkpoint where remaining owner-action tasks are explicitly disclosed, rerun with --allow-open-tasks."
             )
-        if any(
-            e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"}
+        ungrounded_raws = list(dict.fromkeys(
+            str(e.get("raw"))
             for e in errors
-        ):
+            if e.get("kind") in {"ungrounded_deliverable_amount", "ungrounded_summary_amount"} and e.get("raw")
+        ))
+        if ungrounded_raws:
+            shown = ", ".join(ungrounded_raws[:8])
+            more = f" and {len(ungrounded_raws) - 8} more" if len(ungrounded_raws) > 8 else ""
             hints.append(
-                "Save deterministic totals with explicit \"currency\" in <case>/working/<analysis>.json and log inspected sources with "
-                "case_manager.py log --action analyze --evidence-id <EV-...> --outputs-json '{\"out_file\": \"working/<analysis>.json\"}'."
+                f"Ungrounded amounts already in the draft: {shown}{more}. Add each as a numeric money field "
+                "(for example \"total\": 123456) with explicit \"currency\" in <case>/working/<analysis>.json, "
+                "log it with case_manager.py log --action analyze --evidence-id <EV-...> "
+                "--outputs-json '{\"out_file\": \"working/<analysis>.json\"}', then rerun --finish."
             )
         if hints:
             result["next_step_hints"] = hints

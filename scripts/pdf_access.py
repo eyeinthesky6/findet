@@ -12,6 +12,7 @@ import sys
 import warnings
 from collections.abc import Callable
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -224,6 +225,152 @@ def detect_untrusted_instruction_text(text_by_page: dict[int, str]) -> list[str]
                     return warnings
                 break
     return warnings
+
+
+_GSTIN_RE = re.compile(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
+_INVOICE_NO_RE = re.compile(
+    r"(?i)\binvoice\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,})")
+_DATE_TOKEN_RE = re.compile(r"(?<!\d)(\d{4}-\d{2}-\d{2}|\d{2}[-/]\d{2}[-/]\d{4})(?!\d)")
+_MONEY_TOKEN_RE = re.compile(r"[₹$€£]?\s*(-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|-?\d+\.\d+|-?\d+)")
+
+
+def _money_decimal(text: str) -> str | None:
+    m = _MONEY_TOKEN_RE.search(text.replace(",", ""))
+    if not m:
+        return None
+    try:
+        return str(Decimal(m.group(1)))
+    except (InvalidOperation, ValueError):
+        return None
+
+
+def _norm_date_token(token: str) -> str:
+    token = token.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", token):
+        return token
+    for sep in ("-", "/"):
+        parts = token.split(sep)
+        if len(parts) == 3 and len(parts[2]) == 4:
+            dd, mm, yyyy = parts
+            return f"{yyyy}-{mm}-{dd}"
+    return token
+
+
+def normalize_invoice_record(lines: list[str], tables: list[list[list[str]]]) -> dict[str, Any]:
+    """Best-effort normalized invoice view of extracted lines/tables.
+
+    Heuristic v1: labeled fields plus table line items. Every field keeps
+    provenance in the source lines; callers must still verify against the
+    original PDF and registers before relying on any amount.
+    """
+    cleaned = [ln.strip() for ln in lines if ln.strip()]
+    invoice_no = ""
+    for ln in cleaned[:20]:
+        m = _INVOICE_NO_RE.search(ln)
+        if m and any(ch.isdigit() for ch in m.group(1)) and m.group(1).upper() not in {"DATE", "NO", "NUMBER"}:
+            invoice_no = m.group(1).strip(":-# ")
+            break
+    invoice_date = ""
+    for ln in cleaned[:20]:
+        if re.search(r"(?i)\bdate\b", ln):
+            dm = _DATE_TOKEN_RE.search(ln)
+            if dm:
+                invoice_date = _norm_date_token(dm.group(1))
+                break
+    if not invoice_date:
+        for ln in cleaned[:10]:
+            dm = _DATE_TOKEN_RE.search(ln)
+            if dm:
+                invoice_date = _norm_date_token(dm.group(1))
+                break
+    gstin = ""
+    vendor = ""
+    for idx, ln in enumerate(cleaned[:15]):
+        gm = _GSTIN_RE.search(ln.upper())
+        if gm and not gstin:
+            gstin = gm.group(0)
+            for back in range(idx - 1, max(-1, idx - 4), -1):
+                cand = cleaned[back]
+                if cand and not _GSTIN_RE.search(cand.upper()):
+                    vendor = cand
+                    break
+    if not vendor:
+        for ln in cleaned[:8]:
+            if re.search(r"(?i)\b(?:ltd\.?|limited|llp|inc\.?|corp\.?|pvt\.?|company|co\.?)\b", ln) \
+                    and not re.search(r"(?i)^(?:tax\s+)?invoice\b", ln):
+                vendor = ln
+                break
+    if not vendor and cleaned:
+        vendor = re.sub(r"(?i)\s+(?:tax\s+)?invoice\s*$", "", cleaned[0]).strip(" :-")
+
+    def labeled_amount(labels: tuple[str, ...]) -> str | None:
+        found: str | None = None
+        for ln in cleaned:
+            low = ln.lower()
+            if any(lbl in low for lbl in labels):
+                val = _money_decimal(ln)
+                if val is not None:
+                    found = val
+        return found
+
+    line_items: list[dict[str, Any]] = []
+    for table in tables:
+        for row in table:
+            cells = [str(c).strip() for c in row if str(c).strip() != ""]
+            if len(cells) < 3:
+                continue
+            amount = _money_decimal(cells[-1])
+            if amount is None:
+                continue
+            qty = _money_decimal(cells[-3]) if len(cells) >= 3 else None
+            unit_price = _money_decimal(cells[-2]) if len(cells) >= 4 else None
+            desc = " ".join(cells[:-3]) if len(cells) >= 4 else cells[0]
+            if desc.lower() in {"total", "subtotal", "tax", "grand total"}:
+                continue
+            line_items.append({"description": desc, "quantity": qty,
+                               "unit_price": unit_price, "amount": amount})
+    purchase_order = ""
+    for ln in cleaned[:20]:
+        m = re.search(r"(?i)\b(?:purchase\s+order|po)\s*(?:no\.?|number|#)?\s*[:#]?\s*([A-Za-z0-9][A-Za-z0-9\-/]{2,})", ln)
+        if m and any(ch.isdigit() for ch in m.group(1)) and m.group(1).upper() not in {"DATE", "NO", "NUMBER"}:
+            purchase_order = m.group(1).strip(":-# ")
+            break
+    if not line_items:
+        # Text-line fallback for invoices without ruled tables:
+        # "<line> <sku> <description...> <qty> <unit price> <amount>".
+        item_re = re.compile(
+            r"^(?:\d+\s+)?(\S+)\s+(.+?)\s+(\d+(?:\.\d+)?)\s+(\d[\d,]*\.\d{2})\s+(\d[\d,]*\.\d{2})$")
+        qty_first_re = re.compile(
+            r"^(\d+(?:\.\d+)?)\s+(\S+)\s+(.+?)\s+(\d[\d,]*\.\d{2})\s+(\d[\d,]*\.\d{2})$")
+        for ln in cleaned:
+            m = item_re.match(ln)
+            if not m:
+                qm = qty_first_re.match(ln)
+                if not qm:
+                    continue
+                qty, sku, desc, unit_price, amount = qm.groups()
+            else:
+                sku, desc, qty, unit_price, amount = m.groups()
+            if desc.lower() in {"total", "subtotal", "freight", "tax"}:
+                continue
+            line_items.append({
+                "description": f"{sku} {desc}".strip(),
+                "quantity": qty.replace(",", ""),
+                "unit_price": unit_price.replace(",", ""),
+                "amount": amount.replace(",", ""),
+            })
+    return {
+        "invoice_number": invoice_no,
+        "purchase_order": purchase_order,
+        "invoice_date": invoice_date,
+        "supplier_name": vendor,
+        "supplier_gstin": gstin,
+        "lines": line_items,
+        "subtotal": labeled_amount(("subtotal", "sub-total")),
+        "tax_amount": labeled_amount(("tax", "gst", "vat")),
+        "grand_total": labeled_amount(("grand total", "total due", "amount due", "invoice total")),
+        "normalization": "heuristic_v1; verify against the original PDF before relying on any field",
+    }
 
 
 def extract_digital_pdf_content(

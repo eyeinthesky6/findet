@@ -30,7 +30,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from case_manager import append_journal_entry  # noqa: E402
-from finmath import FinDataError, atomic_write_text, parse_decimal, read_text_auto  # noqa: E402
+from finmath import FinDataError, atomic_write_text, parse_decimal, quantize_money, read_text_auto  # noqa: E402
 
 _DRIVERS = (
     "revenue_delta_pct", "cut_opex_pct", "new_hire_monthly_cost",
@@ -49,7 +49,7 @@ def _dec(value: Any, field: str) -> Decimal:
 
 
 def _money(value: Decimal) -> str:
-    return str(value.quantize(Decimal("0.01")))
+    return str(quantize_money(value))
 
 
 def _similar_to_supported(key: str) -> str | None:

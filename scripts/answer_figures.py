@@ -10,6 +10,9 @@ import calendar
 import json
 import re
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
@@ -96,6 +99,39 @@ def file_totals(path: Path) -> TotalLines:
     return _total_lines(str(path), sha256_file(path))
 
 
+_LOOK: ContextVar[dict[Path, Any] | None] = ContextVar("one_look", default=None)
+
+
+@contextmanager
+def _one_look() -> Iterator[None]:
+    """List and fingerprint the records once for one calculation or review. The next one looks again."""
+    if _LOOK.get() is not None:
+        yield
+        return
+    token = _LOOK.set({})
+    try:
+        yield
+    finally:
+        _LOOK.reset(token)
+
+
+@lru_cache(maxsize=1024)
+def _digest(path: str, stamp: tuple[int, ...]) -> str:
+    return sha256_file(Path(path))
+
+
+def _version(path: Path) -> str:
+    """Fingerprint used to date a file. The file is read again only after its size or change time moves."""
+    seen = _LOOK.get()
+    if seen is not None and path in seen:
+        return str(seen[path])
+    s = path.stat()
+    found = _digest(str(path), (s.st_size, s.st_mtime_ns, s.st_ctime_ns, s.st_ino))
+    if seen is not None:
+        seen[path] = found
+    return found
+
+
 def date_order(values: list[str]) -> str:
     """Return the day-month order only when the values prove it."""
     pairs = [(int(m[1]), int(m[2])) for v in values if (m := _NUMERIC_DATE.fullmatch(v))]
@@ -104,7 +140,11 @@ def date_order(values: list[str]) -> str:
 
 
 def cell_date(raw: Any, order: str) -> date | None:
-    text = str(raw).strip()
+    return _text_date(str(raw).strip(), order)
+
+
+@lru_cache(maxsize=65536)
+def _text_date(text: str, order: str) -> date | None:
     try:
         if re.fullmatch(r"\d{4}-\d{2}-\d{2}(?:[ T].*)?", text):
             return date.fromisoformat(text[:10])
@@ -130,26 +170,41 @@ def _columns_with_dates(headers: tuple[str, ...], rows: tuple[Row, ...]) -> dict
     return result
 
 
+@lru_cache(maxsize=256)
+def _dated_values(path: str, digest: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    return tuple((h, tuple(values)) for h, values in _columns_with_dates(*_load(path, digest)).items())
+
+
 def file_dates(path: Path, order: str = "") -> tuple[str, str]:
     """Return the first column that dates the transactions and the proven day-month order."""
-    headers, rows = table(path)
-    columns = _columns_with_dates(headers, rows)
-    proven = order or date_order([v for values in columns.values() for v in values])
-    return next((h for h in columns if not _OTHER_DATE.search(h)), ""), proven
+    columns = _dated_values(str(path), _version(path))
+    proven = order or date_order([v for _, values in columns for v in values])
+    return next((h for h, _ in columns if not _OTHER_DATE.search(h)), ""), proven
 
 
 def tables_in(folder: Path) -> list[Path]:
-    return [p for p in sorted(folder.iterdir())
-            if p.is_file() and not p.is_symlink() and not p.name.startswith(".")
-            and p.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and p.stat().st_size <= 4 * 1024 * 1024][:80]
+    seen = _LOOK.get()
+    if seen is not None and folder in seen:
+        return list(seen[folder])
+    found = [p for p in sorted(folder.iterdir())
+             if p.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and not p.name.startswith(".")
+             and p.is_file() and not p.is_symlink() and p.stat().st_size <= 4 * 1024 * 1024][:80]
+    if seen is not None:
+        seen[folder] = found
+    return list(found)
+
+
+@lru_cache(maxsize=512)
+def _month_counts(path: str, digest: str, order: str) -> tuple[tuple[str, int], ...]:
+    column, proven = file_dates(Path(path), order)
+    if not column:
+        return ()
+    _, rows = _load(path, digest)
+    return tuple(Counter(f"{d:%Y-%m}" for r in rows if (d := cell_date(r.get(column), proven))).items())
 
 
 def file_months(path: Path, order: str = "") -> Counter[str]:
-    column, proven = file_dates(path, order)
-    if not column:
-        return Counter()
-    _, rows = table(path)
-    return Counter(f"{d:%Y-%m}" for r in rows if (d := cell_date(r.get(column), proven)))
+    return Counter(dict(_month_counts(str(path), _version(path), order)))
 
 
 def source_months(path: Path) -> list[str]:
@@ -157,27 +212,27 @@ def source_months(path: Path) -> list[str]:
     own = file_months(path)
     if own:
         return sorted(own)
+    return list(_months_beside(tuple((str(p), _version(p)) for p in tables_in(path.parent))))
+
+
+@lru_cache(maxsize=64)
+def _months_beside(files: tuple[tuple[str, str], ...]) -> tuple[str, ...]:
     beside: Counter[str] = Counter()
-    order = date_order([v for p in tables_in(path.parent) for v in _all_date_text(p)])
-    for other in tables_in(path.parent):
+    order = date_order([v for name, _ in files for v in _all_date_text(Path(name))])
+    for name, _ in files:
         try:
-            beside.update(file_months(other, order))
+            beside.update(file_months(Path(name), order))
         except (OSError, ValueError, KeyError, TypeError):
             continue
     if not beside:
-        return []
+        return ()
     month, seen = beside.most_common(1)[0]
-    return [month] if seen * 2 > sum(beside.values()) else []
-
-
-@lru_cache(maxsize=256)
-def _date_text(path: str, digest: str) -> tuple[str, ...]:
-    return tuple(v for values in _columns_with_dates(*_load(path, digest)).values() for v in values)
+    return (month,) if seen * 2 > sum(beside.values()) else ()
 
 
 def _all_date_text(path: Path) -> tuple[str, ...]:
     try:
-        return _date_text(str(path), sha256_file(path))
+        return tuple(v for _, values in _dated_values(str(path), _version(path)) for v in values)
     except (OSError, ValueError, KeyError, TypeError):
         return ()
 
@@ -799,6 +854,7 @@ def render(template: str, by_label: dict[str, Row], currency: str) -> tuple[str,
     return text, unknown, placed
 
 
+@_one_look()
 def calculate(items: list[Row], root: Path, *, currency: str, period: str, question: str = "",
               order: str = "", currency_from: str = "", rules: str = "") -> tuple[list[Row], list[Row]]:
     """Return every figure that can be calculated and every problem, each with the change that fixes it.
@@ -1143,6 +1199,7 @@ def naming_notes(figures: list[Row], text: str, placed: list[tuple[int, int, str
     return notes
 
 
+@_one_look()
 def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[list[Row], str]:
     """Recalculate the saved request and check how the answer uses it. Returns problems and the text left to check."""
     issues: list[Row] = []

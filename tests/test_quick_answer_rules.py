@@ -8,6 +8,7 @@ from typing import Any
 from pytest_support import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import answer_figures  # noqa: E402
 import answer_rows  # noqa: E402
 import answer_wording  # noqa: E402
 import discover  # noqa: E402
@@ -352,3 +353,51 @@ def test_profile_is_compact_and_does_not_add_up_a_running_balance(shop: Path) ->
     assert any(c.startswith("Balance: running balance, last row 900") for c in files["bank.csv"]["columns"])
     assert len(files["trial.csv"]["all_rows"]) == 6
     assert len(text.splitlines()) < 12
+
+
+# --- Remembered scans -------------------------------------------------------------------------------------------------
+
+def test_each_file_is_scanned_for_dates_once_per_version(shop: Path, monkeypatch: Any) -> None:
+    _sales(shop, 6)
+    _write(shop, "notes.csv", "Item,Value\nCounter float,250\n")
+    scans: list[int] = []
+    scan = answer_figures._columns_with_dates
+    monkeypatch.setattr(answer_figures, "_columns_with_dates", lambda headers, rows: scans.append(1) or scan(headers, rows))
+    for _ in range(40):
+        assert answer_figures.source_months(shop / "records" / "notes.csv") == ["2026-06"]
+    assert 0 < len(scans) <= 3
+
+
+def test_changed_added_and_removed_files_are_never_answered_from_an_old_scan(shop: Path) -> None:
+    _sales(shop, 6)
+    assert "₹1,235" in _ask(shop, "June sales were {Sales}.", [SALES])["owner_text"]
+    text = (shop / "records" / "sales.csv").read_text(encoding="utf-8")
+    # The same length, so only the contents and the change time differ.
+    _write(shop, "sales.csv", text.replace("2026-06", "2026-05"))
+    assert "2026-05" in _refused(_ask(shop, "June sales were {Sales}.", [SALES], case_dir=str(shop / "findet-cases" / "second")))
+    undated = shop / "records" / "shop.csv"
+    assert answer_figures.source_months(undated) == ["2026-05"]
+    _write(shop, "stock.csv", "Date,Item\n" + "".join(f"2026-07-{d:02},A\n" for d in range(1, 20)))
+    assert answer_figures.source_months(undated) == ["2026-07"]
+    (shop / "records" / "stock.csv").unlink()
+    assert answer_figures.source_months(undated) == ["2026-05"]
+
+
+def test_a_file_changed_between_calculation_and_review_is_refused(shop: Path, monkeypatch: Any) -> None:
+    _sales(shop, 6)
+    review = quick_answer.review_case_deliverables
+
+    def change_then_review(**kwargs: Any) -> dict[str, Any]:
+        _sales(shop, 6, amount=200)
+        return review(**kwargs)
+
+    monkeypatch.setattr(quick_answer, "review_case_deliverables", change_then_review)
+    assert _refused(_ask(shop, "June sales were {Sales}.", [SALES]))
+
+
+def test_extra_spaces_and_blank_lines_do_not_change_the_answer(shop: Path) -> None:
+    _write(shop, "sales.csv", "Date,Customer,Amount\n2026-06-14,A,600\n2026-06-21,B,635\n")
+    first = _ask(shop, "June sales were {Sales}.", [SALES])
+    _write(shop, "sales.csv", "Date,Customer,Amount\n2026-06-14 ,A, 600\n\n2026-06-21, B,635 \n")
+    second = _ask(shop, "June sales were {Sales}.", [SALES], case_dir=str(shop / "findet-cases" / "second"))
+    assert first["owner_text"] == second["owner_text"] == "June sales were ₹1,235.\n"

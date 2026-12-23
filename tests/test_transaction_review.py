@@ -6,9 +6,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-import pytest
+if TYPE_CHECKING:
+    import pytest
 
 from test_finance_close import _run
 
@@ -860,24 +861,25 @@ print("PASSED")
     )
 
 
-@pytest.mark.parametrize(("used", "statement_end", "expected"), [
-    (["EV-002"], "", ["2025-05"]),            # only next month's records were used
-    (["EV-001", "EV-002"], "", []),           # the reviewed month was used too
-    (["EV-003"], "", []),                     # the file has no period, so nothing is concluded
-    ([], "2025-05-31", ["2025-05"]),          # a statement for the wrong month
-    ([], "2025-04-30", []),
-    ([], "", []),
-])
-def test_calculations_outside_the_reviewed_month(used: list[str], statement_end: str, expected: list[str]) -> None:
+def test_calculations_outside_the_reviewed_month() -> None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
     from review_report import calculations_outside_scope  # noqa: PLC0415
-    manifest: dict[str, Any] = {"case_meta": {"review_scope": {"period": "2025-04"}, "statement_end": statement_end}, "evidence": [
-        {"evidence_id": "EV-001", "period": "2025-04"}, {"evidence_id": "EV-002", "period": "2025-05"},
-        {"evidence_id": "EV-003", "period": ""}]}
-    journal = [{"action": "analysis", "calculation": {"evidence_id": item}} for item in used]
-    assert calculations_outside_scope(manifest, journal, statement_used=bool(statement_end)) == expected
-    manifest["case_meta"]["review_scope"] = {"period": "2025-04-30"}
-    assert calculations_outside_scope(manifest, journal, statement_used=bool(statement_end)) == expected
+    cases: list[tuple[list[str], str, list[str]]] = [
+        (["EV-002"], "", ["2025-05"]),  # only next month's records were used
+        (["EV-001", "EV-002"], "", []),  # the reviewed month was used too
+        (["EV-003"], "", []),  # the file has no period, so nothing is concluded
+        ([], "2025-05-31", ["2025-05"]),  # a statement for the wrong month
+        ([], "2025-04-30", []),
+        ([], "", []),
+    ]
+    for used, statement_end, expected in cases:
+        for scope in ("2025-04", "2025-04-30"):
+            manifest = {"case_meta": {"review_scope": {"period": scope}, "statement_end": statement_end}, "evidence": [
+                {"evidence_id": "EV-001", "period": "2025-04"}, {"evidence_id": "EV-002", "period": "2025-05"},
+                {"evidence_id": "EV-003", "period": ""}]}
+            journal = [{"action": "analysis", "calculation": {"evidence_id": item}} for item in used]
+            found = calculations_outside_scope(manifest, journal, statement_used=bool(statement_end))
+            assert found == expected, (used, statement_end, scope)
 
 
 def test_wrong_month_calculation_blocks_finish(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

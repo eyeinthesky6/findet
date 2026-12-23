@@ -122,6 +122,16 @@ about it, and in what order.
     "order": 9,
     "engine_revision": 1,
     "detect": "Journal discover_inspect_brief entries before 2026-12-22 that show repeat_leads=[] or no observed_months. Re-run discover.py inspect --brief on the same folder. If repeat_leads is now non-empty or observed_months appears for a DD-MM-YYYY date column, treat the new leads as open and investigate before closing the case."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The UK, UAE and US statutory checks were rewritten around dated rules with official sources, new inputs, and shared handling of credit notes, registration numbers, repeated rows, provision signs and very large numbers.",
+    "affects": "Earlier uk-audit, uae-audit and us-audit results. Some false alarms go away: positive credit notes, correctly excluded VAT, files loaded twice, tax numbers that a spreadsheet ends with .0 or shortens to scientific notation, provisions stored as negatives, IDs that lost leading zeros, and payroll that starts late in the year. Some real gaps now appear: small VAT rate errors, and returns whose registration number was written differently from the books. US contractor findings now show possible withholding instead of the whole payment, so totals are lower. US due dates move past federal holidays, and June year ends begun before 2026 have an earlier return date. New inputs: VAT registration (UK, UAE), Corporation Tax (UK), and Form 941 returns, federal income tax and mileage (US).",
+    "action": "redo",
+    "release": "1.6.0-rc.7",
+    "order": 10,
+    "detect": "Journal or case entries for uk-audit, uae-audit or us-audit before 2026-12-23. Rerun with the same files and compare findings, amounts and due dates. Read coverage_limitations for new questions, and correct any total or date already given to someone. Results still need review by a local practitioner.",
+    "engine_revision": 2
   }
 ]
 ```

@@ -3670,7 +3670,7 @@ class TestV152StrengthenedCapabilities(unittest.TestCase):
             r"\b(?:PCAOB|AS\s*2401|Sarbanes|SOX|IRS|1099|W-2|HMRC)\b",
             re.IGNORECASE,
         )
-        isolated_overseas = {"jurisdiction-packs.md", "uk_statutory.py", "uae_statutory.py", "us_statutory.py", "jurisdictions.py"}
+        isolated_overseas = {"jurisdiction-packs.md", "uk_statutory.py", "uae_statutory.py", "us_statutory.py", "us-statutory-rules.json", "jurisdictions.py"}
         scan_files: list[Path] = [
             REPO_ROOT / "SKILL.md",
             REPO_ROOT / "README.md",

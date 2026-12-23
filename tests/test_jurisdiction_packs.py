@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -20,7 +21,7 @@ from checks.uae_statutory import check_uae_statutory_audit, is_valid_uae_trn  # 
 from checks.uk_statutory import check_uk_statutory_audit, is_valid_uk_vat  # noqa: E402
 from checks.us_statutory import check_us_statutory_audit, is_valid_us_ein  # noqa: E402
 from finmath import load_records  # noqa: E402
-from jurisdictions import build_us_discovery_plan, resolve_active_jurisdictions  # noqa: E402
+from jurisdictions import build_country_discovery_plan, build_us_discovery_plan, resolve_active_jurisdictions  # noqa: E402
 from map_table import _suggest_column_mapping, _suggest_currency_hint  # noqa: E402
 from triage import _build_title, _compute_detective_correlations, _infer_check_family  # noqa: E402
 
@@ -184,6 +185,43 @@ class TestJurisdictionIsolationAndPacks(unittest.TestCase):
         self.assertEqual(evidence["contractor_payments"]["row_count"], 0)
         self.assertIsNone(plan["critical_question"])
 
+    def test_discovery_routes_the_newer_inputs(self) -> None:
+        us_payroll = {"employer": "Acme", "period": "2026-Q1", "federal_tax": "1000", "file": "payroll.csv"}
+        cases: list[tuple[str, str, list[dict[str, str]], list[str]]] = [
+            ("UK", "vat-registration", [{"entity": "Shop", "period": "2026-05", "taxable_supplies": "9000", "file": "sales.csv"}], ["--revenue"]),
+            ("UK", "vat-registration", [{"evidence_role": "uk_revenue", "entity": "Shop", "period": "2026-05", "amount": "9000", "file": "sales.csv"}], ["--revenue"]),
+            ("UK", "corporation-tax", [{"entity": "Shop", "taxable_profits": "100000", "period_end": "2026-12-31", "file": "ct.csv"}], ["--tax-summary"]),
+            ("AE", "vat-registration", [{"entity": "Shop", "period": "2026-05", "taxable_supplies": "9000", "file": "sales.csv"}], ["--revenue"]),
+            ("US", "form-941-returns", [us_payroll, {"period": "2026-Q1", "form": "941", "total_tax": "2530", "file": "941.csv"}], ["--payroll-register", "--form-941-returns"]),
+            ("US", "corporate-tax", [{"entity": "Acme", "tax_classification": "C corporation", "taxable_income": "100000", "file": "tax.csv"}], ["--tax-summary"]),
+            ("US", "mileage", [{"trip_date": "2026-05-01", "miles": "12", "trip_type": "business", "file": "trips.csv"}], ["--mileage"]),
+        ]
+        for country, focus, rows, flags in cases:
+            with self.subTest(country=country, focus=focus):
+                missing = build_country_discovery_plan([], jurisdiction=country, focus=focus)
+                self.assertIsNone(missing["next_check"])
+                self.assertTrue(missing["critical_question"].startswith("Please provide "))
+                plan = build_country_discovery_plan(rows, jurisdiction=country, focus=focus)
+                self.assertEqual(plan["next_check"]["routes"][0]["input_flags"], flags)
+        # A tax summary is not a vendor list, and a return is not a deposit.
+        counts = build_us_discovery_plan([cases[5][2][0], cases[4][2][1]])["input_summary"]
+        self.assertEqual((counts["vendor_master_or_w9"], counts["form_941_deposits"], counts["us_tax_summary"], counts["form_941_returns"]), (0, 0, 1, 1))
+        same_file = build_us_discovery_plan([us_payroll, {**cases[4][2][1], "file": "payroll.csv"}], focus="form-941-returns")
+        self.assertIsNone(same_file["next_check"])
+        self.assertIn("source other than the payroll register", same_file["critical_question"])
+
+    def test_command_guide_lists_every_country_flag(self) -> None:
+        guide = (REPO_ROOT / "references" / "cli-routing.md").read_text(encoding="utf-8").splitlines()
+        for command in ("uk-audit", "uae-audit", "us-audit"):
+            shown = subprocess.run([sys.executable, "-B", str(SCRIPTS_DIR / "verify_checks.py"), command, "--help"], capture_output=True, text=True, encoding="utf-8", timeout=60)
+            flags = set(re.findall(r"--[a-z0-9-]+", shown.stdout)) - {"--help"}
+            row = next(text for text in guide if f"verify_checks.py {command} " in text)
+            listed = set(re.findall(r"--[a-z0-9-]+", row))
+            self.assertTrue(listed <= flags, listed - flags)
+            # These work the same way for every check and are described once elsewhere in the guide.
+            shared = {"--out", "--task-id", "--profile-dir", "--scope-json", "--allow-non-private-dir", "--max-stdout-findings", "--store-dir", "--company-id", "--force-rerun"}
+            self.assertEqual(flags - shared - listed, set(), command)
+
     def test_us_discovery_recognizes_w9_contractor_and_payroll_exports(self) -> None:
         plan = build_us_discovery_plan([
             {"Name": "Acme Services", "Business Name": "Acme Services LLC", "TIN": "12-3456789", "mapped_file": "w9.csv"},
@@ -211,7 +249,7 @@ class TestJurisdictionIsolationAndPacks(unittest.TestCase):
         res = resolve_active_jurisdictions(
             records=[
                 {"entity": "India Co", "gstin": "29AABCU9603R1ZM"},
-                {"entity": "UK Co", "vat_number": "GB999999973"},
+                {"entity": "UK Co", "vat_number": "GB434031494"},
                 {"entity": "UAE Co", "trn": "100123456789012"},
                 {"entity": "US Co", "ein": "12-3456789"},
             ]
@@ -220,7 +258,7 @@ class TestJurisdictionIsolationAndPacks(unittest.TestCase):
         self.assertFalse(res["universal_only"])
 
     def test_uk_standalone_checks_and_titles(self) -> None:
-        self.assertTrue(is_valid_uk_vat("GB999999973"))
+        self.assertTrue(is_valid_uk_vat("GB434031494"))
         self.assertFalse(is_valid_uk_vat("GB123456789"))
         res = check_uk_statutory_audit(
             vat_books=[
@@ -302,8 +340,8 @@ class TestJurisdictionIsolationAndPacks(unittest.TestCase):
                 {"file": "v.csv", "row": 3, "vendor_id": "V2", "vendor_name": "Cloud Corp", "ein": "12-3456789", "entity_type": "C-Corp", "w9_on_file": "", "currency": "USD"},
             ],
             vendor_payments=[
-                {"file": "vp.csv", "row": 2, "vendor_id": "V1", "vendor_name": "Solo LLC", "paid_amount": "1200.00", "currency": "USD"},
-                {"file": "vp.csv", "row": 3, "vendor_id": "V2", "vendor_name": "Cloud Corp", "paid_amount": "5000.00", "currency": "USD"},
+                {"file": "vp.csv", "row": 2, "vendor_id": "V1", "vendor_name": "Solo LLC", "paid_amount": "1200.00", "payment_date": "2025-11-03", "currency": "USD"},
+                {"file": "vp.csv", "row": 3, "vendor_id": "V2", "vendor_name": "Cloud Corp", "paid_amount": "5000.00", "payment_date": "2025-11-04", "currency": "USD"},
             ],
             sales_tax_books=[
                 {"file": "st.csv", "row": 2, "state": "CA", "sales_tax_collected": "825.00", "currency": "USD"},

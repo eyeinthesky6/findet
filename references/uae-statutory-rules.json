@@ -10,6 +10,10 @@
     "quoted_by_search_from_official_document_not_opened": "A search service quoted the official document. The document itself could not be opened. Confirm it before relying on the result.",
     "official_announcement_not_decision_text": "An official announcement was read, not the decision itself. Not used in calculations."
   },
+  "date_basis_values": {
+    "tax_period_start": "The rule applies to tax periods that start on or after effective_from. Do not compare the period end with it.",
+    "tax_period_start_and_end": "The rule applies to tax periods that start on or after effective_from and end on or before effective_to."
+  },
   "vat": {
     "standard_rate": [
       {
@@ -28,9 +32,10 @@
         "lookback_months": 12,
         "forward_days": 30,
         "application_days": 30,
+        "note": "Voluntary registration is open when taxable supplies, or expenses that are subject to VAT, pass the voluntary limit. Sales of the business's own capital assets do not count towards either limit. On request, the FTA may except a business that makes only zero-rated supplies. A business that registers late must account for VAT on its earlier taxable supplies and imports.",
         "effective_from": "2018-01-01",
         "effective_to": null,
-        "citation": "VAT Law Articles 13, 17 and 19; Executive Regulation Articles 7 and 8",
+        "citation": "VAT Law Articles 13, 15, 17, 19 and 20; Executive Regulation Articles 7 and 8",
         "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
         "evidence_basis": "read_in_official_english_text"
       }
@@ -58,10 +63,10 @@
     "simplified_invoice": [
       {
         "registered_buyer_limit_aed": "10000",
-        "note": "Allowed for an unregistered buyer, or a registered buyer up to AED 10,000. Not available under the reverse charge. The FTA may name cases that need a full invoice.",
-        "effective_from": "2018-01-01",
+        "note": "Allowed for an unregistered buyer, or a registered buyer up to AED 10,000. Not available under the reverse charge. The FTA may name cases that need a full invoice. This wording starts with the latest amendment. Earlier wording was not compared.",
+        "effective_from": "2025-09-29",
         "effective_to": null,
-        "citation": "Executive Regulation Article 59(5), as amended by Cabinet Decision 100 of 2025",
+        "citation": "Executive Regulation Article 59(5), Article 59 as amended by Cabinet Decisions 100 of 2024 and 100 of 2025",
         "source_url": "https://mof.gov.ae/wp-content/uploads/2026/10/Cabinet-Decision-No.-52-of-2017-of-the-Executive-Regulation-of-Federal-Decree-Law-No-8-of-2017-and-its-amendments_En.pdf",
         "evidence_basis": "read_in_official_english_text"
       }
@@ -95,7 +100,7 @@
     "local_passenger_transport": [
       {
         "treatment": "exempt",
-        "note": "Carrying passengers within the UAE is exempt. Renting a vehicle to a driver or a business is a different supply. Confirm which one the contract describes.",
+        "note": "Carrying passengers within the UAE is generally exempt, except sightseeing and other pleasure trips, and domestic flights that are part of international carriage. Renting a vehicle to a driver or a business is a different supply. Confirm which one the contract describes.",
         "effective_from": "2018-01-01",
         "effective_to": null,
         "citation": "VAT Law Article 46(4); Executive Regulation Article 45",
@@ -130,9 +135,10 @@
       {
         "nil_band_aed": "375000",
         "rate_pct": "9",
+        "date_basis": "tax_period_start",
         "effective_from": "2023-06-01",
         "effective_to": null,
-        "citation": "Corporate Tax Law Article 3; threshold shown in the FTA Corporate Tax General Guide",
+        "citation": "Corporate Tax Law Articles 3 and 69; threshold shown in the FTA Corporate Tax General Guide",
         "source_url": "https://mof.gov.ae/wp-content/uploads/2026/01/Federal-Decree-Law-No.-47-of-2022-and-its-amendments-en-v13.1.26.pdf",
         "evidence_basis": "read_in_official_english_text"
       }
@@ -143,6 +149,7 @@
         "group_revenue_limit_aed": "3150000000",
         "guide_url": "https://tax.gov.ae/DataFolder/Files/Guides/CT/Small%20Business%20Relief%20Guide%20-%20EN%20-%2027%2008%202023.pdf",
         "note": "An election. Revenue must stay within the limit in this and every earlier tax period. Not available to a Qualifying Free Zone Person or a member of a multinational group above the group limit.",
+        "date_basis": "tax_period_start_and_end",
         "effective_from": "2023-06-01",
         "effective_to": "2029-12-31",
         "citation": "Corporate Tax Law Article 21; Ministerial Decision 73 of 2023 as amended by 131 of 2026; FTA Small Business Relief guide",
@@ -153,6 +160,7 @@
     "return_and_payment_months": [
       {
         "months": 9,
+        "date_basis": "tax_period_start",
         "effective_from": "2023-06-01",
         "effective_to": null,
         "citation": "Corporate Tax Law Articles 48 and 53, or another date set by the FTA",
@@ -163,6 +171,7 @@
     "loss_offset_cap": [
       {
         "pct": "75",
+        "date_basis": "tax_period_start",
         "effective_from": "2023-06-01",
         "effective_to": null,
         "citation": "Corporate Tax Law Article 37(2)",
@@ -173,6 +182,7 @@
     "entertainment_deduction": [
       {
         "pct": "50",
+        "date_basis": "tax_period_start",
         "effective_from": "2023-06-01",
         "effective_to": null,
         "citation": "Corporate Tax Law Article 32",
@@ -184,6 +194,7 @@
       {
         "revenue_above_aed": "50000000",
         "qualifying_free_zone_person_always": true,
+        "date_basis": "tax_period_start",
         "effective_from": "2025-01-01",
         "effective_to": null,
         "citation": "Ministerial Decision 84 of 2025 Article 2, for tax periods starting on or after this date",
@@ -205,6 +216,7 @@
     "record_retention": [
       {
         "years": 7,
+        "date_basis": "tax_period_start",
         "effective_from": "2023-06-01",
         "effective_to": null,
         "citation": "Corporate Tax Law Article 56",
@@ -253,6 +265,24 @@
       "evidence_basis": "read_in_official_english_text"
     },
     {
+      "topic": "Electronic invoicing",
+      "detail": "Businesses with revenue below AED 50,000,000 must appoint an accredited provider by 31 March 2027 and implement e-invoicing by 1 July 2027.",
+      "effective_from": "2027-07-01",
+      "effective_to": null,
+      "citation": "UAE Electronic Invoicing Guidelines version 1.1, section 8.3. Confirm the date in Ministerial Decision 244 of 2025, which was not read",
+      "source_url": "https://mof.gov.ae/wp-content/uploads/2026/06/UAE-Electronic-Invoicing-Guidelines_V-1.1-01June2026.pdf",
+      "evidence_basis": "read_in_official_english_text"
+    },
+    {
+      "topic": "Electronic invoicing",
+      "detail": "Government entities must appoint an accredited provider by 31 March 2027 and implement e-invoicing by 1 October 2027.",
+      "effective_from": "2027-10-01",
+      "effective_to": null,
+      "citation": "UAE Electronic Invoicing Guidelines version 1.1, section 8.3. Confirm the date in Ministerial Decision 244 of 2025, which was not read",
+      "source_url": "https://mof.gov.ae/wp-content/uploads/2026/06/UAE-Electronic-Invoicing-Guidelines_V-1.1-01June2026.pdf",
+      "evidence_basis": "read_in_official_english_text"
+    },
+    {
       "topic": "Input tax on large cash payments",
       "detail": "Input tax recovery is restricted for cash-paid supplies above AED 100,000 each, or AED 1,000,000 in total over 12 months. Read the decision before applying it.",
       "effective_from": "2027-01-01",
@@ -267,6 +297,7 @@
     "Wage timing before June 2026.",
     "Free-zone qualifying income, transfer pricing, interest limits, tax groups and top-up tax.",
     "Designated zones, reverse-charge entitlement, partial exemption and excise tax.",
-    "Corporate tax penalties: the official schedule could not be opened."
+    "Corporate tax penalties: the official schedule could not be opened.",
+    "Wording before the latest amendments: rules were read in the current consolidated texts, so older periods need a check of the text in force then."
   ]
 }

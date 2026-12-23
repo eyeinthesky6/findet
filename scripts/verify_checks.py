@@ -481,12 +481,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_dlt.add_argument("--watch-cols", default="")
     _add_common_flags(p_dlt)
 
-    p_uk = sub.add_parser("uk-audit", help="Run UK VAT, PAYE/RTI, and dormant-entity screening (GBP).")
+    p_uk = sub.add_parser("uk-audit", help="Run UK VAT, VAT registration, Corporation Tax, PAYE, wage, pension and dormant-company checks (GBP).")
     p_uk.add_argument("--vat-books", default="")
     p_uk.add_argument("--vat-return", default="")
     p_uk.add_argument("--payroll-register", default="")
     p_uk.add_argument("--rti-remittances", default="")
     p_uk.add_argument("--dormant-entities", default="")
+    p_uk.add_argument("--revenue", default="", help="Monthly sales by VAT treatment, ideally 12 months or more.")
+    p_uk.add_argument("--tax-summary", default="", help="Accounting periods with taxable profits and the Corporation Tax provision.")
     p_uk.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_uk)
 
@@ -500,13 +502,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_uae.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_uae)
 
-    p_us = sub.add_parser("us-audit", help="Run US EIN, 1099-NEC, state sales tax, and Form 941 checks (USD).")
+    p_us = sub.add_parser("us-audit", help="Run US EIN, 1099-NEC, payroll tax, Form 941, federal corporate tax, mileage and state sales tax tie-out checks (USD).")
     p_us.add_argument("--vendors", default="")
     p_us.add_argument("--vendor-payments", default="")
     p_us.add_argument("--sales-tax-books", default="")
     p_us.add_argument("--sales-tax-returns", default="")
     p_us.add_argument("--payroll-register", default="")
     p_us.add_argument("--form-941-payments", default="")
+    p_us.add_argument("--form-941-returns", default="", help="Filed Form 941 totals by quarter, with filed_date.")
+    p_us.add_argument("--tax-summary", default="", help="Federal taxable income by entity and tax year.")
+    p_us.add_argument("--mileage", default="", help="Business trips with trip_date and miles.")
     p_us.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_us)
 
@@ -1172,8 +1177,11 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
             rti_remittances=load_records(args.rti_remittances) if args.rti_remittances else None,
             dormant_entities=load_records(args.dormant_entities) if args.dormant_entities else None,
+            revenue=load_records(args.revenue) if args.revenue else None,
+            tax_summary=load_records(args.tax_summary) if args.tax_summary else None,
             default_currency=default_cur or "GBP",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
+            date_format=date_fmt,
         )
     if args.command == "uae-audit":
         return check_uae_statutory_audit(
@@ -1185,11 +1193,12 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             revenue=load_records(args.revenue) if args.revenue else None,
             default_currency=default_cur or "AED",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
+            date_format=date_fmt,
         )
     if args.command == "us-audit":
         _require_distinct_inputs(args.vendors, args.vendor_payments)
         _require_distinct_inputs(args.sales_tax_books, args.sales_tax_returns)
-        _require_distinct_inputs(args.payroll_register, args.form_941_payments)
+        _require_distinct_inputs(args.payroll_register, args.form_941_payments, args.form_941_returns)
         return check_us_statutory_audit(
             vendors=load_records(args.vendors) if args.vendors else None,
             vendor_payments=load_records(args.vendor_payments) if args.vendor_payments else None,
@@ -1197,8 +1206,12 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             sales_tax_returns=load_records(args.sales_tax_returns) if args.sales_tax_returns else None,
             payroll_register=load_records(args.payroll_register) if args.payroll_register else None,
             form_941_payments=load_records(args.form_941_payments) if args.form_941_payments else None,
+            form_941_returns=load_records(args.form_941_returns) if args.form_941_returns else None,
+            tax_summary=load_records(args.tax_summary) if args.tax_summary else None,
+            mileage=load_records(args.mileage) if args.mileage else None,
             default_currency=default_cur or "USD",
             tolerance=parse_decimal(args.tolerance, "tolerance"),
+            date_format=date_fmt,
         )
     if getattr(args, "discovery_jurisdiction", None):
         return _discover_country_inputs(args.input, jurisdiction=args.discovery_jurisdiction, focus=args.focus)
@@ -1514,7 +1527,7 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         "trial_balance", "prior_trial_balance", "pnl", "balance_sheet",
         "payroll_register", "bank_payments", "prior_payroll", "challans", "fnf",
         "sales_register", "gstr1", "gstr3b", "books_tds", "portal_26as", "tds_challans",
-        "vendor_payments", "sales_tax_books", "sales_tax_returns", "form_941_payments",
+        "vendor_payments", "sales_tax_books", "sales_tax_returns", "form_941_payments", "form_941_returns", "mileage",
         "vat_books", "vat_return", "rti_remittances", "dormant_entities", "tax_summary", "wps_transfers", "revenue",
         "ar_receipts", "ar_credit_notes", "ar_invoices", "receipt_allocations", "bank_credits", "fixed_assets",
         "budget", "actual", "contracts", "orders", "settlements",

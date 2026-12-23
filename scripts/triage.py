@@ -87,6 +87,7 @@ _SYSTEMIC_NEGLIGENCE_KINDS = {
     "uk_vat_return_mismatch",
     "uk_paye_rti_mismatch",
     "uk_dormant_account_activity",
+    "uk_vat_registration_required",
     "uae_vat_return_mismatch",
     "uae_wps_salary_mismatch",
     "uae_wps_employee_mismatch",
@@ -505,8 +506,15 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Multi-signal convergence ({kinds_cnt} checks) on {raw.get('vendor_name') or raw.get('display_name') or raw.get('entity_key')}"
     if kind == "repeat_actor_control_bypass":
         return f"Repeated control-bypass pattern by actor '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
+    if raw.get("repeated_file"):
+        return f"Was {raw['repeated_file']} loaded twice? ({raw.get('repeated_rows')} repeated rows)"
+    if raw.get("repeated_lines_in"):
+        return f"Are the repeated rows in {raw['repeated_lines_in']} real? ({raw.get('repeated_rows')} repeated rows)"
+    if payees := raw.get("paid_twice_to"):
+        others = f" and {len(payees) - 1} more" if len(payees) > 1 else ""
+        return f"Was {payees[0]}{others} paid twice? (possible {raw.get('currency')} {raw.get('excess_amount')})"
     if kind == "uk_invalid_vat_number":
-        return f"Invalid UK VAT number '{raw.get('vat_number')}' on {raw.get('invoice_id', fid)}"
+        return f"UK VAT number '{raw.get('vat_number')}' did not pass the format screen on {raw.get('invoice_id', fid)}"
     if kind == "uk_vat_rate_anomaly":
         return f"UK VAT rate anomaly ({raw.get('rate_pct')}%) on {raw.get('invoice_id', fid)}"
     if kind == "uk_vat_return_mismatch":
@@ -515,6 +523,32 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"UK PAYE/NIC RTI remittance mismatch ({raw.get('period')})"
     if kind == "uk_dormant_account_activity":
         return f"Non-exempt activity on dormant UK entity '{raw.get('entity')}'"
+    if kind == "uk_blocked_input_vat":
+        return f"UK input VAT that may be blocked on {raw.get('invoice_id', fid)}"
+    if kind == "uk_vat_return_filed_late":
+        return f"UK VAT return filed late ({raw.get('period')})"
+    if kind == "uk_vat_payment_late":
+        return f"UK VAT paid late ({raw.get('period')})"
+    if kind == "uk_vat_registration_required":
+        return f"UK VAT registration limit passed by '{raw.get('entity')}'"
+    if kind == "uk_vat_registration_unclear":
+        return f"UK VAT registration may be needed for '{raw.get('entity')}'"
+    if kind == "uk_vat_registration_possibly_late":
+        return f"UK VAT registration may have been late for '{raw.get('entity')}'"
+    if kind == "uk_corporation_tax_provision_gap":
+        return f"UK Corporation Tax provision differs from the estimate for '{raw.get('entity')}'"
+    if kind == "uk_corporation_tax_filed_late":
+        return f"UK Company Tax Return filed late for '{raw.get('entity')}'"
+    if kind == "uk_corporation_tax_paid_late":
+        return f"UK Corporation Tax paid late for '{raw.get('entity')}'"
+    if kind == "uk_employment_allowance_over_limit":
+        return f"UK Employment Allowance above the yearly limit ({raw.get('period')})"
+    if kind == "uk_employer_ni_mismatch":
+        return f"UK employer National Insurance difference for employee '{raw.get('employee_id')}' ({raw.get('period')})"
+    if kind == "uk_minimum_wage_shortfall":
+        return f"UK pay below the minimum wage for employee '{raw.get('employee_id')}' ({raw.get('period')})"
+    if kind == "uk_pension_contribution_low":
+        return f"UK pension contributions below the minimum for employee '{raw.get('employee_id')}' ({raw.get('period')})"
     if kind == "uae_invalid_trn":
         return f"Invalid UAE TRN '{raw.get('trn')}' on {raw.get('invoice_id', fid)}"
     if kind == "uae_vat_rate_anomaly":
@@ -527,6 +561,8 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"UAE Corporate Tax provision gap for '{raw.get('entity')}'"
     if kind == "uae_wps_salary_mismatch":
         return f"UAE WPS payroll transfer mismatch ({raw.get('period')})"
+    if kind == "uae_wps_employee_mismatch" and not raw.get("employee_id"):
+        return f"UAE payroll and transfer IDs to match up ({raw.get('period')})"
     if kind == "uae_wps_employee_mismatch":
         return f"UAE WPS pay difference for employee '{raw.get('employee_id')}' ({raw.get('period')})"
     if kind == "uae_wps_late_transfer":
@@ -543,18 +579,36 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"UAE input VAT that may be blocked on {raw.get('invoice_id', fid)}"
     if kind == "uae_tax_invoice_issued_late":
         return f"UAE tax invoice issued late: {raw.get('invoice_id', fid)}"
+    if kind == "uae_credit_note_issued_late":
+        return f"UAE credit note issued late: {raw.get('invoice_id', fid)}"
+    if kind == "uae_vat_registration_possibly_late":
+        return f"UAE VAT registration may have been late for '{raw.get('entity')}'"
+    if kind == "uae_small_business_relief_provision_conflict":
+        return f"UAE tax provision recorded despite Small Business Relief for '{raw.get('entity')}'"
     if kind == "uae_vat_return_filed_late":
         return f"UAE VAT return filed late ({raw.get('period')})"
     if kind == "uae_small_business_relief_ineligible":
         return f"UAE Small Business Relief conditions not met by '{raw.get('entity')}'"
     if kind == "us_invalid_ein":
-        return f"Invalid US EIN '{raw.get('ein')}' for {raw.get('vendor_name', fid)}"
+        return f"US taxpayer number did not pass the format check for {raw.get('vendor_name', fid)}"
     if kind == "us_1099_threshold_exception":
-        return f"US 1099-NEC >= $600 missing W-9/TIN or filing for {raw.get('vendor_name', fid)}"
+        return f"US 1099-NEC or 1099-MISC records incomplete for {raw.get('vendor_name', fid)} ({raw.get('tax_year', 'year unknown')})"
     if kind == "us_sales_tax_mismatch":
         return f"US state sales tax mismatch ({raw.get('state')})"
     if kind == "us_payroll_941_mismatch":
         return f"US Form 941 payroll deposit mismatch ({raw.get('period')})"
+    if kind == "us_form_941_filed_late":
+        return f"US Form 941 filed late ({raw.get('period')})"
+    if kind == "us_fica_mismatch":
+        return f"US payroll tax difference for employee '{raw.get('employee_id')}' ({raw.get('tax_year')})"
+    if kind == "us_futa_mismatch":
+        return f"US federal unemployment tax difference ({raw.get('tax_year')})"
+    if kind == "us_corporate_tax_provision_gap":
+        return f"US federal income tax provision gap for '{raw.get('entity')}'"
+    if kind == "us_federal_minimum_wage_shortfall":
+        return f"US pay below the federal minimum wage for employee '{raw.get('employee_id')}'"
+    if kind == "us_mileage_rate_difference":
+        return f"US mileage claims differ from the federal rate ({raw.get('period')})"
     if kind == "process_gap_missing_independent_receipt":
         return f"Missing independent receipt/acceptance in process chain ({raw.get('id', fid)})"
     if kind == "process_gap_unapproved_disbursement":

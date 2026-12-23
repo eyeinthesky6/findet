@@ -17,6 +17,7 @@ from collections import defaultdict
 from collections.abc import Iterable
 from typing import Any
 
+from checks.statutory_common import SIDE_FIELDS, trade_side
 from finmath import FinDataError, first_supplied, parse_decimal
 
 SUPPORTED_JURISDICTIONS: tuple[str, ...] = ("IN", "UK", "AE", "US")
@@ -403,7 +404,8 @@ def _discovery_fields(row: dict[str, Any]) -> dict[str, Any]:
     fields: dict[str, Any] = {}
     for key, value in row.items():
         if value is not None and (not isinstance(value, str) or value.strip()):
-            header = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+            # 'VAT Amount (AED)' is the VAT amount.
+            header = re.sub(r"[^a-z0-9]+", "_", re.sub(r"\s*\([A-Z]{3}\)\s*$", "", str(key)).lower()).strip("_")
             fields.setdefault(header, value)
     return fields
 
@@ -512,6 +514,15 @@ _ROLE_AMOUNTS = {
 }
 
 
+def _is_tax_register(fields: dict[str, Any]) -> bool:
+    """A row of a sales tax register names its side, sale or purchase, its document and its tax."""
+    return (
+        trade_side(first_supplied(fields, *SIDE_FIELDS)) is not None
+        and any(key in fields for key in ("document", "document_no", "document_number", "doc_no", "invoice", "invoice_no", "invoice_number", "invoice_id", "bill_no"))
+        and any(_has_money(fields, key) for key in ("tax", "tax_amount", "vat", "vat_amount", "gst", "gst_amount", "igst", "cgst", "sgst"))
+    )
+
+
 def _foreign_evidence_types(jurisdiction: str, fields: dict[str, Any]) -> list[str]:
     """Prefer agent-mapped roles; only infer country roles from distinctive, usable fields."""
     prefix = {"IN": "india", "UK": "uk", "AE": "uae"}[jurisdiction]
@@ -547,6 +558,8 @@ def _foreign_evidence_types(jurisdiction: str, fields: dict[str, Any]) -> list[s
             if kind.startswith(prefix + "_") and (role == kind if role else recognized)
             and any(_has_money(fields, key) for key in _ROLE_AMOUNTS[kind])
         ]
+        if not matched and not role and _is_tax_register(fields):
+            matched = [{"IN": "india_gst_books", "UK": "uk_vat_books", "AE": "uae_vat_books"}[jurisdiction]]
         if matched:
             return matched
     return [kind for kind, matched in (

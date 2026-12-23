@@ -172,6 +172,16 @@ about it, and in what order.
     "order": 14,
     "engine_revision": 4,
     "detect": "Rerun discover.py profile on the same folder. If to_check now names the postings behind a gap, compare it with the answer the owner received and send a correction if a total or profit changes."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "A question about GST, VAT or sales tax now gets the tax worked out from the company's tax register and compared with the ledger, bank, invoices, supplier tax statement and filing calendar, in any country. An answer about the amount or the date must give the net tax, the date, a quarterly period and any tax from an earlier period. The UAE and UK rate checks no longer question VAT that is off only because the books are kept in whole units.",
+    "affects": "Quick answers about GST, VAT or sales tax, and uae_vat_rate_anomaly and uk_vat_rate_anomaly findings on books without decimals.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 15,
+    "engine_revision": 5,
+    "detect": "Find saved owner answers about GST, VAT or sales tax and run the same question again. Compare the net tax, the date and any earlier unpaid tax with what the owner was told. Drop rate findings on whole-unit books that no longer appear."
   }
 ]
 ```

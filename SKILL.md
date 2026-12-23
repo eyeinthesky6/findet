@@ -41,7 +41,7 @@ Start here for a question about records in a folder. **Every answer with a figur
 - Use the currency the records show. If the file shows none, name a record that does in `"currency_from"`, or set `"currency": "not stated"`. Put foreign amounts in a separate request.
 - Name the month beside a figure from another month. For several, name them all or say which are missing.
 - Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07 --country IN` gives the few with a recorded rule. Take the country from the records. Never work a date out from memory.
-- For tax, payroll or filing questions first run the statutory check for the company's country in the [command guide](references/cli-routing.md), and use what it finds. If there is none for that country, say so.
+- For GST, VAT or sales tax add `"country"` from the records. `quick_answer.py` then works the tax out from the tax register and compares it with the ledger, bank, invoices and calendar. Use its `tax_check` and its ready figures, such as `{Net tax to pay}`. For other tax, payroll or filing questions first run the statutory check for the company's country in the [command guide](references/cli-routing.md). If there is none for that country, say so.
 - If FinDet names a difference behind your figures, tell the owner the gap and what it does to the result. If it does not matter, give the reason in `"differences": {"<file>": "<reason>"}`.
 - Write amounts in figures, never in words. Say "paid" or "filed" only beside a figure from the bank, payment or filing record.
 

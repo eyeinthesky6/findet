@@ -181,9 +181,10 @@ def run(request: Row) -> Row:
 
     found, problems = calculated()
     # The agent did not ask for the added figures, so one that cannot be calculated is a note and does not hold up the answer.
-    failed = {f["label"]: p["detail"] for f in added for p in problems if p["detail"].startswith(f"Figure '{f['label']}':")}
-    if failed:
-        added = [f for f in added if f["label"] not in failed]
+    failed: dict[str, str] = {}
+    while broken := {f["label"]: p["detail"] for f in added for p in problems if p["detail"].startswith(f"Figure '{f['label']}':")}:
+        failed |= broken
+        added = [f for f in added if f["label"] not in broken]
         found, problems = calculated()
     asked["figures"] = [*request["figures"], *added]
     problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]

@@ -865,6 +865,8 @@ def render(template: str, by_label: dict[str, Row], currency: str) -> tuple[str,
         if key is None:
             unknown.append(m[1])
         else:
+            if by_label[key].get("result_sign"):  # 'a profit or loss of X' leaves the owner guessing.
+                text = re.sub(r"\bprofit\s+or\s+loss(?=(?:\s+of)?\s*$)", "loss" if by_label[key]["result_sign"] < 0 else "profit", text, flags=re.I)
             words = _READS.get(by_label[key].get("reads") or "")
             if words and (re.search(words[1], text, re.I) or re.match(words[2], template[m.end():], re.I)):
                 value = plain(by_label[key], currency)
@@ -1435,7 +1437,18 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
         wrong = {row for c, n, _, row in accounts(*table(root / lead.book)) if trace and f"{c} {n}".strip() in trace.accounts}
         about = any(leaf["path"] == str(root / lead.file) and lead.column in leaf["measure"].split(" + ")
                     or leaf["path"] == book and leaf["rows"] and (set(leaf["rows"]) <= touched or wrong & set(leaf["rows"])) for leaf in leaves)
-        if not about or lead.gap in given or len(reasons.get(lead.file.casefold(), "")) >= 15:
+        if not about or len(reasons.get(lead.file.casefold(), "")) >= 15:
+            continue
+        # The profit uses the account that holds the misplaced postings, so its corrected size is plain arithmetic.
+        profit = next((f for f in used if f.get("result_sign") and any(leaf.get("path") == book and wrong & set(leaf["rows"]) for leaf in _leaves(f, by_label))), None)
+        if profit and trace:
+            corrected = Decimal(profit["result"]) + lead.profit_change
+            if not any(abs(abs(corrected) - v) <= 1 for v in given):
+                issues.append({"kind": "corrected_profit_not_told", "detail":
+                               f"{lead.text} {trace.text} So '{profit['label']}' would be a {'loss' if corrected < 0 else 'profit'} of {_number_text(abs(corrected), 'XXX')} after correcting it. "
+                               f"Give the owner both, with a figure such as \"{{{profit['label']}}} {'-' if lead.profit_change < 0 else '+'} {{the gap}}\"."})
+                continue
+        if lead.gap in given:
             continue
         issues.append({"kind": "difference_not_told", "detail":
                        f"The records behind this answer disagree. {lead.text} {trace.text + ' ' if trace else ''}Tell the owner the gap and what it means, using a figure "
@@ -1510,7 +1523,7 @@ def overall_needs(root: Path) -> list[str]:
         headers, _ = table(books[0])
         columns = ledger_columns(headers)
         how = (f". Sum {columns[3]} less {columns[2]} over every income and cost account in {books[0].name}, including depreciation and interest, "
-               "and call the figure 'Profit or loss'." if columns else f", worked out from {books[0].name}. Call the figure 'Profit or loss'.")
+               "and call the figure 'Net result'. Write 'profit' or 'loss' in the answer." if columns else f", worked out from {books[0].name}.")
     else:
         how = ". There is no ledger or trial balance in the folder, so say that you cannot tell and why."
     cash = ("Say how much of the bank balance is really the owner's: subtract " + ", ".join(held[:4]) + ", which the business holds for others.") if held else (

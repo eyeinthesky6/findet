@@ -252,9 +252,10 @@ def sum_problems(sentence: str, amounts: list[Row]) -> list[str]:
             index += 1
             continue
         parts = [(1, values[first]), *((signs[i], values[i + 1]) for i in range(first, index))]
-        if index < len(gaps) and _RESULT.search(gaps[index]) and not re.search(r";|\b(?:and|but|while)\b", gaps[index], re.I):
+        # A list closed by a bracket explains what stands before it. What follows the bracket is a new statement.
+        if index < len(gaps) and _RESULT.search(gaps[index]) and ")" not in gaps[index] and not re.search(r";|\b(?:and|but|while)\b", gaps[index], re.I):
             found.append((parts, values[index + 1]))
-        elif first and _MADE_OF.search(gaps[first - 1]):
+        elif first and _MADE_OF.search(gaps[first - 1]) and not re.search(r"\b(?:versus|vs|against|but|while|compared)\b", gaps[first - 1], re.I):
             found.append((parts, values[first - 1]))
     # 'A and B come to C' adds up only when nothing else starts between B and the result.
     for i, gap in enumerate(gaps):

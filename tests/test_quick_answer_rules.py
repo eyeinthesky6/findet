@@ -1,5 +1,6 @@
 """What an owner answer may add up, which months and dates it may name, and which rules of the owner it keeps."""
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -437,6 +438,25 @@ def test_an_overall_answer_is_asked_for_the_corrected_profit(shop: Path) -> None
         _write(shop, name, text)
     needs = _ask(shop, "", HELD, "How are we doing?")["answer_must"]
     assert "4000 Rental income is misstated by 3,000" in needs[-1] and "profit or loss after correcting it" in needs[-1]
+
+
+def test_the_profit_is_given_before_and_after_a_traced_correction(shop: Path) -> None:
+    for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
+        _write(shop, name, text)
+    figures = [*HELD, {"label": "Net result", "calc": "{Income} - {Wages}"}, {"label": "Corrected result", "calc": "{Net result} - {Gap}"}]
+    told = "June made a profit or loss of {Net result}. One deposit of {Gap} was entered as income"
+    assert "would be a profit of 17,000 after correcting it" in _refused(_ask(shop, told + ".", figures))
+    result = _ask(shop, told + ", so the profit is {Corrected result} after correcting it.", figures)
+    assert result["passed"] and "made a profit of ₹20,000" in result["owner_text"], result
+
+
+@pytest.mark.parametrize(("sentence", "wrong"), [
+    ("After a cushion (₹2 plus ₹3), the cash left is ₹9.", False), ("The register shows ₹9 versus the ledger (₹2 + ₹3).", False),
+    ("The cushion is ₹9 (₹2 + ₹3).", True), ("Rent of ₹2 plus wages of ₹3 is ₹9.", True),
+])
+def test_a_bracketed_sum_is_compared_with_the_right_amount(sentence: str, wrong: bool) -> None:
+    amounts = [{"value": answer_rows.number(m[1]), "span": m.span(), "raw": m[0]} for m in re.finditer(r"₹(\d)", sentence)]
+    assert bool(answer_wording.sum_problems(sentence, amounts)) is wrong
 
 
 def test_an_untraced_difference_is_told_without_a_cause(shop: Path) -> None:

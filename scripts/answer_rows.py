@@ -185,6 +185,8 @@ class Difference(NamedTuple):
     account_rows: tuple[int, ...]
     gap: Decimal
     text: str
+    # What the period's profit changes by if the file is right and an income or cost account holds the other side.
+    profit_change: Decimal
 
 
 def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measures: dict[str, dict[str, Decimal]]) -> list[Difference]:
@@ -217,7 +219,7 @@ def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measure
                         text = (f"{name} {column} comes to {value:,f}. {' + '.join(key[1:])} in {book.rpartition('/')[2]} comes to {held:,f}. "
                                 f"The gap is {gap:,f}.")
                         if key not in leads or gap < leads[key].gap:
-                            leads[key] = Difference(name, column, book, tuple((c, n) for c, n, _, _ in group), tuple(r for *_, r in group), gap, text)
+                            leads[key] = Difference(name, column, book, tuple((c, n) for c, n, _, _ in group), tuple(r for *_, r in group), gap, text, side * (value - held))
     return sorted(leads.values(), key=lambda lead: lead.text)[:6]
 
 

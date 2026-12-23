@@ -466,6 +466,20 @@ def test_a_bracketed_sum_is_compared_with_the_right_amount(sentence: str, wrong:
     assert bool(answer_wording.sum_problems(sentence, amounts)) is wrong
 
 
+def test_two_corrections_to_one_profit_are_added_together(shop: Path) -> None:
+    _write(shop, "trial.csv", DEPOSIT_TRIAL.replace("1000,Bank,51000,", "1000,Bank,76000,").replace("4000,", "2200,Gift cards payable,,25000\n4000,"))
+    _write(shop, "journal.csv", JOURNAL.replace("4000,27000,D-01,RENT-1", "4000,25000,D-01,RENT-1") + "2026-06-05,1000,2200,25000,G-01,GC-1\n2026-06-06,1000,4000,2000,G-02,GC-2\n")
+    _write(shop, "driver_deposits.csv", REGISTER)
+    _write(shop, "gift_cards.csv", "Date,Party,Name,Amount,Ref\n2026-06-05,G-01,Di Fox,25000,GC-1\n2026-06-06,G-02,Ed Gray,2000,GC-2\n")
+    figures = [*HELD, {"label": "Net result", "calc": "{Income} - {Wages}"}, {"label": "Register total", "from": "gift_cards.csv", "sum": "Amount"},
+               {"label": "Ledger cards", "from": "trial.csv", "column": "Credit", "where": {"Account": "2200"}}, {"label": "Card gap", "calc": "{Register total} - {Ledger cards}"},
+               {"label": "Partly corrected", "calc": "{Net result} - {Gap}"}, {"label": "Corrected result", "calc": "{Net result} - {Gap} - {Card gap}"}]
+    told = "June made a profit of {Net result}. A deposit of {Gap} and gift cards of {Card gap} were entered as income, so the profit is {%s} after correcting both."
+    result = _ask(shop, told % "Corrected result", figures)
+    assert result["passed"], result
+    assert "would be a profit of 15,000 after correcting all of them" in _refused(_ask(shop, told % "Partly corrected", figures))
+
+
 def test_the_gap_is_not_told_by_the_same_number_about_something_else(shop: Path) -> None:
     for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
         _write(shop, name, text)

@@ -1437,6 +1437,9 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
     """A figure must not be given without the difference FinDet found in the records behind it."""
     issues = []
     leaves = [leaf for f in used for leaf in _leaves(f, by_label) if "path" in leaf]
+    # Every correction to one profit counts together. Two files that disagree with the same account give one correction.
+    corrections: dict[str, dict[tuple[str, tuple[int, ...]], tuple[Difference, Trace]]] = {}
+
     def amounts_in(part: str) -> set[Decimal]:
         return {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", part) if (v := number(t)) is not None}
 
@@ -1455,17 +1458,22 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
         # The profit uses the account that holds the misplaced postings, so its corrected size is plain arithmetic.
         profit = next((f for f in used if f.get("result_sign") and any(leaf.get("path") == book and wrong & set(leaf["rows"]) for leaf in _leaves(f, by_label))), None)
         if profit and trace:
-            corrected = Decimal(profit["result"]) + lead.profit_change
-            if not any(abs(abs(corrected) - v) <= 1 for v in given):
-                issues.append({"kind": "corrected_profit_not_told", "detail":
-                               f"{lead.text} {trace.text} So '{profit['label']}' would be a {'loss' if corrected < 0 else 'profit'} of {_number_text(abs(corrected), 'XXX')} after correcting it. "
-                               f"Give the owner both, with a figure such as \"{{{profit['label']}}} {'-' if lead.profit_change < 0 else '+'} {{the gap}}\"."})
-                continue
+            corrections.setdefault(profit["label"], {}).setdefault((lead.book, tuple(sorted(touched))), (lead, trace))
         if lead.gap in told:
             continue
         issues.append({"kind": "difference_not_told", "detail":
                        f"The records behind this answer disagree. {lead.text} {trace.text + ' ' if trace else ''}Tell the owner the gap and what it means, using a figure "
                        f"for it. If it does not matter here, add \"differences\": {{\"{lead.file}\": \"the reason\"}}."})
+    for label, found in corrections.items():
+        change = sum((lead.profit_change for lead, _ in found.values()), Decimal(0))
+        corrected = Decimal(by_label[label]["result"]) + change
+        if not any(abs(abs(corrected) - v) <= 1 for v in given):
+            told_already = {i["detail"] for i in issues}
+            why = " ".join(f"{lead.text} {trace.text}" for lead, trace in found.values() if not any(lead.text in d for d in told_already))
+            issues.append({"kind": "corrected_profit_not_told", "detail":
+                           f"{why} So '{label}' would be a {'loss' if corrected < 0 else 'profit'} of {_number_text(abs(corrected), 'XXX')} after correcting "
+                           f"{'it' if len(found) == 1 else 'all of them'}. Give the owner both, with a figure such as "
+                           f"\"{{{label}}} {'-' if change < 0 else '+'} {{the gap}}\".".strip()})
     return issues
 
 

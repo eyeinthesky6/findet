@@ -12,14 +12,14 @@ Keep the financial effect in scope and leave general business processes with the
 
 ## Answer an ordinary question
 
-Start here for a question about records in a folder. Five commands are normally enough. Do not read script source or other guides first. Run scripts as `python -B "<folder of this file>/scripts/<name>.py"` with `FINDET_WORKSPACE` set to the private workspace.
+Start here for a question about records in a folder. Five commands are normally enough. Do not read scripts or guides first. Run scripts as `python -B "<folder of this file>/scripts/<name>.py"` with `FINDET_WORKSPACE` set to the private workspace.
 
-1. Run `discover.py profile --input "<records folder>"`. One call lists every file with its columns, totals, months, short rule tables and the columns that join files.
-2. Write a request file in the private workspace with the host's file tool. Many hosts block inline scripts. Name each figure and where it comes from.
-3. Run `quick_answer.py --file "<request.json>"` without `answer` to see the figures. Test the one that drives your advice against an independent record such as the bank, ledger or register. Look for reversals, people or bills that should not be there, and what the records cannot show.
-4. Add `answer` and run the same command. It saves the case, sources and working, and runs the full review.
-5. If it is refused, fix everything in `fix_all_of_these` at once and rerun.
-6. Compare each sentence with `working`, which shows the file, rows and name behind each figure. The command cannot tell whether you gave a figure the right meaning. Then send `owner_text` unchanged and stop.
+1. Run `discover.py profile --input "<records folder>"`. It describes every file. Follow up `to_check`.
+2. Write a request file in the private workspace with the host's file tool. Name each figure and its source.
+3. Run `quick_answer.py --file "<request.json>"` without `answer` to see figures. Test the main one against another record, such as the bank or ledger. Look for reversals, people or bills that should not be there, and what the records cannot show. Follow the saved `owner_rules`.
+4. Add `answer` and run the same command. It saves the case and runs the full review.
+5. If it is refused, fix all of `fix_all_of_these` and rerun.
+6. Compare each sentence with `working`. The command cannot judge what a figure means. Then send `owner_text` unchanged and stop.
 
 ```json
 {"question": "What did July payroll cost and what is still to pay?", "business": "Example Traders", "period": "2026-07",
@@ -32,15 +32,18 @@ Start here for a question about records in a folder. Five commands are normally 
  "answer": "July payroll cost {Payroll cost} for {Staff paid} staff. {Employer fund} is due on {Fund due}. I have not seen proof of payment."}
 ```
 
-- `where` takes an exact value, a list, `>0`, `!=Closed`, `~part of the text` or a month such as `2026-07`. Use `row` for a row number or `last`, `by` to split a total by a column, and `"count": "<column>"` for different values.
-- For a percentage write the plain division: `{"label": "Fund share", "calc": "{Employer fund} / {Gross pay}", "kind": "percent"}`. The command multiplies by 100. The figure you divide by is the one after "of": "{Fund share} of gross pay".
-- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why`, and say "assuming" in the same sentence. Numbers from the owner use `"from": "question"`, with "you said" in the same sentence.
-- Use the currency the records show. If the chosen file shows none, name a record that does in `"currency_from"`, or set `"currency": "not stated"`. Put foreign amounts in a separate request.
-- Put the month beside a figure from another month. For several months, add up every month's file, or name the months covered or missing in the same sentence.
-- Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07` gives the few with a recorded rule and names those without one. Never work a date out from memory.
+- "How are we doing?" needs the profit or loss from the books (or why it cannot be worked out), the cash left after money held for others, and one priority with its reason.
+- If the owner states a standing wish ("from now on ..."), add `"remember": {"cash": "<their exact words>"}`. The same name replaces an earlier rule. Never save your own suggestion.
+- `where` takes an exact value, a list, `>0`, `4000..5999`, `!=Closed`, `~part of the text` or a month such as `2026-07`. Use `row` for a row number or `last`, `by` to split a total (`{Name}` then lists every row), and `"count": "<column>"` for different values.
+- A total takes the reviewed month only. Or add `"months": "2026-04 to 2026-06"`, or `"to date"` for a running balance. For cents, thousands or lakhs add `"unit"`.
+- For a percentage write the plain division: `{"label": "Fund share", "calc": "{Employer fund} / {Gross pay}", "kind": "percent"}`. The figure you divide by is the one after "of": "{Fund share} of gross pay".
+- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and say "assuming" beside it. Amounts from the owner use `"from": "question"` with "you said" beside them.
+- Use the currency the records show. If the file shows none, name a record that does in `"currency_from"`, or set `"currency": "not stated"`. Put foreign amounts in a separate request.
+- Name the month beside a figure from another month. For several, name them all or say which are missing.
+- Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07` gives the few with a recorded rule. Never work a date out from memory.
 - Write amounts in figures, never in words. Say "paid" or "filed" only beside a figure from the bank, payment or filing record.
 
-Use the rest of this guide for broad reviews, investigations, saved or recurring work, documents other than tables, and arithmetic this command cannot express.
+Use the rest of this guide for broad reviews, investigations, saved or recurring work and other documents.
 
 ## Tooling rules (native first)
 
@@ -52,7 +55,7 @@ Use the rest of this guide for broad reviews, investigations, saved or recurring
 
 ## Choose the starting point
 
-Read the handoff in one pass (`finance_operations.py next --brief`) and inspect every dated drop up to the current business date before answering. The case objective may predate the latest question. Use `latest_checked_answer` for that question and reviewed text, `message` for the private unsent wording and `next_responsibility` for the owner and timing. Never advise releasing a payment run or closing a period without bank/settlement evidence and a passing `review_report.py --finish` check. Check column units before quoting numbers: `_cents`, `_paise` and other minor-unit columns must be divided by 100. Respect user constraints and scope. A future deadline allows preparation. Check `notifications` and the task's `reminder` before saying an alert is active or due.
+Read the handoff in one pass (`finance_operations.py next --brief`) and inspect every dated drop up to the current business date before answering. The case objective may predate the latest question. Use `latest_checked_answer` for that question and reviewed text, `message` for the private unsent wording and `next_responsibility` for the owner and timing. Never advise releasing a payment run or closing a period without bank/settlement evidence and a passing `review_report.py --finish` check. Check column units: `_cents`, `_paise` and other minor units must be divided by 100. Respect user constraints and scope. A future deadline allows preparation. Check `notifications` and the task's `reminder` before saying an alert is active or due.
 
 For consequential work use the [case review](playbooks/transaction-review.md#carry-the-work-forward). Compare the owner's options and the cost of waiting. Look for omissions, overlap and evidence against the recommendation. Save the answer, requested documents and remaining actions before handing back. Use `finance_review.py show --case-dir <case>` for prior leads, judgments and private files. In Simple mode use checked `plain_figures` when available. Name both amounts in order and keep cell equations in the detailed file.
 
@@ -65,11 +68,11 @@ For consequential work use the [case review](playbooks/transaction-review.md#car
 - For matching transaction rows use `discover.py compare --input "<file>" --row <example> --match <stable column> --show <columns separated by commas>`. No overlap alone proves neither a bad supplier nor a duplicate.
 - For a narrow request, use the smallest relevant [check or workflow](references/cli-routing.md). For incomplete records, search [authorized resources](playbooks/company-resources.md) before asking for the smallest missing item. A saved location gives no access by itself.
 
-Aim for the first useful update in 1–5 minutes, in plain text and ideally under 120 words. Lead with the decision, a named source and period, its consequence and the remaining uncertainty. Keep unreviewed observations qualitative. Omit amounts, exception counts, performance conclusions and statutory claims until checked. If tools fail, say which conclusion is affected and what would settle it. Never imply a check succeeded or a case was saved unless it did.
+Aim for a useful update in 1–5 minutes, in plain text and ideally under 120 words. Lead with the decision, a named source and period, its consequence and the remaining uncertainty. Keep unreviewed observations qualitative. Omit amounts, exception counts, performance conclusions and statutory claims until checked. If tools fail, say which conclusion is affected and what would settle it. Never imply a check succeeded or a case was saved unless it did.
 
 ## Continue authorized work
 
-With a new period, check the prior handoff and open questions. Compare across periods before deciding what changed. When cumulative figures exist, check the whole comparable series. A clean month alone cannot clear an earlier discrepancy. Save selected comparisons, remaining questions and any internal request in the same case. Preserve the period of each original. A shared filename cannot establish identity.
+With a new period, check the prior handoff and open questions. Compare across periods before deciding what changed. When cumulative figures exist, check the whole comparable series. A clean month alone cannot clear an earlier discrepancy. Save selected comparisons, open questions and any internal request in the same case. Preserve the period of each original. A shared filename cannot establish identity.
 
 State what the owner approved separately from recommendations. Check the matching decision and later changes. A requested message is a deliverable. In a saved transaction case prepare and retain it with `transaction_review.py --case-dir "<case>" --request "<new question>" --action "<advice>" --challenge "<alternative>" --verify "<test>" --draft "<unsent wording>"` and any missing input. Include the original table and select fresh facts for a new investigation. Keep purely informational status requests read-only.
 
@@ -106,7 +109,7 @@ Use [financial inquiry](playbooks/financial-inquiry.md) and the [scope guide](pl
 
 ## Check the answer before delivery
 
-Reuse the checked wording in chat as plain text, without Markdown headings, bold text, tables or embedded file links. Give each amount once and leave out how the checking was done. For a long transaction answer use the checked chat_excerpt and any requested draft. Use a separate file reference for the checked document if the host supports it.
+Reuse the checked wording in chat as plain text, without Markdown or file links. Give each amount once. For a long transaction answer use the checked chat_excerpt and any requested draft. Use a separate file reference for the checked document if the host supports it.
 
 A successful `quick_answer.py`, `transaction_review.py` or `statement_review.py` save already runs gap and answer checks. For new wording around transaction figures use the saved `fact_ids` with `--reuse` or [insert checked paragraphs](playbooks/transaction-review.md#reuse-checked-figures). The tool verifies them against the originals. A preview or a failed check gives no such coverage. For other cases:
 

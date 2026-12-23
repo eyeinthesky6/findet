@@ -145,7 +145,7 @@ about it, and in what order.
   },
   {
     "date": "2026-12-23",
-    "change": "The final review refuses more wording that accuses someone, such as siphoning, fake invoice or shell company, and refuses amounts written in words, such as twenty five lakh rupees.",
+    "change": "The final review refuses more wording that accuses someone, such as siphoning, fake invoice or shell company, and refuses amounts written in words, such as twenty five lakh rupees. Ordinary uses, such as a supplier called Shell or a warning to watch for fake invoices, are accepted.",
     "affects": "Owner answers that passed review_report.py with such wording. Amounts in words were not compared with any figure.",
     "action": "verify",
     "release": "1.6.0-rc.7",

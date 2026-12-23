@@ -18,13 +18,15 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+from answer_wording import asks_overall, standing_words
+from finance_memory import owner_rules, remember_rules, rule_problems
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
 from review_report import review_case_deliverables
 from security_guard import validate_safe_input_file
 from state_store import stable_hash
 
 Row = dict[str, Any]
-_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from"}
+_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember"}
 EXAMPLE: Row = {
     "question": "What did July's payroll cost us, and what is still to pay?",
     "business": "Example Traders", "period": "2026-07", "currency": "INR",
@@ -41,6 +43,8 @@ EXAMPLE: Row = {
     "answer": "July payroll cost {Payroll cost} for {Staff paid} staff. The employer fund of {Employer fund} is due on {Fund due date}. "
               "I have not seen proof that it was paid.",
 }
+_PLACEHOLDER = re.compile(r"\bplaceholder\b|\blorem\s+ipsum\b", re.I)
+_FILLER = re.compile(r"\b(?:todo|tbd|tbc|draft|test|dummy|answer(?:\s+(?:here|goes))?|text|x{2,})\b|\.{3}", re.I)
 # Words that describe FinDet's own checks. An owner has no use for them.
 _INTERNAL = re.compile(
     r"\bEV-\d+\b|\b\d+\s+(?:errors?|warnings?)\b|\b(?:amounts?|figures?)\s+checked\b|\breview gate\b|\bworking json\b"
@@ -87,11 +91,18 @@ def _setup_problems(request: Row) -> list[str]:
     return found
 
 
+def _is_placeholder(answer: str) -> bool:
+    """A stand-in such as 'placeholder {Sales}' asks for a preview. It is not an answer to save."""
+    words = re.findall(r"[^\W\d_]{2,}", re.sub(r"\{[^{}]*\}", " ", answer))
+    return bool(_PLACEHOLDER.search(answer)) or not words or len(words) <= 6 and bool(_FILLER.search(answer))
+
+
 def _wording_problems(text: str, known: list[Row], currency: str) -> list[Row]:
     problems = [{"kind": "internal_wording", "detail": f"'{m[0]}' describes the checking, not the business. Leave it out."}
                 for m in {m[0].casefold(): m for m in _INTERNAL.finditer(text)}.values()]
     repeated = []
-    for shown in dict.fromkeys(figures.shown(f, currency) for f in known if f["kind"] == "amount" and f["result"] != "0"):
+    # Two customers may owe the same amount in a full list.
+    for shown in dict.fromkeys(figures.plain(f, currency) for f in known if f["kind"] == "amount" and f["result"] != "0" and not f.get("split")):
         times = len(re.findall(rf"(?<![\d,.]){re.escape(shown)}(?![\d]|[,.]\d)", text))
         if times >= 2:
             repeated.append((times, shown))
@@ -148,24 +159,44 @@ def run(request: Row) -> Row:
     records = Path(str(request["records"])).expanduser().resolve()
     stated = str(request["currency"]).strip()
     currency = stated.upper() if len(stated) == 3 else figures.UNSTATED
-    asked = {"question": str(request["question"]), "records": str(records), "figures": request["figures"],
+    question = str(request["question"])
+    root = configured_workspace()
+    rules = owner_rules(root, str(request["business"])) if root else []
+    remember = request.get("remember")
+    rule_faults = rule_problems(remember, question) if remember is not None else []
+    # Numbers in the owner's rules may be used in the arithmetic, whether saved earlier or now.
+    spoken = list(dict.fromkeys(r["rule"] for r in rules))
+    asked = {"question": question, "rules": spoken, "records": str(records), "figures": request["figures"],
              "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or "")}
     found, problems = figures.calculate(asked["figures"], records, currency=currency, period=str(request["period"]),
-                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"])
+                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken))
+    problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]
     known = {f["label"]: f for f in found}
     shown = {label: figures.shown(f, currency) for label, f in known.items()}
-    notes = list(dict.fromkeys(f"{f['label']}: {note}" for f in found for note in f["notes"]))
+    # A note that holds for every row of a list is given once.
+    notes = list(dict.fromkeys(f"{f.get('split') or f['label']}: {note}" for f in found for note in f["notes"]))
     notes += [f"{f['label']}: rows are dated {f['row_months'][0]} to {f['row_months'][-1]}." for f in found
               if len(f.get("row_months") or []) > 1 and not f["open_list"]]
-    if not str(request.get("answer") or "").strip():
-        return {"saved": False, "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
+    about_rules: Row = {"owner_rules": [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in rules]} if rules else {}
+    if remember is None and (words := standing_words(question)):
+        about_rules["rule_not_saved"] = (
+            f"The owner said '{words}', which sounds like a standing rule, and nothing was saved. Add \"remember\": {{\"short name\": \"the owner's exact words\"}}"
+            + (". Use the name of a saved rule to replace it." if rules else "."))
+    answer = str(request.get("answer") or "")
+    if not answer.strip() or _is_placeholder(answer):
+        return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
+                **({"answer_must": figures.overall_needs(records)} if asks_overall(question) else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
-    root = configured_workspace()
     if not root:
         raise FinDataError("Say where private work may be saved: add --workspace with its full path.")
-    text, unknown, placed = figures.render(str(request["answer"]), known, currency)
+    text, unknown, placed = figures.render(answer, known, currency)
     notes += figures.naming_notes(found, text, placed)
+    split = {f["split"]: [x["label"] for x in found if x.get("split") == f["split"] and x["result"] not in ("0", "0.00")] for f in found if f.get("split")}
+    if re.search(r"\beach\b|\bwhich\b|\bwho\s+owes?\b|\blist\b|\bevery\b", question, re.I):
+        for name, rows in split.items():
+            if absent := set(rows) - {label for _, _, label in placed}:
+                notes.append(f"The owner asked about each one. {len(absent)} of {len(rows)} in '{name}' are not in the answer. Write {{{name}}} to list them all.")
     used = dict.fromkeys(label for _, _, label in placed)
     working_shown = {label: figures.working(known[label], known, currency) for label in used}
     asked_for = {str(i.get("label") or "").strip().casefold() for i in asked["figures"] if isinstance(i, dict)}
@@ -175,12 +206,19 @@ def run(request: Row) -> Row:
                          f"Names available: {', '.join(shown) or 'none'}."})
     problems += _wording_problems(text, found, currency)
     case = _case(request, root, records)
-    sources = _register(case, sorted({Path(p) for f in found for p in (f.get("path"), f.get("currency_path")) if p}))
+    if remember and not rule_faults:
+        saved_rules = remember_rules(case, root, remember, "" if currency == figures.UNSTATED else currency)
+        about_rules["remembered"] = [{k: r[k] for k in ("name", "rule", "said_on", "case", "status", "replaces") if k in r} for r in saved_rules]
+        about_rules.pop("owner_rules", None)
+        if kept := [r for r in rules if r["name"] not in {s["name"] for s in saved_rules}]:
+            about_rules["owner_rules"] = [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in kept]
+    used_paths = {Path(p) for f in found for p in (f.get("path"), f.get("currency_path")) if p}
+    sources = _register(case, sorted({*used_paths, *figures.quoted_sources(text, records, {str(p) for p in used_paths})}))
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
     working = workspace_write_path(case / "working" / f"answer-{key}.json", within=case)
     doc = {"check": figures.CHECK, "currency": currency, "period": str(request["period"]), "request": asked,
-           "answer": str(request["answer"]), "answer_sha256": hashlib.sha256(raw).hexdigest(), "figures": found,
+           "answer": answer, "answer_sha256": hashlib.sha256(raw).hexdigest(), "figures": found,
            "figures_by_kind": {"currency": currency, **{
                f"{kind}s": [{kind: f["result"], "label": f["label"]} for f in found if f["kind"] == kind] for kind in ("amount", "percent")}}}
     draft = workspace_write_path(case / "working" / f"answer-{key}.txt", within=case)
@@ -195,13 +233,13 @@ def run(request: Row) -> Row:
     checked = review_case_deliverables(case_dir=case, summary_file=str(draft), finish=True, allow_open_tasks=True,
                                        earlier_problems=problems)
     if not checked["passed"]:
-        return {"passed": False, "fix_all_of_these": _fix_list(checked["errors"]), "figures": shown, "working": working_shown,
+        return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(checked["errors"]), "figures": shown, "working": working_shown,
                 **({"check": notes} if notes else {}), "next": "Change the request file for every point above, then run the same command once more."}
     with cases.dir_lock(case):
         asked_before = cases.record_user_input(case, kind="request", text=asked["question"], request_key="answer-" + key)
         cases.upsert_task_record(case, task_id="answer-" + key, title=asked["question"][:180], status="done",
                                  request_ref=asked_before["id"], handling="agent", outcome=text[:1000])
-    return {"passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
+    return {**about_rules, "passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
 
 

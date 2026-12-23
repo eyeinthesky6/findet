@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import calendar
+import json
 import re
 from collections import Counter
 from datetime import date
@@ -16,12 +17,16 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from answer_rows import (
+    TotalLines, accounts, heading_unit, is_books, left_out_accounts, ledger_columns, money_held, number as number, total_lines, unit_factor,
+)
 from answer_wording import (
-    RULE_DAY, DueSource, MonthRef, attached_months, claim_problems, claimed_span, due_date_problems, label_words,
-    month_refs, month_words, names_mentioned, other_label, owner_said, rule_date, says_missing, sentences, share_problem, sum_problems,
+    QUOTED, RULE_DAY, DueSource, MonthRef, asks_overall, attached_months, claim_problems, claimed_span, direction_problems, due_date_problems,
+    explains_no_profit, label_words, month_refs, month_words, names_mentioned, names_priority, other_label, owner_said, quoted_from, rule_date,
+    says_missing, sentences, share_problem, small_numbers, span_words, sum_problems,
 )
 from due_dates import dates_in, due_dates, joined
-from finmath import CURRENCY_CODE_PATTERN, FinDataError, parse_decimal, quantize_money, read_text_auto, round_fraction, sha256_file
+from finmath import CURRENCY_CODE_PATTERN, FinDataError, quantize_money, read_text_auto, round_fraction, sha256_file
 from map_table import _read_raw_table
 
 CHECK = "answer_figures"
@@ -29,10 +34,11 @@ UNSTATED = "NOT STATED"
 KINDS = ("amount", "count", "percent", "date")
 Row = dict[str, Any]
 _KEYS = {"label", "from", "sum", "count", "column", "row", "where", "by", "calc", "assume", "why", "rule",
-         "value", "kind", "decimals", "date_order", "gap"}
-_TOTAL_ROW = re.compile(r"(?:grand\s+|sub.?\s*|net\s+)?totals?\s*:?", re.I)
+         "value", "kind", "decimals", "date_order", "gap", "months", "unit", "keep_rows"}
 # Unpaid leave in a payroll register is not an open list of bills.
 _OPEN_LIST = re.compile(r"outstanding|overdue|settled|unpaid(?!\s+leave)|\bage?ing\b", re.I)
+_OPEN_FILE = re.compile(r"\bopen\b|outstanding|\bage?ing\b|unpaid|\b(?:receivable|payable|due)s?\b", re.I)
+_DUE_COLUMN = re.compile(r"\bdue|deadline|pay(?:able)?\s*(?:by|before|on)\b|last\s*(?:date|day)|promis|expir|renew|valid|matur|\bends?\b", re.I)
 _OTHER_DATE = re.compile(r"due|join|left|last|birth|expir|valid|start|end|promis|required", re.I)
 _NUMERIC_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
 _NAMED_DATE = re.compile(r"(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s](\d{4})")
@@ -81,11 +87,13 @@ def table(path: Path) -> tuple[tuple[str, ...], tuple[Row, ...]]:
     return _load(str(path), sha256_file(path))
 
 
-def number(raw: Any) -> Decimal | None:
-    try:
-        return parse_decimal(str(raw).strip(), "cell")
-    except (FinDataError, TypeError, ValueError):
-        return None
+@lru_cache(maxsize=128)
+def _total_lines(path: str, digest: str) -> TotalLines:
+    return total_lines(*_load(path, digest))
+
+
+def file_totals(path: Path) -> TotalLines:
+    return _total_lines(str(path), sha256_file(path))
 
 
 def date_order(values: list[str]) -> str:
@@ -195,6 +203,8 @@ def _matches(cell: Any, wanted: Any, order: str) -> bool:
         return not _matches(cell, want[2:], order)
     if want.startswith("~"):
         return want[1:].strip().casefold() in text.casefold()
+    if m := re.fullmatch(r"(\S+)\s*\.\.\s*(\S+)", want):
+        return _matches(cell, ">=" + m[1], order) and _matches(cell, "<=" + m[2], order)
     if m := re.fullmatch(r"(>=|<=|>|<)\s*(.+)", want):
         left: Any = cell_date(text, order)
         right: Any = cell_date(m[2], order)
@@ -229,6 +239,8 @@ def _select(item: Row, headers: tuple[str, ...], rows: tuple[Row, ...], order: s
         chosen = kept
     if "row" in item:
         wanted = item["row"]
+        if isinstance(wanted, dict):
+            raise FinDataError(f"\"row\" is a row number. Write \"where\": {json.dumps(wanted, ensure_ascii=False)} with \"column\" instead.")
         if wanted in ("last", "first"):
             chosen = [chosen[-1 if wanted == "last" else 0]] if chosen else []
         else:
@@ -362,31 +374,93 @@ def _find(source: str, root: Path) -> Path:
     return path
 
 
-def _from_file(item: Row, root: Path, order: str, month: str = "", currency: str = UNSTATED, named: Path | None = None) -> list[Row]:
+def _order_that_fits(values: list[str], months: list[str]) -> bool:
+    """True when an unproven day-month order cannot move rows out of the period."""
+    if not any(_NUMERIC_DATE.fullmatch(v) for v in values):
+        return True
+    return any(all((d := cell_date(v, order)) is None or f"{d:%Y-%m}" in months for v in values) for order in ("dmy", "mdy"))
+
+
+def _check_months(item: Row, entry: Row, dated: str, filtered: bool, path: Path, order: str, months: list[str]) -> None:
+    """A total over dated rows covers the reviewed months only, unless the figure says which months it is for."""
+    rows, wanted = entry["row_months"], str(item.get("months") or "").strip()
+    shown = rows[0] if len(rows) == 1 else f"{rows[0]} to {rows[-1]}" if rows else ""
+    period = months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}" if months else ""
+    if re.fullmatch(r"to\s+date", wanted, re.I):
+        if late := [m for m in rows if months and m > months[-1]]:
+            raise FinDataError(f"rows are dated up to {late[-1]}, after {months[-1]}. Add \"where\": {{\"{dated}\": \"<={_last_day(months[-1])}\"}}.")
+        entry["to_date"] = True
+    elif wanted:
+        declared = months_in(wanted)
+        if not declared:
+            raise FinDataError("write \"months\" as YYYY-MM, \"YYYY-MM to YYYY-MM\", or \"to date\" for a balance built up over time.")
+        # A quiet month is covered when the file has other rows for it.
+        held = set(rows) if filtered else set(rows) | set(file_months(path, order)) if dated else set(source_months(path))
+        if other := set(rows or held) - set(declared):
+            raise FinDataError(f"rows are dated {shown or ', '.join(sorted(held))}, which includes {', '.join(sorted(other))}. "
+                               f"Add \"where\": {{\"{dated or 'Date'}\": \"{declared[0]}..{_last_day(declared[-1])}\"}}, or correct \"months\".")
+        if absent := set(declared) - held:
+            raise FinDataError(f"{path.name} has no rows for {', '.join(sorted(absent))}. Correct \"months\", or add the missing records.")
+        entry["declared"] = declared
+    elif months and rows and not filtered and not entry["open_list"] and set(rows) & set(months) and (extra := set(rows) - set(months)):
+        limit = f"\"{months[0]}\"" if len(months) == 1 else f"\"{months[0]}-01..{_last_day(months[-1])}\""
+        raise FinDataError(f"rows in {path.name} are dated {shown}, but the question is about {period} ({', '.join(sorted(extra))} would be included). "
+                           f"Add \"where\": {{\"{dated}\": {limit}}}. If you want them all, add \"months\": \"{shown}\" and name those months in the answer, "
+                           "or \"months\": \"to date\" for a balance built up over time.")
+
+
+def _last_day(month: str) -> str:
+    return f"{month}-{calendar.monthrange(int(month[:4]), int(month[5:]))[1]}"
+
+
+def _from_file(item: Row, root: Path, order: str, months: list[str], currency: str = UNSTATED, named: Path | None = None) -> list[Row]:
+    month = months[-1] if months else ""
     path = _find(str(item["from"]), root)
     headers, rows = table(path)
     dated, proven = file_dates(path, str(item.get("date_order") or order or ""))
     if not proven:
         proven = date_order([v for p in tables_in(path.parent) for v in _all_date_text(p)])
-    totals = [r for r in rows if any(_TOTAL_ROW.fullmatch(str(r.get(h) or "").strip()) for h in headers[:8])]
-    usable = tuple(r for r in rows if r not in totals)
+    lines = file_totals(path)
+    keep = {int(n) for n in (item.get("keep_rows") or []) if str(n).isdigit()} if isinstance(item.get("keep_rows") or [], list) else set()
+    totals = [r for r in rows if r["_source_row"] in lines.left_out and r["_source_row"] not in keep]
+    left_out = {r["_source_row"] for r in totals}
+    usable = tuple(r for r in rows if r["_source_row"] not in left_out)
     chosen = _select(item, headers, rows if "row" in item else usable, proven, path.name)
     notes = []
     if totals and "row" not in item:
         notes.append(f"Left out total line in row {', '.join(str(r['_source_row']) for r in totals)}.")
+    if "sum" in item or "count" in item:
+        doubtful = [r for r in chosen if r["_source_row"] in lines.unsure and r["_source_row"] not in keep] if "row" not in item else []
+        if doubtful:
+            line = doubtful[0]["_source_row"]
+            label = lines.unsure[line]
+            where = next((h for h in headers if str(doubtful[0].get(h) or "").strip() == label), headers[0])
+            raise FinDataError(f"row {line} of {path.name}, '{label[:40]}', is labelled as a total but does not equal the rows above. Leave it out with "
+                               f"\"where\": {{\"{where}\": \"!={label[:40]}\"}}, or add \"keep_rows\": [{line}] if it is an ordinary entry.")
+        if same := [r["_source_row"] for r in chosen if r["_source_row"] in lines.possible and r["_source_row"] not in keep]:
+            notes.append(f"Row {', '.join(map(str, same[:4]))} equals the rows above it added up. Check that it is an entry and not a total.")
+    if dated and not proven and "row" not in item and ("sum" in item or "count" in item) and months and not _order_that_fits(
+            [str(r.get(dated) or "").strip() for r in chosen], months):
+        raise FinDataError(f"{path.name} does not show whether {dated} is day-first. Add \"date_order\": \"dmy\" or \"mdy\" after checking.")
 
     date_columns = _columns_with_dates(headers, rows)
     by_date = "row" in item or any(_column(c, headers, path.name) in date_columns for c in (item.get("where") or {}))
+    filtered = "row" in item or any(_column(c, headers, path.name) == dated for c in (item.get("where") or {}))
+    due_columns = [h for h in date_columns if _DUE_COLUMN.search(h.replace("_", " "))]
+    open_list = any(_OPEN_LIST.search(h.replace("_", " ")) for h in headers) or bool(_OPEN_FILE.search(path.stem.replace("_", " ")))
     name_column = _name_column(headers, rows)
     chosen_by = " ".join(f"{k} {v}" for k, v in (item.get("where") or {}).items())
     money = str(item.get("kind") or "amount") == "amount"
 
     def made(label: str, group: list[Row], **extra: Any) -> Row:
-        days = sorted({f"{d:%Y-%m}" for r in group if dated and (d := cell_date(r.get(dated), proven))})
-        return {"label": label, "path": str(path), "file": path.name, "rows": [r["_source_row"] for r in group][:40],
+        exact = [d for r in group if dated and (d := cell_date(r.get(dated), proven))]
+        days = sorted({f"{d:%Y-%m}" for d in exact})
+        due = sorted({d.isoformat() for r in group for h in due_columns if (d := cell_date(r.get(h), proven))})
+        return {"label": label, "path": str(path), "file": path.name, "rows": [r["_source_row"] for r in group][:400 if is_books(headers) else 40],
                 "row_count": len(group), "names": list(dict.fromkeys(str(r.get(name_column) or "").strip() for r in group))[:4] if name_column else [],
                 "row_text": " ".join(str(r.get(h) or "") for r in group[:3] for h in headers)[:400], "chosen_by": chosen_by, "dated": bool(dated),
-                "by_date": by_date, "row_months": days, "open_list": any(_OPEN_LIST.search(h.replace("_", " ")) for h in headers),
+                "by_date": by_date, "row_months": days, "open_list": open_list, "due_days": due[:31],
+                "opens_month": bool(exact) and max(exact).day == 1, "books": is_books(headers),
                 "notes": list(notes), **extra}
 
     groups: dict[str, list[Row]] = {str(item["label"]): chosen}
@@ -395,6 +469,12 @@ def _from_file(item: Row, root: Path, order: str, month: str = "", currency: str
         groups = {}
         for r in chosen:
             groups.setdefault(f"{item['label']} / {str(r.get(column) or '').strip() or '(blank)'}", []).append(r)
+        # A code such as D-12 means little to the owner when the same row holds a name.
+        if name_column and name_column != column:
+            named_as = {key: {str(r.get(name_column) or "").strip() for r in rows_of} for key, rows_of in groups.items()}
+            names = [next(iter(v)) for v in named_as.values() if len(v) == 1 and "" not in v]
+            if len(names) == len(groups) == len(set(names)):
+                groups = {f"{item['label']} / {name}": rows_of for name, rows_of in zip(names, groups.values())}
         if len(groups) > 60:
             raise FinDataError(f"{column} has {len(groups)} different values. Narrow it with \"where\".")
     result = []
@@ -409,17 +489,25 @@ def _from_file(item: Row, root: Path, order: str, month: str = "", currency: str
             seen = Counter(tuple(str(r.get(h)) for h in headers) for r in group)
             repeats = [r["_source_row"] for r in group if seen[tuple(str(r.get(h)) for h in headers)] > 1]
             entry = made(label, group, value=value, kind="amount", missing_rows=missing, measure=" + ".join(columns), taken="sum")
+            _check_months(item, entry, dated, filtered, path, proven, months)
             if money:
                 _check_currency(entry, group, columns, headers, currency, named)
             if repeats:
                 entry["notes"].append(f"Rows {', '.join(map(str, repeats[:10]))} are identical. Check for a double entry.")
         elif "count" in item:
+            held = {f"{d:%Y-%m}" for r in group if dated and (d := cell_date(r.get(dated), proven))}
             if str(item["count"]) == "rows":
                 size = len(group)
+            elif str(item["count"]) == "months" and "months" not in headers:
+                size = len(held or source_months(path))
+                if not size:
+                    raise FinDataError(f"{path.name} does not show which months it covers.")
             else:
                 column = _column(item["count"], headers, path.name)
                 size = len({text for r in group if (text := str(r.get(column) or "").strip())})
             entry = made(label, group, value=Fraction(size), kind="count", missing_rows=[], measure=str(item["count"]), taken="count")
+            if str(item["count"]) != "months":
+                _check_months(item, entry, dated, filtered, path, proven, months)
         else:
             cell = _cell(item, group, headers, path.name, proven, month)
             column = _column(item["column"], headers, path.name) if "column" in item else ""
@@ -433,10 +521,32 @@ def _from_file(item: Row, root: Path, order: str, month: str = "", currency: str
                 codes = _codes(_CELL_MARK.search(mark[0]))  # type: ignore[arg-type]
                 if currency not in codes:
                     raise FinDataError(f"{path.name} gives {item['value']} in {_code_name(codes)}, not {currency}.")
+        if money and entry["kind"] == "amount" and entry["taken"] in ("sum", "cell") and entry["measure"]:
+            _convert_unit(item, entry, currency)
+        if "by" in item:
+            entry["split"] = str(item["label"])
         result.append(entry)
     if "by" in item:
         result.sort(key=lambda e: -abs(e["value"]) if isinstance(e["value"], Fraction) else 0)
     return result
+
+
+def _convert_unit(item: Row, entry: Row, currency: str) -> None:
+    """Turn cents, thousands or lakhs into whole currency units. Refuse such a column until the request names its unit."""
+    headings = {heading_unit(h) for h in entry["measure"].split(" + ")}
+    stated = str(item.get("unit") or "").strip()
+    if len(headings) > 1:
+        raise FinDataError(f"{entry['measure']} mixes amounts in different units. Give each column its own figure.")
+    heading = headings.pop()
+    if not stated:
+        if heading:
+            raise FinDataError(f"{entry['measure']} in {entry['file']} is in {heading}. Add \"unit\": \"{heading}\" so that it is converted.")
+        return
+    factor = unit_factor(stated, "" if currency == UNSTATED else currency)
+    if heading and factor != unit_factor(heading, "" if currency == UNSTATED else currency):
+        raise FinDataError(f"{entry['measure']} in {entry['file']} is in {heading}, not {stated}.")
+    entry["value"] *= Fraction(factor)
+    entry["notes"].append(f"Converted from {stated}.")
 
 
 def _cell(item: Row, group: list[Row], headers: tuple[str, ...], source: str, order: str, month: str = "") -> Row:
@@ -515,22 +625,36 @@ def _ratio(tree: ast.Expression, names: dict[str, str]) -> tuple[list[str], list
     return above, below
 
 
-def _arithmetic(node: ast.AST, names: dict[str, Fraction]) -> Fraction:
+def _difference(tree: ast.Expression, names: dict[str, str]) -> tuple[list[str], list[str]]:
+    """Figures before and after the minus sign when the result is a change, or a change as a share."""
+    node = tree.body
+    while isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mult)):
+        node = node.left
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, ast.Sub):
+        return [], []
+
+    def inside(side: ast.AST) -> list[str]:
+        return [names[n.id] for n in ast.walk(side) if isinstance(n, ast.Name)]
+
+    return inside(node.left), inside(node.right)
+
+
+def _arithmetic(node: ast.AST, names: dict[str, Fraction], known: frozenset[Fraction] = frozenset()) -> Fraction:
     if isinstance(node, ast.Expression):
-        return _arithmetic(node.body, names)
+        return _arithmetic(node.body, names, known)
     if isinstance(node, ast.Name) and node.id in names:
         return names[node.id]
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         value = Fraction(str(node.value))
-        if value not in _CALENDAR_NUMBERS:
+        if value not in _CALENDAR_NUMBERS and value not in known:
             raise FinDataError(f"The number {node.value} in the arithmetic has no source. Give it its own figure with "
                                "\"from\" and a row, or \"assume\" and \"why\".")
         return value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        value = _arithmetic(node.operand, names)
+        value = _arithmetic(node.operand, names, known)
         return -value if isinstance(node.op, ast.USub) else value
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
-        left, right = _arithmetic(node.left, names), _arithmetic(node.right, names)
+        left, right = _arithmetic(node.left, names, known), _arithmetic(node.right, names, known)
         if isinstance(node.op, (ast.Add, ast.Sub)):
             for side, value in ((node.left, left), (node.right, right)):
                 if value != 1 and not any(isinstance(n, ast.Name) for n in ast.walk(side)):
@@ -566,6 +690,47 @@ def _number_text(value: Decimal, currency: str = "") -> str:
     return whole + ("." + fraction if fraction else "")
 
 
+_BALANCE = re.compile(r"balance|closing|outstanding|\bowe[ds]?\b|\bowing\b|receivable|payable|\bdues?\b|credit", re.I)
+_CASH = re.compile(r"\bbank|\bcash", re.I)
+_PROFIT = re.compile(r"\b(?:profit|surplus|net income|net result|earnings)\b", re.I)
+_LOSS = re.compile(r"\b(?:loss(?!\s+of)|deficit)\b", re.I)
+_INCOME = re.compile(r"revenue|sales|income|turnover|earned|billed", re.I)
+_COSTS = re.compile(r"cost|expens|purchase|spend|spent|outgo|overhead|bills", re.I)
+# How a negative figure reads, and the words that already say so.
+_READS = {"credit": ("{} in credit", r"\bcredit(?:\s+balance)?(?:\s+(?:of|is|was|by|for))?\s*:?\s*$", r"\s*(?:in\s+)?credit\b"),
+          "loss": ("a loss of {}", r"\b(?:loss|deficit|profit|surplus)(?:\s+(?:of|is|was|came\s+to|for\s+\w+\s+(?:is|was)))?\s*:?\s*$", r"\s*(?:net\s+)?(?:loss|deficit|profit|surplus)\b"),
+          "overdrawn": ("{} overdrawn", r"\b(?:overdrawn|overdraft)(?:\s+(?:by|of|is|was))?\s*:?\s*$", r"\s*overdrawn\b")}
+
+
+def _result_sign(entry: Row, value: Fraction) -> int:
+    """1 for a profit, -1 for a loss, 0 for any other figure."""
+    minus: tuple[list[str], list[str]] = entry.get("minus") or ([], [])
+    before, after = " ".join(minus[0]), " ".join(minus[1])
+    way = (value > 0) - (value < 0)
+    if _PROFIT.search(entry["label"]) or _INCOME.search(before) and _COSTS.search(after):
+        return way
+    return -1 if way and _LOSS.search(entry["label"]) else 0
+
+
+def _reads(entry: Row, value: Fraction) -> str:
+    text = f"{entry['label']} {entry.get('measure', '')}".replace("_", " ")
+    if value >= 0:
+        return ""
+    if entry["result_sign"]:
+        return "loss"
+    if entry.get("calc"):
+        return ""
+    if _CASH.search(f"{text} {entry.get('file', '')}".replace("_", " ")):
+        return "overdrawn" if _BALANCE.search(text) else ""
+    return "credit" if _BALANCE.search(text) else ""
+
+
+def plain(entry: Row, currency: str) -> str:
+    """The size of an amount without its sign."""
+    symbol = {"INR": "₹", UNSTATED: ""}.get(currency, currency + " ")
+    return f"{symbol}{_number_text(Decimal(entry['result']), currency)}"
+
+
 def shown(entry: Row, currency: str) -> str:
     """Write a figure the way an owner reads it."""
     if entry["kind"] == "date":
@@ -575,8 +740,7 @@ def shown(entry: Row, currency: str) -> str:
     sign = "-" if value < 0 else ""
     if entry["kind"] != "amount":
         return sign + _number_text(value) + ("%" if entry["kind"] == "percent" else "")
-    symbol = {"INR": "₹", UNSTATED: ""}.get(currency, currency + " ")
-    return f"{sign}{symbol}{_number_text(value, currency)}"
+    return _READS[entry["reads"]][0].format(plain(entry, currency)) if entry.get("reads") else sign + plain(entry, currency)
 
 
 def working(entry: Row, by_label: dict[str, Row], currency: str) -> str:
@@ -597,6 +761,11 @@ def working(entry: Row, by_label: dict[str, Row], currency: str) -> str:
 def render(template: str, by_label: dict[str, Row], currency: str) -> tuple[str, list[str], list[tuple[int, int, str]]]:
     """Put checked values in place of {names}. Returns the text, unknown names and where each figure was placed."""
     names = {k.casefold(): k for k in by_label}
+    # The name of a split lists every row that is not zero, largest first.
+    split: dict[str, list[str]] = {}
+    for label, f in by_label.items():
+        if f.get("split") and (f["kind"] == "date" or Decimal(f["result"])):
+            split.setdefault(f["split"].casefold(), []).append(label)
     template = re.sub(r"(?m)^\s*#{1,6}\s+", "", re.sub(r"\*\*([^*\n]+)\*\*", r"\1", template)).strip()
     text, position = "", 0
     unknown: list[str] = []
@@ -605,10 +774,23 @@ def render(template: str, by_label: dict[str, Row], currency: str) -> tuple[str,
         text += template[position:m.start()]
         position = m.end()
         key = names.get(m[1].strip().casefold())
+        if key is None and (rows := split.get(m[1].strip().casefold())):
+            line = template[template.rfind("\n", 0, m.start()) + 1:m.start()]
+            alone = not line.strip(" -\u2022") and re.match(r"[ .]*(?:\n|$)", template[m.end():])
+            for index, label in enumerate(rows):
+                text += ("" if not index else "\n" + line if alone else " and " if index == len(rows) - 1 else ", ")
+                text += label.partition(" / ")[2] + (": " if alone else " ")
+                value = shown(by_label[label], currency)
+                placed.append((len(text), len(text) + len(value), label))
+                text += value
+            continue
         value = "[figure missing]" if key is None else shown(by_label[key], currency)
         if key is None:
             unknown.append(m[1])
         else:
+            words = _READS.get(by_label[key].get("reads") or "")
+            if words and (re.search(words[1], text, re.I) or re.match(words[2], template[m.end():], re.I)):
+                value = plain(by_label[key], currency)
             placed.append((len(text), len(text) + len(value), key))
         text += value
     text += template[position:] + "\n"
@@ -618,8 +800,12 @@ def render(template: str, by_label: dict[str, Row], currency: str) -> tuple[str,
 
 
 def calculate(items: list[Row], root: Path, *, currency: str, period: str, question: str = "",
-              order: str = "", currency_from: str = "") -> tuple[list[Row], list[Row]]:
-    """Return every figure that can be calculated and every problem, each with the change that fixes it."""
+              order: str = "", currency_from: str = "", rules: str = "") -> tuple[list[Row], list[Row]]:
+    """Return every figure that can be calculated and every problem, each with the change that fixes it.
+
+    "rules" holds the owner's saved rules, so a number in one of them can be used like a number in the question.
+    """
+    spoken = f"{question}\n{rules}"
     done: dict[str, Row] = {}
     problems: list[Row] = []
     waiting: list[Row] = []
@@ -646,6 +832,9 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
             more = next((n for n in range(1, 5) if round_fraction(value, n)), 0)
             return problem(entry["label"], "is not zero but would be shown as 0" + ("%" if kind == "percent" else "") + ". "
                            + (f"Add \"decimals\": {more}." if more else "Say it is close to zero instead of giving a number."), "rounds_to_zero")
+        if kind == "amount":
+            entry["result_sign"] = _result_sign(entry, value)
+            entry["reads"] = _reads(entry, value)
         if kind != "date":
             entry["exact"] = f"{value.numerator}/{value.denominator}"
         if item.get("value") is not None and "by" not in item:
@@ -690,13 +879,16 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
                             "notes": [rule["rule"], rule["source_limit"]]})
             elif item.get("from") == "question":
                 stated = number(item.get("value"))
-                said = {number(t) for t in re.findall(r"\d[\d,]*(?:\.\d+)?", question)}
-                said |= {Decimal(n) for w, n in _WORD_NUMBERS.items() if re.search(rf"\b{w}\b", question, re.I)}
+                said = {number(t) for t in re.findall(r"\d[\d,]*(?:\.\d+)?", spoken)}
+                said |= {Decimal(n) for w, n in _WORD_NUMBERS.items() if re.search(rf"\b{w}\b", spoken, re.I)}
                 if stated is None or stated not in said:
                     raise FinDataError("the owner's question does not contain that number.")
-                keep(item, {"label": label, "value": Fraction(stated), "kind": "amount", "from_owner": True, "notes": []})
+                # 'Three days' is a count. An amount of money from the owner is still named as theirs.
+                small = stated in small_numbers(spoken) and str(item.get("kind") or "count") == "count"
+                keep(item, {"label": label, "value": Fraction(stated), "kind": "count" if small else "amount", "from_owner": not small,
+                            "spoken": True, "notes": []})
             elif "from" in item:
-                for entry in _from_file(item, root, order, months[-1] if months else "", currency, named):
+                for entry in _from_file(item, root, order, months, currency, named):
                     keep(item, entry)
             else:
                 raise FinDataError("say where it comes from: \"from\" a file, \"calc\" from other figures, or \"assume\" with \"why\".")
@@ -724,7 +916,8 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
                     raise FinDataError("split the arithmetic into smaller figures.")
                 sources = [done[n] for n in names.values()]
                 tree = ast.parse(text.strip(), mode="eval")
-                outcome, calc = _arithmetic(tree, values), re.sub(r"[{}]", "", str(item["calc"]))
+                known_numbers = _known_numbers(item, tree, [leaf for s in sources for leaf in _leaves(s, done)], months, spoken)
+                outcome, calc = _arithmetic(tree, values, known_numbers), re.sub(r"[{}]", "", str(item["calc"]))
                 wanted = str(item.get("kind") or "amount")
                 percents = {f"f{i}": done[names[p]]["kind"] == "percent" for i, p in enumerate(parts)}
                 if wanted == "percent":
@@ -738,7 +931,8 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
                     raise FinDataError("this result is a percentage. Divide by 100 to get an amount, or set \"kind\" to \"percent\".")
                 above, below = _ratio(tree, {f"f{i}": names[p] for i, p in enumerate(parts)})
                 keep(item, {"label": item["label"], "value": outcome, "kind": "amount", "uses": sorted(set(names.values())), "notes": [],
-                            "calc": calc, "above": above, "below": below, "assumed": any(s.get("assumed") for s in sources),
+                            "calc": calc, "above": above, "below": below, "why": str(item.get("why") or ""),
+                            "minus": _difference(tree, {f"f{i}": names[p] for i, p in enumerate(parts)}), "assumed": any(s.get("assumed") for s in sources),
                             "from_owner": any(s.get("from_owner") for s in sources)})
             except (FinDataError, SyntaxError, ValueError, RecursionError) as exc:
                 problem(item["label"], str(exc) if isinstance(exc, FinDataError) else "the arithmetic cannot be read. "
@@ -756,6 +950,34 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
             break
         waiting = later
     return list(done.values()), problems
+
+
+def _known_numbers(item: Row, tree: ast.Expression, leaves: list[Row], months: list[str], spoken: str) -> frozenset[Fraction]:
+    """Numbers the arithmetic may use as they are: small numbers the owner gave, and the number of months the figures cover."""
+    covered = {m for leaf in leaves for m in _own_months(leaf)}
+    count = len(covered) or len(months)
+    divisors = {Fraction(str(n.right.value)) for n in ast.walk(tree) if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div)
+                and isinstance(n.right, ast.Constant) and isinstance(n.right.value, int)}
+    small = {Fraction(n) for n in small_numbers(spoken)}
+    in_months = {Fraction(n) for n in small if re.search(
+        rf"\b(?:{n}|{next((w for w, i in _WORD_NUMBERS.items() if i == n), n)})[\s-]+months?\b", spoken, re.I)}
+    if wanted := str(item.get("months") or "").strip():
+        stated = int(wanted) if wanted.isdigit() else len(months_in(wanted))
+        if stated != count:
+            raise FinDataError(f"\"months\" says {stated}, but the figures cover {count}.")
+    if wrong := sorted(n for n in divisors & in_months if n != count):
+        raise FinDataError(f"it divides by {wrong[0]} months, but the figures cover {count} ({', '.join(sorted(covered)) or 'the reviewed period'}).")
+    # A monthly average has one right divisor.
+    if len(covered) > 1 and re.search(r"\bmonth|\baverage\b", str(item["label"]), re.I) and (odd := sorted(n for n in divisors if 1 < n < 12 and n != count)):
+        raise FinDataError(f"it divides by {odd[0]}, but the figures cover {count} months ({', '.join(sorted(covered))}).")
+    return frozenset(small | {Fraction(count)} & divisors)
+
+
+def _own_months(leaf: Row) -> set[str]:
+    """Months that the rows behind one figure belong to."""
+    if "path" not in leaf or leaf["kind"] == "date":
+        return set()
+    return set(leaf.get("declared") or leaf["row_months"] or source_months(Path(leaf["path"])))
 
 
 def evidence_period(path: Path) -> str:
@@ -786,10 +1008,11 @@ def _covered(entry: Row, by_label: dict[str, Row]) -> dict[tuple[str, str], set[
     """Months covered by each measure behind a period total. Balances, prices and undated files are left out."""
     result: dict[tuple[str, str], set[str]] = {}
     for leaf in _leaves(entry, by_label):
-        if ("path" not in leaf or leaf["kind"] == "date" or leaf["open_list"] or _AS_AT.search(f"{leaf['measure']} {leaf['label']}".replace("_", " "))
+        if ("path" not in leaf or leaf["kind"] == "date" or leaf["open_list"] or leaf.get("to_date")
+                or _AS_AT.search(f"{leaf['measure']} {re.sub('annual|yearly', '', leaf['label'], flags=re.I)}".replace("_", " "))
                 or leaf["taken"] == "cell" and (leaf["dated"] or not leaf["measure"])):
             continue
-        months = leaf["row_months"] if leaf["dated"] and leaf["by_date"] else source_months(Path(leaf["path"]))
+        months = leaf.get("declared") or (leaf["row_months"] if leaf["dated"] and leaf["by_date"] else source_months(Path(leaf["path"])))
         if months:
             # payroll_jul.csv and payroll_aug.csv hold the same measure.
             stem = re.sub(r"\d+|" + "|".join(calendar.month_abbr[1:]) + r"|[\W_]+", "", Path(leaf["file"]).stem, flags=re.I)
@@ -797,7 +1020,50 @@ def _covered(entry: Row, by_label: dict[str, Row]) -> dict[tuple[str, str], set[
     return result
 
 
-def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str], period: str, sentence: str, span: tuple[int, int]) -> str:
+_FORWARD = re.compile(r"\b(?:due|pay|payable|will|plan|expect|need|collect|chase|set aside|before|by|next|should|fix|keep|carry|from|start|owe[ds]?)\b", re.I)
+_BUILT_UP = re.compile(r"\b(?:end\s+of|at|by|as\s+of|to\s+date|so\s+far|since|hold(?:s|ing)?|held|balance|owe[ds]?|now|still|today)\b", re.I)
+
+
+def _named_month_problem(entry: Row, leaves: list[Row], sentence: str, beside: MonthRef | None, refs: list[MonthRef], alone: bool) -> str:
+    """Compare the month written beside an amount with the months of its rows, in both directions."""
+    own = {m for leaf in leaves for m in _own_months(leaf)}
+    if not own or not leaves:
+        return ""
+    if any(leaf.get("to_date") for leaf in leaves):
+        single = beside and not beside.is_range
+        return ("is a balance built up to date, not the movement of one month. Write 'at the end of ...', or limit the rows to that month."
+                if single and not _BUILT_UP.search(sentence) else "")
+    flows = [leaf for leaf in leaves if "path" in leaf and leaf["taken"] in ("sum", "count") and not leaf["open_list"]]
+    changes = bool(re.search(r"[-/]", str(entry.get("calc") or "").replace(" / ", "/")) and len({frozenset(_own_months(f)) for f in leaves if "path" in f}) > 1)
+    if flows and not changes and len(own) > 1:
+        # Rows of several months stand for all of them.
+        named = set(beside.months) if beside else {m for r in refs for m in r.months}
+        if any(len(_own_months(f)) > 1 for f in flows) and beside and own - named and not says_missing(sentence, own - named, refs):
+            return f"covers {month_words(own)}. Name all of them beside the amount, or limit the rows with \"where\"."
+        if entry.get("calc") and beside and not own <= named and not says_missing(sentence, own - named, refs):
+            return f"adds up {month_words(own)}, not only {month_words(named)}. Name every month beside the amount."
+    if not beside or set(beside.months) & own:
+        return ""
+    if alone and any(set(r.months) & own for r in refs):
+        return ""  # 'In July we paid June's tax of X' gives both months.
+    said = max(beside.months)
+    if said > max(own) and _FORWARD.search(sentence):
+        return ""
+    order = (int(min(own)[:4]) * 12 + int(min(own)[5:])) - (int(said[:4]) * 12 + int(said[5:]))
+    if order == 1 and any(leaf.get("opens_month") or re.search(r"opening|brought\s+forward|start", f"{leaf.get('measure', '')} {leaf['label']} {leaf.get('row_text', '')}", re.I)
+                          for leaf in leaves if leaf.get("taken") == "cell"):
+        return ""  # The opening balance of July is the closing balance of June.
+    text = " ".join(f"{leaf.get('row_text', '')} {leaf.get('chosen_by', '')} {leaf['label']} {leaf.get('file', '')}" for leaf in leaves).replace("_", " ")
+    names = {calendar.month_name[int(m[5:])][:3].casefold() for m in beside.months}
+    if any(m in text for m in beside.months) or any(re.search(rf"\b{n}", text, re.I) for n in names):
+        return ""  # The record itself names that month, as a tax payment for June does.
+    if any(leaf["open_list"] for leaf in leaves if "path" in leaf):
+        return ""
+    return f"comes from {month_words(own)}, not {month_words(beside.months)}. Correct the month beside the amount, or use the records for that month."
+
+
+def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str], period: str, sentence: str, span: tuple[int, int],
+                   alone: bool = False) -> str:
     """Compare the months behind a figure with the month or period the sentence gives it."""
     months = months_in(period)
     refs = month_refs(sentence, months)
@@ -812,7 +1078,11 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
             return (f"comes from {', '.join(sorted(unnamed))}, not {period}. Use the {period} records, or put that month beside the amount, "
                     f"such as '{calendar.month_name[int(min(unnamed)[5:])]} ... was ...'.")
         if whole:
-            return ""
+            return "" if beside is None else _named_month_problem(entry, leaves, sentence, beside, refs, alone)
+    if months and not entry.get("assumed"):
+        named_refs = [r for r in refs if not r.is_date]
+        if found := _named_month_problem(entry, leaves, sentence, attached_months(sentence, *span, named_refs), named_refs, alone):
+            return found
     covered = _covered(entry, by_label) if len(months) > 1 or claimed_span(sentence) or beside and beside.is_range else {}
     if not covered or entry.get("assumed"):
         return ""
@@ -821,7 +1091,7 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
     span_months = claimed_span(sentence)
     held = set.intersection(*covered.values())
     if span_months > len(held):
-        return (f"covers only {month_words(held) or 'part of the period'}, not the {'full year' if span_months == 12 else 'quarter'}. "
+        return (f"covers only {month_words(held) or 'part of the period'}, not {span_words(span_months)}. "
                 "Name the months it covers.")
     needed = set(beside.months) if beside else set(months) if len(months) > 1 and not span_months else set()
     if beside and beside.is_range and "-" in str(entry.get("calc", "")) and _CHANGE.search(sentence):
@@ -845,7 +1115,9 @@ def _name_problem(f: Row, by_label: dict[str, Row], sentence: str, start: int, e
     # The same measure for another month may share its name. A number from the owner or an assumption is disclosed as such.
     rivals = [] if f.get("from_owner") or f.get("assumed") else [
         o["label"] for o in others if o["kind"] == f["kind"] and o["result"] != f["result"] and _measures(o, by_label) != _measures(f, by_label)]
-    label = other_label(before, f["label"], rivals)
+    # 'June sales were X higher than May' names what changed. X itself is the difference.
+    gap = any(f.get("minus") or ()) and re.match(r"\s*(?:higher|lower|more|less|up|down|better|worse)\b", after, re.I)
+    label = "" if gap else other_label(before, f["label"], rivals)
     if label and not (own - label_words(label)) & label_words(f"{before} {after}"):
         return {"kind": "wrong_name", "detail": f"the sentence calls this '{label}', but it is the figure '{f['label']}'. "
                 f"Use {{{label}}}, or name it as what it is."}
@@ -878,7 +1150,8 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     currency, months = doc["currency"], months_in(doc["period"])
     registered = {ev["resolved_path"]: ev for ev in manifest.get("evidence", [])}
     figures, problems = calculate(request["figures"], Path(request["records"]), currency=currency, period=doc["period"],
-                                  question=request["question"], order=request.get("date_order", ""), currency_from=request.get("currency_from", ""))
+                                  question=request["question"], order=request.get("date_order", ""), currency_from=request.get("currency_from", ""),
+                                  rules="\n".join(request.get("rules") or []))
     issues.extend(problems)
     if [{k: f.get(k) for k in ("label", "kind", "result")} for f in figures] != [
             {k: f.get(k) for k in ("label", "kind", "result")} for f in doc["figures"]]:
@@ -931,7 +1204,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
         following = min((a - offset for a, _ in beside if a >= end), default=len(sentence))
         at = (start - offset, end - offset)
         name = same[0]["label"]
-        months_wrong = [_month_problem(f, by_label, periods, doc["period"], sentence, at) for f in same]
+        months_wrong = [_month_problem(f, by_label, periods, doc["period"], sentence, at, not beside) for f in same]
         if all(months_wrong):
             issues.append({"kind": "wrong_month", "raw": raw, "detail": f"'{raw}' ({name}) {months_wrong[0]}"})
         if all(f.get("assumed") for f in same) and not _ASSUMED.search(sentence):
@@ -956,6 +1229,19 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
         items = [{"figure": leaf, "start": u["span"][0] - offset, "end": u["span"][1] - offset} for u in used
                  if offset <= u["span"][0] < offset + len(sentence) for f in u["same"] for leaf in _leaves(f, by_label)]
         issues.extend(claim_problems(sentence, items))
+        compared = [_compared(u["same"][0], u, offset, by_label) for u in used
+                    if offset <= u["span"][0] < offset + len(sentence) and len({f["result"] for f in u["same"]}) == 1 and u["same"][0]["kind"] != "date"]
+        issues.extend({"kind": "wrong_direction", "detail": problem} for problem in direction_problems(sentence, compared))
+        issues.extend(_bill_date_problems(sentence, [u for u in used if offset <= u["span"][0] < offset + len(sentence)], offset, figures, months))
+    _mask_quoted(text, left, parts, [f"{request['question']}\n" + "\n".join(request.get("rules") or [])], registered)
+    for start, _, label in placed:
+        # The name or code that a listed row starts with, such as 'Room 4'.
+        name = label.partition(" / ")[2]
+        if by_label[label].get("split") and text[:start].rstrip(" :").endswith(name):
+            at_name = text.rfind(name, 0, start)
+            left[at_name:at_name + len(name)] = " " * len(name)
+    if asks_overall(request["question"]):
+        issues.extend(overall_problems(text, [f for u in used for f in u["same"]], by_label, Path(request["records"])))
     flat = re.sub(r"\s+", " ", text).casefold()
     for f in figures:
         if f.get("gap") and re.sub(r"\s+", " ", f["gap"]).casefold() not in flat:
@@ -970,6 +1256,160 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     return issues, "".join(left)
 
 
+def _compared(f: Row, use: Row, offset: int, by_label: dict[str, Row]) -> Row:
+    """What direction_problems needs to know about one amount in a sentence."""
+    def covered(side: list[str]) -> set[str]:
+        return {m for name in side if name in by_label for leaf in _leaves(by_label[name], by_label) for m in _own_months(leaf)}
+
+    sides: tuple[list[str], list[str]] = f.get("minus") or ([], [])
+    first, second = covered(sides[0]), covered(sides[1])
+    value = Decimal(f["result"])
+    way = (value > 0) - (value < 0)
+    trend = 0 if not first or not second or max(first) == max(second) else way if max(first) > max(second) else -way
+    return {"span": (use["span"][0] - offset, use["span"][1] - offset), "value": value, "raw": use["raw"], "kind": f["kind"], "trend": trend,
+            "result": f.get("result_sign", 0)}
+
+
+def _bill_date_problems(sentence: str, used: list[Row], offset: int, figures: list[Row], months: list[str]) -> list[Row]:
+    """A bill's due date is the one in its own row, not the date of another bill."""
+    issues: list[Row] = []
+    if not months:
+        return issues
+    calendars = {f["result"] for f in figures if f["kind"] == "date" and (not f.get("path") or _is_calendar(f["file"], ()))}
+    for start, end, day in dates_in(sentence, year=int(months[-1][:4])):
+        amounts = [u for u in used if u["same"][0]["kind"] == "amount"]
+        before = [u for u in amounts if u["span"][1] - offset <= start]
+        near = before[-1] if before else next((u for u in amounts if u["span"][0] - offset >= end), None)
+        if near is None or not re.search(r"\b(?:due|payable|deadline|pay\b.*\bby)\b", sentence[near["span"][1] - offset if before else 0:start], re.I):
+            continue
+        dated = [f for f in near["same"] if f.get("due_days") and not f.get("calc") and not _is_calendar(f["file"], ())]
+        if len(dated) != len(near["same"]) or day.isoformat() in calendars or any(day.isoformat() in f["due_days"] for f in dated):
+            continue
+        given = ", ".join(shown({"kind": "date", "result": d}, "") for d in dated[0]["due_days"][:3])
+        issues.append({"kind": "due_date_for_something_else", "raw": sentence[start:end], "detail":
+                       f"'{sentence[start:end]}' is not the due date of '{near['raw']}' ({dated[0]['label']}). Row {', '.join(map(str, dated[0]['rows'][:4]))} of "
+                       f"{dated[0]['file']} gives {given}."})
+    return issues
+
+
+def _record_lines(path: Path) -> list[str]:
+    """Rows that hold written terms, such as 'Returned within 7 days'."""
+    try:
+        headers, rows = table(path)
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    lines = (" ".join(str(r.get(h) or "") for h in headers) for r in rows[:2000])
+    return [line for line in lines if QUOTED.search(line)]
+
+
+def _quotes(text: str) -> list[tuple[str, re.Match[str], int]]:
+    return [(sentence, m, offset) for offset, sentence in sentences(text) for m in QUOTED.finditer(sentence)]
+
+
+def _mask_quoted(text: str, left: list[str], parts: list[tuple[int, str]], spoken: list[str], registered: dict[str, Row]) -> None:
+    """Accept a number with its unit when the owner's words or a registered record say the same about the same thing."""
+    lines: list[str] | None = None
+    for sentence, m, offset in _quotes(text):
+        start, end = offset + m.start(1), offset + (m.end(2) if m[2] else m.end(1))
+        if not "".join(left[start:end]).strip():
+            continue
+        known = any(quoted_from(sentence, m, source, shared=0 if owner_said(sentence) else 1) for source in spoken) if not m[2] else False
+        if not known:
+            lines = lines if lines is not None else [line for p in registered for line in _record_lines(Path(p))]
+            known = any(quoted_from(sentence, m, line, shared=2) for line in lines)
+        if known:
+            left[start:end] = " " * (end - start)
+
+
+def quoted_sources(text: str, root: Path, used: set[str]) -> list[Path]:
+    """Records in the folder that hold a rule number the answer repeats, so that they can be registered with the case."""
+    found: list[Path] = []
+    paths = sorted(all_tables(root), key=lambda p: str(p) not in used)
+    for sentence, m, _ in _quotes(text):
+        source = next((p for p in paths if any(quoted_from(sentence, m, line, shared=2) for line in _record_lines(p))), None)
+        if source and source not in found:
+            found.append(source)
+    return found
+
+
+def all_tables(root: Path) -> list[Path]:
+    return [p for d in [root, *(d for d in sorted(root.iterdir()) if d.is_dir() and not d.is_symlink() and not d.name.startswith("."))] for p in tables_in(d)]
+
+
+def _books_in(root: Path) -> tuple[list[Path], list[str]]:
+    """Ledgers and trial balances in the folder, and the accounts in them that hold other people's money."""
+    books, held = [], []
+    for path in all_tables(root):
+        try:
+            headers, rows = table(path)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if is_books(headers):
+            books.append(path)
+            held += money_held(headers, rows)
+    # A trial balance has one row for each account, so it comes before a journal.
+    return sorted(books, key=lambda p: not accounts(*table(p))), list(dict.fromkeys(held))
+
+
+def overall_needs(root: Path) -> list[str]:
+    """What an answer about overall performance has to say, in words that name the files to use."""
+    books, held = _books_in(root)
+    profit = "Say whether the period made a profit or a loss"
+    if books:
+        headers, _ = table(books[0])
+        columns = ledger_columns(headers)
+        how = (f". Sum {columns[3]} less {columns[2]} over every income and cost account in {books[0].name}, including depreciation and interest, "
+               "and call the figure 'Profit or loss'." if columns else f", worked out from {books[0].name}. Call the figure 'Profit or loss'.")
+    else:
+        how = ". There is no ledger or trial balance in the folder, so say that you cannot tell and why."
+    cash = ("Say how much of the bank balance is really the owner's: subtract " + ", ".join(held[:4]) + ", which the business holds for others.") if held else (
+        "Give the bank balance, less any money held for others.")
+    return [profit + how, cash, "Give one priority and its reason, such as 'First, ... because ...'."]
+
+
+def overall_problems(text: str, used: list[Row], by_label: dict[str, Row], root: Path) -> list[Row]:
+    """'How are we doing?' needs the profit or loss in the books, the owner's own cash, and one priority."""
+    books, held = _books_in(root)
+    needs = overall_needs(root)
+    issues = []
+
+    def from_books(f: Row) -> bool:
+        leaves = [leaf for leaf in _leaves(f, by_label) if "path" in leaf]
+        return bool(leaves) and all(leaf["books"] or re.search(
+            r"profit|income.?statement|\bp.{0,3}l\b", f"{leaf['file']} {leaf['row_text']}".replace("_", " "), re.I) for leaf in leaves)
+
+    results = [f for f in used if f["kind"] == "amount" and (f.get("result_sign") or _PROFIT.search(f["label"]))]
+    stated = [f for f in results if from_books(f)]
+    if stated and re.search(r"\b(?:profit|loss|surplus|deficit|broke\s+even)\b", text, re.I):
+        if not any(_whole_result(f, by_label) == "" for f in stated):
+            issues.append({"kind": "profit_not_whole", "detail": _whole_result(stated[0], by_label)})
+    elif not (explains_no_profit(text) and (not books or re.search(r"ledger|trial\s+balance|\bbooks\b", text, re.I))):
+        issues.append({"kind": "no_profit_or_loss", "detail": ("This profit figure does not come from the books. " if results else "The answer does not give the profit or loss. ") + needs[0]})
+    if held and not any(f.get("minus") and f["minus"][1] and any(_CASH.search(f"{leaf.get('file', '')} {leaf['label']} {leaf.get('row_text', '')}".replace("_", " "))
+                                                                 for name in f["minus"][0] for leaf in _leaves(by_label[name], by_label)) for f in used):
+        issues.append({"kind": "cash_held_for_others", "detail": needs[1]})
+    if not names_priority(text):
+        issues.append({"kind": "no_priority", "detail": needs[2]})
+    return issues
+
+
+def _whole_result(f: Row, by_label: dict[str, Row]) -> str:
+    """Say which income or cost accounts a profit figure misses."""
+    rows: dict[str, set[int]] = {}
+    for leaf in _leaves(f, by_label):
+        if "path" in leaf:
+            if leaf["row_count"] > len(leaf["rows"]):
+                return ""
+            # A cost row chosen through its empty credit side is not counted yet.
+            lines = {r["_source_row"]: r for r in table(Path(leaf["path"]))[1]}
+            rows.setdefault(leaf["path"], set()).update(n for n in leaf["rows"] if any(number(lines[n].get(h)) for h in leaf["measure"].split(" + ")))
+    missed = [a for path, chosen in rows.items() for a in left_out_accounts(*table(Path(path)), chosen)]
+    if not missed or f.get("why"):
+        return ""
+    return (f"'{f['label']}' leaves out {', '.join(missed[:8])}{' and others' if len(missed) > 8 else ''}. Include every income and cost account. If one of these is "
+            "neither, say so in \"why\" on that figure.")
+
+
 def _rounds_to(figure: Row, mention: Row) -> bool:
     step = mention["tolerance"] * 2
     return bool(step) and round_fraction(Fraction(figure["exact"]) / Fraction(step), 0) * step in (mention["value"], -mention["value"])
@@ -981,7 +1421,9 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
     for f in figures:
         if f["kind"] == "date":
             text = f"{f.get('row_text', '')} {f.get('file', '')}" if f.get("path") else f.get("row_text", "")
-            found.append(DueSource(date.fromisoformat(f["result"]), text, f["label"], not f.get("path") or _is_calendar(f["file"], ())))
+            calendar_entry = not f.get("path") or _is_calendar(f["file"], ())
+            found.append(DueSource(date.fromisoformat(f["result"]), text, f["label"], calendar_entry,
+                                   calendar_entry or bool(_DUE_COLUMN.search(f["measure"].replace("_", " "))) or "Worked out from" in " ".join(f["notes"])))
     for ev in manifest.get("evidence", []):
         path = Path(ev["resolved_path"])
         try:
@@ -994,10 +1436,13 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
         for row in rows:
             text = " ".join(str(row.get(h) or "") for h in headers)
             # A month such as 2026-07 names a period, not its first day.
-            days = {d for h in columns if not re.fullmatch(r"\d{4}-\d{2}", str(row.get(h) or "").strip()) and (d := cell_date(row.get(h), order))}
+            days: dict[date, bool] = {}
+            for h in columns:
+                if not re.fullmatch(r"\d{4}-\d{2}", str(row.get(h) or "").strip()) and (d := cell_date(row.get(h), order)):
+                    days[d] = days.get(d, False) or listed or bool(_DUE_COLUMN.search(h.replace("_", " ")))
             if month:
-                days |= {d for m in RULE_DAY.finditer(text) if (d := rule_date(m, month))}
-            found += [DueSource(d, text[:400], path.stem, listed) for d in sorted(days)]
+                days |= {d: True for m in RULE_DAY.finditer(text) if (d := rule_date(m, month))}
+            found += [DueSource(d, text[:400], path.stem, listed, is_due) for d, is_due in sorted(days.items())]
     return found
 
 
@@ -1056,9 +1501,34 @@ def _beside(gap: str) -> bool:
     return bool(gap) and not re.search(r"[.!?]\s|\n", gap) and joined(gap)
 
 
+_DOCUMENT_NUMBER = re.compile(r"\b(?:invoices?|bills?|receipts?|vouchers?|orders?|cheques?|challans?)\s+(?:(?:nos?\.?|numbers?)\s+)?#?(\d{3,}(?:\s*(?:,|and|&)\s*\d{3,})*)(?![\d,.]*\d)", re.I)
+_NUMBER_COLUMN = re.compile(r"invoice|bill|receipt|voucher|order|cheque|challan|\bno\b|number|\bref|document|\bid\b", re.I)
+
+
+def _mask_plain_numbers(text: str, paths: list[Path]) -> str:
+    """Blank out 'invoice 1001' when a registered record has that number in a document column."""
+    found = list(_DOCUMENT_NUMBER.finditer(text))
+    if not found:
+        return text
+    known: set[str] = set()
+    for path in paths:
+        if path.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and path.is_file():
+            try:
+                headers, rows = table(path)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            known |= {str(r.get(h) or "").strip() for h in headers if _NUMBER_COLUMN.search(h.replace("_", " ")) for r in rows}
+    for m in found:
+        for n in re.finditer(r"\d+", m[1]):
+            if n[0] in known:
+                text = text[:m.start(1) + n.start()] + " " * len(n[0]) + text[m.start(1) + n.end():]
+    return text
+
+
 def mask_record_references(text: str, paths: list[Path]) -> str:
     """Blank out document references, such as INV-1047, only when a registered record contains them."""
     tokens = list(re.finditer(r"(?<![\w/-])(?=[\w/-]*[A-Za-z])(?=[\w/-]*\d)[A-Za-z0-9]+(?:[-/][A-Za-z0-9]+)+(?![\w-])", text))
+    text = _mask_plain_numbers(text, paths)
     if not tokens:
         return text
     wanted = {m[0].casefold() for m in tokens}

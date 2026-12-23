@@ -20,13 +20,13 @@ _MONTH_REF = re.compile(
     rf"|(?:(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?)?(?P<name>{_MONTH})\b(?!\s+(?:I|we|you)\b)\.?"
     r"(?:\s+(?P<d2>\d{1,2})(?:st|nd|rd|th)?(?!\d))?(?:,?\s+(?P<year>\d{4})\b)?)")
 _BOUNDARY = re.compile(
-    r"(?P<compare>\b(?:compared\s+(?:with|to)|versus|vs\.?|against|than|(?:up|down)\s+from|from)(?=\W|$))"
+    r"(?P<compare>\b(?:compared\s+(?:with|to)|versus|vs\.?|against|than|beat|exceed(?:s|ed)?|(?:up|down)\s+from|from)(?=\W|$))"
     r"|(?<!\d),|,(?!\d)|[;:()\u2013\u2014]|\b(?:and|but|while|whereas|to)\b", re.I)
 _LACKING = re.compile(r"\b(?:missing|no|not|none|without|excluding|except|only|leaves? out|left out|lacks?|don't|haven't)\b", re.I)
 _ACCUSES = re.compile(
     r"\b(?:siphon(?:s|ed|ing)?|syphon(?:s|ed|ing)?|cook(?:s|ed|ing)?\s+(?:the|their|his|her|our|your|its)\s+(?:books|accounts|numbers)"
     r"|(?:fake|bogus|phoney|phony|sham)|shell\s+(?:compan(?:y|ies)|entit(?:y|ies)|firms?|vendors?|suppliers?)|misappropriat\w+"
-    r"|launder(?:s|ed|ing)|swindl\w+|scam(?:s|med|ming|mers?)?|crooks?|dishonest(?:y|ly)?|ghost\s+(?:employees?|workers?|vendors?|suppliers?)"
+    r"|launder(?:s|ed|ing)?(?=[^.]{0,40}\b(?:money|cash|funds?|proceeds|payments?)\b)|swindl\w+|scam(?:s|med|ming|mers?)?|crooks?|dishonest(?:y|ly)?|ghost\s+(?:employees?|workers?|vendors?|suppliers?)"
     r"|pocket(?:ed|ing)|doctored|looted|looting|money\s+trail\s+proves)\b", re.I)
 _UNITS = (r"(?:thousands?|lakhs?|lacs?|crores?|millions?|billions?|rupees?|paise|dollars?|dirhams?|pounds?|euros?|riyals?"
           r"|INR|USD|AED|GBP|EUR)")
@@ -64,13 +64,20 @@ _DUE = re.compile(
     r"(?:\bdue\b|\bdeadline\b|\blast\s+(?:date|day)\b|\bno\s+later\s+than\b"
     r"|\b(?:pay|payable|paid\s+over|deposit\w*|remit\w*|file[ds]?|filing|reach|submit)\b.{0,60}\b(?:by|before)\b)[^\d]{0,40}$", re.I)
 _ONLY_LINKS = re.compile(r"^(?:\W|\b(?:on|or|by|before|and|then|is|are|was|due|falls?|the|payable|no|later|than|i|e|that|it|which|to|be|paid)\b)*$", re.I)
+# 'due by the end of August' or 'due next Friday' instead of the recorded day.
+_LOOSE_DUE = re.compile(
+    r"\b(?:due|payable|deadline|(?:pay|paid|file|filed|deposit|remit|submit)\b[^.;,]{0,40}\b(?:by|before))\b[^.;\d]{0,30}?"
+    rf"(?P<when>\b(?:(?P<part>end\s+of|mid|middle\s+of|early|late|start\s+of|beginning\s+of)[\s-]+(?:the\s+month|(?P<m1>{_MONTH}))"
+    rf"|(?:in|by|before|during)\s+(?P<m2>{_MONTH})|next\s+(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
+    r"|(?:this|coming|by|on)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day))\b(?!\s+\d)", re.I)
+_OWN_PLAN = re.compile(r"\b(?:I|we)(?:['\u2019](?:ll|d)|\s+(?:suggest|recommend|propose|would|will|can|could|plan|intend))\b|\blet['\u2019]?s\b", re.I)
 _TOPICS = {
     "~tds": r"\btds\b|withh[eo]ld|withholding|salary[\s_]*tax|tax\s+(?:on|from)\s+(?:salar|wage)|deducted\s+at\s+source|tax\s+deducted",
     "~fund": r"provident|\be?pf\b|\bfund\b", "~ptax": r"profession(?:al)?[\s_]*tax",
     "~gst": r"\bgst|goods\s+and\s+services", "~vat": r"\bvat\b", "~esi": r"\besic?\b|state\s+insurance",
 }
 _COMMON_WORDS = """this that these those with from your their have been must will would should could last date month monthly quarterly
-following next before after about which each into over then also than still they them what when where paid payment payments deposit
+following next before after about which each into over then also than within still they them what when where paid payment payments deposit
 deposits return returns filing filed statement statements reach government govt authority pays payable amount remit send submit
 january february march april june july august september sept october november december company records show shows because
 please late early days today year annual none"""
@@ -121,6 +128,14 @@ def month_refs(sentence: str, period: list[str]) -> list[MonthRef]:
             month = next((o for o in options if o in period),
                          min(options, key=lambda o: abs(_index(o) - _index(period[-1])) if period else 0))
         single.append(MonthRef(m.start(), m.end(), frozenset({month}), False, bool(m["isoday"] or m["d1"] or m["d2"])))
+    if period:
+        for m in re.finditer(r"\bthe\s+(?:month\s+before|previous\s+month|prior\s+month)\b", sentence, re.I):
+            single.append(MonthRef(m.start(), m.end(), frozenset({_month(_index(period[0]) - 1)}), False, False))
+        for i, ref in enumerate(single):
+            first, last = min(map(_index, ref.months)), _index(period[-1])
+            if not ref.is_date and first < last and re.search(r"\bsince\s+(?:the\s+start\s+of\s+)?$", sentence[:ref.start], re.I):
+                single[i] = MonthRef(ref.start, ref.end, frozenset(_month(n) for n in range(first, last + 1)), True, False)
+        single.sort(key=lambda r: r.start)
     joined: list[MonthRef] = []
     for ref in single:
         if joined:
@@ -156,7 +171,10 @@ def attached_months(sentence: str, start: int, end: int, refs: list[MonthRef]) -
     here = [r for r in refs if part(r.start) == own]
     if here:
         return min(here, key=lambda r: r.start - end if r.start >= end else start - r.end + 0.5)
+    bracketed = sentence[:start].rstrip().endswith("(")
     for ref in reversed([r for r in refs if part(r.start) < own]):
+        if bracketed and part(ref.start) == own - 1:
+            return ref  # 'in June (X) ... than in May (Y)'
         if not compares[part(ref.start)]:
             return ref
     after = next((r for r in refs if part(r.start) == own + 1), None)
@@ -166,11 +184,34 @@ def attached_months(sentence: str, start: int, end: int, refs: list[MonthRef]) -
     return None
 
 
+_THINGS = (r"(?:\w+\s+){0,2}(?:fees?|premiums?|plans?|budgets?|rates?|limits?|returns?|reports?|accounts|audit|leave|contracts?|filings?|statements?|deposits?"
+           r"|subscriptions?|increments?|reviews?|licen[cs]es?|prices?|payments?|instalments?)\b")
+_SPANS = (
+    (12, r"\b(?:full|whole|entire)[\s-]+(?:(?:financial|calendar)\s+)?year\b"
+         r"|\b(?:for|over|during|across)\s+(?:the|this|last)\s+(?:(?:financial|calendar)\s+)?year\b(?!\s+(?:to\s+date|so\s+far))"
+         rf"|\b(?:annual|yearly)\b(?!\s+{_THINGS})"),
+    (6, r"\bhalf[\s-]*(?:of\s+the\s+)?year\b|\b(?:first|second)\s+half\b"),
+    (3, r"\b(?:for|in|over|during|across)\s+(?:the|this|last)\s+(?:(?:full|whole|entire|last|past|previous)\s+)*quarter\b|\bQ[1-4]\b"
+        rf"|\bquarterly\b(?!\s+{_THINGS})"),
+    (2, r"\bthis\s+(?:financial\s+)?year\b|\byear[\s-]to[\s-]date\b|\bYTD\b"),
+)
+_COUNT_WORDS = {w: n for n, w in enumerate(("one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"), 1)}
+
+
 def claimed_span(sentence: str) -> int:
-    """Number of months claimed by 'for the quarter' or 'the full year'."""
-    if re.search(r"\b(?:full|whole|entire)[\s-]+(?:financial\s+)?year\b", sentence, re.I):
-        return 12
-    return 3 if re.search(r"\b(?:for|in|over|during)\s+(?:the|this|last)\s+(?:(?:full|whole|entire)\s+)?quarter\b", sentence, re.I) else 0
+    """Fewest months that words such as 'for the quarter', 'annual' or 'so far this year' can cover."""
+    def claims(pattern: str) -> Iterable[re.Match[str]]:
+        # 'not the full year' and 'part of the quarter' claim nothing.
+        return (m for m in re.finditer(pattern, sentence, re.I) if not re.search(
+            r"\b(?:not|part\s+of|before|until)\b[^,.;]{0,20}$|n['\u2019]t\b[^,.;]{0,20}$", sentence[:m.start()], re.I))
+
+    for m in claims(r"\b(?:last|past|previous)\s+(\d{1,2}|" + "|".join(_COUNT_WORDS) + r")\s+months\b"):
+        return int(m[1]) if m[1].isdigit() else _COUNT_WORDS[m[1].casefold()]
+    return next((months for months, pattern in _SPANS if any(True for _ in claims(pattern))), 0)
+
+
+def span_words(months: int) -> str:
+    return {12: "the full year", 6: "the half year", 3: "the quarter", 2: "the year so far"}.get(months, f"{months} months")
 
 
 def says_missing(sentence: str, missing: Iterable[str], refs: list[MonthRef]) -> bool:
@@ -235,11 +276,19 @@ def sum_problems(sentence: str, amounts: list[Row]) -> list[str]:
 # --- Claims -----------------------------------------------------------------------------------------------------------
 
 def accusation(text: str) -> str:
-    return m[0] if (m := _ACCUSES.search(text)) else ""
+    for m in _ACCUSES.finditer(text):
+        before = text[:m.start()]
+        named = m[0].startswith("Shell") and re.search(r"[a-z,]\s+$", before)  # A supplier called Shell.
+        warning = re.search(r"\b(?:watch\s+(?:out\s+)?for|beware\s+of|look\s+out\s+for|protect\s+\w+\s+(?:from|against))\s+(?:\w+\s+)?$", before, re.I)
+        if not named and not warning:
+            return m[0]
+    return ""
 
 
 def amounts_in_words(text: str) -> list[str]:
-    return list(dict.fromkeys(m[0] for m in _WORD_AMOUNT.finditer(text)))
+    # 'seven pounds of flour' is a weight.
+    return list(dict.fromkeys(m[0] for m in _WORD_AMOUNT.finditer(text) if not (
+        re.fullmatch(r"[a-z-]+\s+pounds", m[0], re.I) and re.match(r"\s+of\s+(?!tax|vat|rent|sales|pay|profit|cost|debt|cash|fee|bill|it\b|this\b|that\b|the\b)[a-z]", text[m.end():], re.I))))
 
 
 def owner_said(sentence: str) -> bool:
@@ -265,7 +314,9 @@ def claim_problems(sentence: str, used: list[Row]) -> list[Row]:
     problems = []
     for m in _CLEAR.finditer(sentence):
         before = sentence[:m.start()]
-        if not re.search(r"\b(?:not|cannot|never|whether|if|until|unless)\b|n['\u2019]t\b", before, re.I):
+        # 'No errors in the two bills' names what was looked at. 'No problems paying' is not about the records.
+        looked_at = re.match(r"\s+(?:paying\b|in\s+(?:the|these|those)\s+(?:\d+|" + "|".join(_COUNT_WORDS) + r")\s+\w+)", sentence[m.end():], re.I)
+        if not looked_at and not re.search(r"\b(?:not|cannot|never|whether|if|until|unless)\b|n['\u2019]t\b", before, re.I):
             problems.append({"kind": "unsupported_clearance", "raw": m[0], "detail":
                              f"'{m[0]}' says more than these figures show. Say what was compared with what, and what was not checked."})
     for m in _DONE.finditer(sentence):
@@ -285,7 +336,8 @@ def claim_problems(sentence: str, used: list[Row]) -> list[Row]:
             elif not filed and _STAFF_RECORD.search(record) and not about:
                 # '21 staff were paid' and 'Asha was paid X' repeat the payroll record itself.
                 near = m.start() - item["end"] if f["kind"] == "count" else item["start"] - m.end()
-                backed = backed or 0 <= near <= 20
+                cited = re.search(r"\b(?:according\s+to|(?:register|records?)\s+shows?)\b", sentence, re.I)
+                backed = backed or 0 <= near <= 20 or bool(cited)
         if not backed:
             record = "return or filing record" if filed else "bank or payment record"
             problems.append({"kind": "unsupported_status", "raw": m[0], "detail":
@@ -314,6 +366,7 @@ class DueSource(NamedTuple):
     text: str
     label: str
     is_calendar: bool
+    is_due: bool = True
 
 
 def _score(about: set[str], kinds: set[str], source: DueSource) -> int:
@@ -326,12 +379,15 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
     earlier = ""
     for offset, sentence in sentences(text):
         here = [(a - offset, b - offset, day) for a, b, day in found if offset <= a < offset + len(sentence)]
+        problems.extend(_loose_due(sentence, [day for _, _, day in here], sources, period_end))
         for index, (start, end, day) in enumerate(here):
-            if day <= period_end and not _DUE.search(sentence[:start]):
+            is_due = bool(_DUE.search(sentence[:start]))
+            if not is_due and (day <= period_end or _OWN_PLAN.search(sentence[:start])):
                 continue
             raw = sentence[start:end]
             shown = f"{day.day} {calendar.month_name[day.month]} {day.year}"
-            same = [s for s in sources if s.day == day]
+            # A receipt or start date elsewhere in the records does not make a due date.
+            same = [s for s in sources if s.day == day and (s.is_due or not is_due)]
             if not same:
                 if not owner_said(sentence):
                     problems.append({"kind": "due_date_without_source", "raw": raw, "detail":
@@ -363,6 +419,162 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
     return problems
 
 
+def _loose_due(sentence: str, exact: list[date], sources: list[DueSource], period_end: date) -> list[Row]:
+    """'Due by the end of August' needs a recorded due date in those days."""
+    m = _LOOSE_DUE.search(sentence)
+    if not m or owner_said(sentence):
+        return []
+    name = m["m1"] or m["m2"]
+    wanted = next((i for i in range(1, 13) if name and calendar.month_name[i].casefold().startswith(name.casefold()[:3])), 0)
+    part = (m["part"] or "").casefold()
+    first, last = (25, 31) if part.startswith(("end", "late")) else (11, 20) if part.startswith("mid") else (1, 10) if part else (1, 31)
+
+    def agrees(day: date) -> bool:
+        return bool(wanted) and day.month == wanted and first <= day.day <= last
+
+    if any(agrees(day) for day in exact):
+        return []
+    fitting = [s for s in sources if s.is_due and topics(sentence) & topics(f"{s.text} {s.label}")]
+    if any(agrees(s.day) for s in fitting) or wanted and wanted == period_end.month and not part:
+        return []
+    known = sorted({s.day for s in fitting if s.day > period_end})
+    found = f" The records give {', '.join(f'{d.day} {calendar.month_name[d.month]} {d.year}' for d in known[:3])}." if known else ""
+    return [{"kind": "due_date_without_source", "raw": m["when"], "detail":
+             f"'{m['when']}' is not a recorded due date.{found} Give the exact date from the company's calendar or bill, or say it is not confirmed."}]
+
+
+# --- Direction --------------------------------------------------------------------------------------------------------
+
+_UP = (r"\b(?:rose|risen|rises?|rising|grew|grown|grows?|increas(?:e|es|ed|ing)|(?<!set )(?<!made )(?<!add )(?<!adds )(?<!added )(?<!follow )up(?!\s+to\b)"
+       r"|higher|more\s+than|climbed|doubled|tripled|beat|exceed(?:s|ed)?|better\s+than)\b")
+_DOWN = (r"\b(?:fell|fallen|falls?|falling|dropp?(?:s|ed|ing)?|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|down(?!\s+payment)|lower|less\s+than|shrank|halved"
+         r"|worse\s+than)\b")
+_BASE = re.compile(r"\b(?:from|than|compared\s+(?:with|to)|against|versus|vs|beat|exceed(?:s|ed)?)\b", re.I)
+_TIMES = {"doubled": (Decimal("1.9"), Decimal("2.5")), "tripled": (Decimal("2.85"), Decimal("3.5")), "halved": (Decimal("0.4"), Decimal("0.55"))}
+
+
+def _direction(words: str) -> int:
+    """1 for up, -1 for down, 0 when the words say both, neither or a denial."""
+    if re.search(r"\b(?:not|no|never)\b|n['\u2019]t\b", words, re.I):
+        return 0
+    return bool(re.search(_UP, words, re.I)) - bool(re.search(_DOWN, words, re.I))
+
+
+def direction_problems(sentence: str, amounts: list[Row]) -> list[str]:
+    """Compare rose, fell, higher, doubled, profit and loss with the figures beside them.
+
+    Each amount has its span, value, raw text and kind. 'trend' is the sign of a later month less an earlier one,
+    and 'result' is 1 for a profit and -1 for a loss.
+    """
+    found = []
+    amounts = sorted(amounts, key=lambda a: a["span"][0])
+    for a, b in zip(amounts, amounts[1:]):
+        before = sentence[:a["span"][0]]
+        before = re.split(r"[;:]|\b(?:but|while|whereas)\b", before[max((x["span"][1] for x in amounts if x["span"][1] <= a["span"][0]), default=0):])[-1]
+        gap = sentence[a["span"][1]:b["span"][0]]
+        if a["kind"] != b["kind"] or a["value"] is None or b["value"] is None or len(gap) > 90 or re.search(r";|\b(?:but|while|whereas)\b", gap):
+            continue
+        if re.search(r"\bfrom\b[^.,;]{0,30}$", before, re.I) and re.search(r"\bto\b", gap, re.I):
+            now, base, words = b, a, before + " " + gap
+        elif _BASE.search(gap):
+            now, base, words = a, b, before + " " + gap
+        else:
+            continue
+        # 'Down 110 from 12,000' gives the size of the change and not the new amount.
+        if a.get("trend") or b.get("trend"):
+            continue
+        new, old = now["value"], base["value"]
+        if new < 0 and old < 0:
+            new, old = -new, -old
+        way = _direction(words)
+        times = next((t for t in _TIMES if re.search(rf"\b{t}\b", words, re.I)), "")
+        wrong = way and (new > old) - (new < old) != way
+        if not wrong and times and old > 0:
+            wrong = not _TIMES[times][0] <= new / old <= _TIMES[times][1]
+        if wrong:
+            change = "is higher than" if new > old else "is lower than" if new < old else "equals"
+            found.append(f"The words do not fit the amounts: {now['raw']} {change} {base['raw']}. Correct the direction or the figures.")
+    for a in amounts:
+        start, end = a["span"]
+        close = re.split(r"[.,;:]", sentence[:start])[-1][-45:]
+        after = re.split(r"[.,;:]", sentence[end:])[0][:25]
+        if a.get("trend"):
+            way = _direction(re.split(r"\b(?:and|but|while)\b|\d", close)[-1]) or _direction(after)
+            if way and way != a["trend"]:
+                found.append(f"The words do not fit the change: '{a['raw']}' is {'an increase' if a['trend'] > 0 else 'a decrease'} on the earlier month.")
+        if a.get("result"):
+            told = [m[1].casefold() for m in re.finditer(r"\b(profit|surplus|loss|deficit)\b", close, re.I)
+                    if not re.search(r"\b(?:no|not|or|avoid|than)\s+(?:a\s+)?$", close[:m.start()], re.I)
+                    and not re.match(r"\s+(?:or|and|before)\b", close[m.end():], re.I)]
+            if not told and (m := re.match(r"\s*(?:net\s+)?(profit|surplus|loss|deficit)\b", after, re.I)):
+                told = [m[1].casefold()]
+            if told and (told[-1] in {"profit", "surplus"}) != (a["result"] > 0):
+                found.append(f"'{a['raw']}' is a {'profit' if a['result'] > 0 else 'loss'} in the records, but the sentence calls it a {told[-1]}.")
+    return found
+
+
+# --- Overall performance and standing rules ---------------------------------------------------------------------------
+
+_OVERALL = re.compile(
+    rf"\bhow(?:['\u2019]s|\s+(?:are|is|were|was|did|do|does|have|has))\s+(?:we|us|things|business|it|the\s+(?:business|company|month|year|quarter|shop|firm)"
+    rf"|(?:my|our)\s+(?:business|company|shop|firm)|the\s+last\s+(?:\w+\s+)?(?:months?|quarter|year)|{_MONTH})\b[^?.!]{{0,25}}?"
+    r"\b(?:doing|going|go|gone|do|done|perform\w*)\b(?!\s+(?:on|with|against|about|for\s+(?!the\s+(?:month|year|quarter))|in\s+(?!\w+\s*\?)))"
+    r"|\bhow['\u2019]?s\s+(?:the\s+|my\s+)?business\b|\bhow\s+is\s+(?:the\s+|my\s+|our\s+)?business\s*\?"
+    r"|\boverall\s+(?:performance|position)\b|\bare\s+we\s+(?:making|losing)\s+money\b|\bdid\s+we\s+(?:make|lose)\s+(?:any\s+|a\s+)?(?:money|profit|loss)\b", re.I)
+_STANDING = re.compile(
+    r"\bfrom\s+(?:now|here|today|this\s+(?:point|day|month|week))\s+on(?:wards?)?\b|\bfrom\s+(?:today|now)\s+onwards?\b|\bgoing\s+forward\b|\bin\s+future\b"
+    r"|\bas\s+a\s+(?:standing\s+)?rule\b|\bremember\s+(?:that|this|to)\b|\b(?:always|never)\s+(?:take|keep|pay|show|use|ask|tell|include|leave|count|let|give|send|put|check)\b"
+    r"|\b(?:every|each)\s+(?:month|week|time)\s+(?:when\s+)?I\s+ask\b|\b(?:whenever|every\s+time)\s+I\s+ask\b", re.I)
+_PRIORITY = re.compile(
+    r"\b(?:first|priorit\w+|focus|most\s+(?:important|urgent)|biggest|main\s+(?:thing|job|problem)|one\s+thing|start\s+(?:with|by)|fix|chase|collect|tackle|urgent(?:ly)?"
+    r"|before\s+anything)\b", re.I)
+_CANNOT_TELL = re.compile(
+    r"(?:\b(?:cannot|can\s?not|unable|not\s+(?:able|possible))\b|\bcan['\u2019]t\b)[^.\n]*\b(?:profit|loss)\b|\b(?:profit|loss)\b[^.\n]*\b(?:unknown|cannot|not\s+(?:possible|known|clear))\b", re.I)
+
+
+def asks_overall(question: str) -> bool:
+    return bool(_OVERALL.search(question))
+
+
+def standing_words(question: str) -> str:
+    return m[0] if (m := _STANDING.search(question)) else ""
+
+
+def names_priority(text: str) -> bool:
+    return bool(_PRIORITY.search(text))
+
+
+def explains_no_profit(text: str) -> bool:
+    return bool(_CANNOT_TELL.search(text))
+
+
+# --- Numbers held in the owner's words or a record --------------------------------------------------------------------
+
+_SPOKEN = re.compile(r"(?<![\w.,\u20b9$\u20ac\u00a3-])(\d{1,3}|" + "|".join(_COUNT_WORDS) + r")(?![\d.,]*\d)(?:[\s-]+([a-z]+))?", re.I)
+QUOTED = re.compile(r"(?<![\w.,/\u20b9$\u20ac\u00a3-])(\d{1,3}(?:\.\d+)?)(?![\d.,/]*\d)(?:\s*(%|per\s?cent\b)|[\s-]+([a-z]{3,}))", re.I)
+_SCALE_WORD = re.compile(rf"{_UNITS}|k|percent|cents?", re.I)
+
+
+def small_numbers(text: str) -> set[Decimal]:
+    """Whole numbers up to 366 that the owner used as a count, such as 'three days'. Amounts and percentages are left out."""
+    found = set()
+    for m in _SPOKEN.finditer(text):
+        value = int(m[1]) if m[1].isdigit() else _COUNT_WORDS[m[1].casefold()]
+        before = text[:m.start()]
+        if value <= 366 and not (m[2] and _SCALE_WORD.fullmatch(m[2])) and not re.search(r"(?:\brs\.?|\b[A-Z]{3})\s*$", before) and text[m.end(1):m.end(1) + 1] != "%":
+            found.add(Decimal(value))
+    return found
+
+
+def quoted_from(sentence: str, m: re.Match[str], source: str, *, shared: int) -> bool:
+    """True when a source has the same number and unit, and its words are about the same thing as the sentence."""
+    unit = "%" if m[2] else m[3].casefold().rstrip("s")
+    for other in QUOTED.finditer(re.sub(r"\b(" + "|".join(_COUNT_WORDS) + r")(?=[\s-]+[a-z])", lambda w: str(_COUNT_WORDS[w[1].casefold()]), source, flags=re.I)):
+        if Decimal(other[1]) == Decimal(m[1]) and ("%" if other[2] else other[3].casefold().rstrip("s")) == unit:
+            return len((topics(sentence) & topics(source)) - {unit[:5]}) >= shared
+    return False
+
+
 # --- Names ------------------------------------------------------------------------------------------------------------
 
 def label_words(label: str) -> set[str]:
@@ -392,7 +604,7 @@ def other_label(before: str, own: str, others: Iterable[str]) -> str:
         words = re.findall(r"\w+", label)
         if not words or label_words(own) >= label_words(label):
             continue
-        phrase = r"[\s_-]+".join(map(re.escape, words))
+        phrase = r"(?<!to )(?<!till )(?<!until )(?<!through )" + r"[\s_-]+".join(map(re.escape, words))
         if re.search(rf"(?<!\w){phrase}(?:\s+(?:to\s+pay|due|(?:for|in)\s+\w+))?(?:\s+(?:is|was|are|were|of|costs?|comes?\s+to|came\s+to|totals?|totalled"
                      rf"|stood\s+at|at))?\s*:?\s*(?:(?:about|around)\s+)?$", before, re.I):
             return label

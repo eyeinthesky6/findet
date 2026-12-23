@@ -1740,8 +1740,11 @@ def review_case_deliverables(
         saved_figures = [doc for doc in working_json_docs if doc.get("check") == ANSWER_FIGURES]
         if any(doc not in journaled_analysis_docs for doc in saved_figures):
             _add_issue(errors, "figures_changed", "A saved figures file was edited after it was checked. Run quick_answer.py again.")
+        # Two questions can have the same answer text. The latest run says which question this one belongs to.
+        asked_last = next((e["owner_question"].get("question") for e in reversed(journal) if e.get("tool") == "quick_answer.py"
+                           and e.get("answer_hash") == draft_digest and isinstance(e.get("owner_question"), dict)), None)
         figures_doc = next((doc for doc in saved_figures if doc in journaled_analysis_docs
-                            and doc.get("answer_sha256") == draft_digest), None)
+                            and doc.get("answer_sha256") == draft_digest and doc["request"]["question"] == asked_last), None)
         figures_text = ""
         if figures_doc is not None:
             grounded_decimals = {}

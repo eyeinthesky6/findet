@@ -631,6 +631,8 @@ def _cell(item: Row, group: list[Row], headers: tuple[str, ...], source: str, or
             raise FinDataError(f"'{raw}' may be day-first or month-first. Add \"date_order\": \"dmy\" or \"mdy\" after checking.")
     else:
         raw = " ".join(str(row.get(h) or "") for h in headers)
+    if stated is None and not item.get("column") and (amounts := amount_columns(headers, [row])):
+        raise FinDataError(f"Say which column of {source} to read: add \"column\", such as \"{amounts[0]}\". Row {row['_source_row']} has a number there.")
     if stated is None:
         raise FinDataError(f"Row {row['_source_row']} of {source} holds words, not a number"
                            + (". Add \"value\" with the number written there." if re.search(r"\d", raw) else
@@ -1209,7 +1211,8 @@ def _name_problem(f: Row, by_label: dict[str, Row], sentence: str, start: int, e
         headers, rows = table(Path(f["path"]))
         column = _name_column(headers, rows)
         known = [n for r in rows if (n := str(r.get(column) or "").strip()) and re.search(r"[A-Za-z]{3}", n)]
-        named = names_mentioned(f"{before} {after}", known) or names_mentioned(sentence[:start], known)[-1:]
+        # A person named earlier may still be the subject. An account named earlier is only the previous item in a list.
+        named = names_mentioned(f"{before} {after}", known) or ([] if ledger_columns(headers) else names_mentioned(sentence[:start], known)[-1:])
         if named and f["names"][0] not in named:
             return {"kind": "wrong_row", "detail": f"row {f['rows'][0]} of {f['file']} belongs to {f['names'][0]}, not {named[0]}. Choose the right row with \"where\"."}
     return None
@@ -1425,11 +1428,21 @@ def differences(root: Path) -> list[tuple[Difference, Trace | None]]:
     return result
 
 
+_MISMATCH = re.compile(
+    r"\b(?:gap|differ\w*|disagree\w*|mismatch\w*|mis-?(?:post|class|book|record|stat|cod|plac|alloc)\w*|(?:over|under)-?stat\w*|wrong\w*|incorrect\w*|correct\w*"
+    r"|instead|rather\s+than|not\s+(?:in|match\w*|agree\w*)|missing|exceeds?|more|less|higher|lower|short|(?:entered|booked|posted|recorded|treated|counted|shown)\s+(?:as|in|to|under))\b", re.I)
+
+
 def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, text: str, explained: Any) -> list[Row]:
     """A figure must not be given without the difference FinDet found in the records behind it."""
     issues = []
     leaves = [leaf for f in used for leaf in _leaves(f, by_label) if "path" in leaf]
-    given = {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", text) if (v := number(t)) is not None}
+    def amounts_in(part: str) -> set[Decimal]:
+        return {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", part) if (v := number(t)) is not None}
+
+    given = amounts_in(text)
+    # The same number said about something else, such as an advance of that size, does not tell the owner about the gap.
+    told = {v for _, sentence in sentences(text) if _MISMATCH.search(sentence) for v in amounts_in(sentence)}
     reasons = {str(k).casefold(): str(v).strip() for k, v in explained.items()} if isinstance(explained, dict) else {}
     for lead, trace in differences(root):
         book = str(root / lead.book)
@@ -1448,7 +1461,7 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
                                f"{lead.text} {trace.text} So '{profit['label']}' would be a {'loss' if corrected < 0 else 'profit'} of {_number_text(abs(corrected), 'XXX')} after correcting it. "
                                f"Give the owner both, with a figure such as \"{{{profit['label']}}} {'-' if lead.profit_change < 0 else '+'} {{the gap}}\"."})
                 continue
-        if lead.gap in given:
+        if lead.gap in told:
             continue
         issues.append({"kind": "difference_not_told", "detail":
                        f"The records behind this answer disagree. {lead.text} {trace.text + ' ' if trace else ''}Tell the owner the gap and what it means, using a figure "
@@ -1668,8 +1681,37 @@ _DOCUMENT_NUMBER = re.compile(r"\b(?:invoices?|bills?|receipts?|vouchers?|orders
 _NUMBER_COLUMN = re.compile(r"invoice|bill|receipt|voucher|order|cheque|challan|\bno\b|number|\bref|document|\bid\b", re.I)
 
 
+def _mask_account_codes(text: str, paths: list[Path]) -> str:
+    """Blank out 'account 4000' or 'accounts 2100 + 2110' when a registered ledger has those account codes."""
+    found = list(re.finditer(r"\b(?:accounts?|a/c)\s+(?:(?:nos?\.?|codes?)\s+)?\(?(\d{3,}(?:\s*(?:,|\+|/|and|&)\s*\d{3,})*)(?![\d,.]*\d)", text, re.I))
+    if not found:
+        return text
+    codes: set[str] = set()
+    for path in paths:
+        if path.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and path.is_file():
+            try:
+                codes |= {code for code, *_ in accounts(*table(path))}
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+    for m in reversed(found):
+        for n in re.finditer(r"\d+", m[1]):
+            if n[0] in codes:
+                text = text[:m.start(1) + n.start()] + " " * len(n[0]) + text[m.start(1) + n.end():]
+    return text
+
+
+def _mask_list_marks(text: str) -> str:
+    """Blank out the marks of a list written in a line, '(1) ... (2) ...', which are not quantities."""
+    marks = list(re.finditer(r"(?<![\w(])\((\d)\)(?=\s+[A-Za-z])", text))
+    if len(marks) > 1 and [int(m[1]) for m in marks] == list(range(1, len(marks) + 1)):
+        for m in marks:
+            text = text[:m.start()] + "   " + text[m.end():]
+    return text
+
+
 def _mask_plain_numbers(text: str, paths: list[Path]) -> str:
     """Blank out 'invoice 1001' when a registered record has that number in a document column."""
+    text = _mask_list_marks(_mask_account_codes(text, paths))
     found = list(_DOCUMENT_NUMBER.finditer(text))
     if not found:
         return text

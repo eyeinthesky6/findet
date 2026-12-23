@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -457,6 +458,51 @@ def test_the_profit_is_given_before_and_after_a_traced_correction(shop: Path) ->
 def test_a_bracketed_sum_is_compared_with_the_right_amount(sentence: str, wrong: bool) -> None:
     amounts = [{"value": answer_rows.number(m[1]), "span": m.span(), "raw": m[0]} for m in re.finditer(r"₹(\d)", sentence)]
     assert bool(answer_wording.sum_problems(sentence, amounts)) is wrong
+
+
+def test_the_gap_is_not_told_by_the_same_number_about_something_else(shop: Path) -> None:
+    for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
+        _write(shop, name, text)
+    figures = [*HELD, {"label": "Third deposit", "from": "driver_deposits.csv", "column": "Amount", "where": {"Party": "D-03"}}]
+    assert "The gap is 3,000" in _refused(_ask(shop, "Deposits held are {Deposits}. Cy Dale paid {Third deposit} in June.", figures))
+    assert _ask(shop, "Deposits held are {Deposits}. The ledger shows {Gap} less.", figures)["passed"]
+
+
+def test_accounts_and_list_marks_are_not_quantities(shop: Path) -> None:
+    for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
+        _write(shop, name, text)
+    told = "Two gaps to fix: (1) deposits differ by {Gap}, and (2) that money is in account 4000 instead of account 2100."
+    assert _ask(shop, told, HELD)["passed"]
+    assert "9999" in _refused(_ask(shop, told.replace("2100", "9999"), HELD))
+
+
+def test_an_account_named_earlier_does_not_claim_the_next_figure(shop: Path) -> None:
+    _write(shop, "trial.csv", "Account,Account_Name,Debit,Credit\n1000,Bank,51000,\n2000,Trade Payable,,11000\n2100,Indirect Tax Payable,,10000\n4000,Rental income,,30000\n")
+    figures = [{"label": label, "from": "trial.csv", "column": "Credit", "where": {"Account": code}} for label, code in (("Suppliers", "2000"), ("Sales tax", "2100"))]
+    assert _ask(shop, "Trade Payable is {Suppliers}, sales tax owed is {Sales tax}.", figures)["passed"]
+    assert "not Trade Payable" in _refused(_ask(shop, "Trade Payable is {Sales tax}.", figures))
+    problem = _refused(_ask(shop, "Suppliers are owed {Suppliers}.", [{"label": "Suppliers", "from": "trial.csv", "where": {"Account": "2000"}}]))
+    assert "Say which column of trial.csv to read: add \"column\", such as \"Credit\"" in problem
+
+
+def test_a_date_that_another_record_contradicts_is_refused() -> None:
+    supplier, tax = (answer_wording.DueSource(date(2026, 6, day), text, "", False) for day, text in ((15, "Supplier invoice Northwind"), (20, "VAT payment")))
+
+    def kinds(text: str, *sources: answer_wording.DueSource) -> list[str]:
+        start = text.index("15 June 2026")
+        return [p["kind"] for p in answer_wording.due_date_problems(text, [(start, start + 12, date(2026, 6, 15))], list(sources), date(2026, 5, 31))]
+
+    assert kinds("The VAT payment is due by 15 June 2026.", supplier, tax) == ["due_date_for_something_else"]
+    assert kinds("The Northwind supplier invoice is due by 15 June 2026.", supplier, tax) == []
+    assert kinds("The parcel is due by 15 June 2026.", supplier) == ["date_beside_other_words"]
+
+
+def test_a_gap_given_after_by_is_not_a_second_level() -> None:
+    def told(sentence: str) -> list[str]:
+        return answer_wording.direction_problems(sentence, [
+            {"kind": "amount", "value": answer_rows.number(m[1]), "span": m.span(), "raw": m[0]} for m in re.finditer(r"₹(\d)", sentence)])
+    assert not told("The ledger exceeds the hire by ₹3, and the register exceeds the ledger by ₹4.")
+    assert told("June was ₹3, higher than ₹4 in May.")
 
 
 def test_an_untraced_difference_is_told_without_a_cause(shop: Path) -> None:

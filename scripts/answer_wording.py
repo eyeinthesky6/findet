@@ -414,7 +414,9 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. The record that fits this sentence, '{rival.text[:80]}', gives "
                                  f"{rival.day.day} {calendar.month_name[rival.day.month]} {rival.day.year}, not {shown}."})
             elif not best or not fits and any(about & topics(s.text) for s in sources):
-                problems.append({"kind": "date_beside_other_words", "raw": raw, "detail":
+                # Another record that fits the words better, on another day, contradicts the date. Otherwise the agent decides.
+                other = any(s.day != day and _score(about, kinds, s) > best for s in sources)
+                problems.append({"kind": "due_date_for_something_else" if other else "date_beside_other_words", "raw": raw, "detail":
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. Name that in the same sentence, or use the date recorded for what you mean."})
         earlier = sentence
     return problems
@@ -474,6 +476,8 @@ def direction_problems(sentence: str, amounts: list[Row]) -> list[str]:
         before = re.split(r"[;:]|\b(?:but|while|whereas)\b", before[max((x["span"][1] for x in amounts if x["span"][1] <= a["span"][0]), default=0):])[-1]
         gap = sentence[a["span"][1]:b["span"][0]]
         if a["kind"] != b["kind"] or a["value"] is None or b["value"] is None or len(gap) > 90 or re.search(r";|\b(?:but|while|whereas)\b", gap):
+            continue
+        if re.search(r"\bby\s*$", gap, re.I):  # 'exceeds it by 3,000' gives the size of a gap, not a second level.
             continue
         if re.search(r"\bfrom\b[^.,;]{0,30}$", before, re.I) and re.search(r"\bto\b", gap, re.I):
             now, base, words = b, a, before + " " + gap

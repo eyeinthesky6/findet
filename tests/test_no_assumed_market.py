@@ -9,6 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
 from finmath import FinDataError  # noqa: E402
 from state_store import FinDetStateStore  # noqa: E402
+from verify_checks import _owner_variance_limit  # noqa: E402
 
 
 def test_company_currency_is_never_assumed_or_erased(tmp_path: Path) -> None:
@@ -44,3 +45,18 @@ def test_budget_differences_scale_with_the_company(scale: int, currency: str) ->
 
     assert found(None) == {"rent"}  # Rent moved by 3% of the largest line. Tea moved by 0.3%.
     assert found(Decimal(0)) == {"rent", "tea"}  # The owner's own limit always wins.
+
+
+def test_the_owners_limit_applies_without_a_stated_currency() -> None:
+    profile = {"investigation_thresholds": {"min_variance_amount": "25000"}}
+    assert _owner_variance_limit(None, profile) == Decimal(25000)
+    assert _owner_variance_limit("0", profile) == Decimal(0)
+    assert _owner_variance_limit(None, {}) is None
+
+
+def test_the_inbox_shows_no_made_up_currency(tmp_path: Path) -> None:
+    store = FinDetStateStore(tmp_path)
+    store.upsert_company(company_id="co", name="Co", default_currency="")
+    store.upsert_control_gap(company_id="co", case_id="C1", gap_id="G1", process_name="Payments", gap_type="evidence_incomplete", applicable_control="Approval")
+    items = store.build_decision_inbox("co")["items"]
+    assert items and {i["currency"] for i in items} == {""}

@@ -2241,6 +2241,7 @@ class FinDetStateStore:
             comp = conn.execute("SELECT company_id, name, default_currency, interaction_mode FROM companies WHERE company_id = ?;", (company_id,)).fetchone()
             if not comp:
                 raise FinDataError(f"Unknown company_id '{company_id}'.")
+            comp = {**dict(comp), "default_currency": "" if comp["default_currency"] == "UNSPECIFIED" else comp["default_currency"]}
             goals = [dict(r) for r in conn.execute(
                 "SELECT goal_id, title, category, target_value, target_date, priority, source_type FROM goals WHERE company_id = ? AND status = 'active' ORDER BY priority ASC;",
                 (company_id,),
@@ -2485,7 +2486,7 @@ class FinDetStateStore:
                  datetime.fromisoformat(when).replace(tzinfo=timezone.utc).timestamp()) if when else float("inf"),
                 0 if item.get("goal_aligned") else 1,
                 int(item.get("_rank_priority", 5)),
-                -abs(imp) if item["currency"] == comp["default_currency"] else Decimal("0"),
+                -abs(imp) if comp["default_currency"] and item["currency"] == comp["default_currency"] else Decimal("0"),
                 trust_order.get(str(item.get("trust_status")), 9),
                 str(item["inbox_id"]),
             )

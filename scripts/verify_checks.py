@@ -585,6 +585,14 @@ def _resolve_monetary_threshold(
     return None, None
 
 
+def _owner_variance_limit(raw_val: str | None, profile: dict[str, Any] | None) -> Decimal | None:
+    """The variance size the owner chose. It applies even when the profile names no currency. None lets the records decide."""
+    limits = (profile or {}).get("investigation_thresholds") or {}
+    value = first_supplied({"value": raw_val, "limit": limits.get("min_variance_amount"),
+                            "plain": (profile or {}).get("min_variance_amount")}, "value", "limit", "plain")
+    return None if value is None else parse_decimal(str(value), "min_variance_amount")
+
+
 def _resolve_coa_roles(args: argparse.Namespace, profile: dict[str, Any] | None) -> dict[str, str] | None:
     """Merge company COA/category roles from profile, SQLite semantic state, and explicit --coa-map."""
     coa_roles: dict[str, str] = {}
@@ -1088,7 +1096,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             marketplace_settlements=load_records(args.settlements) if args.settlements else None,
             as_of_date=args.as_of_date or None,
             variance_pct=_resolve_threshold(args.variance_pct, profile, "variance_pct", "15"),
-            min_variance_amount=_resolve_monetary_threshold(args.min_variance_amount, profile, "min_variance_amount")[0],
+            min_variance_amount=_owner_variance_limit(args.min_variance_amount, profile),
             require_paired_budget=args.require_paired_budget,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),

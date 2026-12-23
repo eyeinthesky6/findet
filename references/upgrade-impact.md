@@ -165,7 +165,7 @@ about it, and in what order.
   },
   {
     "date": "2026-12-23",
-    "change": "When a file disagrees with the ledger account named after it, FinDet looks for the postings that explain the gap, and an answer that uses either side must tell the owner. Ratios and assumed numbers are no longer shown as money.",
+    "change": "When a file disagrees with the ledger account named after it, FinDet looks for the postings that explain the gap, and an answer that uses either side must tell the owner. If the postings change the profit, the answer must also give the profit after correcting them. Ratios and assumed numbers are no longer shown as money.",
     "affects": "Quick answers that used a file or account listed in to_check without mentioning the gap, and answers where a count, ratio or factor was shown with a currency.",
     "action": "verify",
     "release": "1.6.0-rc.7",

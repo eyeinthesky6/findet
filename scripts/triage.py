@@ -507,7 +507,13 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "repeat_actor_control_bypass":
         return f"Repeated control-bypass pattern by actor '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
     if raw.get("repeated_file"):
-        return f"Was {raw['repeated_file']} loaded twice? ({raw.get('repeated_rows')} repeated rows)"
+        rows = f"{raw.get('repeated_rows')} repeated rows"
+        if changed := raw.get("rows_that_differ"):
+            return f"Was {raw['repeated_file']} loaded twice, with changes? ({rows}, {len(changed)} that changed)"
+        if payees := raw.get("possibly_paid_twice_to"):
+            others = f" and {len(payees) - 3} more" if len(payees) > 3 else ""
+            return f"Was {raw['repeated_file']} loaded twice, or paid twice to {', '.join(payees[:3])}{others}? ({rows}, possible {raw.get('currency')} {raw.get('possible_overpayment')})"
+        return f"Was {raw['repeated_file']} loaded twice? ({rows})"
     if raw.get("repeated_lines_in"):
         return f"Are the repeated rows in {raw['repeated_lines_in']} real? ({raw.get('repeated_rows')} repeated rows)"
     if payees := raw.get("paid_twice_to"):

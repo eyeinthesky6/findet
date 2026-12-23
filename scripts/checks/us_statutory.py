@@ -26,28 +26,26 @@ from checks.statutory_common import (
     FindingsBuilder,
     Limitations,
     RecordReader,
-    RepeatedFiles,
     Row,
     Scope,
     add_months,
     clean_name,
-    exact_copies,
     is_blank_label,
     load_rules,
+    lost_digits,
     month_end,
     negative_provision,
     pair_scopes,
     period_last_day,
-    row_content,
     row_reference,
     rule_on,
     same_id,
     settle_versions,
     token,
-    without_copies,
     without_decimal,
     yes_no,
 )
+from checks.statutory_repeats import Columns, RepeatedFiles, SameRows
 from finmath import (
     FinDataError,
     first_supplied,
@@ -124,6 +122,25 @@ _SS_WAGES = ("social_security_wages", "ss_wages")
 _MEDICARE_WAGES = ("medicare_wages",)
 _NOT_BUSINESS_TRIPS = {"commute", "commuting", "personal", "private", "medical", "charity", "charitable", "moving"}
 _BUSINESS_TRIPS = {"business", "work", "client", "client_visit", "business_travel"}
+
+
+_COLUMNS = {
+    "vendor_payments": Columns((("paid_amount", "amount"),), ("payment_year", "tax_year", "calendar_year"), ("vendor_id", "payee_id", "vendor_name", "payee_name", "name"),
+                               key=("payment_id", "transaction_id", "invoice_id")),
+    "sales_tax_books": Columns((("sales_tax_collected", "tax_amount"),), _PERIOD_FIELDS, key=("invoice_id", "record_id", "doc_no"), registration=_REGISTRATION_FIELDS),
+    "sales_tax_returns": Columns((("tax_reported", "sales_tax_due", "tax_amount"),), _PERIOD_FIELDS, registration=_REGISTRATION_FIELDS),
+    "payroll_register": Columns(
+        (_SS_WAGES, _MEDICARE_WAGES, ("gross_pay", "gross_wages", "regular_pay"), ("federal_tax", "fit_withheld", "federal_income_tax_withheld"), ("employee_fica", "ee_fica"), ("employer_fica", "er_fica")),
+        _PERIOD_FIELDS, ("employee_id", "employee_name", "employee"),
+        others=("pay_date", "payment_date", "paid_date", "workweek_end", "week_ending", "hours_worked", "hours", "tips", "reported_tips", "work_state", "state", "futa_wages", "futa_tax",
+                "social_security_withheld", "employee_social_security", "medicare_withheld", "employee_medicare", "employer_social_security", "employer_medicare", "additional_medicare_withheld",
+                "additional_medicare", "prior_ytd_social_security_wages", "prior_ytd_medicare_wages", "prior_ytd_futa_wages"), registration=_REGISTRATION_FIELDS),
+    "form_941_payments": Columns((("paid_amount", "eftps_amount", "deposit_amount", "amount"),), _PERIOD_FIELDS, others=("deposit_date", "payment_date", "paid_date", "pay_date", "settlement_date", "date"),
+                                 registration=_REGISTRATION_FIELDS),
+    "form_941_returns": Columns((("total_tax_after_adjustments", "line_12", "total_tax"),), _PERIOD_FIELDS, others=("filed_date", "submission_date"), registration=_REGISTRATION_FIELDS),
+    "tax_summary": Columns((("taxable_income",), ("federal_tax_provision", "tax_provision"), ("expected_tax", "estimated_tax"))),
+    "mileage": Columns((("miles", "business_miles"), ("claimed_amount", "reimbursed_amount", "amount"))),
+}
 
 
 def load_us_rules() -> dict[str, Any]:
@@ -230,7 +247,7 @@ def _tax_class(value: Any) -> str:
 
 @dataclass(frozen=True)
 class _TaxNumber:
-    """status: ok, none, invalid, masked or untyped."""
+    """status: ok, none, invalid, masked, damaged or untyped. A damaged number lost its last digits in a spreadsheet."""
 
     status: str
     digits: str = ""
@@ -248,6 +265,8 @@ def _read_tax_number(row: Row) -> _TaxNumber:
         return _TaxNumber("none")
     if re.search(r"[xX*#•]", text) and re.search(r"\d", text):
         return _TaxNumber("masked")
+    if lost_digits(value):
+        return _TaxNumber("damaged")
     digits = re.sub(r"[\s.-]", "", text)
     if digits.isdigit() and len(set(digits)) == 1:
         return _TaxNumber("none")
@@ -361,7 +380,7 @@ class _Bucket:
 
     counted: list[tuple[Row, Decimal]] = field(default_factory=list)
     unclear: list[tuple[Row, Decimal]] = field(default_factory=list)
-    # Exact copies of another payment. They are left out of the total unless they alone decide the threshold.
+    # Rows that repeat another payment or give a second version of it. They are left out of the total unless they alone decide the threshold.
     repeated: list[tuple[Row, Decimal]] = field(default_factory=list)
     questions: list[str] = field(default_factory=list)
     withheld: Decimal = _ZERO
@@ -377,6 +396,7 @@ class _Audit:
     findings: FindingsBuilder
     limits: Limitations
     entities: EntityIndex
+    same: SameRows
     repeats: RepeatedFiles
     obligations: list[dict[str, Any]] = field(default_factory=list)
     estimates: list[dict[str, Any]] = field(default_factory=list)
@@ -421,6 +441,8 @@ class _Audit:
                 self.limits.row("us_tax_number_type_unknown", "vendor number(s) have nine digits and no type, so the EIN check was not run on them | Add tin_type: EIN, SSN or ITIN.", row)
             elif number.status == "masked":
                 self.limits.row("us_tax_number_masked", "vendor number(s) are partly hidden, so they were not checked", row)
+            elif number.status == "damaged":
+                self.limits.row("us_tax_number_damaged", "vendor number(s) were shortened by a spreadsheet, so their last digits are lost and they were not checked | Export the taxpayer number column as text and run this again.", row)
             elif number.status == "invalid":
                 bad[number.digits or number.shown].append((row, number))
         reviewed = self.rules["employer_id"]["valid_prefixes"][-1]["page_reviewed_on"]
@@ -482,16 +504,13 @@ class _Audit:
             self.limits.add(f"us_1099_vendor_file_does_not_match: {len(absent)} of {len(paid_keys)} payees are not in the vendor file by ID or exact name.{known_ids}"
                             " The files probably use different IDs or names, so a missing Form W-9 was not reported for those payees. Use one vendor_id in both files and run this again.")
         buckets: dict[tuple[str, int, str], _Bucket] = defaultdict(_Bucket)
-        seen: set[tuple[tuple[str, str], ...]] = set()
+        repeats, _ = self.same.uncertain(payments, lambda row: self.reader.money(row, "paid_amount", "amount") or _ZERO)
         for row in payments:
-            content = row_content(row)
-            repeated = content in seen
-            seen.add(content)
             payee = linked[id(row)]
             if payee is None:
                 self.limits.row("us_1099_payee_unknown", "payment row(s) name no payee, so they are in no payee's total", row)
                 continue
-            self.place_payment(row, payee, facts[payee], vendor_rows[payee], repeated, buckets)
+            self.place_payment(row, payee, facts[payee], vendor_rows[payee], id(row) in repeats, buckets)
         due: dict[tuple[int, str], list[tuple[Row, str]]] = defaultdict(list)
         uncertain: set[tuple[int, str]] = set()
         for (payee, year, box), bucket in sorted(buckets.items()):
@@ -591,7 +610,7 @@ class _Audit:
                        " | Confirm each one cancelled a payment in the same year.", row)
         bucket = buckets[(payee, year, box or SERVICES)]
         if repeated:
-            limits.row("us_1099_repeated_rows", "payment row(s) are exact copies of another row and were left out of the payee's total | Check whether the file was loaded twice.", row)
+            limits.row("us_1099_repeated_rows", "payment row(s) repeat another row, or give a second version of one, and were left out of the payee's total | Check whether the file was loaded twice, with or without changes.", row)
             bucket.repeated.append((row, amount))
             return
         questions = []
@@ -637,7 +656,7 @@ class _Audit:
             return None
         questions = list(bucket.questions) if low < threshold else []
         if only_copies:
-            questions.append("whether rows that repeat another row exactly are real payments, so check whether the file was loaded twice")
+            questions.append("whether rows that repeat another row, or give a second version of one, are real payments, so check whether the file was loaded twice")
         kind = _tax_class(self.one_label(facts, "tax classification", "tax_classification", "entity_type"))
         corporation_matters = box not in {MEDICAL, ATTORNEY_PROCEEDS} and not all(self.is_legal(row, vendor_rows) for row, _ in lines)
         if kind in {"llc", "blank"} and corporation_matters:
@@ -647,7 +666,7 @@ class _Audit:
         w9_label = self.one_label(facts, "Form W-9", "w9_on_file", "w9")
         w9 = True if token(w9_label) in _ON_FILE else yes_no(w9_label)
         numbers = [_read_tax_number(row) for row in facts]
-        usable = any(number.status in {"ok", "untyped", "masked"} for number in numbers)
+        usable = any(number.status in {"ok", "untyped", "masked", "damaged"} for number in numbers)
         invalid = any(number.status == "invalid" for number in numbers)
         problems = []
         if w9 is False or (w9 is None and not usable and not absent):
@@ -779,7 +798,7 @@ class _Audit:
         if ids := settled.ids:
             booked, reported = [line for line in booked if id(line[0]) not in ids], [line for line in reported if id(line[0]) not in ids]
             book_total, return_total = (sum((amount or _ZERO for _, amount in lines), _ZERO) for lines in (booked, reported))
-            unplaced = without_copies(unplaced)
+            unplaced = self.same.current(unplaced)
         if len(reported) > 1:
             self.limits.add(f"us_sales_tax_return_repeated: there are {len(reported)} {state} returns{when}{whose}. Together they show {self.usd(return_total)} and the books show {self.usd(book_total)}."
                             " They may be amended, repeated or partial returns, so no difference was concluded. Give each return its own period and keep only the final version.")
@@ -816,7 +835,7 @@ class _Audit:
     def employee_years(self, payroll: list[Row]) -> list[tuple[str, int, list[tuple[Row, date]]]]:
         """Group dated pay rows by company, employee and calendar year of payment."""
         result = []
-        for _, label, rows in self.by_company(without_copies(payroll), "payroll"):
+        for _, label, rows in self.by_company(self.same.current(payroll), "payroll"):
             people = EntityIndex(_person(row) for row in rows)
             groups: dict[tuple[str, int], list[tuple[Row, date]]] = defaultdict(list)
             for row in rows:
@@ -1120,7 +1139,7 @@ class _Audit:
             standard, extended = next_business_day(following), next_business_day(add_months(date(following.year, following.month, 10), 1))
             self.add_obligation("Form 941", company, standard, rule, [(row, "") for row in rows], period=label, due_date_if_all_deposits_on_time=str(extended),
                                 condition="The later date applies only if every deposit for the quarter was on time and in full.")
-            for row in without_copies(rows):
+            for row in self.same.current(rows):
                 if id(row) in returned:
                     self.check_filed_date(row, company, label, standard, extended)
 
@@ -1156,7 +1175,7 @@ class _Audit:
 
     def check_corporate_tax(self, rows: list[Row]) -> None:
         for row in settle_versions(rows, self.tax_key, self.tax_figures, self.limits, "us_corporate_tax",
-                                   lambda row: f"the tax summary of '{self.company(row)}' for the tax year ending {self.reader.day(row, 'tax_year_end', 'period_end') or 'on an unknown date'}"):
+                                   lambda row: f"the tax summary of '{self.company(row)}' for the tax year ending {self.reader.day(row, 'tax_year_end', 'period_end') or 'on an unknown date'}", self.same.record):
             entity = self.company(row) or f"unnamed company in {row_reference(row)}"
             label = first_supplied(row, "tax_classification", "entity_type")
             kind = _tax_class(label)
@@ -1243,7 +1262,7 @@ class _Audit:
     # Minimum wage
 
     def check_minimum_wage(self, payroll: list[Row]) -> None:
-        payroll = without_copies(payroll)
+        payroll = self.same.current(payroll)
         timed = [row for row in payroll if first_supplied(row, "hours_worked", "hours") is not None]
         if len(timed) < len(payroll):
             rest = [row for row in payroll if first_supplied(row, "hours_worked", "hours") is None]
@@ -1316,9 +1335,9 @@ class _Audit:
     # Mileage
 
     def check_mileage(self, trips: list[Row]) -> None:
-        for row in exact_copies(trips):
-            self.limits.row("us_mileage_repeated_trips", "trip(s) are exact copies of another trip and were counted once | If the same trip was made twice, add a trip number or time to each.", row)
-        for _, company, rows in self.by_company(without_copies(trips), "mileage"):
+        for row in self.same.copies(trips):
+            self.limits.row("us_mileage_repeated_trips", "trip(s) repeat another trip and were counted once | If the same trip was made twice, add a trip number or time to each.", row)
+        for _, company, rows in self.by_company(self.same.current(trips), "mileage"):
             by_rate: dict[str, list[tuple[Row, Decimal, Decimal, Decimal | None]]] = defaultdict(list)
             rules: dict[str, dict[str, Any]] = {}
             for row in rows:
@@ -1402,9 +1421,10 @@ def check_us_statutory_audit(
     rules = load_us_rules()
     tol = parse_optional_decimal(tolerance, "tolerance", default=Decimal("1.00"))
     cur_hint = (default_currency or "USD").strip().upper()
-    inputs = {"vendors": vendors or [], "vendor_payments": vendor_payments or [], "sales_tax_books": sales_tax_books or [], "sales_tax_returns": sales_tax_returns or [],
-              "payroll_register": payroll_register or [], "form_941_payments": form_941_payments or [], "form_941_returns": form_941_returns or [],
-              "tax_summary": tax_summary or [], "mileage": mileage or []}
+    supplied = {"vendors": vendors, "vendor_payments": vendor_payments, "sales_tax_books": sales_tax_books, "sales_tax_returns": sales_tax_returns, "payroll_register": payroll_register,
+                "form_941_payments": form_941_payments, "form_941_returns": form_941_returns, "tax_summary": tax_summary, "mileage": mileage}
+    # Each row is its own object, because repeated rows are told apart by identity.
+    inputs = {name: [dict(row) for row in rows or []] for name, rows in supplied.items()}
     all_rows = [row for rows in inputs.values() for row in rows]
     cur = require_single_currency(all_rows, default_currency=cur_hint) if all_rows else cur_hint
     if all_rows and cur != "USD":
@@ -1415,8 +1435,9 @@ def check_us_statutory_audit(
     quarters = _QuarterReader("us", cur, limits, date_format, fallback_formats=(ISO_DATE,))
     entities = EntityIndex(all_rows)
     findings = FindingsBuilder("US", "US", cur)
-    repeats = RepeatedFiles(findings, inputs.values(), lambda value: fmt_report_amount(value, cur), {"deposit": lambda row: "the IRS"})
-    audit = _Audit(rules, cur, tol, reader, quarters, findings, limits, entities, repeats)
+    same = SameRows(reader, entities, {name: (inputs[name], columns) for name, columns in _COLUMNS.items()}, _safe)
+    repeats = RepeatedFiles(findings, same, lambda value: fmt_report_amount(value, cur), {"deposit": lambda row: "the IRS"})
+    audit = _Audit(rules, cur, tol, reader, quarters, findings, limits, entities, same, repeats)
     alike = entities.similar_names()
     if alike:
         shown = "; ".join(f"'{left}' and '{right}'" for left, right in alike[:5]) + (f"; and {len(alike) - 5} more" if len(alike) > 5 else "")
@@ -1431,8 +1452,8 @@ def check_us_statutory_audit(
     payroll, deposits, returns = inputs["payroll_register"], inputs["form_941_payments"], inputs["form_941_returns"]
     if payroll:
         for name, rows in (("payroll", payroll), ("deposit", deposits)):
-            for row in exact_copies(rows):
-                limits.row("us_repeated_rows", f"{name} row(s) are exact copies of another row. Each was tested once in the employee checks | Check whether the file was loaded twice.", row)
+            for row in same.copies(rows):
+                limits.row("us_repeated_rows", f"{name} row(s) repeat another row. Each was tested once in the employee checks | Check whether the file was loaded twice.", row)
         audit.place_payroll(payroll)
         people = audit.employee_years(payroll)
         audit.check_employee_taxes(people)

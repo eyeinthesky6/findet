@@ -609,6 +609,8 @@ class OtherTests(unittest.TestCase):
                           "filed_date": "2026-01-02", "paid_date": "2026-01-02", "currency": "GBP"}],
             payroll_register=[pay(employer_nic="1", hours_worked="300", age="40", employer_pension="0", employee_pension="0")], rti_remittances=[remit("1", **zero)],
             dormant_entities=[{"_source_file": "d.csv", "_source_row": 4, "entity": "Old Ltd", "status": "dormant", "amount": "9", "currency": "GBP"}])
+        # The VAT return here names no company, so only a file without one can show that nobody is registered.
+        result["findings"] += audit(revenue=months("9000"))["findings"]
         self.assertEqual(len(set(kinds(result))), 18)
         for finding in result["findings"]:
             self.assertTrue(finding["citations"] and all(c["file"] != "unknown" for c in finding["citations"]), finding["kind"])
@@ -844,6 +846,55 @@ class FourthReviewTests(unittest.TestCase):
                 self.assertIn(apart, finding["calculation"])
         rows[0]["employer_nic"] = "150"
         self.assertEqual(kinds(audit(payroll_register=rows)), [])
+
+
+class FifthReviewTests(unittest.TestCase):
+    """Registration shown in another file, and files loaded again with small differences."""
+
+    none = {"employment_allowance": "0", "statutory_pay_recovered": "0"}
+
+    def test_registration_shown_in_another_file(self) -> None:
+        sales = months("15000")
+        for loaded in ({"vat_return": [ret(entity="Shop", own_vat_number=VAT)]}, {"vat_return": [ret(entity="Shop")]}, {"vat_books": [bought(entity="Shop", own_vat_number=VAT)]},
+                       {"tax_summary": [{"_source_file": "ct.csv", "_source_row": 2, "entity": "Shop", "vat_registered": "yes", "currency": "GBP"}]}):
+            with self.subTest(loaded=loaded):
+                result = audit(revenue=sales, **loaded)
+                self.assertEqual([kind for kind in kinds(result) if "registration" in kind], [])
+                self.assertNotIn("Register for VAT", due(result))
+                self.assertIn("uk_vat_registration_timing_not_checked: 'Shop' appears to be registered", limits(result))
+        self.assertIn("uk_vat_registration_required", kinds(audit(revenue=sales, vat_return=[ret(entity="Kiosk", own_vat_number=VAT)])))
+        for revenue, loaded in (([{**row, "vat_number": VAT} for row in sales], {}), (sales, {"vat_books": [line(entity="Shop")]})):
+            result = audit(revenue=revenue, **loaded)
+            self.assertEqual([(f["kind"], f["severity"]) for f in result["findings"]], [("uk_vat_registration_unclear", "medium")])
+            self.assertNotIn("Register for VAT", due(result))
+
+    def test_sales_loaded_again_do_not_cross_the_limit(self) -> None:
+        sales = months("7400")
+        corrected = [{**row, "amount": "7900"} if number == 4 else row for number, row in enumerate(sales)]
+        for copy in (corrected, [{**row, "amount": "7,400.00"} for row in sales], [{**row, "period": f"{row['period'][5:]}/{row['period'][:4]}"} for row in sales], [{**row, "uploaded_by": "x"} for row in sales]):
+            result = audit(revenue=[*sales, *copy])
+            self.assertEqual([(f["kind"], f["severity"]) for f in result["findings"]], [("uk_vat_registration_unclear", "low")])
+        self.assertIn("(amount 7400 / 7900)", audit(revenue=[*sales, *corrected])["findings"][0]["calculation"])
+
+    def test_payroll_loaded_again(self) -> None:
+        payroll = [pay(employee_id=f"E{n}", _source_row=n, period=month, pay_date=f"{month}-29") for month in ("2026-05", "2026-06") for n in range(1, 6)]
+        paid = [remit("3593.05", period=month, _source_row=n, **self.none) for n, month in enumerate(("2026-05", "2026-06"), 2)]
+        copy = [{**row, "_source_row": row["_source_row"] + 50, "gross_pay": "2,500.00", "pay_date": "/".join(reversed(row["pay_date"].split("-")))} for row in payroll]
+        same = audit(payroll_register=[*payroll, *copy], rti_remittances=paid)
+        self.assertEqual((len(same["findings"]), amounts(same)), (1, []))
+        low_question(self, same, "pay.csv")
+        copy[2].update(gross_pay="2600", employer_nic="327.45")
+        changed = audit(payroll_register=[*payroll, *copy], rti_remittances=paid)
+        self.assertEqual((len(changed["findings"]), amounts(changed)), (1, []))
+        self.assertIn("pay.csv row 3 and pay.csv row 53 (gross_pay 2500 / 2600; employer_nic 312.45 / 327.45)", low_question(self, changed, "pay.csv")["calculation"])
+        self.assertIn("uk_second_version: 1", limits(changed))
+
+    def test_all_payments_repeated_show_the_possible_overpayment(self) -> None:
+        payroll = [pay(), pay(period="2026-06", pay_date="2026-06-30", _source_row=3)]
+        paid = [remit("718.61", **self.none), remit("718.61", period="2026-06", _source_row=3, **self.none)]
+        question = low_question(self, audit(payroll_register=payroll, rti_remittances=again(paid)), "hmrc.csv")
+        self.assertIn("£1,437.22 was overpaid: HMRC", question["calculation"])
+        self.assertIn("1,437.22", _build_title(question, "F1"))
 
 
 if __name__ == "__main__":

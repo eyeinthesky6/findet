@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -31,11 +31,10 @@ from checks.statutory_common import (
     Limitations,
     QuestionedVat,
     RecordReader,
-    RepeatedFiles,
+    RegistrationEvidence,
     Row,
     Scope,
     add_months,
-    exact_copies,
     is_blank_label,
     load_rules,
     lost_digits,
@@ -44,8 +43,8 @@ from checks.statutory_common import (
     pair_scopes,
     parse_month,
     period_last_day,
+    registration_evidence,
     registration_question,
-    row_content,
     row_reference,
     rule_on,
     same_id,
@@ -53,10 +52,10 @@ from checks.statutory_common import (
     settle_versions,
     token,
     trade_side,
-    without_copies,
     without_decimal,
     yes_no,
 )
+from checks.statutory_repeats import Columns, RepeatedFiles, SameRows
 from finmath import (
     FinDataError,
     first_supplied,
@@ -84,6 +83,7 @@ _HUNDRED = Decimal("100")
 _VAT_NUMBER_FIELDS = ("vat_number", "uk_vat_number", "supplier_vat", "supplier_vat_number")
 _OWN_VAT_FIELDS = ("own_vat_number", "entity_vat_number", "vat_registration_number")
 _REGISTRATION_FIELDS = ("filing_registration_id", "vat_registration_id", "registration_id", *_OWN_VAT_FIELDS)
+_OWN_NUMBER_FIELDS = (*_OWN_VAT_FIELDS, "vat_registration_id", "filing_registration_id", "registration_id")
 _PAYE_FIELDS = ("paye_reference", "employer_paye_reference")
 _TREATMENT_FIELDS = ("vat_treatment", "tax_treatment", "supply_type")
 _PERIOD_FIELDS = ("period", "tax_month", "pay_period")
@@ -180,6 +180,33 @@ def _treatment(row: Row) -> str:
     return _TREATMENTS.get(words) or _TREATMENTS.get(_category(label), "unrecognised")
 
 
+def _same_treatment(value: Any) -> str:
+    """Give one word to labels that mean the same VAT treatment. Labels this check does not know keep their own text."""
+    found = _treatment({"vat_treatment": value})
+    return token(value) if found == "unrecognised" else found
+
+
+_TEXTS: dict[str, Callable[[Any], Hashable]] = {
+    **dict.fromkeys(_TREATMENT_FIELDS, _same_treatment), **dict.fromkeys(SIDE_FIELDS, lambda value: trade_side(value) or token(value)),
+    **dict.fromkeys(("category", "expense_category"), _category)}
+_INVOICE_FIELDS = ("invoice_id", "record_id", "doc_no")
+_COLUMNS = {
+    "vat_books": Columns((("net_amount", "taxable_value"), ("vat_amount", "tax_amount"), CLAIMED_FIELDS), ("period", "vat_period"), key=_INVOICE_FIELDS, registration=_REGISTRATION_FIELDS, texts=_TEXTS),
+    "vat_return": Columns(tuple(names for _, _, _, names in _BOXES), ("period", "vat_period"),
+                          others=("period_end", "tax_period_end", "filed_date", "submission_date", "paid_date", "payment_date", "vat_scheme", "accounting_scheme", "scheme"), registration=_REGISTRATION_FIELDS),
+    "payroll_register": Columns(
+        (("gross_pay",), ("niable_pay", "ni_pay"), ("paye_tax", "paye"), ("employee_nic", "ee_nic"), ("employer_nic", "er_nic")), _PERIOD_FIELDS, ("employee_id", "employee_number", "employee_name"),
+        others=("pay_date", "tax_year", "period_start", "pay_period_start", "period_end", "pay_period_end", "hours_worked", "hours", "minimum_wage_pay", "basic_pay", "pay_frequency", "frequency",
+                "ni_category", "ni_category_letter", "nic_category", "employer_pension", "employer_pension_contribution", "employee_pension", "employee_pension_contribution",
+                "employment_allowance", "employment_allowance_claimed", "statutory_pay_recovered", "statutory_pay_recovery"), registration=_PAYE_FIELDS),
+    "rti_remittances": Columns((("remitted_amount", "paid_amount", "amount"),), _PERIOD_FIELDS, others=(
+        "payment_date", "paid_date", "date", "tax_year", "employment_allowance", "employment_allowance_claimed", "statutory_pay_recovered", "statutory_pay_recovery"), registration=_PAYE_FIELDS),
+    "dormant_entities": Columns((("movement_amount", "amount"),), ("period", "date")),
+    "revenue": Columns((("taxable_supplies", "net_amount", "amount"),), ("period", "month", "date", "invoice_date"), key=_INVOICE_FIELDS, registration=_REGISTRATION_FIELDS, texts=_TEXTS),
+    "tax_summary": Columns((("taxable_total_profits", "taxable_profits", "taxable_profit", "taxable_income"), ("ct_provision", "tax_provision"))),
+}
+
+
 def _birthday(born: date, years: int) -> date:
     """Return the same day in a later year. 29 February becomes 1 March when the year has no such day."""
     year = born.year + years
@@ -248,6 +275,7 @@ class _Audit:
     limits: Limitations
     entities: EntityIndex
     questioned: QuestionedVat
+    same: SameRows
     repeats: RepeatedFiles
     obligations: list[dict[str, Any]] = field(default_factory=list)
     estimates: list[dict[str, Any]] = field(default_factory=list)
@@ -297,11 +325,11 @@ class _Audit:
         day = self.reader.day(row, "supply_date", "tax_point") or self.reader.day(row, "invoice_date", "issue_date")
         return (day, day) if day else self.reader.period_span(row, "period", "vat_period")
 
-    def check_vat_books(self, books: list[Row]) -> None:
-        for row in exact_copies(books):
-            self.limits.row("uk_vat_repeated_rows", "VAT book line(s) are exact copies of another line. Each was tested once | Check whether the file was loaded twice.", row)
-        books = without_copies(books)
-        self.check_vat_numbers(books)
+    def check_vat_books(self, rows: list[Row]) -> None:
+        for row in self.same.copies(rows):
+            self.limits.row("uk_vat_repeated_rows", "VAT book line(s) repeat another line. Each was tested once | Check whether the file was loaded twice.", row)
+        books = self.same.current(rows)
+        self.check_vat_numbers(books, rows)
         for row in books:
             invoice = str(first_supplied(row, "invoice_id", "record_id", "doc_no") or "?")
             net, vat, treatment = self.net(row), self.vat(row), _treatment(row)
@@ -317,7 +345,7 @@ class _Audit:
                 self.check_blocked_vat(row, invoice, net, vat, treatment, shared)
             self.questioned.settle(row, shared)
 
-    def check_vat_numbers(self, books: list[Row]) -> None:
+    def check_vat_numbers(self, books: list[Row], every_row: list[Row]) -> None:
         failed: dict[str, list[Row]] = defaultdict(list)
         passed: set[str] = set()
         for row in books:
@@ -338,7 +366,10 @@ class _Audit:
                 passed.add(same_registration(label) or number)
             else:
                 failed[same_registration(label) or number].append(row)
-        for rows in failed.values():
+        cited: dict[str | None, list[Row]] = defaultdict(list)
+        for row in every_row if failed else ():
+            cited[same_registration(first_supplied(row, *_VAT_NUMBER_FIELDS))].append(row)
+        for key, rows in failed.items():
             shown = without_decimal(first_supplied(rows[0], *_VAT_NUMBER_FIELDS))
             invoice = str(first_supplied(rows[0], "invoice_id", "record_id", "doc_no") or "?")
             others = f" and {len(rows) - 1} other line(s)" if len(rows) > 1 else ""
@@ -346,7 +377,7 @@ class _Audit:
                 "uk_invalid_vat_number", "medium",
                 f"UK VAT number '{shown}' on '{invoice}'{others} did not pass a format and check-digit screen. Ask the supplier to confirm it and look it up in HMRC's online checker."
                 " The screen uses a formula from an Austrian government document, because HMRC does not publish one, so a failure is a prompt to check and not proof that the number is wrong.",
-                [(row, f"vat_number={shown}") for row in rows], ["A typing error, a placeholder, or an overseas supplier."],
+                [(row, f"vat_number={shown}") for row in cited[key] or rows], ["A typing error, a placeholder, or an overseas supplier."],
                 vat_number=shown, invoice_id=invoice, evidence_basis="read_in_official_non_uk_document")
         if passed:
             self.limits.add(f"uk_vat_number_format_only: {len(passed)} VAT number(s) passed the format screen. That does not show that a number is registered or belongs to the supplier.")
@@ -581,7 +612,7 @@ class _Audit:
         if settled.closed:
             return
         if ids := settled.ids:
-            gap, lines, unique = settled.gap, [line for line in lines if id(line[0]) not in ids], without_copies(row for row, _ in maybe)
+            gap, lines, unique = settled.gap, [line for line in lines if id(line[0]) not in ids], self.same.current(row for row, _ in maybe)
             maybe = [line for line in maybe if any(line[0] is row for row in unique)]
             booked, open_amount = figure - gap, _total(abs(amount) for _, amount in maybe if amount is not None)
             if not is_vat and figure == figure.to_integral_value() and abs(gap) < 1:
@@ -613,7 +644,7 @@ class _Audit:
             amount=remaining if is_vat and remaining > self.tolerance else None, period=scope.period, box=box, difference=fmt_report_amount(abs(gap), self.currency), **self.entity_field(scope.label))
 
     def check_return_dates(self, returns: list[Row]) -> None:
-        for row in without_copies(returns):
+        for row in self.same.current(returns):
             end, scheme = self.reader.day(row, "period_end", "tax_period_end"), token(first_supplied(row, "vat_scheme", "accounting_scheme", "scheme"))
             if end is None:
                 self.limits.row("uk_vat_due_date_not_calculated", "VAT return row(s) have no usable period end, so no due date is given", row)
@@ -643,7 +674,7 @@ class _Audit:
 
     # VAT registration
 
-    def check_registration(self, revenue: list[Row]) -> None:
+    def check_registration(self, revenue: list[Row], files: dict[str, list[Row]]) -> None:
         keys = [self.entities.key(row) for row in revenue]
         named = {key for key in keys if key}
         by_entity: dict[str, list[Row]] = defaultdict(list)
@@ -653,14 +684,22 @@ class _Audit:
             else:
                 by_entity[key or next(iter(named), "")].append(row)
         for key, rows in sorted(by_entity.items()):
-            self.check_registration_of(self.entities.label(key) or "This business", rows)
+            evidence = registration_evidence(
+                self.entities, key, revenue=rows, returns=files["vat_return"], books=files["vat_books"], others=[*files["tax_summary"], *files["payroll_register"], *files["rti_remittances"]],
+                own_fields=_OWN_NUMBER_FIELDS, plain_fields=("vat_number", "uk_vat_number"), valid=is_valid_uk_vat, number_name="VAT number", sales_vat=self.vat)
+            self.check_registration_of(self.entities.label(key) or "This business", rows, evidence)
 
-    def check_registration_of(self, entity: str, rows: list[Row]) -> None:
+    def counted_sales(self, row: Row) -> Decimal:
+        """Return what a revenue row adds to taxable sales. Exempt sales add nothing."""
+        amount = self.reader.signed(row, self.reader.money(row, *_COLUMNS["revenue"].amounts[0]))
+        return _ZERO if amount is None or _treatment(row) in {"exempt", "outside"} else amount
+
+    def check_registration_of(self, entity: str, rows: list[Row], registration: RegistrationEvidence) -> None:
         amounts: dict[str, dict[int, list[tuple[Row, Decimal]]]] = {name: defaultdict(list) for name in ("taxable", "unclear", "repeated")}
         months: set[int] = set()
-        seen: set[tuple[tuple[str, str], ...]] = set()
         incomplete = False
         limits = self.limits
+        repeats, changes = self.same.uncertain(rows, self.counted_sales, lambda row: (self.reader.month(row, *_COLUMNS["revenue"].period), _treatment(row)))
         for row in rows:
             when = self.reader.month(row, "period", "month", "date", "invoice_date")
             amount = self.reader.signed(row, self.reader.money(row, "taxable_supplies", "net_amount", "amount"))
@@ -677,15 +716,13 @@ class _Audit:
             treatment = _treatment(row)
             if treatment in {"exempt", "outside"}:
                 continue
-            content = row_content(row)
             group = "taxable" if treatment in _TAXABLE else "unclear"
-            if content in seen:
+            if id(row) in repeats:
                 group = "repeated"
-                limits.row("uk_vat_registration_repeated_rows", f"'{entity}' revenue row(s) are exact copies of another row and were not added again | Check whether the file was loaded twice.", row)
+                limits.row("uk_vat_registration_repeated_rows", f"'{entity}' revenue row(s) repeat another row, or may be a second version of one, and were not added again | Check whether the file was loaded twice, with or without changes.", row)
             elif group == "unclear":
                 limits.row("uk_vat_registration_treatment_unknown", f"'{entity}' revenue row(s) have no VAT treatment this check recognises, so they were not counted as taxable"
                            " | Mark each as standard, reduced, zero-rated, exempt or outside scope.", row, first_supplied(row, *_TREATMENT_FIELDS))
-            seen.add(content)
             amounts[group][month].append((row, amount))
         if not months:
             return
@@ -711,23 +748,31 @@ class _Audit:
         if uncovered:
             limits.add(f"uk_vat_registration_month_not_covered: '{entity}' has revenue for {', '.join(uncovered[:6])}{' and others' if len(uncovered) > 6 else ''}, outside the VAT registration rules in this pack.")
         crossed, possible = crossing("taxable"), crossing("taxable", "unclear", "repeated")
-        numbers = [without_decimal(value) for row in rows if not is_blank_label(value := first_supplied(row, *_OWN_VAT_FIELDS))]
-        registered = any(is_valid_uk_vat(number) for number in numbers) or any(yes_no(row.get("vat_registered")) for row in rows)
-        dated = [(day, row) for row in rows if (day := self.reader.day(row, "registration_date", "vat_registration_date", "effective_registration_date"))]
+        numbers, registered = registration.numbers, bool(registration.proof)
+        dated = [(day, row) for row in registration.rows if (day := self.reader.day(row, "registration_date", "vat_registration_date", "effective_registration_date"))]
         if registered or dated:
             month_passed = crossed[0] if crossed else None
-            self.check_registration_timing(entity, month_passed, dated, [(row, f"counted={amount}") for row, amount in lines(crossed[0], "taxable")] if crossed else [])
+            self.check_registration_timing(entity, month_passed, dated, registration, [(row, f"counted={amount}") for row, amount in lines(crossed[0], "taxable")] if crossed else [])
         elif damaged := next((number for number in numbers if lost_digits(number)), None):
             passing = f" Taxable sales passed the {self.gbp(Decimal(crossed[1]['threshold_gbp']))} registration limit in the 12 months to {label(crossed[0])}." if crossed else ""
             limits.add(f"uk_vat_number_damaged: the VAT number of '{entity}' reads '{damaged}'. A spreadsheet shortened it, so its last digits are lost and it could not be checked.{passing}"
                        " Whether the business must register was not concluded. Export the VAT number column as text and run this again.")
+        elif crossed is not None and registration.hints:
+            month, rule = crossed
+            self.findings.add(
+                "uk_vat_registration_unclear", "medium",
+                f"'{entity}' shows {self.gbp(window(month, 'taxable'))} of taxable sales in the 12 months to {label(month)}, above the {self.gbp(Decimal(rule['threshold_gbp']))} VAT registration limit."
+                f" The files do not say clearly whether it is already registered: {registration.told(registration.hints)}. If it is, add its VAT number in an own_vat_number column of the revenue file and run this again."
+                f" If it is not, it had to register by {month_end(month // 12, month % 12 + 1) + timedelta(days=rule['register_within_days'])}.",
+                [*registration.hints, *((row, f"counted={amount}") for row, amount in lines(month, "taxable"))],
+                ["The business is registered and its own VAT number is not in these files."], entity=entity, status="insufficient_evidence")
         elif crossed is not None:
             month, rule = crossed
             passed = month_end(month // 12, month % 12 + 1)
             deadline, starts = passed + timedelta(days=rule["register_within_days"]), passed + timedelta(days=1)
             starts = add_months(starts, 1)
             evidence = [(row, f"counted={amount}") for row, amount in lines(month, "taxable")]
-            on_record = f"The VAT number on record ('{numbers[0]}') does not pass the format screen." if numbers else "No VAT number is on record."
+            on_record = f"The VAT number on record ('{numbers[0]}') does not pass the format screen." if numbers else "No VAT number is on record in the files loaded."
             self.findings.add(
                 "uk_vat_registration_required", "high",
                 f"'{entity}' shows {self.gbp(window(month, 'taxable'))} of taxable sales in the 12 months to {label(month)}, above the {self.gbp(Decimal(rule['threshold_gbp']))} VAT registration limit. {on_record}"
@@ -738,7 +783,7 @@ class _Audit:
                                      "note": f"If the figures are right. Registration would take effect on {starts}.", "citations": [make_citation(row, note) for row, note in evidence[-3:]]})
         elif possible is not None:
             month, rule = possible
-            question, severity = registration_question(window(month, "unclear"), window(month, "repeated"), self.gbp)
+            question, severity = registration_question(window(month, "unclear"), window(month, "repeated"), changes, self.gbp)
             self.findings.add(
                 "uk_vat_registration_unclear", severity,
                 f"'{entity}' may have passed the {self.gbp(Decimal(rule['threshold_gbp']))} VAT registration limit in the 12 months to {label(month)}. {question}",
@@ -751,12 +796,14 @@ class _Audit:
             if not registered and not dated and (current := rule_at(latest)):
                 limits.add(f"uk_vat_registration_forecast: check whether '{entity}' expects taxable sales above {self.gbp(Decimal(current['threshold_gbp']))} in the next {current['forward_days']} days alone. That also requires registration.")
 
-    def check_registration_timing(self, entity: str, crossed: int | None, dated: list[tuple[date, Row]], evidence: list[tuple[Row, str]]) -> None:
+    def check_registration_timing(self, entity: str, crossed: int | None, dated: list[tuple[date, Row]], registration: RegistrationEvidence, evidence: list[tuple[Row, str]]) -> None:
         """A registered business may still owe VAT on sales made before it registered."""
         if crossed is None:
             return
         if not dated:
-            self.limits.add(f"uk_vat_registration_timing_not_checked: '{entity}' is shown as VAT registered. Whether it registered in time was not checked. Add registration_date to test that.")
+            shown = registration.told(registration.proof)
+            wrong = "" if any(map(is_valid_uk_vat, registration.numbers)) or not registration.numbers else f" The VAT number on record ('{registration.numbers[0]}') does not pass the format screen, so check it."
+            self.limits.add(f"uk_vat_registration_timing_not_checked: '{entity}' appears to be registered for VAT ({shown}).{wrong} Whether it registered in time was not checked. Add registration_date to test that.")
             return
         registered, source = min(dated, key=lambda item: item[0])
         passed = month_end(crossed // 12, crossed % 12 + 1)
@@ -784,7 +831,7 @@ class _Audit:
 
     def check_corporation_tax(self, rows: list[Row]) -> None:
         for row in settle_versions(rows, self.tax_key, self.tax_figures, self.limits, "uk_corporation_tax",
-                                   lambda row: f"the tax summary of '{self.company(row)}' for {self.reader.period(row, 'period_end', 'accounting_period_end') or 'one period'}"):
+                                   lambda row: f"the tax summary of '{self.company(row)}' for {self.reader.period(row, 'period_end', 'accounting_period_end') or 'one period'}", self.same.record):
             entity = self.company(row) or f"unnamed company in {row_reference(row)}"
             start, end = self.reader.day(row, "period_start", "accounting_period_start"), self.reader.day(row, "period_end", "accounting_period_end")
             if start is None or end is None:
@@ -905,8 +952,8 @@ class _Audit:
         found = [(row, self.reader.money(row, *names)) for row in rows]
         if not found or any(value is None for _, value in found):
             return [], []
-        # A file loaded twice repeats these amounts too, so the total without exact copies is also possible.
-        unique = {id(row) for row in without_copies(rows)}
+        # A file loaded twice repeats these amounts too, so the total without them is also possible.
+        unique = {id(row) for row in self.same.current(rows)}
         used = [(row, abs(value)) for row, value in found if value and id(row) in unique]
         values = {value for _, value in used}
         totals = {_total(value for _, value in used), _total(abs(value) for _, value in found if value)}
@@ -1027,9 +1074,9 @@ class _Audit:
     def pay_periods(self, payroll: list[Row]) -> list[_Pay]:
         """Group payroll rows by company, employer reference, employee and earnings period, so that yearly, monthly and weekly limits apply once."""
         groups: dict[tuple[Any, ...], list[Row]] = defaultdict(list)
-        for row in exact_copies(payroll):
-            self.limits.row("uk_payroll_repeated_rows", "payroll row(s) are exact copies of another row and were left out of the pay checks for each employee | Check whether the file was loaded twice.", row)
-        payroll = without_copies(payroll)
+        for row in self.same.copies(payroll):
+            self.limits.row("uk_payroll_repeated_rows", "payroll row(s) repeat another row and were left out of the pay checks for each employee | Check whether the file was loaded twice.", row)
+        payroll = self.same.current(payroll)
         named = {key for row in payroll if (key := self.entities.key(row))}
         for row in payroll:
             person = same_id(first_supplied(row, "employee_id", "employee_number", "employee_name"))
@@ -1316,9 +1363,9 @@ class _Audit:
     # Dormant companies
 
     def check_dormant(self, rows: list[Row]) -> None:
-        for row in exact_copies(rows):
-            self.limits.row("uk_dormant_repeated_rows", "dormant company row(s) are exact copies of another row and were counted once | Check whether the file was loaded twice.", row)
-        for row in without_copies(rows):
+        for row in self.same.copies(rows):
+            self.limits.row("uk_dormant_repeated_rows", "dormant company row(s) repeat another row and were counted once | Check whether the file was loaded twice.", row)
+        for row in self.same.current(rows):
             status, amount = token(first_supplied(row, "company_status", "status")), self.reader.money(row, "movement_amount", "amount")
             if not status or is_blank_label(status):
                 self.limits.row("uk_dormant_status_unknown", "row(s) do not state the company's status, so dormant activity was not tested", row)
@@ -1357,9 +1404,12 @@ def check_uk_statutory_audit(
     if tol < 0:
         raise FinDataError("The tolerance cannot be negative.")
     cur_hint = (default_currency or "GBP").strip().upper()
-    inputs = {"vat_books": vat_books, "vat_return": vat_return, "payroll_register": payroll_register, "rti_remittances": rti_remittances,
-              "dormant_entities": dormant_entities, "revenue": revenue, "tax_summary": tax_summary}
-    all_rows = [row for rows in inputs.values() for row in rows or []]
+    supplied = {"vat_books": vat_books, "vat_return": vat_return, "payroll_register": payroll_register, "rti_remittances": rti_remittances,
+                "dormant_entities": dormant_entities, "revenue": revenue, "tax_summary": tax_summary}
+    # Each row is its own object, because repeated rows are told apart by identity.
+    inputs = {name: [dict(row) for row in rows or []] for name, rows in supplied.items()}
+    vat_books, vat_return, payroll_register, rti_remittances, dormant_entities, revenue, tax_summary = inputs.values()
+    all_rows = [row for rows in inputs.values() for row in rows]
     cur = require_single_currency(all_rows, default_currency=cur_hint) if all_rows else cur_hint
     if all_rows and cur != "GBP":
         raise FinDataError("UK limits are set in GBP. Convert the records to GBP on a documented basis before this check.")
@@ -1368,8 +1418,9 @@ def check_uk_statutory_audit(
     reader = _Reader("uk", cur, limits, date_format)
     entities = EntityIndex(all_rows)
     findings = FindingsBuilder("UK", "UK", cur)
-    repeats = RepeatedFiles(findings, (vat_books or [], payroll_register or [], rti_remittances or []), lambda value: "£" + fmt_report_amount(value, cur, grouped=True), {"payment": lambda row: "HMRC"})
-    audit = _Audit(rules, cur, tol, reader, findings, limits, entities, QuestionedVat(findings), repeats)
+    same = SameRows(reader, entities, {name: (rows, _COLUMNS[name]) for name, rows in inputs.items()})
+    repeats = RepeatedFiles(findings, same, lambda value: "£" + fmt_report_amount(value, cur, grouped=True), {"payment": lambda row: "HMRC"})
+    audit = _Audit(rules, cur, tol, reader, findings, limits, entities, QuestionedVat(findings), same, repeats)
     alike = entities.similar_names()
     if alike:
         shown = "; ".join(f"'{left}' and '{right}'" for left, right in alike[:5]) + (f"; and {len(alike) - 5} more" if len(alike) > 5 else "")
@@ -1386,7 +1437,7 @@ def check_uk_statutory_audit(
     if vat_return:
         audit.check_return_dates(vat_return)
     if revenue:
-        audit.check_registration(revenue)
+        audit.check_registration(revenue, inputs)
     if tax_summary:
         audit.check_corporation_tax(tax_summary)
     if payroll_register:
@@ -1405,7 +1456,7 @@ def check_uk_statutory_audit(
     return make_check_result(
         check_name="uk_audit",
         parameters={"default_currency": cur, "tolerance": str(tol), "date_format": date_format},
-        input_summary={name: len(rows or []) for name, rows in inputs.items()},
+        input_summary={name: len(rows) for name, rows in inputs.items()},
         findings=audit.findings.findings,
         lookalikes_filtered=[],
         coverage_limitations=[dict(item) for item in limits.as_list()],

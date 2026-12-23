@@ -849,5 +849,167 @@ class FourthReviewTests(unittest.TestCase):
                 self.assertNotIn("loaded twice", json.dumps(result["findings"]))
 
 
+def second_load(rows: list[dict[str, Any]], **changes: Any) -> list[dict[str, Any]]:
+    """Return the rows as a second export writes them. A change is a value, or a function of the row."""
+    return [{**row, "_source_row": 100 + number, **{name: change(row) if callable(change) else change for name, change in changes.items()}} for number, row in enumerate(rows)]
+
+
+def day_first(row: dict[str, Any]) -> str:
+    return "/".join(reversed(row["transfer_date"].split("-")))
+
+
+class RegistrationEvidenceTests(unittest.TestCase):
+    """Whether a company is registered is decided from every file loaded for it."""
+
+    sales = months("60000", entity="Falcon Cabs LLC", entity_id="F1")
+
+    def test_a_number_or_a_return_in_another_file_shows_registration(self) -> None:
+        books = line(entity_id="F1", own_trn=TRN)
+        files: list[tuple[str, dict[str, Any]]] = [
+            ("return with a TRN", {"vat_return": [vat_return(entity_id="F1", own_trn=TRN)]}),
+            ("return without a TRN", {"vat_return": [vat_return(entity_id="F1")]}),
+            ("return that names no company", {"vat_return": [vat_return()]}),
+            ("plain TRN on the return", {"vat_return": [vat_return(entity_id="F1", trn=TRN)]}),
+            ("books only", {"vat_books": [books]}),
+            ("tax summary only", {"tax_summary": [{"file": "ct.csv", "row": 2, "entity_id": "F1", "trn": TRN, "period_end": "2025-12-31", "currency": "AED"}]}),
+        ]
+        for name, loaded in files:
+            with self.subTest(name=name):
+                result = audit(revenue=self.sales, **loaded)
+                self.assertEqual([kind for kind in kinds(result) if "registration" in kind], [])
+                self.assertIn("uae_vat_registration_timing_not_checked: 'Falcon Cabs LLC' appears to be registered for VAT", limits(result))
+
+    def test_a_registration_date_in_another_file_is_used(self) -> None:
+        result = audit(revenue=self.sales, vat_return=[vat_return(entity_id="F1", registration_date="2026-06-01")])
+        self.assertEqual(kinds(result), ["uae_vat_registration_possibly_late"])
+
+    def test_a_possible_registration_is_a_question(self) -> None:
+        cases: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = [
+            ("does not say whose it is", [{**row, "trn": TRN} for row in self.sales], {}),
+            ("a company that may be this one", self.sales, {"vat_return": [vat_return()], "payroll_register": [pay("E1", "5", entity_id="F2")]}),
+            ("VAT was charged on sales", self.sales, {"vat_books": [line(side="sale", entity_id="F1")]}),
+        ]
+        for words, revenue, loaded in cases:
+            with self.subTest(words=words):
+                found = [f for f in audit(revenue=revenue, **loaded)["findings"] if "registration" in f["kind"]]
+                self.assertEqual([(f["kind"], f["severity"], f["status"]) for f in found], [("uae_vat_registration_unclear", "medium", "insufficient_evidence")])
+                self.assertIn(words, found[0]["calculation"])
+                self.assertNotIn("No TRN is on record", found[0]["calculation"])
+
+    def test_another_company_or_a_supplier_does_not_count(self) -> None:
+        cases: list[dict[str, Any]] = [{"vat_return": [vat_return(entity_id="Z9", entity="Zebra Foods", own_trn=TRN)]}, {"vat_books": [line(entity_id="F1")]}]
+        for loaded in cases:
+            self.assertIn("uae_vat_registration_required", kinds(audit(revenue=self.sales, **loaded)))
+
+
+class SecondLoadTests(unittest.TestCase):
+    """A file loaded again in another format, or with a few changes, is one question."""
+
+    periods = ("2026-06", "2026-07", "2026-08")
+    payroll = [pay(f"E{n}", str(4000 + n * 100), n + 1, period) for period in periods for n in range(1, 9)]
+    transfers = [sent(row["employee_id"], row["net_pay"], row["_source_row"], row["period"], transfer_date=f"{row['period']}-28") for row in payroll]
+
+    def test_sales_loaded_again_do_not_cross_the_limit(self) -> None:
+        sales = months("31000")
+        corrected = [{**row, "amount": "32000"} if number == 4 else row for number, row in enumerate(sales)]
+        names = {f"2026-{n:02d}": f"{name}-2026" for n, name in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun"), 1)}
+        for name, copy in (("one corrected month", corrected), ("number format", second_load(sales, amount="31000.00")), ("month names", second_load(sales, period=lambda row: names.get(row["period"], row["period"]))),
+                           ("months as dates", second_load(sales, period=lambda row: f"{row['period']}-01")), ("an unused column", second_load(sales, export_note="x")),
+                           ("a treatment spelling", second_load(sales, vat_treatment="Standard-rated"))):
+            with self.subTest(name=name):
+                result = audit(revenue=[*sales, *copy])
+                self.assertEqual([(f["kind"], f["severity"]) for f in result["findings"]], [("uae_vat_registration_unclear", "low")])
+                self.assertEqual("(amount 31000 / 32000)" in result["findings"][0]["calculation"], name == "one corrected month")
+        self.assertEqual(kinds(audit(revenue=[*sales, {**sales[3], "amount": "31500"}])), ["uae_vat_registration_unclear"])
+
+    def test_clear_sales_still_cross_the_limit(self) -> None:
+        sales = months("60000")
+        self.assertEqual(kinds(audit(revenue=[*sales, *second_load(sales[:-1]), {**sales[-1], "amount": "61000"}])), ["uae_vat_registration_required"])
+        branches = [{**row, "branch": branch} for branch in ("Deira", "Marina") for row in months("20000")]
+        self.assertEqual(kinds(audit(revenue=branches)), ["uae_vat_registration_required"])
+
+    def test_transfers_in_another_format(self) -> None:
+        for name, copy in (("dates", second_load(self.transfers, transfer_date=day_first)), ("amounts", second_load(self.transfers, paid_amount=lambda row: f"{int(row['paid_amount']):,}.00")),
+                           ("extra column", second_load(self.transfers, bank_name="First Bank"))):
+            with self.subTest(name=name):
+                result = audit(payroll_register=self.payroll, wps_transfers=[*self.transfers, *copy])
+                self.assertEqual(len(result["findings"]), 1)
+                self.assertEqual(low_question(self, result, "wps.csv")["repeated_rows"], 24)
+
+    def test_a_column_the_check_does_not_use_may_differ(self) -> None:
+        first = [{**row, "bank_name": "First Bank"} for row in self.transfers]
+        result = audit(payroll_register=self.payroll, wps_transfers=[*first, *second_load(first, bank_name="FIRST BANK PJSC")])
+        self.assertEqual(len(result["findings"]), 1)
+        self.assertEqual(low_question(self, result, "wps.csv")["repeated_rows"], 24)
+        sales = [{**row, "exported_at": "2026-11-01"} for row in months("31000")]
+        self.assertEqual(kinds(audit(revenue=[*sales, *second_load(sales, exported_at="2026-11-02")])), ["uae_vat_registration_unclear"])
+
+    def test_transfers_with_one_corrected_row(self) -> None:
+        copy = second_load(self.transfers)
+        copy[11]["paid_amount"] = "4450"
+        for rows in ([*self.transfers, *copy], [*copy, *self.transfers], [row for pair in zip(copy, self.transfers) for row in pair]):
+            result = audit(payroll_register=self.payroll, wps_transfers=rows)
+            self.assertEqual(len(result["findings"]), 1)
+            question = low_question(self, result, "wps.csv")
+            self.assertEqual((question["repeated_rows"], len(question["rows_that_differ"])), (23, 1))
+            for text in ("with changes?", "wps.csv row 5", "wps.csv row 111", "4450"):
+                self.assertIn(text, question["calculation"])
+            self.assertNotIn("employee", question["calculation"])
+            self.assertIn("with changes", _build_title(question, "F1"))
+
+    def test_a_real_shortfall_survives_a_changed_second_load(self) -> None:
+        transfers = [dict(row) for row in self.transfers]
+        transfers[1]["paid_amount"] = "4000"
+        copy = second_load(transfers, transfer_date=day_first)
+        copy[11]["paid_amount"] = "4450"
+        result = audit(payroll_register=self.payroll, wps_transfers=[*transfers, *copy])
+        self.assertEqual(amounts(result), ["200.00"])
+        self.assertEqual([f["employee_id"] for f in result["findings"] if f.get("employee_id")], ["E2"])
+
+    def test_a_row_in_one_load_only_is_named_and_still_checked(self) -> None:
+        extra = sent("X9", "900", 300, "2026-07", transfer_date="2026-07-28")
+        result = audit(payroll_register=self.payroll, wps_transfers=[*self.transfers, *second_load(self.transfers), extra])
+        self.assertEqual(amounts(result), ["900.00"])
+        self.assertIn("wps.csv row 300 (in one load only)", low_question(self, result, "wps.csv")["calculation"])
+
+    def test_books_with_a_corrected_invoice(self) -> None:
+        books = [line(row=n, invoice_id=f"V{n}", side="sale", net_amount=str(n * 100), vat_amount=str(n * 5)) for n in range(2, 10)]
+        copy = [{**row, "vat_amount": f"{row['vat_amount']}.00", "row": row["row"] + 50} for row in books]
+        copy[2].update(net_amount="1000", vat_amount="50")
+        for output, expected in (("220", []), ("250", []), ("190", ["30.00"])):
+            with self.subTest(output=output):
+                result = audit(vat_books=[*books, *copy], vat_return=[vat_return(output_vat=output, input_vat="0")])
+                self.assertEqual(amounts(result), expected)
+                self.assertIn("(net_amount 400 / 1000; vat_amount 20 / 50)", low_question(self, result, "vat.csv")["calculation"])
+
+    def test_everyone_paid_twice_shows_names_and_amount(self) -> None:
+        payroll = [pay("E1", "5001"), pay("E2", "5002", 3)]
+        question = low_question(self, audit(payroll_register=payroll, wps_transfers=again([sent("E1", "5001"), sent("E2", "5002", 3)])), "wps.csv")
+        self.assertEqual((question["possible_overpayment"], question["possibly_paid_twice_to"]), ("10003.00", ["employee 'E1'", "employee 'E2'"]))
+        for text in (question["calculation"], _build_title(question, "F1")):
+            for part in ("10003.00", "'E1'", "'E2'"):
+                self.assertIn(part, text)
+
+    def test_different_payments_are_not_one_payment(self) -> None:
+        payroll = [pay("E1", "6000"), pay("E2", "5000", 3)]
+        for fields in ({"transfer_date": "2026-07-29"}, {"payment_id": "P2"}):
+            with self.subTest(fields=fields):
+                first = sent("E1", "6000", payment_id="P1", transfer_date="2026-07-28")
+                result = audit(payroll_register=payroll, wps_transfers=[first, {**first, **{"payment_id": "", **fields}}, sent("E2", "5000", 4)])
+                self.assertEqual([f["severity"] for f in result["findings"]], ["high", "high"])
+                self.assertEqual(amounts(result), ["6000.00"])
+
+class NumberedLineTests(unittest.TestCase):
+    """Lines told apart only by a list number are separate, unless the file was loaded again."""
+
+    NAMES = ("id", "sr_no", "serial_number", "source_invoice_no")
+
+    def test_two_equal_purchases_are_both_counted(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                books = [line(invoice_id="", side="output", vat_amount="50", **{name: "1"}), line(invoice_id="", side="output", vat_amount="50", row=3, **{name: "2"})]
+                self.assertEqual(amounts(audit(vat_books=books, vat_return=[vat_return(output_vat="50", input_vat="0")])), ["50.00"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -730,5 +730,77 @@ class FourthReviewTests(unittest.TestCase):
         self.assertEqual([(f["severity"], f["status"], f["paid_twice_to"], f["excess_amount"]) for f in result["findings"]], [("medium", "insufficient_evidence", ["the IRS"], "2000.00")])
 
 
+class FifthReviewTests(unittest.TestCase):
+    """Damaged taxpayer numbers, and files loaded again with small differences."""
+
+    deposits = [deposit(str(2000 + n), row=n, deposit_date=f"2026-0{1 + n % 3}-1{n}") for n in range(2, 8)]
+    payroll = [quarter(federal_tax="11027")]
+
+    def test_a_number_damaged_by_a_spreadsheet_is_a_limitation(self) -> None:
+        for field in ("tin", "ein"):
+            result = audit(vendors=[vendor(**{field: "1.23457E+08", "tin_type": "EIN"})])
+            self.assertEqual(kinds(result), [])
+            self.assertIn("us_tax_number_damaged: 1", limits(result))
+            self.assertIn("Export the taxpayer number column as text", limits(result))
+            self.assertNotIn("1.23457", json.dumps(result))
+        self.assertEqual(kinds(audit(vendors=[vendor(tin="2.71234567E+08", tin_type="EIN")])), [])
+        self.assertNotIn("damaged", limits(audit(vendors=[vendor(tin="2.71234567E+08", tin_type="EIN")])))
+        # A number was given, so its absence is not a reason for backup withholding.
+        self.assertEqual(amounts(contractor(paid("5000"), tin="1.23457E+08", tin_type="EIN")), [])
+
+    def test_deposits_loaded_again(self) -> None:
+        copies: list[tuple[str, list[dict[str, Any]]]] = [
+            ("number text", [{**row, "paid_amount": f"${row['paid_amount']}.00"} for row in self.deposits]),
+            ("extra column", [{**row, "remarks": "copy"} for row in self.deposits]),
+            ("month-first dates", [{**row, "deposit_date": f"{row['deposit_date'][5:].replace('-', '/')}/2026"} for row in self.deposits]),
+            ("one changed date", [{**row, "deposit_date": "2026-03-30"} if n == 2 else row for n, row in enumerate(self.deposits)]),
+            ("one changed amount", [{**row, "paid_amount": "2054"} if n == 2 else row for n, row in enumerate(self.deposits)]),
+        ]
+        for name, copy in copies:
+            with self.subTest(name=name):
+                result = audit(payroll_register=self.payroll, form_941_payments=[*self.deposits, *copy])
+                self.assertEqual((len(result["findings"]), amounts(result)), (1, []))
+                question = low_question(self, result, "eftps.csv")
+                self.assertEqual("rows_that_differ" in question, "one changed" in name)
+                self.assertEqual("possible_overpayment" in question, "one changed" not in name)
+
+    def test_equal_deposits_on_two_dates_are_two_deposits(self) -> None:
+        rows = [deposit("2000", deposit_date="01/15/2026"), deposit("2000", row=3, deposit_date="02/15/2026")]
+        result = audit(payroll_register=[quarter(federal_tax="2000")], form_941_payments=rows)
+        self.assertEqual([(f["severity"], f["excess_amount"]) for f in result["findings"]], [("high", "1000.00")])
+
+    def test_sales_tax_and_contractor_payments_loaded_again(self) -> None:
+        books = [book(str(100 + n), row=n, invoice_id=f"S{n}") for n in range(2, 8)]
+        copy = [{**row, "sales_tax_collected": f"{row['sales_tax_collected']}.00"} for row in books]
+        copy[1]["sales_tax_collected"] = "150"
+        result = audit(sales_tax_books=[*books, *copy], sales_tax_returns=[filed("627")])
+        self.assertEqual((len(result["findings"]), amounts(result)), (1, []))
+        low_question(self, result, "books.csv")
+        payments = [paid(str(300 + n), f"2026-0{n}-01", n) for n in range(2, 8)]
+        copy = [{**row, "paid_amount": f"{row['paid_amount']}.00"} for row in payments]
+        copy[1]["paid_amount"] = "310"
+        finding = contractor(*payments, *copy)["findings"]
+        self.assertEqual([(f["severity"], f["status"], f.get("excess_amount")) for f in finding], [("low", "insufficient_evidence", None)])
+
+    def test_employee_taxes_use_one_version_of_a_row(self) -> None:
+        rows = [{**wage("1000", day=f"2026-0{n}-15", row=n), "social_security_withheld": "62", "medicare_withheld": "14.50", "employer_social_security": "62", "employer_medicare": "14.50"} for n in range(1, 7)]
+        copy = [{**row, "social_security_wages": "1000.00", "_source_row": row["_source_row"] + 50} for row in rows]
+        copy[2].update(social_security_wages="2000", medicare_wages="2000", social_security_withheld="124", medicare_withheld="29", employer_social_security="124", employer_medicare="29")
+        result = audit(payroll_register=[*rows, *copy])
+        self.assertEqual(kinds(result), [])
+        self.assertIn("us_second_version: 1", limits(result))
+
+class NumberedLineTests(unittest.TestCase):
+    """Lines told apart only by a list number are separate, unless the file was loaded again."""
+
+    NAMES = ("id", "sr_no", "serial_number", "source_invoice_no")
+
+    def test_two_equal_sales_tax_lines_are_both_counted(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                books = [book("165", **{name: "1"}), book("165", row=3, **{name: "2"})]
+                self.assertEqual(amounts(audit(sales_tax_books=books, sales_tax_returns=[filed("165")])), ["165.00"])
+
+
 if __name__ == "__main__":
     unittest.main()

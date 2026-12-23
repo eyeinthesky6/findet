@@ -10,13 +10,11 @@ from __future__ import annotations
 import json
 import re
 from calendar import monthrange
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
-from itertools import product
-from math import gcd
 from pathlib import Path
 from typing import Any
 
@@ -157,81 +155,40 @@ def same_registration(value: Any) -> str | None:
     return (f"0{text}" if re.fullmatch(r"\d{8}", text) else text) or None
 
 
-def row_content(row: Row) -> tuple[tuple[str, str], ...]:
-    """Describe what a row says, without where it was loaded from."""
-    return tuple(sorted((name, str(value).strip()) for name, value in row.items()
-                        if not name.startswith("_") and name not in {"file", "row"} and value is not None))
-
-
-def exact_copies(rows: Iterable[Row]) -> list[Row]:
-    """Return each row that repeats an earlier row in every column."""
-    seen: set[tuple[tuple[str, str], ...]] = set()
-    copies = []
-    for row in rows:
-        content = row_content(row)
-        if content in seen:
-            copies.append(row)
-        seen.add(content)
-    return copies
-
-
-def without_copies(rows: Iterable[Row]) -> list[Row]:
-    rows = list(rows)
-    repeated = {id(row) for row in exact_copies(rows)}
-    return [row for row in rows if id(row) not in repeated]
-
-
-def reloaded_copies(rows: Sequence[Row]) -> set[int]:
-    """Return the id() of every row after the first load when a whole file was loaded two or more times.
-
-    A real pair of equal rows keeps both of its rows. One row that appears twice is not enough to tell.
-    """
-    contents = [row_content(row) for row in rows]
-    counts = Counter(contents)
-    loads = gcd(*counts.values())
-    if loads < 2 or len(counts) < 2:
-        return set()
-    seen: Counter[tuple[tuple[str, str], ...]] = Counter()
-    copies = set()
-    for row, content in zip(rows, contents):
-        seen[content] += 1
-        if seen[content] > counts[content] // loads:
-            copies.add(id(row))
-    return copies
-
-
-def registration_question(unclear: Decimal, repeated: Decimal, show: Callable[[Decimal], str]) -> tuple[str, str]:
+def registration_question(unclear: Decimal, repeated: Decimal, changes: Sequence[str], show: Callable[[Decimal], str]) -> tuple[str, str]:
     """Say what a possible VAT registration depends on and what to do. Repeated rows alone are only a question about the file."""
     parts, steps = [], []
     if unclear:
         parts.append(f"{show(unclear)} of sales with no recognised VAT treatment")
         steps.append("Confirm the VAT treatment of those sales.")
     if repeated:
-        parts.append(f"{show(repeated)} of rows that repeat another row exactly")
-        steps.append("Check whether the revenue file was loaded twice. If it was, load it once and run this again.")
+        parts.append(f"{show(repeated)} of rows that repeat another row or give a second version of it")
+        if changes:
+            steps.append(f"These rows differ: {'; '.join(changes[:10])}{f'; and {len(changes) - 10} more' if len(changes) > 10 else ''}.")
+        steps.append("Check whether the revenue file was loaded twice, with or without changes. If it was, load only the final version and run this again.")
     return f"The answer depends on {' and '.join(parts)}. {' '.join(steps)}", "medium" if unclear else "low"
 
 
 def settle_versions(rows: Sequence[Row], key: Callable[[Row], Hashable | None], figures: Callable[[Row], Hashable],
-                    limits: Limitations, code: str, name: Callable[[Row], str]) -> list[Row]:
+                    limits: Limitations, code: str, name: Callable[[Row], str], record: Callable[[Row], Hashable]) -> list[Row]:
     """Keep one row for each company and period. Different versions of one period stop its test.
 
-    A row whose key is None cannot be tied to a period. It is dropped only when it is an exact copy.
+    A row whose key is None cannot be tied to a period. It is dropped only when it repeats another record.
     """
     groups: dict[Hashable, list[Row]] = defaultdict(list)
     for row in rows:
         found = key(row)
-        groups[("copy", row_content(row)) if found is None else ("key", found)].append(row)
+        groups[("copy", record(row)) if found is None else ("key", found)].append(row)
     kept = []
     for members in groups.values():
         first = members[0]
         if len(members) == 1:
             kept.append(first)
         elif len({figures(row) for row in members}) == 1:
-            limits.add(f"{code}_repeated: {name(first)} appears {len(members)} times with the same figures ({_name_rows(members)}). It was tested once.")
+            limits.add(f"{code}_repeated: {name(first)} appears {len(members)} times with the same figures ({name_rows(members)}). It was tested once.")
             kept.append(first)
         else:
-            limits.add(f"{code}_repeated: there are {len(members)} different versions of {name(first)} ({_name_rows(members)}), so none was tested. Keep only the final one.")
+            limits.add(f"{code}_repeated: there are {len(members)} different versions of {name(first)} ({name_rows(members)}), so none was tested. Keep only the final one.")
     return kept
 
 
@@ -311,7 +268,7 @@ def row_reference(row: Row) -> str:
     return " ".join(part for part in (str(source or ""), f"row {number}" if number else "") if part) or "an unnumbered row"
 
 
-def _name_rows(rows: Sequence[Row], limit: int = 5) -> str:
+def name_rows(rows: Sequence[Row], limit: int = 5) -> str:
     names = list(dict.fromkeys(row_reference(row) for row in rows))
     return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
 
@@ -342,7 +299,7 @@ class Limitations:
             values = self._values[(code, text)]
             shown = ", ".join(f"'{value}'" for value in values[:10]) + (f" and {len(values) - 10} more" if len(values) > 10 else "")
             head, _, advice = text.partition(" | ")
-            detail = "; ".join(part for part in (shown, _name_rows(rows)) if part)
+            detail = "; ".join(part for part in (shown, name_rows(rows)) if part)
             counted.append(f"{code}: {len(rows)} {head} ({detail})." + (f" {advice}" if advice else ""))
         return [{"detail": message} for message in (*self._messages, *counted)]
 
@@ -373,201 +330,6 @@ class FindingsBuilder:
 
     def set_amount(self, finding: dict[str, Any], amount: Decimal) -> None:
         finding["excess_amount"] = fmt_report_amount(amount, self._currency)
-
-
-Lines = Sequence[tuple[Row, Decimal]]
-Groups = list[tuple[str, list[Row]]]
-
-
-@dataclass(frozen=True)
-class Settled:
-    """A difference after rows that repeat another row were weighed."""
-
-    gap: Decimal
-    closed: bool
-    # Copies left out because a whole file, or a whole company and period, was loaded again.
-    reloaded: Groups
-    # Other copies left out: payments that may have been made twice, and any other repeated lines.
-    payments: Groups
-    lines: Groups
-    note: str
-    # What was overpaid if the repeated payments are real.
-    overpaid: Decimal
-    amounts: dict[int, Decimal]
-
-    @property
-    def left_out(self) -> Groups:
-        return [*self.reloaded, *self.payments, *self.lines]
-
-    @property
-    def ids(self) -> set[int]:
-        return {id(row) for _, rows in self.left_out for row in rows}
-
-
-@dataclass
-class _Question:
-    """Repeated rows that one question covers, with the comparisons they affect."""
-
-    rows: dict[int, Row] = field(default_factory=dict)
-    places: dict[str, bool] = field(default_factory=dict)
-    amounts: dict[int, Decimal] = field(default_factory=dict)
-    # Keyed by the rows, because one payment can appear in two comparisons.
-    overpaid: dict[frozenset[int], Decimal] = field(default_factory=dict)
-
-
-class RepeatedFiles:
-    """Decide whether repeated rows belong in a comparison, and ask about each repeated file, payment or line."""
-
-    def __init__(self, findings: FindingsBuilder, files: Iterable[Sequence[Row]], show: Callable[[Decimal], str],
-                 payees: dict[str, Callable[[Row], str]]) -> None:
-        """Payees names the sides that hold payments and says who each payment went to."""
-        self._findings, self._show, self._payees = findings, show, payees
-        self._reloaded = {number for rows in files for number in reloaded_copies(rows)}
-        self._asked: dict[tuple[str, str, str, str], _Question] = defaultdict(_Question)
-
-    def check_scope(self, scope: Scope) -> None:
-        """Notice one company and period that was loaded again inside a file that was not."""
-        for rows in (scope.left, scope.right):
-            if not any(id(row) in self._reloaded for row in rows):
-                self._reloaded |= reloaded_copies(rows)
-
-    def _same_payment(self, name: str, row: Row) -> bool:
-        """One payment number on two rows is one payment listed twice."""
-        return name in self._payees and first_supplied(row, "payment_id", "transaction_id") is not None
-
-    def weigh(self, gap: Decimal, sides: Sequence[tuple[str, Lines]], tolerance: Decimal, group: Callable[[Row], str] = lambda row: "") -> Settled:
-        """Leave out the copies that are probably not real, and return the difference that remains.
-
-        Each side holds its rows with the amount each one adds to the difference. Copies from a second load
-        are left out unless more groups agree with them. Any other copy is judged inside its own group, such
-        as one employee: it stays when the group agrees with it, and otherwise the smaller difference is used.
-        """
-        amounts = {id(row): amount for _, lines in sides for row, amount in lines}
-        groups = {id(row): group(row) for _, lines in sides for row, _ in lines}
-        copies: Groups = [(name, exact_copies(row for row, _ in lines)) for name, lines in sides]
-        start: dict[str, Decimal] = defaultdict(lambda: _ZERO, {"": gap - sum(amounts.values(), _ZERO)})
-        for number, amount in amounts.items():
-            start[groups[number]] += amount
-
-        def total(rows: Iterable[Row]) -> Decimal:
-            return sum((amounts[id(row)] for row in rows), _ZERO)
-
-        def without(chosen: Sequence[list[Row]]) -> dict[str, Decimal]:
-            gaps = dict(start)
-            for rows in chosen:
-                for row in rows:
-                    gaps[groups[id(row)]] -= amounts[id(row)]
-            return gaps
-
-        def agreement(chosen: Sequence[list[Row]]) -> tuple[int, int]:
-            return sum(abs(value) <= tolerance for value in without(chosen).values()), sum(map(len, chosen))
-
-        loads = [[row for row in rows if id(row) in self._reloaded] for _, rows in copies]
-        reload = max(product(*(([], rows) if rows else ([],) for rows in loads)), key=agreement)
-        gaps = without(reload)
-        dropped = {id(row) for rows in reload for row in rows}
-        rest = {name: [row for row in rows if id(row) not in dropped] for name, rows in copies}
-        left_out: dict[str, list[Row]] = {name: [] for name in rest}
-        overpaid = _ZERO
-        # When everything counted together agrees, the copies are real and any difference is between people.
-        for key in sorted({groups[id(row)] for rows in rest.values() for row in rows}) if abs(sum(gaps.values(), _ZERO)) > tolerance else []:
-            mine = [(name, sorted((row for row in rows if groups[id(row)] == key), key=lambda row: not self._same_payment(name, row))) for name, rows in rest.items()]
-            certain = [sum(self._same_payment(name, row) for row in rows) for name, rows in mine]
-
-            best = _best_cuts(gaps[key], [[amounts[id(row)] for row in rows] for _, rows in mine], certain, tolerance)
-            for (name, rows), cut in zip(mine, best):
-                left_out[name] += rows[:cut]
-                gaps[key] -= total(rows[:cut])
-            for (name, rows), cut in zip(mine, best):
-                paid = total(row for row in rows[:cut] if name in self._payees and not self._same_payment(name, row))
-                over = gaps[key] + paid if paid > 0 else -(gaps[key] + paid)
-                overpaid += max(min(abs(paid), over), _ZERO)
-        final = sum(gaps.values(), _ZERO)
-        closed = abs(final) <= tolerance
-        again = [(name, rows) for (name, _), rows in zip(sides, reload) if rows]
-        single = [(name, rows) for name, rows in left_out.items() if rows]
-        gone = {id(row) for rows in left_out.values() for row in rows}
-        counted = [(name, kept) for name, rows in rest.items() if (kept := [row for row in rows if id(row) not in gone])]
-        note = ""
-        if again and not closed:
-            note += (f" The files also contain {_count_rows(again)}. A file was probably loaded twice, so those rows were left out."
-                     f" With them the difference would be {self._show(abs(final + sum((total(rows) for _, rows in again), _ZERO)))}.")
-        if single and not closed:
-            note += (f" The files contain {_count_rows(single)}. They were left out."
-                     f" With them the difference would be {self._show(abs(final + sum((total(rows) for _, rows in single), _ZERO)))}. Check whether they are real.")
-        if counted and not closed:
-            note += (f" The files contain {_count_rows(counted)}. They were counted."
-                     f" Without them the difference would be {self._show(abs(final - sum((total(rows) for _, rows in counted), _ZERO)))}. Check whether they are real.")
-        payments = [(name, found) for name, rows in single if name in self._payees and (found := [row for row in rows if not self._same_payment(name, row)])]
-        others = [(name, found) for name, rows in single if (found := [row for row in rows if name not in self._payees or self._same_payment(name, row)])]
-        return Settled(final, closed, again, payments, others, note, overpaid, amounts)
-
-    def ask(self, kind: str, settled: Settled, where: str) -> None:
-        """Remember which comparison the left-out rows belong to."""
-        for topic, groups in (("file", settled.reloaded), ("payment", settled.payments), ("line", settled.lines)):
-            for name, rows in groups:
-                for row in rows:
-                    question = self._asked[(topic, kind, name, "" if topic == "payment" else _source(row))]
-                    question.rows[id(row)] = row
-                    question.amounts[id(row)] = abs(settled.amounts[id(row)])
-                    question.places[where] = question.places.get(where, True) and settled.closed
-                if topic == "payment":
-                    numbers = frozenset(map(id, rows))
-                    question.overpaid[numbers] = max(question.overpaid.get(numbers, _ZERO), settled.overpaid)
-
-    def report(self) -> None:
-        for (topic, kind, name, source), question in self._asked.items():
-            rows, listed = list(question.rows.values()), list(question.places)
-            affected = "; ".join(listed[:10]) + (f"; and {len(listed) - 10} more" if len(listed) > 10 else "")
-            outcome = "Without them the figures agree." if all(question.places.values()) else "They were left out of those comparisons, and any difference that remains is reported separately."
-            shown = source or f"the {name} file"
-            found = f"It contains {_count_rows([(name, rows)])}"
-            evidence = [(row, "repeats another row exactly") for row in rows]
-            fields: dict[str, Any] = {"status": "insufficient_evidence", "repeated_rows": len(rows), "affected": listed}
-            if topic == "file":
-                self._findings.add(
-                    kind, "low", f"Was {shown} loaded twice? {found}. They affect: {affected}. {outcome}"
-                    " If the file was loaded twice, load it once and run this again. If the rows are real and separate, the totals do not agree and need a closer look.",
-                    evidence, ["The rows are real and separate, and the other file is incomplete."], repeated_file=shown, **fields)
-            elif topic == "payment":
-                by_payee: dict[str, Decimal] = defaultdict(lambda: _ZERO)
-                for row in rows:
-                    by_payee[self._payees[name](row)] += question.amounts[id(row)]
-                payees = list(by_payee)
-                details = ", ".join(f"{payee} {self._show(amount)}" for payee, amount in list(by_payee.items())[:10]) + (f" and {len(payees) - 10} more" if len(payees) > 10 else "")
-                overpaid = sum(question.overpaid.values(), _ZERO)
-                self._findings.add(
-                    kind, "medium", f"Was this paid twice? {details}. The records contain {_count_rows([(name, rows)])}. They affect: {affected}. {outcome}"
-                    f" If the money left the bank twice, {self._show(overpaid)} was overpaid. Check the bank statement, and ask for it back if so. If it left once, remove the repeated row and run this again.",
-                    evidence, ["The payment was made once and the export lists it twice.", "The payments are real and separate, and the other file is incomplete."],
-                    amount=overpaid if overpaid else None, paid_twice_to=payees, **fields)
-            else:
-                worth = self._show(sum(question.amounts.values(), _ZERO))
-                self._findings.add(
-                    kind, "low", f"Are the repeated rows in {shown} real? {found}, worth {worth}. They affect: {affected}. {outcome}"
-                    " Two equal lines can both be real, so check the documents. If a row was entered by mistake, remove it and run this again.",
-                    evidence, ["The rows are real and separate, and the other file is incomplete."], repeated_lines_in=shown, **fields)
-
-
-def _best_cuts(gap: Decimal, sides: Sequence[Sequence[Decimal]], certain: Sequence[int], tolerance: Decimal) -> tuple[int, ...]:
-    """Say how many repeated rows to leave out of each side: the fewest that agree, or else the smallest difference.
-
-    Certain counts the rows, listed first, that are surely not a second payment. They stay only when that makes the figures agree.
-    """
-    def rank(cuts: Sequence[int]) -> tuple[int, Decimal, int]:
-        size = abs(gap - sum((sum(values[:cut], _ZERO) for values, cut in zip(sides, cuts)), _ZERO))
-        return (0, _ZERO, sum(cuts)) if size <= tolerance else (1 + any(cut < least for cut, least in zip(cuts, certain)), size, sum(cuts))
-
-    # A long list is taken whole or not at all, which keeps the number of combinations small.
-    return min(product(*(range(len(values) + 1) if len(values) <= 10 else sorted({0, least, len(values)}) for values, least in zip(sides, certain))), key=rank)
-
-
-def _source(row: Row) -> str:
-    return str(row.get("_source_file") or row.get("file") or "")
-
-
-def _count_rows(groups: Sequence[tuple[str, Sequence[Row]]]) -> str:
-    return " and ".join(f"{len(rows)} {name} row(s) that repeat another row exactly ({_name_rows(rows)})" for name, rows in groups)
 
 
 @dataclass
@@ -644,6 +406,8 @@ class RecordReader:
 
 _ENTITY_IDS = ("entity_id", "legal_entity_id", "company_id")
 _ENTITY_NAMES = ("entity", "entity_name", "legal_entity", "company_name", "company")
+_SAME_NAME = 0.9
+ENTITY_FIELDS = (*_ENTITY_IDS, *_ENTITY_NAMES)
 
 
 def clean_name(value: Any) -> str:
@@ -663,7 +427,7 @@ class EntityIndex:
     def __init__(self, rows: Iterable[Row]) -> None:
         ids_of_name: dict[str, set[str]] = defaultdict(set)
         self._labels: dict[str, str] = {}
-        named: set[str] = set()
+        self._named = named = set[str]()
         rows = list(rows)
         for row in rows:
             identity, name = first_supplied(row, *_ENTITY_IDS), first_supplied(row, *_ENTITY_NAMES)
@@ -690,6 +454,19 @@ class EntityIndex:
     def label(self, key: str | None) -> str:
         return self._labels.get(key or "", "")
 
+    def belongs(self, row: Row, key: str) -> bool | None:
+        """Say whether a row is about this company. None means that it may be: the row or the key does not name one clearly."""
+        found = self.key(row)
+        if found == key or (len(self._labels) < 2 and not (found and key)):
+            return True
+        if not found or not key:
+            return None
+        one, two = sorted((found, key))
+        if one.startswith("id:") and two.startswith("name:"):
+            # An ID that no row names can belong to a company that another file only names.
+            return None if one not in self._named or name_similarity(self.label(one), self.label(two)) >= _SAME_NAME else False
+        return None if one.startswith("name:") and name_similarity(self.label(one), self.label(two)) >= _SAME_NAME else False
+
     def similar_names(self) -> list[tuple[str, str]]:
         """List companies kept apart although their names look alike and no ID separates them."""
         keys = sorted(self._labels)[:200]
@@ -697,7 +474,7 @@ class EntityIndex:
             (self._labels[left], self._labels[right])
             for index, left in enumerate(keys) for right in keys[index + 1:]
             if (left.startswith("name:") or right.startswith("name:"))
-            and name_similarity(self._labels[left], self._labels[right]) >= 0.9
+            and name_similarity(self._labels[left], self._labels[right]) >= _SAME_NAME
         ]
 
 
@@ -737,7 +514,7 @@ def pair_scopes(
 
     def blocked(rows: list[tuple[Row, bool]], keys: list[str | None], what: str, where: str) -> None:
         blank = [row for (row, _), key in zip(rows, keys) if key is None]
-        limits.add(f"{code}_{what}_unknown: {len(blank)} {topic} row(s){where} have no {what} although other rows do ({_name_rows(blank)}),"
+        limits.add(f"{code}_{what}_unknown: {len(blank)} {topic} row(s){where} have no {what} although other rows do ({name_rows(blank)}),"
                    f" so it is not clear where they belong. No {topic} comparison was made{where}. Fill in the {what} on every row.")
 
     entity_keys = [entities.key(row) for row, _ in tagged]
@@ -801,6 +578,63 @@ def negative_provision(findings: FindingsBuilder, limits: Limitations, row: Row,
                  " Confirm which sign your books use for a tax charge, then compare the figures again. No amount is given until then.",
                  [(row, f"provision={provision}")], ["Many ledgers show a tax charge as a negative figure. A tax credit or refund would also be negative."], entity=entity, status="insufficient_evidence", **fields)
     return True
+
+
+@dataclass
+class RegistrationEvidence:
+    """What every loaded file says about one company's tax registration."""
+
+    # The company's own registration numbers as written, good or bad.
+    numbers: list[str] = field(default_factory=list)
+    # Rows that show it is registered, and rows that only suggest it, each with the reason.
+    proof: list[tuple[Row, str]] = field(default_factory=list)
+    hints: list[tuple[Row, str]] = field(default_factory=list)
+    # Rows that belong to the company and may carry its registration date.
+    rows: list[Row] = field(default_factory=list)
+
+    @staticmethod
+    def told(found: Sequence[tuple[Row, str]]) -> str:
+        """Name each reason once, with the first row that gives it."""
+        reasons: dict[str, Row] = {}
+        for row, reason in found:
+            reasons.setdefault(reason, row)
+        return "; ".join(f"{reason} ({row_reference(row)})" for reason, row in reasons.items())
+
+
+def registration_evidence(entities: EntityIndex, key: str, *, revenue: Sequence[Row], returns: Sequence[Row], books: Sequence[Row], others: Sequence[Row],
+                          own_fields: tuple[str, ...], plain_fields: tuple[str, ...], valid: Callable[[str], bool], number_name: str,
+                          sales_vat: Callable[[Row], Decimal | None]) -> RegistrationEvidence:
+    """Decide from all files whether a company looks registered for VAT.
+
+    Its own good number, a VAT return or a stated registration is proof. The same on a row that may be
+    another company's, a number that does not say whose it is, and VAT charged to customers are hints.
+    A plain number column is the company's own on its return, a supplier's or customer's in the books, and unclear on revenue.
+    """
+    found = RegistrationEvidence()
+    for name, rows in (("revenue", revenue), ("return", returns), ("books", books), ("other", others)):
+        for row in rows:
+            mine = entities.belongs(row, key)
+            if mine is False:
+                continue
+            reasons = [f"a VAT return is loaded for {'it' if mine else 'a company that may be this one'}"] if name == "return" else []
+            own = first_supplied(row, *own_fields, *(plain_fields if name in {"return", "other"} else ()))
+            if not is_blank_label(own):
+                number = without_decimal(own)
+                if mine:
+                    found.numbers.append(number)
+                if valid(number):
+                    reasons.append(f"its own {number_name} is recorded" if mine else f"a {number_name} is recorded for a company that may be this one")
+            if yes_no(row.get("vat_registered")):
+                reasons.append("it is marked as registered for VAT" if mine else "a company that may be this one is marked as registered for VAT")
+            (found.proof if mine else found.hints).extend((row, reason) for reason in reasons)
+            if mine:
+                found.rows.append(row)
+            plain = first_supplied(row, *plain_fields)
+            if name == "revenue" and not reasons and not is_blank_label(plain) and (valid(without_decimal(plain)) or lost_digits(plain)):
+                found.hints.append((row, f"the revenue file has a {number_name} but does not say whose it is"))
+            if (name == "revenue" or (name == "books" and trade_side(first_supplied(row, *SIDE_FIELDS)) == OUTPUT)) and (charged := sales_vat(row)) is not None and charged > 0:
+                found.hints.append((row, "VAT was charged on sales"))
+    return found
 
 
 @dataclass

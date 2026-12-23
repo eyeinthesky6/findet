@@ -480,6 +480,43 @@ def test_two_corrections_to_one_profit_are_added_together(shop: Path) -> None:
     assert "would be a profit of 15,000 after correcting all of them" in _refused(_ask(shop, told % "Partly corrected", figures))
 
 
+@pytest.mark.parametrize(("own", "other", "net", "before", "after"), [
+    ("2100,Fuel card payable", "4000,Rental income", "{Sales} - {Wages} + {Other}", "110,000", "107,000"),  # Money owed was entered as income.
+    ("4000,Fuel card income", "2100,Deposits held", "{Sales} - {Wages} + {Own}", "111,000", "114,000"),  # Income was entered as money owed.
+    ("5000,Fuel card cost", "1500,Prepaid items", "{Sales} - {Wages} - {Own}", "49,000", "46,000"),  # A cost was entered as an asset.
+    ("5000,Fuel card cost", "5100,Rent cost", "{Sales} - {Wages} - {Own} - {Other}", "19,000", ""),  # Between two costs the profit stays the same.
+])
+def test_the_corrected_profit_goes_the_right_way(shop: Path, own: str, other: str, net: str, before: str, after: str) -> None:
+    credit = own[0] in "24"
+    mine, theirs = own[:4], other[:4]
+    side = "Credit" if credit else "Debit"
+
+    def line(account: str, amount: int) -> str:
+        return f"{account},,{amount}\n" if credit else f"{account},{amount},\n"
+
+    def post(code: str, amount: int, ref: str) -> str:
+        return f"2026-06-01,{'1000' if credit else code},{code if credit else '1000'},{amount},{ref}\n"
+
+    _write(shop, "trial.csv", "Account,Account_Name,Debit,Credit\n4900,Sales,,90000\n5900,Wages,10000,\n" + line(own, 31000) + line(other, 30000))
+    _write(shop, "journal.csv", "Date,Debit_Account,Credit_Account,Amount,Ref\n" + post(mine, 11000, "FC-1") + post(mine, 20000, "FC-2") + post(theirs, 3000, "FC-3") + post(theirs, 27000, "XX-1"))
+    _write(shop, "fuel_card.csv", "Date,Name,Amount,Ref\n2026-06-01,Ann Lee,11000,FC-1\n2026-06-01,Bo Park,20000,FC-2\n2026-06-01,Cy Dale,3000,FC-3\n")
+    figures = [{"label": label, "from": "trial.csv", "column": column, "where": {"Account": code}}
+               for label, column, code in (("Sales", "Credit", "4900"), ("Wages", "Debit", "5900"), ("Own", side, mine), ("Other", side, theirs))]
+    figures += [{"label": "Register", "from": "fuel_card.csv", "sum": "Amount"}, {"label": "Gap", "calc": "{Register} - {Own}"}, {"label": "Net result", "calc": net}]
+    told = "June made a profit of {Net result}. Items of {Gap} were entered in the wrong account"
+    plain = _ask(shop, told + ".", figures)
+    if not after:
+        assert plain["passed"], plain
+        assert before in plain["owner_text"]
+        return
+    assert f"would be a profit of {after} after correcting it" in _refused(plain)
+    figures.append({"label": "Corrected result", "calc": f"{{Net result}} {'+' if after > before else '-'} {{Gap}}"})
+    result = _ask(shop, told + ", so it is {Corrected result} after correcting them.", figures)
+    assert result["passed"], result
+    digits = result["owner_text"].replace(",", "")
+    assert before.replace(",", "") in digits and after.replace(",", "") in digits
+
+
 def test_the_gap_is_not_told_by_the_same_number_about_something_else(shop: Path) -> None:
     for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
         _write(shop, name, text)

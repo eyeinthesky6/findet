@@ -185,8 +185,8 @@ class Difference(NamedTuple):
     account_rows: tuple[int, ...]
     gap: Decimal
     text: str
-    # What the period's profit changes by if the file is right and an income or cost account holds the other side.
-    profit_change: Decimal
+    # What the ledger account changes by, debit less credit, if the file is right.
+    account_change: Decimal
 
 
 def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measures: dict[str, dict[str, Decimal]]) -> list[Difference]:

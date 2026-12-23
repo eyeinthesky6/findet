@@ -1438,7 +1438,7 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
     issues = []
     leaves = [leaf for f in used for leaf in _leaves(f, by_label) if "path" in leaf]
     # Every correction to one profit counts together. Two files that disagree with the same account give one correction.
-    corrections: dict[str, dict[tuple[str, tuple[int, ...]], tuple[Difference, Trace]]] = {}
+    corrections: dict[str, dict[tuple[str, tuple[int, ...]], tuple[Difference, Trace, Decimal]]] = {}
 
     def amounts_in(part: str) -> set[Decimal]:
         return {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", part) if (v := number(t)) is not None}
@@ -1455,21 +1455,29 @@ def _difference_problems(used: list[Row], by_label: dict[str, Row], root: Path, 
                     or leaf["path"] == book and leaf["rows"] and (set(leaf["rows"]) <= touched or wrong & set(leaf["rows"])) for leaf in leaves)
         if not about or len(reasons.get(lead.file.casefold(), "")) >= 15:
             continue
-        # The profit uses the account that holds the misplaced postings, so its corrected size is plain arithmetic.
-        profit = next((f for f in used if f.get("result_sign") and any(leaf.get("path") == book and wrong & set(leaf["rows"]) for leaf in _leaves(f, by_label))), None)
-        if profit and trace:
-            corrections.setdefault(profit["label"], {}).setdefault((lead.book, tuple(sorted(touched))), (lead, trace))
+        if trace:
+            # Only a profit taken straight from the ledger needs correcting. One that already uses other records is the correction.
+            for profit in (f for f in used if f.get("result_sign") and all(leaf.get("path") == book for leaf in _leaves(f, by_label))):
+                inside = {row for leaf in _leaves(profit, by_label) if leaf.get("path") == book for row in leaf["rows"]}
+                # Moving postings between two accounts changes the profit only when the profit counts one of them and not the other.
+                if wrong <= inside and not touched & inside:
+                    change = lead.account_change
+                elif touched <= inside and not wrong & inside:
+                    change = -lead.account_change
+                else:
+                    continue
+                corrections.setdefault(profit["label"], {}).setdefault((lead.book, tuple(sorted(touched))), (lead, trace, change))
         if lead.gap in told:
             continue
         issues.append({"kind": "difference_not_told", "detail":
                        f"The records behind this answer disagree. {lead.text} {trace.text + ' ' if trace else ''}Tell the owner the gap and what it means, using a figure "
                        f"for it. If it does not matter here, add \"differences\": {{\"{lead.file}\": \"the reason\"}}."})
     for label, found in corrections.items():
-        change = sum((lead.profit_change for lead, _ in found.values()), Decimal(0))
+        change = sum((moved for *_, moved in found.values()), Decimal(0))
         corrected = Decimal(by_label[label]["result"]) + change
-        if not any(abs(abs(corrected) - v) <= 1 for v in given):
+        if change and not any(abs(abs(corrected) - v) <= 1 for v in given):
             told_already = {i["detail"] for i in issues}
-            why = " ".join(f"{lead.text} {trace.text}" for lead, trace in found.values() if not any(lead.text in d for d in told_already))
+            why = " ".join(f"{lead.text} {trace.text}" for lead, trace, _ in found.values() if not any(lead.text in d for d in told_already))
             issues.append({"kind": "corrected_profit_not_told", "detail":
                            f"{why} So '{label}' would be a {'loss' if corrected < 0 else 'profit'} of {_number_text(abs(corrected), 'XXX')} after correcting "
                            f"{'it' if len(found) == 1 else 'all of them'}. Give the owner both, with a figure such as "

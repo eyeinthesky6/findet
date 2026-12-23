@@ -432,6 +432,13 @@ def test_a_difference_behind_the_answer_is_traced_and_told(shop: Path, currency:
     assert _ask(shop, "Deposits held are {Deposits} in June.", HELD, differences=reason, **more)["passed"]
 
 
+def test_an_overall_answer_is_asked_for_the_corrected_profit(shop: Path) -> None:
+    for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
+        _write(shop, name, text)
+    needs = _ask(shop, "", HELD, "How are we doing?")["answer_must"]
+    assert "4000 Rental income is misstated by 3,000" in needs[-1] and "profit or loss after correcting it" in needs[-1]
+
+
 def test_an_untraced_difference_is_told_without_a_cause(shop: Path) -> None:
     _write(shop, "trial.csv", DEPOSIT_TRIAL)
     _write(shop, "driver_deposits.csv", REGISTER)

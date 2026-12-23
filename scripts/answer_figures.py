@@ -1515,7 +1515,8 @@ def overall_needs(root: Path) -> list[str]:
         how = ". There is no ledger or trial balance in the folder, so say that you cannot tell and why."
     cash = ("Say how much of the bank balance is really the owner's: subtract " + ", ".join(held[:4]) + ", which the business holds for others.") if held else (
         "Give the bank balance, less any money held for others.")
-    return [profit + how, cash, "Give one priority and its reason, such as 'First, ... because ...'."]
+    corrected = [f"{trace.text} If that is an income or cost account, also give the profit or loss after correcting it." for _, trace in differences(root) if trace]
+    return [profit + how, cash, "Give one priority and its reason, such as 'First, ... because ...'.", *corrected]
 
 
 def overall_problems(text: str, used: list[Row], by_label: dict[str, Row], root: Path) -> list[Row]:

@@ -798,7 +798,7 @@ class NumberedLineTests(unittest.TestCase):
     def test_two_equal_sales_tax_lines_are_both_counted(self) -> None:
         for name in self.NAMES:
             with self.subTest(name=name):
-                books = [book("165", **{name: "1"}), book("165", row=3, **{name: "2"})]
+                books = [{**book("165"), name: "1"}, {**book("165", row=3), name: "2"}]
                 self.assertEqual(amounts(audit(sales_tax_books=books, sales_tax_returns=[filed("165")])), ["165.00"])
 
 

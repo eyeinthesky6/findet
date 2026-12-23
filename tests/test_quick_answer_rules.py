@@ -16,6 +16,7 @@ import answer_wording  # noqa: E402
 import discover  # noqa: E402
 import finance_memory  # noqa: E402
 import quick_answer  # noqa: E402
+import review_report  # noqa: E402
 
 TRIAL = ("Account,Account_Name,Debit,Credit\n1000,Bank account,\"90,000\",\n2100,Customer deposits held,,\"30,000\"\n3000,Owner capital,,\"72,000\"\n"
          "4000,Sales,,\"50,000\"\n5000,Wages,\"40,000\",\n5100,Rent,\"22,000\",\n")
@@ -364,7 +365,12 @@ def test_each_file_is_scanned_for_dates_once_per_version(shop: Path, monkeypatch
     _write(shop, "notes.csv", "Item,Value\nCounter float,250\n")
     scans: list[int] = []
     scan = answer_figures._columns_with_dates
-    monkeypatch.setattr(answer_figures, "_columns_with_dates", lambda headers, rows: scans.append(1) or scan(headers, rows))
+
+    def counted(headers: Any, rows: Any) -> Any:
+        scans.append(1)
+        return scan(headers, rows)
+
+    monkeypatch.setattr(answer_figures, "_columns_with_dates", counted)
     for _ in range(40):
         assert answer_figures.source_months(shop / "records" / "notes.csv") == ["2026-06"]
     assert 0 < len(scans) <= 3
@@ -387,7 +393,7 @@ def test_changed_added_and_removed_files_are_never_answered_from_an_old_scan(sho
 
 def test_a_file_changed_between_calculation_and_review_is_refused(shop: Path, monkeypatch: Any) -> None:
     _sales(shop, 6)
-    review = quick_answer.review_case_deliverables
+    review = review_report.review_case_deliverables
 
     def change_then_review(**kwargs: Any) -> dict[str, Any]:
         _sales(shop, 6, amount=200)

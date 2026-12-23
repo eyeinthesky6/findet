@@ -636,6 +636,10 @@ def reviewed_lines(text: str, manifest: dict[str, Any], journal: list[dict[str, 
     return text[:-len(suffix)], len(lines)
 
 
+# 23,16,300 and 2,316,300 are both grouped numbers.
+GROUPED_NUMBER = r"\d{1,3}(?:(?:,\d{2})*,\d{3}|(?:,\d{3})+)(?:\.\d+)?"
+
+
 def _strip_unverified_quantity_text(
     text: str, mentions: list[dict[str, Any]], checked: int,
     verified_lines: set[str] | None, references: list[re.Match[str]] | None, *, business: str = ""
@@ -656,6 +660,13 @@ def _strip_unverified_quantity_text(
     # A requested planning horizon is a scope, not evidence of actual runway or age.
     text = re.sub(r"\b(?:obtain|request|review|check|forecast|show|list)\s+"
                   r"(?:the\s+)?next\s+[1-9]\d{0,2}\s+(?:days?|weeks?|months?)\b", "", text, flags=re.I)
+    # Numbers that only order a list, counting up from 1.
+    expected = 1
+    for item in list(re.finditer(r"(?m)^[ \t]*(\d{1,2})[.)](?=[ \t]+\S)", text)):
+        if int(item[1]) == expected:
+            text = text[:item.start()] + " " * len(item[0]) + text[item.end():]
+            expected += 1
+    text = re.sub(r"(?<![\w/-])\d{1,2}/\d{1,2}/\d{4}(?![\w/-])", "", text)
     text = re.sub(r"\b(?:part|page|section|row|column)\s+#?\d+\b", "", text, flags=re.I)
     text = re.sub(r"\b\d{4}-\d\d(?:-\d\d)?\b", "", text)
     month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*"
@@ -669,7 +680,7 @@ def _strip_unverified_quantity_text(
     text = re.sub(r"\b(?:EV|F|INP|H|T)-\d+\b", "", text)
     # Grouped numbers (1,000-style) checked separately by ambiguous_owner_number; suppress here
     # to avoid double-flagging the same token.
-    text = re.sub(r"(?<![\w/-])\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?(?![\w/-])", "", text)
+    text = re.sub(rf"(?<![\w/-]){GROUPED_NUMBER}(?![\w/-])(?!,\d)", "", text)
     return text
 
 
@@ -681,16 +692,12 @@ def unverified_quantity(text: str, mentions: list[dict[str, Any]], checked: int,
     return bool(re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", stripped, re.I))
 
 
-def first_unverified_quantity_text(text: str, mentions: list[dict[str, Any]], checked: int,
-                                   verified_lines: set[str] | None = None,
-                                   references: list[re.Match[str]] | None = None,
-                                   *, business: str = "") -> str:
-    """Return the first offending token that triggers unsupported_quantity, or empty string."""
+def unverified_quantity_texts(text: str, mentions: list[dict[str, Any]], checked: int,
+                              verified_lines: set[str] | None = None,
+                              references: list[re.Match[str]] | None = None,
+                              *, business: str = "") -> list[str]:
+    """Return every number that triggers unsupported_quantity, each with a few words around it."""
     stripped = _strip_unverified_quantity_text(text, mentions, checked, verified_lines, references, business=business)
-    m = re.search(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", stripped, re.I)
-    if not m:
-        return ""
-    # Return a short context window around the match from the stripped text
-    start = max(0, m.start() - 15)
-    end = min(len(stripped), m.end() + 15)
-    return stripped[start:end].strip()
+    return list(dict.fromkeys(
+        " ".join(stripped[stripped.rfind(" ", 0, max(0, m.start() - 15)) + 1:m.end() + 15].split())
+        for m in re.finditer(r"(?<![\w])\d+(?:[.,]\d+)*(?![\w])|%|\bpercent\b", stripped, re.I)))

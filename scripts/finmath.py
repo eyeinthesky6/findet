@@ -30,7 +30,7 @@ from typing import Any
 from security_guard import validate_safe_input_file
 
 FINDET_VERSION = "1.6.0"
-ENGINE_REVISION = 1  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
+ENGINE_REVISION = 4  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
 ENGINE_TAG = f"findet-v{FINDET_VERSION}+r{ENGINE_REVISION}"
 VALID_FINDING_STATUS = (
     "verified_discrepancy",
@@ -910,6 +910,14 @@ def require_single_currency(rows: Iterable[dict[str, Any]], default_currency: st
     if len(currencies) > 1:
         raise FinDataError("This check requires one reporting currency. Supply separate exports per currency or converted records.")
     return next(iter(currencies)) if currencies else resolve_currency({}, default_currency)
+
+
+def material_floor(stated: Decimal | None, amounts: Iterable[Decimal]) -> Decimal:
+    """Smallest difference worth raising: the owner's own limit, or 1% of the largest line under review.
+
+    A share of the business's own figures works in any currency and at any size. A fixed amount does not.
+    """
+    return stated if stated is not None else max((abs(a) for a in amounts), default=Decimal(0)) / 100
 
 
 def make_check_result(

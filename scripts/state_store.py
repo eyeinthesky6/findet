@@ -472,6 +472,7 @@ class FinDetStateStore:
         cid = str(company_id or "").strip()
         if not cid:
             raise FinDataError("company_id cannot be empty.")
+        stated_currency = str(default_currency or "").strip().upper() or "UNSPECIFIED"
         mode = str(interaction_mode or "simple").strip().lower()
         if mode not in _VALID_INTERACTION_MODES:
             raise FinDataError(f"Invalid interaction_mode '{mode}'.")
@@ -480,6 +481,8 @@ class FinDetStateStore:
             conn.execute("BEGIN IMMEDIATE")
             existing = conn.execute("SELECT * FROM companies WHERE company_id = ?;", (cid,)).fetchone()
             if existing:
+                if stated_currency == "UNSPECIFIED":
+                    stated_currency = str(existing["default_currency"])  # Silence never erases a known currency.
                 if jurisdictions is None:
                     jurisdictions = json.loads(existing["jurisdictions_json"])
                 if entities is None:
@@ -489,7 +492,7 @@ class FinDetStateStore:
                 if interaction_mode is None:
                     mode = existing["interaction_mode"]
                 if (existing["name"] != str(name or cid).strip()
-                        or existing["default_currency"] != str(default_currency or "INR").strip().upper()
+                        or existing["default_currency"] != stated_currency
                         or json.loads(existing["jurisdictions_json"]) != jurisdictions
                         or json.loads(existing["entities_json"]) != entities
                         or json.loads(existing["business_lines_json"]) != business_lines
@@ -516,7 +519,7 @@ class FinDetStateStore:
                 (
                     cid,
                     str(name or cid).strip(),
-                    str(default_currency or "INR").strip().upper(),
+                    stated_currency,
                     json.dumps(jurisdictions or []),
                     json.dumps(entities or []),
                     json.dumps(business_lines or []),
@@ -998,7 +1001,8 @@ class FinDetStateStore:
     def company_defaults(self, company_id: str) -> dict[str, str]:
         with self._connect() as conn:
             row = conn.execute("SELECT name, default_currency FROM companies WHERE company_id=?", (company_id,)).fetchone()
-        return dict(row) if row else {}
+        # A company saved before its currency was known has none to offer.
+        return {**dict(row), "default_currency": "" if row["default_currency"] == "UNSPECIFIED" else row["default_currency"]} if row else {}
 
     def legacy_finding_keys(self, company_id: str, case_id: str) -> tuple[set[str], set[str]]:
         """Retain existing references only for their original case. New finding IDs are case-local."""
@@ -2237,6 +2241,7 @@ class FinDetStateStore:
             comp = conn.execute("SELECT company_id, name, default_currency, interaction_mode FROM companies WHERE company_id = ?;", (company_id,)).fetchone()
             if not comp:
                 raise FinDataError(f"Unknown company_id '{company_id}'.")
+            comp = {**dict(comp), "default_currency": "" if comp["default_currency"] == "UNSPECIFIED" else comp["default_currency"]}
             goals = [dict(r) for r in conn.execute(
                 "SELECT goal_id, title, category, target_value, target_date, priority, source_type FROM goals WHERE company_id = ? AND status = 'active' ORDER BY priority ASC;",
                 (company_id,),
@@ -2481,7 +2486,7 @@ class FinDetStateStore:
                  datetime.fromisoformat(when).replace(tzinfo=timezone.utc).timestamp()) if when else float("inf"),
                 0 if item.get("goal_aligned") else 1,
                 int(item.get("_rank_priority", 5)),
-                -abs(imp) if item["currency"] == comp["default_currency"] else Decimal("0"),
+                -abs(imp) if comp["default_currency"] and item["currency"] == comp["default_currency"] else Decimal("0"),
                 trust_order.get(str(item.get("trust_status")), 9),
                 str(item["inbox_id"]),
             )
@@ -2604,7 +2609,10 @@ class FinDetStateStore:
                 amt_dec = parse_optional_decimal(value_amount, "value_amount")
                 if amt_dec is None or amt_dec < 0:
                     raise FinDataError("value_amount must be a non-negative Decimal.")
-                cur = str(currency or "INR").strip().upper()
+                company = conn.execute("SELECT default_currency FROM companies WHERE company_id=?", (company_id,)).fetchone()
+                cur = str(currency or (company and company["default_currency"]) or "").strip().upper()
+                if cur in {"", "UNSPECIFIED"}:
+                    raise FinDataError("Give the currency of value_amount. The company has none recorded.")
                 require_amount_currency(value_amount, cur, "Value ledger amount")
                 linked = conn.execute("SELECT currency FROM decisions WHERE company_id=? AND decision_id=?",
                                       (company_id, decision_id)).fetchone()
@@ -2841,7 +2849,7 @@ def main(argv: list[str] | None = None) -> int:
     p_out.add_argument("--lesson", default="")
     p_out.add_argument("--value-category", default="")
     p_out.add_argument("--value-amount", default="")
-    p_out.add_argument("--currency", default="INR")
+    p_out.add_argument("--currency", default="", help="Defaults to the company currency.")
     p_out.add_argument("--evidence-locator", default="")
 
     p_sm = sub.add_parser("save-mapping", help="Persist a company semantic mapping (column preset, COA role, etc.) in SQLite.")
@@ -2852,7 +2860,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sm.add_argument("--mapping-json", required=True)
     p_sm.add_argument("--source-status", default="user_confirmed", choices=sorted(_VALID_MAPPING_STATUS))
     p_sm.add_argument("--provenance", default="")
-    p_sm.add_argument("--currency", default="INR")
+    p_sm.add_argument("--currency", default="", help="Company currency, when it is known.")
 
     p_lm = sub.add_parser("list-mappings", help="List learned company semantic mappings from SQLite.")
     p_lm.add_argument("--store-dir", required=True)
@@ -2870,7 +2878,7 @@ def main(argv: list[str] | None = None) -> int:
     p_sg.add_argument("--priority", type=int, default=1)
     p_sg.add_argument("--source-type", default="explicit_management")
     p_sg.add_argument("--status", default="active", choices=("active", "achieved", "paused", "archived"))
-    p_sg.add_argument("--currency", default="INR")
+    p_sg.add_argument("--currency", default="", help="Company currency, when it is known.")
 
     p_gl = sub.add_parser("goals", help="List persisted company goals.")
     p_gl.add_argument("--store-dir", required=True)

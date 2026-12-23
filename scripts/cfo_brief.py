@@ -32,6 +32,8 @@ from finmath import (  # noqa: E402
     load_json_object,
     load_records,
     make_citation,
+    material_floor,
+    parse_decimal,
     parse_optional_decimal,
     protect_inputs,
     quantize_money,
@@ -299,7 +301,7 @@ def _compute_budget_variance(
     coa: dict[str, str],
     currency: str,
     variance_pct: Decimal,
-    min_variance_amount: Decimal,
+    min_variance_amount: Decimal | None,
     has_stale: bool,
 ) -> dict[str, Any] | None:
     """Compare scoped budget vs actual rows, reusing FPA price/volume bridge where quantities exist."""
@@ -335,10 +337,13 @@ def _compute_budget_variance(
                 "actual": fmt_report_amount(a_val, currency),
                 "variance": fmt_report_amount(diff, currency),
                 "variance_pct": str(_q2(pct)) if pct is not None else None,
-                "material_outlier": bool(diff) and abs(diff) >= min_variance_amount and (pct is None or pct >= variance_pct),
                 "direction": "favorable" if favorable else "unfavorable",
                 "citations": [make_citation(budget_rows[0], f"budget {key}"), make_citation(pnl_rows[0], f"actual {key}")],
             })
+        floor = material_floor(min_variance_amount, [Decimal(it[side]) for it in outliers for side in ("budget", "actual")])
+        for it in outliers:
+            pct_text, change = it["variance_pct"], abs(Decimal(it["variance"]))
+            it["material_outlier"] = bool(change) and change >= floor and (pct_text is None or Decimal(pct_text) >= variance_pct)
         outliers.sort(key=lambda it: abs(Decimal(it["variance"])), reverse=True)
         return {
             "currency": currency,
@@ -556,7 +561,7 @@ def build_cfo_brief(
     coa_roles: dict[str, str] | None = None,
     side_map: dict[str, str] | None = None,
     variance_pct: Decimal | str = Decimal("15"),
-    min_variance_amount: Decimal | str = Decimal("10000"),
+    min_variance_amount: Decimal | str | None = None,
     jurisdiction: str = "",
     registration_id: str | None = None,
     margin_drop_pp: Decimal | str | None = None,
@@ -584,7 +589,9 @@ def build_cfo_brief(
     budget_rows = _scope_brief_rows(budget_rows, entity=entity, period=period, source="Budget", limitations=limitations, **dimensions)
     ar_ap_rows = _scope_brief_rows(ar_ap_rows, entity=entity, period=period, source="AR/AP", limitations=limitations, **dimensions)
     combined = [*pnl_rows, *budget_rows, *ar_ap_rows]
-    cur = require_single_currency(combined, default_currency=currency) if combined else (currency.strip().upper() or "INR")
+    if not combined and not currency.strip():
+        raise FinDataError("Give the currency of these figures. The records supplied do not state one.")
+    cur = require_single_currency(combined, default_currency=currency) if combined else currency.strip().upper()
     if currency.strip() and cur != currency.strip().upper():
         raise FinDataError("The CFO inputs must match the requested currency.")
     require_amount_currency(cash_balance, cur, "Cash")
@@ -957,8 +964,8 @@ def build_cfo_brief(
                             prior_facts.setdefault(str(r["metric_key"]), Decimal(str(r["value_decimal"])))
 
     var_pct_dec = parse_optional_decimal(variance_pct, "variance_pct", default=Decimal("15"))
-    min_var_dec = parse_optional_decimal(min_variance_amount, "min_variance_amount", default=Decimal("10000"))
-    if var_pct_dec < 0 or min_var_dec < 0:
+    min_var_dec = None if min_variance_amount in (None, "") else parse_decimal(min_variance_amount, "min_variance_amount")
+    if var_pct_dec < 0 or (min_var_dec is not None and min_var_dec < 0):
         raise FinDataError("Budget variance thresholds must be nonnegative.")
     budget_variance = _compute_budget_variance(
         budget_rows=budget_rows,
@@ -1387,7 +1394,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--side-map", default="", help="Optional JSON string/file mapping custom AR/AP side labels to AR/AP.")
     p.add_argument("--variance-pct", default="15", help="Material budget variance %% threshold (default 15).")
     p.add_argument("--margin-drop-pp", help="Optional confirmed margin decline threshold in percentage points.")
-    p.add_argument("--min-variance-amount", default="10000", help="Material minimum monetary budget variance (default 10000).")
+    p.add_argument("--min-variance-amount", default=None, help="Smallest budget difference to mark as material. Defaults to 1%% of the largest budget or actual line.")
     p.add_argument("--out", default="", help="Save a .md briefing or a structured JSON result. Standard output remains JSON.")
     return p
 

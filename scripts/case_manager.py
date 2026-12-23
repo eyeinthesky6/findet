@@ -3738,7 +3738,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_goal.add_argument("--priority", type=int, default=1)
     p_goal.add_argument("--source-type", default="explicit_management")
     p_goal.add_argument("--status", default="active", choices=("active", "achieved", "paused", "archived"))
-    p_goal.add_argument("--currency", default="INR")
+    p_goal.add_argument("--currency", default="", help="Company currency. Left unspecified when not given.")
 
     p_goals = sub.add_parser("goals", help="List persisted management goals for a case or company.")
     p_goals.add_argument("--case-dir", default="")
@@ -3817,7 +3817,7 @@ def sync_case_to_state_store(
     saved = store.company_defaults(resolved_company)
     case_currency = (case_meta.get("review_scope") or {}).get("currency")
     resolved_currency = str(currency or case_currency or manifest.get("default_currency") or case_meta.get("default_currency")
-                            or (saved and saved["default_currency"]) or "INR").strip() or "INR"
+                            or (saved and saved["default_currency"]) or "").strip() or "UNSPECIFIED"
     if not saved or not preserve_existing_company:
         resolved_name = str(
             company_name or (saved and saved["name"]) or manifest.get("title") or case_meta.get("business")
@@ -3826,7 +3826,7 @@ def sync_case_to_state_store(
         store.upsert_company(
             company_id=resolved_company,
             name=resolved_name,
-            default_currency=currency or (saved["default_currency"] if saved else resolved_currency),
+            default_currency=currency or (saved and saved["default_currency"]) or resolved_currency,
             interaction_mode=interaction_mode or None,
         )
 

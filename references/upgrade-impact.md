@@ -122,6 +122,56 @@ about it, and in what order.
     "order": 9,
     "engine_revision": 1,
     "detect": "Journal discover_inspect_brief entries before 2026-12-22 that show repeat_leads=[] or no observed_months. Re-run discover.py inspect --brief on the same folder. If repeat_leads is now non-empty or observed_months appears for a DD-MM-YYYY date column, treat the new leads as open and investigate before closing the case."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The UK, UAE and US statutory checks were rewritten around dated rules with official sources, new inputs, and shared handling of credit notes, registration numbers, repeated rows, provision signs and very large numbers.",
+    "affects": "Earlier uk-audit, uae-audit and us-audit results. Some false alarms go away: positive credit notes, correctly excluded VAT, files loaded twice (also in another format or with a few changed rows), a VAT registration that only the return or books show, tax numbers that a spreadsheet ends with .0 or shortens to scientific notation, provisions stored as negatives, IDs that lost leading zeros, and payroll that starts late in the year. Some real gaps now appear: small VAT rate errors, and returns whose registration number was written differently from the books. US contractor findings now show possible withholding instead of the whole payment, so totals are lower. US due dates move past federal holidays, and June year ends begun before 2026 have an earlier return date. New inputs: VAT registration (UK, UAE), Corporation Tax (UK), and Form 941 returns, federal income tax and mileage (US).",
+    "action": "redo",
+    "release": "1.6.0-rc.7",
+    "order": 10,
+    "detect": "Journal or case entries for uk-audit, uae-audit or us-audit before 2026-12-23. Rerun with the same files and compare findings, amounts and due dates. Read coverage_limitations for new questions, and correct any total or date already given to someone. Results still need review by a local practitioner.",
+    "engine_revision": 2
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The final review compares a stated rule day, such as the 7th of the following month, with the calendar date beside it and refuses a contradiction.",
+    "affects": "Owner answers that passed review_report.py --finish and state a due date by rule and by calendar date.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 11,
+    "engine_revision": 3,
+    "detect": "Saved owner answers in case reports folders that contain 'following month' or 'next month' next to a calendar date. Re-run review_report.py --finish --summary-file on the draft. If it reports due_date_conflict, tell the owner the corrected date before the payment falls due."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The final review refuses more wording that accuses someone, such as siphoning, fake invoice or shell company, and refuses amounts written in words, such as twenty five lakh rupees. Ordinary uses, such as a supplier called Shell or a warning to watch for fake invoices, are accepted.",
+    "affects": "Owner answers that passed review_report.py with such wording. Amounts in words were not compared with any figure.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 12,
+    "engine_revision": 3,
+    "detect": "Re-run review_report.py --finish --summary-file on saved owner drafts. If it reports accusatory_language or amount_in_words, check the amount against the records and correct the answer the owner received."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "FinDet no longer assumes Indian rupees, an Indian due date or a fixed rupee size limit. Currency comes from the records or the company settings. Due-date rules need the country. Budget differences are marked by the owner's own limit, or by 1% of the largest line.",
+    "affects": "Companies saved without a stated currency were recorded as INR. Due dates taken from the TDS rule for a business outside India. Budget comparisons run without a stated limit: small businesses now see differences that were hidden, and large ones see fewer small ones.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 13,
+    "engine_revision": 4,
+    "detect": "Look for companies whose saved currency is INR but whose records use another currency, and correct it with an explicit --currency. For companies outside India, recheck any answer that used \"rule\": \"tds_deposit\". Rerun fpa-audit and cfo_brief budget comparisons that did not state min_variance_amount."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "When a file disagrees with the ledger account named after it, FinDet looks for the postings that explain the gap, and an answer that uses either side must tell the owner. If the postings change the profit, the answer must also give the profit after correcting them. Ratios and assumed numbers are no longer shown as money.",
+    "affects": "Quick answers that used a file or account listed in to_check without mentioning the gap, and answers where a count, ratio or factor was shown with a currency.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 14,
+    "engine_revision": 4,
+    "detect": "Rerun discover.py profile on the same folder. If to_check now names the postings behind a gap, compare it with the answer the owner received and send a correction if a total or profit changes."
   }
 ]
 ```

@@ -10,14 +10,16 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from case_manager import CaseError, _check_non_accusatory, _read_jsonl, dir_lock
+from case_manager import CaseError, _check_non_accusatory, _read_jsonl, dir_lock, read_json, record_user_input, resolve_case_store_settings
 from finance_decisions import FinanceDecisions, evidence_status
 from finance_department import ROLES
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
-from state_store import stable_hash
+from state_store import FinDetStateStore, resolve_state_db_path, stable_hash
+from workspace_memory import case_directory
 
 NOTES = ("observation", "proposal", "lesson", "outcome")
+OWNER_RULES = "owner-rules/"
 CHOICES = ("accepted", "declined", "deferred", "withdrawn", "preference")
 
 
@@ -199,6 +201,11 @@ def _review(case: FinanceDecisions, scope: dict[str, str], args: argparse.Namesp
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
+    if args.command == "rules":
+        root = configured_workspace()
+        if not root:
+            raise FinDataError("Set FINDET_WORKSPACE to the private workspace first.")
+        return {"business": args.business, "rules": owner_rules(root, args.business, name=args.name), "execution_authorized": False}
     case = FinanceDecisions(args.case_dir, read_only=args.command in {"recall", "versions"})
     scope = normalize_review_scope(case.manifest["case_meta"]["review_scope"])
     if args.command == "versions":
@@ -258,6 +265,87 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 **({"document": str(case.case / event["document"])} if "document" in event else {})}
 
 
+def _plain_words(text: str) -> str:
+    return " ".join(re.findall(r"\w+", text.casefold().replace("\u2019", "'").replace("'", "")))
+
+
+def _company_id(business: str) -> str:
+    return re.sub(r"[^a-z0-9._-]+", "-", business.lower()).strip("-")
+
+
+def owner_rules(root: Path, business: str, *, name: str = "") -> list[dict[str, Any]]:
+    """The owner's saved rules for one company, or every version of one rule. Reading never creates a store."""
+    homes = {(str(root), _company_id(business)): [{"entity_id": _company_id(business)}]}
+    for row in case_directory(root):
+        if str(row["business"] or "").casefold() == business.casefold() and row["company_id"] and row["store"] is not None:
+            homes.setdefault((str(root / row["store"]), row["company_id"]), []).append({k: v for k, v in row["scope"].items() if k != "period"})
+    found: dict[str, dict[str, Any]] = {}
+    for (folder, company), scopes in homes.items():
+        if not resolve_state_db_path(folder, create_dir=False).is_file():
+            continue
+        store = FinDetStateStore(folder, read_only=True)
+        if store.schema_version() < 7:
+            continue
+        for scope in {stable_hash(s): s for s in scopes if s}.values():
+            topic = OWNER_RULES + name if name else ""
+            # A rule given while an earlier month was reviewed still holds, so every period is read.
+            for row in store.recall(company, {**scope, "period": "9999-12"}, topic=topic, search="" if topic else OWNER_RULES, limit=100):
+                if row["topic"].startswith(OWNER_RULES) and row["event"].get("said_on"):
+                    key = f"{row['topic']} {row['revision']} {folder} {stable_hash(scope)}"
+                    found[key] = {"name": row["topic"][len(OWNER_RULES):], "rule": row["event"]["text"], "said_on": row["event"]["said_on"],
+                                  "case": row["case_id"], "revision": row["revision"], "recorded_at": row["recorded_at"]}
+    ordered = sorted(found.values(), key=lambda r: (r["recorded_at"], r["revision"]), reverse=True)
+    if name:
+        return ordered
+    latest: dict[str, dict[str, Any]] = {}
+    for row in ordered:
+        latest.setdefault(row["name"], row)
+    return sorted(latest.values(), key=lambda r: r["name"])
+
+
+def rule_problems(rules: Any, said: str) -> list[str]:
+    """A rule is saved only in words that the owner used. A suggestion from the agent is not a rule."""
+    if not isinstance(rules, dict) or not rules:
+        return ["Write \"remember\" as {\"short name\": \"the owner's own words\"}."]
+    problems = []
+    for name, words in rules.items():
+        if not re.fullmatch(r"[a-z0-9][a-z0-9 _-]{0,39}", str(name).strip().casefold()):
+            problems.append(f"Give the rule '{name}' a short name in letters, such as \"cash\".")
+        plain = _plain_words(str(words))
+        if len(plain.split()) < 3 or len(str(words)) > 600:
+            problems.append(f"Rule '{name}': copy the owner's sentence, up to 600 characters.")
+        elif f" {plain} " not in f" {_plain_words(said)} ":
+            problems.append(f"Rule '{name}': these are not the owner's words. Copy them exactly from \"question\". Your own suggestion cannot be saved as a rule.")
+    return problems
+
+
+def remember_rules(case: Path, root: Path, rules: dict[str, str], currency: str) -> list[dict[str, Any]]:
+    """Save the owner's rules in the company history. A rule with the same name replaces the earlier one, which stays on record."""
+    manifest = read_json(case / "evidence-manifest.json")
+    meta = manifest["case_meta"]
+    folder, company = resolve_case_store_settings(manifest)
+    business = str(meta["business"])
+    scope = meta.get("review_scope") or {"entity_id": company, "period": str(meta["period"])[:7]}
+    store = FinDetStateStore(folder or root)
+    if not store.company_defaults(company):
+        store.upsert_company(company_id=company, name=business, default_currency=currency)
+    store.register_case(company_id=company, case_id=manifest["case_id"], case_dir=case, period=str(meta["period"]),
+                        objective=str(meta.get("objective") or ""), review_scope=scope)
+    saved = []
+    for name, words in rules.items():
+        key, text = re.sub(r"[ _]+", "-", name.strip().casefold()), str(words).strip()
+        history = owner_rules(root, business, name=key)
+        if history and history[0]["rule"] == text:
+            saved.append({**history[0], "status": "already saved"})
+            continue
+        entry = record_user_input(case, kind="constraint", text=text, request_key=f"rule-{key}-{len(history) + 1}-{stable_hash(text)[:12]}")
+        store.remember(company, manifest["case_id"], scope, OWNER_RULES + key, {
+            "kind": "preference", "text": text, "owner": "owner", "next_check": "", "evidence": [],
+            "approval_ref": entry["id"], "said_on": str(entry["timestamp"])[:10]})
+        saved.append({**owner_rules(root, business, name=key)[0], "status": "saved", **({"replaces": history[0]["rule"]} if history else {})})
+    return saved
+
+
 def _payload(case: FinanceDecisions, scope: dict[str, str], topic: str, event: dict[str, Any],
              previous: int) -> dict[str, Any]:
     return {"operation": "record_finance_decision", "company": case.company, "case": case.case_id,
@@ -267,6 +355,9 @@ def _payload(case: FinanceDecisions, scope: dict[str, str], topic: str, event: d
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    owner = sub.add_parser("rules", help="Show the owner's saved rules for a company.")
+    owner.add_argument("--business", required=True)
+    owner.add_argument("--name", default="", help="Show every version of one rule.")
     for command in ("recall", "versions", "note", "prepare", "confirm"):
         p = sub.add_parser(command)
         p.add_argument("--case-dir", type=Path, required=True)

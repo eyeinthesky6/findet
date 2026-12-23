@@ -184,6 +184,10 @@
     }
   },
   "income_tax_provisions": {
+    "sec_269st": {
+      "daily_cash_receipt_limit_inr": "200000.00",
+      "source_note": "Moved from the check that used it. No official page is recorded for this limit yet."
+    },
     "sec_40a_3": {
       "general_daily_cash_limit_inr": "10000.00",
       "gta_goods_carriage_sec_40a_3a_limit_inr": "35000.00",

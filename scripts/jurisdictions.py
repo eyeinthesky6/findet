@@ -282,6 +282,19 @@ _US_DISCOVERY_ROUTES: dict[str, _DiscoveryRoute] = {
         (("us-audit", ("--payroll-register", "--form-941-payments")),),
         "Confirm the employer and liability period, including employer and employee taxes. A deposit date alone cannot establish the liability period.",
     ),
+    "form-941-returns": (
+        "us-audit payroll to Form 941 return tie-out", ("payroll_register", "form_941_returns"),
+        (("us-audit", ("--payroll-register", "--form-941-returns")),),
+        "Compare total tax on each filed Form 941 with payroll for the same employer and quarter. Add the filing date to test lateness. Earlier wages in the year settle the yearly limits.",
+    ),
+    "corporate-tax": (
+        "us-audit C corporation federal tax estimate", ("us_tax_summary",), (("us-audit", ("--tax-summary",)),),
+        "Confirm that the company is taxed as a C corporation, and give taxable income and the tax year dates. Book profit is not taxable income.",
+    ),
+    "mileage": (
+        "us-audit business mileage at the IRS rate", ("mileage_log",), (("us-audit", ("--mileage",)),),
+        "Give the date, miles and business purpose of each trip, because the rate depends on the trip date and commuting does not count.",
+    ),
 }
 _UNIVERSAL_DISCOVERY_ROUTES: dict[str, _DiscoveryRoute] = {
     "bank": (
@@ -315,15 +328,19 @@ _COUNTRY_DISCOVERY_ROUTES: dict[str, dict[str, _DiscoveryRoute]] = {
     "UK": {
         "vat": ("UK VAT books-to-return tie-out", ("uk_vat_books", "uk_vat_return"),
                 (("uk-audit", ("--vat-books", "--vat-return")),),
-                "Confirm the legal entity, VAT registration and filing period before comparing books and return."),
+                "Confirm the legal entity, VAT registration and filing period before comparing Boxes 1, 4, 6 and 7 with the books."),
         "payroll": ("UK PAYE/RTI remittance tie-out", ("uk_payroll_register", "uk_rti_remittances"),
                     (("uk-audit", ("--payroll-register", "--rti-remittances")),),
-                    "Confirm the employer and tax month, including both employee and employer liabilities."),
+                    "Confirm the employer and tax month, including both employee and employer liabilities. The payroll register alone also tests employer National Insurance, minimum wage and pension minimums."),
         "vat-invoices": ("UK VAT invoice screen", ("uk_vat_books",), (("uk-audit", ("--vat-books",)),),
                          "Inspect invoice VAT and obtain the filed return separately for a tie-out."),
         "dormancy": ("UK dormant-entity activity screen", ("uk_dormant_entities",),
                      (("uk-audit", ("--dormant-entities",)),),
                      "Confirm the dormancy declaration and the activity period before reviewing transactions."),
+        "vat-registration": ("UK VAT registration limit screen", ("uk_revenue",), (("uk-audit", ("--revenue",)),),
+                             "Give taxable sales for each of the last 12 months or more, with the VAT treatment of each line and any registration date."),
+        "corporation-tax": ("UK Corporation Tax estimate and dates", ("uk_tax_summary",), (("uk-audit", ("--tax-summary",)),),
+                            "Give the final taxable profits, the period dates and the number of associated companies. Accounting profit is not taxable profit."),
     },
     "AE": {
         "vat": ("UAE VAT 201 books-to-return tie-out", ("uae_vat_books", "uae_vat_return"),
@@ -337,6 +354,8 @@ _COUNTRY_DISCOVERY_ROUTES: dict[str, dict[str, _DiscoveryRoute]] = {
         "corporate-tax": ("UAE corporate-tax scope screen", ("uae_tax_summary",),
                           (("uae-audit", ("--tax-summary",)),),
                           "Confirm the entity's tax regime, relevant period and taxable income basis."),
+        "vat-registration": ("UAE VAT registration limit screen", ("uae_revenue",), (("uae-audit", ("--revenue",)),),
+                             "Give taxable supplies for each of the last 12 months or more, with the VAT treatment of each line, taxable expenses and any registration date."),
     },
     "US": _US_DISCOVERY_ROUTES,
 }
@@ -368,6 +387,7 @@ _DISCOVERY_PERIODS = {
     "india_payroll_challans": ("pay_period", "tax_month", *_PERIOD),
     "payroll_register": (*_PERIOD, "pay_period"),
     "form_941_deposits": (*_PERIOD, "liability_period", "pay_period"),
+    "form_941_returns": (*_PERIOD, "liability_period", "pay_period"),
     "uk_vat_books": ("period", "vat_period", *_PERIOD),
     "uk_vat_return": ("period", "vat_period", *_PERIOD),
     "uae_vat_books": ("period", "vat_period", *_PERIOD),
@@ -443,19 +463,29 @@ def _us_evidence_types(fields: dict[str, Any]) -> list[str]:
         identified_941 and has_money(*_941_AMOUNTS, *_AMOUNT)
         and (has("deposit_date", "payment_date") or (has(*_PERIOD, "pay_period") and has(*_941_AMOUNTS)))
     )
+    form = re.sub(r"[^a-z0-9]+", " ", str(first_supplied(fields, "form", "form_type", "return_type") or "")).strip().removeprefix("irs ").removeprefix("form ")
+    form_941 = has(*_PERIOD, "liability_period") and (
+        has_money("total_tax_after_adjustments", "line_12") or ((form == "941" or identified_941) and has_money("total_tax"))
+    )
+    deposit = deposit and not form_941
+    tax_summary = has_money("taxable_income")
+    vendor = vendor and not tax_summary
+    mileage = has("trip_date", "date") and has_money("miles", "business_miles")
     # Give a recognized specific report precedence over generic transaction columns.
-    bank = posted and not (billed or ledger or payroll or deposit or returns or books)
+    specific = payroll or deposit or returns or books or form_941 or tax_summary or mileage
+    bank = posted and not (billed or ledger or specific)
     payment_party = has(*_PAYMENT_PARTY) or (
         has_party and has("paid_amount", "contractor_payment_amount", "payment_id", "payment_date", "pay_date")
     )
-    payment = payment_party and has_money(*_AMOUNT) and not (bank or billed or ledger or payroll or deposit or returns or books)
+    payment = payment_party and has_money(*_AMOUNT) and not (bank or billed or ledger or specific)
     payment = payment or (
         bank and has("vendor_id", *_CONTRACTOR_PARTY) and has_money("paid_amount", "contractor_payment_amount")
     )
     return [kind for kind, recognized in (
         ("vendor_master_or_w9", vendor), ("contractor_payments", payment),
         ("sales_tax_books", books), ("sales_tax_returns", returns),
-        ("payroll_register", payroll), ("form_941_deposits", deposit),
+        ("payroll_register", payroll), ("form_941_deposits", deposit), ("form_941_returns", form_941),
+        ("us_tax_summary", tax_summary), ("mileage_log", mileage),
         ("bank_activity", bank), ("invoices_or_bills", billed), ("general_ledger", ledger),
     ) if recognized]
 
@@ -471,11 +501,14 @@ _ROLE_AMOUNTS = {
     "uk_payroll_register": ("paye_tax", "paye", "employee_nic", "ee_nic", "employer_nic", "er_nic"),
     "uk_rti_remittances": ("remitted_amount", "paid_amount", "amount"),
     "uk_dormant_entities": ("movement_amount", "amount"),
+    "uk_revenue": ("taxable_supplies", "net_amount", "amount"),
+    "uk_tax_summary": ("taxable_total_profits", "taxable_profits", "taxable_profit", "taxable_income"),
     "uae_vat_books": ("vat_amount", "tax_amount"),
     "uae_vat_return": ("output_vat", "input_vat"),
     "uae_payroll_register": ("net_pay", "net_salary", "amount"),
     "uae_wps_transfers": ("wps_amount", "paid_amount", "amount"),
     "uae_tax_summary": ("taxable_income", "net_profit"),
+    "uae_revenue": ("taxable_supplies", "net_amount", "amount"),
 }
 
 
@@ -500,11 +533,14 @@ def _foreign_evidence_types(jurisdiction: str, fields: dict[str, Any]) -> list[s
             "uk_payroll_register": any(key in fields for key in _ROLE_AMOUNTS["uk_payroll_register"]),
             "uk_rti_remittances": marker == "rti_remittance",
             "uk_dormant_entities": status == "dormant",
+            "uk_revenue": "taxable_supplies" in fields,
+            "uk_tax_summary": any(key in fields for key in ("taxable_total_profits", "taxable_profits", "associated_companies", "number_of_associated_companies")),
             "uae_vat_books": billed and any(key in fields for key in ("trn", "uae_trn")),
             "uae_vat_return": marker in {"vat_201", "vat201"},
             "uae_payroll_register": marker == "payroll_register",
             "uae_wps_transfers": "wps_amount" in fields or marker == "wps_transfer",
             "uae_tax_summary": any(key in fields for key in ("ct_regime", "ct_provision")),
+            "uae_revenue": "taxable_supplies" in fields,
         }
         matched = [
             kind for kind, recognized in distinctive.items()
@@ -677,7 +713,7 @@ def build_country_discovery_plan(
     ready = [item["focus"] for item in recommendations.values() if item["status"] == "ready"]
     eligible = ready if focus == "general" else [name for name in ready if name == focus]
     next_check = eligible[0] if eligible else None
-    follow_up_order = ("payroll", "contractors", "sales-tax") if jurisdiction == "US" else local_routes
+    follow_up_order = ("payroll", "contractors", "sales-tax", "form-941-returns") if jurisdiction == "US" else local_routes
     follow_up = focus if focus != "general" else next(
         (name for name in follow_up_order
          if any(counts[kind] for kind in recommendations[name]["evidence_needed"])),
@@ -710,15 +746,20 @@ _COUNTRY_DISCOVERY_RECORDS = {
     "india_payroll_register": "the approved payroll register",
     "india_payroll_challans": "the posted statutory remittance challans",
     "uk_vat_books": "the VAT invoice register",
-    "uk_vat_return": "the filed VAT return with Boxes 1 and 4",
+    "uk_vat_return": "the filed VAT return with Boxes 1, 4, 6 and 7",
     "uk_payroll_register": "the payroll register showing PAYE and NIC",
     "uk_rti_remittances": "the HMRC remittance record for the tax month",
     "uk_dormant_entities": "the company's dormancy declaration and activity schedule",
+    "uk_revenue": "sales by month for at least the last 12 months, with the VAT treatment of each line,",
+    "uk_tax_summary": "the Corporation Tax computation with taxable profits, period dates and associated companies",
     "uae_vat_books": "the VAT invoice register",
     "uae_vat_return": "the filed VAT 201 showing output and recoverable input VAT",
     "uae_payroll_register": "the approved net payroll register",
     "uae_wps_transfers": "the posted WPS transfer or bank confirmation",
     "uae_tax_summary": "the entity's corporate-tax computation and regime confirmation",
+    "uae_revenue": "supplies by month for at least the last 12 months, with the VAT treatment of each line,",
+    "us_tax_summary": "the federal tax summary with taxable income, tax year dates and tax classification",
+    "mileage_log": "the mileage log with trip dates, miles and business purpose",
     "bank_activity": "a posted bank or card activity export",
     "invoices_or_bills": "an invoice or bill register",
     "general_ledger": "a general ledger or trial balance",
@@ -755,6 +796,8 @@ def _us_discovery_request(
         "invoices": "an invoice or bill register",
         "ledger": "a general ledger or trial balance",
         "balance-sheet": _COUNTRY_DISCOVERY_RECORDS["balance_sheet"],
+        "corporate-tax": _COUNTRY_DISCOVERY_RECORDS["us_tax_summary"],
+        "mileage": _COUNTRY_DISCOVERY_RECORDS["mileage_log"],
     }
     if focus in exports:
         return f"Please provide {exports[focus]} for the account, entity and period under review."
@@ -765,12 +808,14 @@ def _us_discovery_request(
             "contractors": "Which paying entity and tax year do the contractor payments cover, and which vendor/W-9 export belongs to that entity?",
             "sales-tax": "Which legal entity, state registration and filing period are covered by both the sales-tax books and the return?",
             "payroll": "Which employer and liability period are covered by both the payroll register and the tax deposits?",
+            "form-941-returns": "Which employer and quarter are covered by both the payroll register and the Form 941 return?",
         }[focus]
     if check["blocker"] == "independent_source_needed":
         return {
             "contractors": "Please provide an independent contractor payment or vendor/W-9 export/source so the supplied vendor and payment records can be compared.",
             "sales-tax": "Please provide an independent state sales-tax books or returns export/source so the supplied records can be tied out.",
             "payroll": "Please provide an independent payroll-tax deposit export/source (clearly identified Form 941 or EFTPS, including deposit dates) to tie out the payroll register.",
+            "form-941-returns": "Please provide the filed Form 941 return from a source other than the payroll register, so the two can be tied out.",
         }[focus]
     first, second = check["evidence_needed"]
     if counts[first]:
@@ -778,15 +823,18 @@ def _us_discovery_request(
             "contractors": "Please provide an independent vendor master or W-9 export/source to compare with contractor payments.",
             "sales-tax": "Please provide the missing state sales-tax return to tie out the sales-tax books.",
             "payroll": "Please provide the missing payroll-tax deposit record (clearly identified Form 941 or EFTPS, including deposit dates) to tie out the payroll register.",
+            "form-941-returns": "Please provide the filed Form 941 returns, with total tax after adjustments and filing dates, to tie out the payroll register.",
         }[focus]
     requests = {
         "contractors": "Please provide the missing contractor payment export to compare with the vendor/W-9 record.",
         "sales-tax": "Please provide an independent state sales-tax books export/source to tie out the sales-tax return.",
         "payroll": "Please provide an independent payroll register export/source to tie out the Form 941/EFTPS deposit record.",
+        "form-941-returns": "Please provide an independent payroll register export/source to tie out the Form 941 return.",
     }
     first_exports = {
         "contractors": "the contractor payment export for the tax year under review",
         "sales-tax": "the sales-tax books for the state registration and filing period under review",
         "payroll": "the payroll register for the employer and period under review",
+        "form-941-returns": "the payroll register for the employer and quarter under review",
     }
     return requests[focus] if counts[second] else f"Please provide {first_exports[focus]}."

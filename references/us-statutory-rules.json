@@ -1,0 +1,650 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.6.0",
+  "last_verified": "2026-12-22",
+  "jurisdiction": "United States (federal)",
+  "review_status": "unvalidated_pending_practitioner_review",
+  "disclaimer": "Screening reference only. Federal rules only: state and local rules are routed to the state's own source and never estimated. Confirm the current rule and the entity's facts with a CPA, enrolled agent or tax attorney before filing, paying or withholding.",
+  "evidence_basis_values": {
+    "read_on_official_page": "The rule was read on the official web page at source_url.",
+    "read_in_official_pdf_text": "The rule was read in text taken from the official PDF at source_url."
+  },
+  "date_basis_values": {
+    "payment_date": "The date the money was paid. Not the invoice date, work period or filing date.",
+    "tax_period_start": "The first day of the tax year.",
+    "trip_date": "The date of the trip.",
+    "work_date": "The date the work was done."
+  },
+  "calendar": {
+    "legal_holidays": [
+      {
+        "holidays": [
+          {
+            "name": "New Year's Day",
+            "month": 1,
+            "day": 1
+          },
+          {
+            "name": "Birthday of Martin Luther King, Jr.",
+            "month": 1,
+            "weekday": 0,
+            "occurrence": 3
+          },
+          {
+            "name": "Washington's Birthday",
+            "month": 2,
+            "weekday": 0,
+            "occurrence": 3
+          },
+          {
+            "name": "District of Columbia Emancipation Day",
+            "month": 4,
+            "day": 16
+          },
+          {
+            "name": "Memorial Day",
+            "month": 5,
+            "weekday": 0,
+            "occurrence": -1
+          },
+          {
+            "name": "Juneteenth National Independence Day",
+            "month": 6,
+            "day": 19
+          },
+          {
+            "name": "Independence Day",
+            "month": 7,
+            "day": 4
+          },
+          {
+            "name": "Labor Day",
+            "month": 9,
+            "weekday": 0,
+            "occurrence": 1
+          },
+          {
+            "name": "Columbus Day",
+            "month": 10,
+            "weekday": 0,
+            "occurrence": 2
+          },
+          {
+            "name": "Veterans Day",
+            "month": 11,
+            "day": 11
+          },
+          {
+            "name": "Thanksgiving Day",
+            "month": 11,
+            "weekday": 3,
+            "occurrence": 4
+          },
+          {
+            "name": "Christmas Day",
+            "month": 12,
+            "day": 25
+          }
+        ],
+        "note": "weekday counts from 0 for Monday. occurrence -1 is the last one in the month. A holiday on a Saturday is observed the Friday before, and one on a Sunday the Monday after. Due dates on a Saturday, Sunday or one of these days move to the next day that is none of them. State holidays, Inauguration Day and disaster relief are not included.",
+        "effective_from": "2024-01-01",
+        "effective_to": null,
+        "effective_from_note": "Publication 509 was read for 2027 and the OPM page for 2026 to 2028. The days are applied by rule to other years.",
+        "citation": "IRS Publication 509 (2027), Saturday, Sunday, or legal holiday; Rev. Rul. 2015-13 for the observed date of Emancipation Day; OPM Federal Holidays",
+        "source_url": "https://www.irs.gov/publications/p509",
+        "source_urls": [
+          "https://www.irs.gov/publications/p509",
+          "https://www.irs.gov/pub/irs-drop/rr-15-13.pdf",
+          "https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/"
+        ],
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "information_returns": {
+    "service_payments": [
+      {
+        "threshold_usd": "600",
+        "effective_from": "2018-01-01",
+        "effective_to": "2025-12-31",
+        "effective_from_note": "The source says the figure applies before 2026 and gives no start date. This pack applies it from effective_from.",
+        "citation": "IRS, Am I required to file a Form 1099: $600 for payments made before 2026",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/am-i-required-to-file-a-form-1099-or-other-information-return",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "threshold_usd": "2000",
+        "effective_from": "2026-01-01",
+        "effective_to": "2026-12-31",
+        "citation": "IRS, Am I required to file a Form 1099: $2,000 for payments made in 2026; P.L. 119-21",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/am-i-required-to-file-a-form-1099-or-other-information-return",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "threshold_usd": "2100",
+        "effective_from": "2027-01-01",
+        "effective_to": "2027-12-31",
+        "citation": "Rev. Proc. 2026-35 section .52; Publication 15 (2027)",
+        "source_url": "https://www.irs.gov/pub/irs-drop/rp-26-35.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      }
+    ],
+    "rent_and_other_section_6041": [
+      {
+        "threshold_usd": "600",
+        "effective_from": "2018-01-01",
+        "effective_to": "2025-12-31",
+        "effective_from_note": "The source says the figure applies before 2026 and gives no start date. This pack applies it from effective_from.",
+        "citation": "IRS, Am I required to file a Form 1099: $600 for payments made before 2026",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/am-i-required-to-file-a-form-1099-or-other-information-return",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "threshold_usd": "2000",
+        "effective_from": "2026-01-01",
+        "effective_to": "2026-12-31",
+        "citation": "IRS, Am I required to file a Form 1099: $2,000 for payments made in 2026; P.L. 119-21",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/am-i-required-to-file-a-form-1099-or-other-information-return",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "threshold_usd": "2100",
+        "effective_from": "2027-01-01",
+        "effective_to": "2027-12-31",
+        "citation": "Rev. Proc. 2026-35 section .52; Publication 15 (2027)",
+        "source_url": "https://www.irs.gov/pub/irs-drop/rp-26-35.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      }
+    ],
+    "royalties": [
+      {
+        "threshold_usd": "10",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), box 2",
+        "source_url": "https://www.irs.gov/instructions/i1099mec",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "attorney_gross_proceeds": [
+      {
+        "threshold_usd": "600",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), box 10",
+        "source_url": "https://www.irs.gov/instructions/i1099mec",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "corporation_exclusion": [
+      {
+        "rule": "Payments to C and S corporations, including an LLC taxed as one, are generally not reported. Legal services, gross proceeds to an attorney, and medical and health care payments still are.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), Exceptions",
+        "source_url": "https://www.irs.gov/instructions/i1099mec",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "card_and_network_exclusion": [
+      {
+        "rule": "Payments by credit or payment card, or through a third-party payment network, are reported by the settlement company on Form 1099-K and not by the payer.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), Form 1099-K paragraph",
+        "source_url": "https://www.irs.gov/instructions/i1099mec",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "payment_network_definition": [
+      {
+        "rule": "A third-party payment network has accounts for many unrelated sellers, agreed ways to settle, and a guarantee that sellers are paid. An automated clearing house is not one. The page does not name Zelle, so this pack leaves Zelle payments as an open question.",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the definition from effective_from onwards.",
+        "citation": "Instructions for Form 1099-K, third party payment network and TPSO definitions (page reviewed 1 June 2026)",
+        "source_url": "https://www.irs.gov/instructions/i1099k",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "due_dates": [
+      {
+        "nec_irs_and_recipient": "01-31",
+        "misc_irs_paper": "02-28",
+        "misc_irs_electronic": "03-31",
+        "misc_recipient": "01-31",
+        "misc_recipient_box_8_or_10": "02-15",
+        "electronic_filing_from_returns": 10,
+        "effective_from": "2024-01-01",
+        "effective_to": null,
+        "effective_from_note": "The electronic filing count of 10 applies to returns required on or after 2024-01-01. Start dates for the due dates are not stated.",
+        "citation": "Instructions for Forms 1099-MISC and 1099-NEC (Rev. December 2026), Filing dates; Publication 1099 (2026)",
+        "source_url": "https://www.irs.gov/instructions/i1099mec",
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "backup_withholding": {
+    "rate": [
+      {
+        "rate_pct": "24",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "IRS Publication 1281: 24% for payments after 31 December 2017; IRS Topic 307",
+        "source_url": "https://www.irs.gov/pub/irs-pdf/p1281.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      }
+    ]
+  },
+  "employer_id": {
+    "valid_prefixes": [
+      {
+        "prefixes": [
+          "01",
+          "02",
+          "03",
+          "04",
+          "05",
+          "06",
+          "10",
+          "11",
+          "12",
+          "13",
+          "14",
+          "15",
+          "16",
+          "20",
+          "21",
+          "22",
+          "23",
+          "24",
+          "25",
+          "26",
+          "27",
+          "30",
+          "31",
+          "32",
+          "33",
+          "34",
+          "35",
+          "36",
+          "37",
+          "38",
+          "39",
+          "40",
+          "41",
+          "42",
+          "43",
+          "44",
+          "45",
+          "46",
+          "47",
+          "48",
+          "50",
+          "51",
+          "52",
+          "53",
+          "54",
+          "55",
+          "56",
+          "57",
+          "58",
+          "59",
+          "60",
+          "61",
+          "62",
+          "63",
+          "64",
+          "65",
+          "66",
+          "67",
+          "68",
+          "71",
+          "72",
+          "73",
+          "74",
+          "75",
+          "76",
+          "77",
+          "80",
+          "81",
+          "82",
+          "83",
+          "84",
+          "85",
+          "86",
+          "87",
+          "88",
+          "90",
+          "91",
+          "92",
+          "93",
+          "94",
+          "95",
+          "98",
+          "99"
+        ],
+        "page_reviewed_on": "2026-11-04",
+        "effective_from": "2026-11-04",
+        "effective_to": null,
+        "effective_from_note": "The date the IRS last reviewed its list. The list is applied to every number, whatever its age. The IRS can add prefixes.",
+        "citation": "IRS, How EINs are assigned and valid EIN prefixes",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/how-eins-are-assigned-and-valid-ein-prefixes",
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "payroll": {
+    "fica": [
+      {
+        "social_security_pct": "6.2",
+        "social_security_wage_base_usd": "168600",
+        "medicare_pct": "1.45",
+        "effective_from": "2024-01-01",
+        "effective_to": "2024-12-31",
+        "citation": "IRS Publication 15 (2024)",
+        "source_url": "https://www.irs.gov/pub/irs-prior/p15--2024.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      },
+      {
+        "social_security_pct": "6.2",
+        "social_security_wage_base_usd": "176100",
+        "medicare_pct": "1.45",
+        "effective_from": "2025-01-01",
+        "effective_to": "2025-12-31",
+        "citation": "IRS Publication 15 (2025)",
+        "source_url": "https://www.irs.gov/pub/irs-prior/p15--2025.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      },
+      {
+        "social_security_pct": "6.2",
+        "social_security_wage_base_usd": "184500",
+        "medicare_pct": "1.45",
+        "effective_from": "2026-01-01",
+        "effective_to": "2026-12-31",
+        "citation": "IRS Publication 15 (2026)",
+        "source_url": "https://www.irs.gov/pub/irs-prior/p15--2026.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      },
+      {
+        "social_security_pct": "6.2",
+        "social_security_wage_base_usd": "192300",
+        "medicare_pct": "1.45",
+        "effective_from": "2027-01-01",
+        "effective_to": "2027-12-31",
+        "citation": "IRS Publication 15 (2027)",
+        "source_url": "https://www.irs.gov/publications/p15",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "additional_medicare": [
+      {
+        "rate_pct": "0.9",
+        "wages_above_usd": "200000",
+        "employer_match": false,
+        "effective_from": "2013-01-01",
+        "effective_to": null,
+        "citation": "IRS, Questions and answers for the Additional Medicare Tax (in effect from 2013); IRS Topic 751",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/questions-and-answers-for-the-additional-medicare-tax",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "futa": [
+      {
+        "gross_pct": "6.0",
+        "wage_base_usd": "7000",
+        "net_pct_with_full_state_credit": "0.6",
+        "deposit_when_liability_above_usd": "500",
+        "effective_from": "2024-01-01",
+        "effective_to": "2027-12-31",
+        "effective_from_note": "Read for 2024 to 2027. Other years were not read.",
+        "citation": "IRS Topic 759; Publication 15 for 2024, 2025, 2026 and 2027",
+        "source_url": "https://www.irs.gov/taxtopics/tc759",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "form_941_due": [
+      {
+        "standard": "last day of the month after the quarter",
+        "if_every_deposit_was_timely_and_full": "10th day of the second month after the quarter",
+        "effective_from": "2024-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "IRS, Employment tax due dates; Publication 15 (2027) section 12",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/employment-tax-due-dates",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "form_940_due": [
+      {
+        "standard": "01-31",
+        "effective_from": "2024-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. This pack applies the figure from effective_from onwards.",
+        "citation": "IRS, Employment tax due dates",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/employment-tax-due-dates",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "deposit_schedule_reference": [
+      {
+        "monthly_if_lookback_tax_at_most_usd": "50000",
+        "next_business_day_at_usd": "100000",
+        "may_pay_with_return_below_usd": "2500",
+        "effective_from": "2026-01-01",
+        "effective_to": null,
+        "effective_from_note": "Read for 2026 and 2027. Reference only: no check uses it.",
+        "citation": "IRS Publication 15 (2027) section 11",
+        "source_url": "https://www.irs.gov/publications/p15",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "minimum_wage": [
+      {
+        "hourly_usd": "7.25",
+        "tipped_cash_hourly_usd": "2.13",
+        "maximum_tip_credit_usd": "5.12",
+        "date_basis": "work_date",
+        "effective_from": "2009-07-24",
+        "effective_to": null,
+        "citation": "US Department of Labor, Wage and Hour Division, Minimum Wage; Minimum Wages for Tipped Employees, federal row",
+        "source_url": "https://www.dol.gov/agencies/whd/minimum-wage",
+        "source_urls": [
+          "https://www.dol.gov/agencies/whd/minimum-wage",
+          "https://www.dol.gov/agencies/whd/state/minimum-wage/tipped"
+        ],
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "corporate_tax": {
+    "rate": [
+      {
+        "rate_pct": "21",
+        "date_basis": "tax_period_start",
+        "effective_from": "2018-01-01",
+        "effective_to": null,
+        "citation": "IRS Notice 2018-38: 21% for taxable years beginning after 31 December 2017; Publication 542",
+        "source_url": "https://www.irs.gov/pub/irs-drop/n-18-38.pdf",
+        "evidence_basis": "read_in_official_pdf_text"
+      }
+    ],
+    "estimated_tax": [
+      {
+        "required_from_usd": "500",
+        "instalment_months_of_tax_year": [
+          4,
+          6,
+          9,
+          12
+        ],
+        "day": 15,
+        "return_due_month_after_year_end": 4,
+        "june_year_end_return_due_month": 3,
+        "date_basis": "tax_period_start",
+        "effective_from": "2024-01-01",
+        "effective_to": "2025-12-31",
+        "effective_from_note": "The June exception ends with tax years beginning before 1 January 2026, and also covers a short year that ends in June. The general dates have no stated start date, so this pack applies them from effective_from.",
+        "citation": "IRS Publication 542, When To File and Estimated Tax; IRM 21.7.4.4.4.2.1.2 for the end of the June exception",
+        "source_url": "https://www.irs.gov/publications/p542",
+        "source_urls": [
+          "https://www.irs.gov/publications/p542",
+          "https://www.irs.gov/irm/part21/irm_21-007-004r"
+        ],
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "required_from_usd": "500",
+        "instalment_months_of_tax_year": [
+          4,
+          6,
+          9,
+          12
+        ],
+        "day": 15,
+        "return_due_month_after_year_end": 4,
+        "june_year_end_return_due_month": null,
+        "date_basis": "tax_period_start",
+        "effective_from": "2026-01-01",
+        "effective_to": null,
+        "effective_from_note": "From tax years beginning on or after 1 January 2026, a year that ends in June follows the general rule.",
+        "citation": "IRM 21.7.4.4.4.2.1.2; IRS Publication 542, Estimated Tax",
+        "source_url": "https://www.irs.gov/irm/part21/irm_21-007-004r",
+        "source_urls": [
+          "https://www.irs.gov/irm/part21/irm_21-007-004r",
+          "https://www.irs.gov/publications/p542"
+        ],
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "deductions": {
+    "standard_mileage": [
+      {
+        "business_cents_per_mile": "67",
+        "effective_from": "2024-01-01",
+        "effective_to": "2024-12-31",
+        "citation": "IRS, Standard mileage rates table",
+        "source_url": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "business_cents_per_mile": "70",
+        "effective_from": "2025-01-01",
+        "effective_to": "2025-12-31",
+        "citation": "IRS, Standard mileage rates table",
+        "source_url": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "business_cents_per_mile": "72.5",
+        "effective_from": "2026-01-01",
+        "effective_to": "2026-06-30",
+        "citation": "IRS, Standard mileage rates table",
+        "source_url": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+        "evidence_basis": "read_on_official_page"
+      },
+      {
+        "business_cents_per_mile": "76",
+        "effective_from": "2026-07-01",
+        "effective_to": "2026-12-31",
+        "citation": "IRS, Standard mileage rates table",
+        "source_url": "https://www.irs.gov/tax-professionals/standard-mileage-rates",
+        "evidence_basis": "read_on_official_page"
+      }
+    ],
+    "meals_reference": [
+      {
+        "business_meals_pct": "50",
+        "entertainment_pct": "0",
+        "employer_convenience_meals_pct": "0",
+        "effective_from": "2026-01-01",
+        "effective_to": null,
+        "effective_from_note": "Reference only: no check uses it. Meals for the employer's convenience were treated differently before 2026.",
+        "citation": "IRS Instructions for Schedule C (2026), line 24b; Notice 2026-72",
+        "source_url": "https://www.irs.gov/instructions/i1040sc",
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "individual_tax": {
+    "estimated_tax_reference": [
+      {
+        "expected_to_owe_usd": "1000",
+        "due": [
+          "04-15",
+          "06-15",
+          "09-15",
+          "01-15 of the next year"
+        ],
+        "effective_from": "2024-01-01",
+        "effective_to": null,
+        "effective_from_note": "The source does not state a start date. Reference only: no check uses it.",
+        "citation": "IRS, Estimated taxes; IRS FAQ on individual estimated tax due dates",
+        "source_url": "https://www.irs.gov/businesses/small-businesses-self-employed/estimated-taxes",
+        "source_urls": [
+          "https://www.irs.gov/businesses/small-businesses-self-employed/estimated-taxes",
+          "https://www.irs.gov/faqs/estimated-tax/individuals/individuals-2"
+        ],
+        "evidence_basis": "read_on_official_page"
+      }
+    ]
+  },
+  "state_routing": {
+    "note": "No state rate, threshold or wage is stored. Each state is sent to its own source.",
+    "general_source_url": "https://www.sba.gov/business-guide/manage-your-business/pay-taxes",
+    "minimum_wage_source_url": "https://www.dol.gov/agencies/whd/minimum-wage/state",
+    "sales_tax_sources": {
+      "CA": "https://www.cdtfa.ca.gov/industry/wayfair.htm",
+      "TX": "https://comptroller.texas.gov/taxes/sales/remote-sellers.php",
+      "OR": "https://www.oregon.gov/dor/programs/businesses/pages/sales-tax.aspx"
+    },
+    "evidence_basis": "read_on_official_page"
+  },
+  "upcoming": [
+    {
+      "topic": "Contractor and rent reporting",
+      "detail": "The reporting threshold rises from $2,000 to $2,100 for payments made in 2027.",
+      "effective_from": "2027-01-01",
+      "effective_to": "2027-12-31",
+      "citation": "Rev. Proc. 2026-35 section .52; Publication 15 (2027)",
+      "source_url": "https://www.irs.gov/pub/irs-drop/rp-26-35.pdf",
+      "evidence_basis": "read_in_official_pdf_text"
+    },
+    {
+      "topic": "Social Security wage base",
+      "detail": "The Social Security wage base rises from $184,500 to $192,300 for wages paid in 2027.",
+      "effective_from": "2027-01-01",
+      "effective_to": "2027-12-31",
+      "citation": "IRS Publication 15 (2027)",
+      "source_url": "https://www.irs.gov/publications/p15",
+      "evidence_basis": "read_on_official_page"
+    },
+    {
+      "topic": "Corporate returns for June year ends",
+      "detail": "C corporations with tax years beginning on or after January 1, 2026 and ending in June file by the 15th day of the 4th month after the year ends. Earlier years were due a month sooner.",
+      "effective_from": "2027-06-30",
+      "effective_to": null,
+      "citation": "IRM 21.7.4.4.4.2.1.2: beginning with the tax period ending June 30, 2027",
+      "source_url": "https://www.irs.gov/irm/part21/irm_21-007-004r",
+      "evidence_basis": "read_on_official_page"
+    }
+  ],
+  "not_covered": [
+    "State and local sales tax, income tax, unemployment tax and minimum wage. Use the state's own source.",
+    "State holidays, Inauguration Day and disaster relief: due dates move only past weekends, federal holidays and DC Emancipation Day.",
+    "Payroll deposit dates (monthly, semiweekly and next-day schedules), late deposit penalties and annual Form 944.",
+    "Which states reduce the federal unemployment credit: the Department of Labor page could not be opened.",
+    "2027 standard mileage rate: not published when this pack was checked on 22 December 2026.",
+    "Whether a worker is an employee or a contractor, foreign payees and Form 1042-S, and IRS notices about wrong taxpayer numbers.",
+    "Late filing penalties, extensions and waivers for information returns, and Form W-2 filing.",
+    "How much each corporate estimated payment must be, earlier losses, credits, minimum tax and book-to-tax differences.",
+    "Tax of sole proprietors, partners and S corporation shareholders. Their estimated tax dates are in the rules file for reference only.",
+    "Meals and entertainment deductions: rates are in the rules file for reference only.",
+    "Overtime, exempt status, youth wages and wage deductions."
+  ]
+}

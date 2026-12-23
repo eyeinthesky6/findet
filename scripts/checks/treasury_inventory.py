@@ -58,7 +58,7 @@ def check_treasury_and_inventory(
     petty_cash: list[dict[str, Any]] | None = None,
     bank_charges: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
-    home_currency: str = "INR",
+    home_currency: str = "",
     stale_cheque_days: int = 90,
     stale_deposit_days: int = 15,
     slow_inventory_days: int = 180,
@@ -71,6 +71,13 @@ def check_treasury_and_inventory(
         raise FinDataError("Supply at least one input for treasury-audit.")
     if expense_samples < 0:
         raise FinDataError("Expense samples must be non-negative.")
+    if not home_currency:
+        if fx_open_items:
+            raise FinDataError("Give the home currency with --default-currency. Foreign balances cannot be valued without it.")
+        # Every row keeps its own currency. Rows without one borrow it only if the records use a single currency.
+        stated = {str(row.get("currency") or "").strip().upper() for group in (brs_items, inventory_items, card_txns, reimbursements, petty_cash, bank_charges)
+                  for row in group or []} - {""}
+        home_currency = stated.pop() if len(stated) == 1 else "UNSPECIFIED"
     home_currency = resolve_currency({}, home_currency)
 
     all_rows = (brs_items or []) + (fx_open_items or []) + (inventory_items or []) + (card_txns or []) + (reimbursements or [])

@@ -1,0 +1,748 @@
+{
+  "schema_version": "1.0",
+  "engine_version": "1.6.0",
+  "last_verified": "2026-12-23",
+  "jurisdiction": "United Kingdom",
+  "review_status": "unvalidated_pending_practitioner_review",
+  "disclaimer": "Screening reference only. Rules were read from official guidance pages, which summarise the law and are not the law itself. Confirm the current rule and the company's facts with a UK accountant or tax adviser before filing, paying or registering.",
+  "source_note": "source_url is the page that states the figure. source_urls lists every page read when one page does not cover the whole rule.",
+  "evidence_basis_values": {
+    "read_on_official_uk_page": "The rule was read on the official UK page at source_url.",
+    "read_in_official_non_uk_document": "The rule was read in a document from another country's government. No UK government page giving it was found. Treat the result as a format screen only.",
+    "official_announcement_not_law_text": "An official announcement or guidance page was read, not the law. Not used in calculations."
+  },
+  "vat": {
+    "rates": {
+      "standard": [
+        {
+          "rate_pct": "20",
+          "effective_from": "2011-01-04",
+          "effective_to": null,
+          "citation": "GOV.UK VAT rates",
+          "source_url": "https://www.gov.uk/vat-rates",
+          "evidence_basis": "read_on_official_uk_page"
+        }
+      ],
+      "reduced": [
+        {
+          "rate_pct": "5",
+          "effective_from": "2024-04-01",
+          "effective_to": null,
+          "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+          "citation": "GOV.UK VAT rates",
+          "source_url": "https://www.gov.uk/vat-rates",
+          "evidence_basis": "read_on_official_uk_page"
+        }
+      ],
+      "family_activities": [
+        {
+          "rate_pct": "20",
+          "note": "Children's meals, children's admissions and family attractions that qualify. Whether a supply qualifies is a judgement. Standard rate before the temporary cut.",
+          "effective_from": "2024-04-01",
+          "effective_to": "2026-06-24",
+          "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+          "citation": "Revenue and Customs Brief 5 (2026), which says the 5% rate replaces the 20% standard rate",
+          "source_url": "https://www.gov.uk/government/publications/revenue-and-customs-brief-5-2026-temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions/temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions",
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "5",
+          "note": "Children's meals, children's admissions and family attractions that qualify. Whether a supply qualifies is a judgement.",
+          "effective_from": "2026-06-25",
+          "effective_to": "2026-09-01",
+          "citation": "Revenue and Customs Brief 5 (2026)",
+          "source_url": "https://www.gov.uk/government/publications/revenue-and-customs-brief-5-2026-temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions/temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions",
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "20",
+          "note": "Children's meals, children's admissions and family attractions that qualify. Whether a supply qualifies is a judgement.",
+          "effective_from": "2026-09-02",
+          "effective_to": null,
+          "citation": "Revenue and Customs Brief 5 (2026): the reduced rate ends on 1 September 2026",
+          "source_url": "https://www.gov.uk/government/publications/revenue-and-customs-brief-5-2026-temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions/temporary-reduced-rate-of-vat-for-childrens-meals-tickets-and-family-attractions",
+          "evidence_basis": "read_on_official_uk_page"
+        }
+      ],
+      "electricity_great_britain": [
+        {
+          "rate_pct": "5",
+          "note": "Domestic electricity, or business use of no more than an average 33 kWh a day (1,000 kWh a month) per premises.",
+          "effective_from": "2024-04-01",
+          "effective_to": "2026-09-30",
+          "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+          "citation": "VAT Notice 701/19 (5% reduced rate and small-quantity limits); Revenue and Customs Brief 10 (2026): start of the zero rate",
+          "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+          "source_urls": [
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/revenue-and-customs-brief-10-2026-temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain/temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain",
+            "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "0",
+          "note": "Domestic electricity, or business use of no more than an average 33 kWh a day (1,000 kWh a month) per premises. VAT Notice 701/19 gives the end date of 30 June 2027. Brief 10 still gives 31 March 2027. The Budget says the order for the extension will be laid in early 2027, so check again before March 2027.",
+          "effective_from": "2026-10-01",
+          "effective_to": "2027-06-30",
+          "citation": "VAT Notice 701/19; Revenue and Customs Brief 10 (2026); Budget 2026 overview of tax legislation and rates, section 2.20",
+          "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+          "source_urls": [
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/revenue-and-customs-brief-10-2026-temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain/temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain",
+            "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "5",
+          "note": "Domestic electricity, or business use of no more than an average 33 kWh a day (1,000 kWh a month) per premises.",
+          "effective_from": "2027-07-01",
+          "effective_to": null,
+          "citation": "VAT Notice 701/19: the zero rate ends on 30 June 2027; Budget 2026 overview, section 2.20, which names 5% as the rate that would otherwise apply",
+          "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+          "source_urls": [
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+            "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        }
+      ],
+      "electricity_northern_ireland": [
+        {
+          "rate_pct": "5",
+          "note": "Domestic electricity, or business use of no more than an average 33 kWh a day (1,000 kWh a month) per premises.",
+          "effective_from": "2024-04-01",
+          "effective_to": "2027-03-31",
+          "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+          "citation": "VAT Notice 701/19; Revenue and Customs Brief 10 (2026)",
+          "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+          "source_urls": [
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/revenue-and-customs-brief-10-2026-temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain/temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "5",
+          "also_accepted_rate_pct": "0",
+          "note": "VAT Notice 701/19 keeps 5% for Northern Ireland. The Budget expects the 0% rate to apply there from April 2027, but no order was found. Both rates are accepted until one is confirmed.",
+          "effective_from": "2027-04-01",
+          "effective_to": "2027-06-30",
+          "citation": "VAT Notice 701/19; Budget 2026 document, sections on energy bills and VAT",
+          "source_url": "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html",
+          "source_urls": [
+            "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html",
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        },
+        {
+          "rate_pct": "5",
+          "note": "Domestic electricity, or business use of no more than an average 33 kWh a day (1,000 kWh a month) per premises.",
+          "effective_from": "2027-07-01",
+          "effective_to": null,
+          "citation": "VAT Notice 701/19; Budget 2026 document: the temporary rate ends by 1 July 2027",
+          "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+          "source_urls": [
+            "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+            "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html"
+          ],
+          "evidence_basis": "read_on_official_uk_page"
+        }
+      ]
+    },
+    "registration": [
+      {
+        "threshold_gbp": "85000",
+        "lookback_months": 12,
+        "forward_days": 30,
+        "register_within_days": 30,
+        "note": "Tested at each month end. Exempt sales and capital assets sold do not count.",
+        "effective_from": "2017-04-01",
+        "effective_to": "2024-03-31",
+        "citation": "VAT Notice 700/1 supplement section 2.2; VAT Notice 700/1 paragraphs 3.3, 3.4 and 3.7",
+        "source_url": "https://www.gov.uk/government/publications/vat-notice-7001-should-i-be-registered-for-vat/vat-notice-7001-supplement--2",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "threshold_gbp": "90000",
+        "lookback_months": 12,
+        "forward_days": 30,
+        "register_within_days": 30,
+        "note": "Tested at each month end. Exempt sales and capital assets sold do not count. Registration takes effect on the first day of the second month after the month in which the limit was passed.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "citation": "GOV.UK Register for VAT; VAT Notice 700/1 paragraphs 3.3, 3.4 and 3.7",
+        "source_url": "https://www.gov.uk/register-for-vat",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "deregistration": [
+      {
+        "below_gbp": "88000",
+        "note": "An option, not a duty. The limit was GBP 83,000 up to 31 March 2024. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "citation": "GOV.UK Cancel your VAT registration",
+        "source_url": "https://www.gov.uk/register-for-vat/cancel-your-registration",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "return_and_payment_due": [
+      {
+        "months_after_period_end": 1,
+        "extra_days": 7,
+        "note": "One calendar month and 7 days, even on a weekend or bank holiday. Annual accounting and payments on account have other dates.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "GOV.UK Send a VAT Return: Deadlines",
+        "source_url": "https://www.gov.uk/submit-vat-return/deadlines",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "number_format": [
+      {
+        "weights": [
+          8,
+          7,
+          6,
+          5,
+          4,
+          3,
+          2
+        ],
+        "modulus": 97,
+        "alternative_offset": 55,
+        "ranges_not_used_plain": [
+          [
+            "0100000",
+            "0999999"
+          ],
+          [
+            "9490001",
+            "9700000"
+          ],
+          [
+            "9990001",
+            "9999999"
+          ]
+        ],
+        "ranges_not_used_with_offset": [
+          [
+            "0000001",
+            "0100000"
+          ],
+          [
+            "0100001",
+            "1000000"
+          ]
+        ],
+        "government_range": [
+          "000",
+          "499"
+        ],
+        "health_authority_range": [
+          "500",
+          "999"
+        ],
+        "note": "This is an Austrian government source, not a UK one. The UK tax authority says the last two digits are calculated but does not publish the formula. A pass does not prove that a number is registered. The ranges are of the first seven digits, for the plain sum and for the sum plus 55. effective_from is the edition date.",
+        "effective_from": "2020-11-01",
+        "effective_to": null,
+        "citation": "Austrian Federal Ministry of Finance, VAT ID construction rules, November 2020, GB and XI sections",
+        "source_url": "https://bmf.gv.at/dam/jcr:d6794f8f-d321-43df-9840-1a841f9bf5dc/BMF_UID_Konstruktionsregeln_Stand_November%202020.pdf",
+        "evidence_basis": "read_in_official_non_uk_document"
+      }
+    ],
+    "invoice": [
+      {
+        "simplified_invoice_limit_gbp": "250",
+        "issue_days": 30,
+        "note": "The limit includes VAT. effective_to is the day before the planned start of e-invoicing, which was not yet law. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": "2029-03-31",
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "VAT Notice 700/21 sections 3.1, 4.1, 4.4 and 4.5; Roadmap for e-invoicing implementation, for the planned end date",
+        "source_url": "https://www.gov.uk/guidance/record-keeping-for-vat-notice-70021",
+        "source_urls": [
+          "https://www.gov.uk/guidance/record-keeping-for-vat-notice-70021",
+          "https://www.gov.uk/government/publications/e-invoicing-implementation-roadmap/roadmap-for-e-invoicing-implementation"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "blocked_input_tax": [
+      {
+        "car_purchase_blocked_pct": "100",
+        "car_lease_blocked_pct": "50",
+        "business_entertainment_blocked_pct": "100",
+        "car_exceptions": [
+          "exclusive_business_use",
+          "taxi",
+          "driving_instruction",
+          "self_drive_hire",
+          "dealer_stock"
+        ],
+        "note": "Some short hires are not blocked. VAT on entertaining overseas customers may be reclaimable. Staff entertainment is not blocked, but entertainment for directors only is.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "VAT Notice 700/64 sections 3.1 and 4.2; VAT Notice 700/65; VAT Notice 700 paragraph 10.3",
+        "source_url": "https://www.gov.uk/guidance/vat-on-motoring-expenses-notice-70064",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "late_penalties": [
+      {
+        "late_return_penalty_gbp": "200",
+        "points_threshold": {
+          "annual": 2,
+          "quarterly": 4,
+          "monthly": 5
+        },
+        "late_payment_day_15_pct": "3",
+        "late_payment_day_30_pct": "3",
+        "late_payment_annual_pct_from_day_31": "10",
+        "note": "Points apply to periods starting on or after 1 January 2023. The pages read show the payment percentages but not the day they began, so effective_from needs checking for older debts. Reference only.",
+        "effective_from": "2025-05-31",
+        "effective_to": null,
+        "citation": "GOV.UK How late payment penalties work if you pay VAT late; GOV.UK Penalty points and penalties if you submit your VAT Return late",
+        "source_url": "https://www.gov.uk/guidance/how-late-payment-penalties-work-if-you-pay-vat-late",
+        "source_urls": [
+          "https://www.gov.uk/guidance/how-late-payment-penalties-work-if-you-pay-vat-late",
+          "https://www.gov.uk/guidance/penalty-points-and-penalties-if-you-submit-your-vat-return-late"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ]
+  },
+  "corporation_tax": {
+    "rates": [
+      {
+        "small_profits_rate_pct": "19",
+        "main_rate_pct": "25",
+        "lower_limit_gbp": "50000",
+        "upper_limit_gbp": "250000",
+        "marginal_relief_fraction": "3/200",
+        "note": "The same figures apply to each financial year in this range, so a period that crosses 1 April inside it needs no split. The limits are divided by associated companies plus one, and by days over 365 for a short period.",
+        "date_basis": "whole_accounting_period",
+        "effective_from": "2023-04-01",
+        "effective_to": "2028-03-31",
+        "citation": "GOV.UK Corporation Tax rates and allowances for 2023 to 2026; Budget 2026 Annex A for 2026 to 2027 and 2027 to 2028",
+        "source_url": "https://www.gov.uk/government/publications/rates-and-allowances-corporation-tax/rates-and-allowances-corporation-tax",
+        "source_urls": [
+          "https://www.gov.uk/government/publications/rates-and-allowances-corporation-tax/rates-and-allowances-corporation-tax",
+          "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "payment_and_return": [
+      {
+        "payment_months": 9,
+        "payment_extra_days": 1,
+        "return_months": 12,
+        "large_profits_gbp": "1500000",
+        "very_large_profits_gbp": "20000000",
+        "first_instalment_months": 6,
+        "first_instalment_extra_days": 13,
+        "instalment_interval_months": 3,
+        "last_instalment_months_after_end": 3,
+        "last_instalment_extra_days": 14,
+        "note": "The large-company limits are divided by associated companies plus one. A company is not large if its tax is under GBP 10,000, and often not in its first large year when profits are at most GBP 10 million. Tested on the period end.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "GOV.UK Pay your Corporation Tax bill; Company Tax Returns; Pay Corporation Tax if you're a large company",
+        "source_url": "https://www.gov.uk/pay-corporation-tax",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "late_filing_penalties": [
+      {
+        "one_day_late_gbp": "100",
+        "three_months_late_extra_gbp": "100",
+        "third_late_in_a_row_each_gbp": "500",
+        "note": "Chosen by the filing due date. Another 10% of unpaid tax at 6 months and again at 12 months. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": "2026-03-31",
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "Policy paper on Corporation Tax late filing penalties",
+        "source_url": "https://www.gov.uk/government/publications/corporation-tax-increases-to-late-filing-penalties/increases-to-corporation-tax-late-filing-penalties",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "one_day_late_gbp": "200",
+        "three_months_late_extra_gbp": "200",
+        "third_late_in_a_row_each_gbp": "1000",
+        "note": "Chosen by the filing due date. Another 10% of unpaid tax at 6 months and again at 12 months. Reference only.",
+        "effective_from": "2026-04-01",
+        "effective_to": null,
+        "citation": "Policy paper on Corporation Tax late filing penalties",
+        "source_url": "https://www.gov.uk/government/publications/corporation-tax-increases-to-late-filing-penalties/increases-to-corporation-tax-late-filing-penalties",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ]
+  },
+  "company_filing": {
+    "annual_accounts": [
+      {
+        "months_after_year_end": 9,
+        "first_accounts_months_after_incorporation": 21,
+        "late_penalties_gbp": {
+          "up_to_1_month": "150",
+          "1_to_3_months": "375",
+          "3_to_6_months": "750",
+          "over_6_months": "1500"
+        },
+        "note": "Private companies. Penalties double when accounts are late two years in a row. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "GOV.UK Prepare annual accounts: penalties for late filing",
+        "source_url": "https://www.gov.uk/annual-accounts/penalties-for-late-filing",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ]
+  },
+  "payroll": {
+    "employer_national_insurance": [
+      {
+        "rate_pct": "13.8",
+        "secondary_threshold_gbp": {
+          "weekly": "175",
+          "monthly": "758",
+          "annual": "9100"
+        },
+        "relief_threshold_gbp": {
+          "weekly": "967",
+          "monthly": "4189",
+          "annual": "50270"
+        },
+        "full_rate_categories": [
+          "A",
+          "B",
+          "C",
+          "J"
+        ],
+        "relief_categories": [
+          "H",
+          "M",
+          "V",
+          "Z"
+        ],
+        "note": "Chosen by pay date. Relief categories pay nothing up to the relief threshold.",
+        "effective_from": "2024-04-06",
+        "effective_to": "2025-04-05",
+        "citation": "Rates and thresholds for employers 2024 to 2025",
+        "source_url": "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2024-to-2025",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "rate_pct": "15",
+        "secondary_threshold_gbp": {
+          "weekly": "96",
+          "monthly": "417",
+          "annual": "5000"
+        },
+        "relief_threshold_gbp": {
+          "weekly": "967",
+          "monthly": "4189",
+          "annual": "50270"
+        },
+        "full_rate_categories": [
+          "A",
+          "B",
+          "C",
+          "J"
+        ],
+        "relief_categories": [
+          "H",
+          "M",
+          "V",
+          "Z"
+        ],
+        "note": "Chosen by pay date. Relief categories pay nothing up to the relief threshold. Category letters were read for 2025 to 2026 and 2026 to 2027 and are assumed unchanged for 2027 to 2028.",
+        "effective_from": "2025-04-06",
+        "effective_to": "2028-04-05",
+        "citation": "Rates and thresholds for employers 2026 to 2027, and 2025 to 2026; Budget 2026 Annex A for 2027 to 2028",
+        "source_url": "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027",
+        "source_urls": [
+          "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027",
+          "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2025-to-2026",
+          "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "employment_allowance": [
+      {
+        "annual_gbp": "5000",
+        "note": "Must be claimed. One claim per group of connected companies.",
+        "effective_from": "2024-04-06",
+        "effective_to": "2025-04-05",
+        "citation": "Rates and thresholds for employers 2024 to 2025",
+        "source_url": "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2024-to-2025",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "annual_gbp": "10500",
+        "note": "Must be claimed. One claim per group of connected companies. A company whose only employee liable for employer National Insurance is its sole director cannot claim.",
+        "effective_from": "2025-04-06",
+        "effective_to": "2028-04-05",
+        "citation": "Rates and thresholds for employers 2026 to 2027, and 2025 to 2026; Budget 2026 Annex A for 2027 to 2028",
+        "source_url": "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027",
+        "source_urls": [
+          "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2026-to-2027",
+          "https://www.gov.uk/guidance/rates-and-thresholds-for-employers-2025-to-2026",
+          "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "minimum_wage": [
+      {
+        "age_21_and_over_gbp": "11.44",
+        "age_18_to_20_gbp": "8.60",
+        "under_18_gbp": "6.40",
+        "apprentice_gbp": "6.40",
+        "note": "The rate depends on age and apprentice status on the date. The apprentice rate applies only under 19 or in the first year of the apprenticeship.",
+        "effective_from": "2024-04-01",
+        "effective_to": "2025-03-31",
+        "citation": "GOV.UK National Minimum Wage and National Living Wage rates",
+        "source_url": "https://www.gov.uk/national-minimum-wage-rates",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "age_21_and_over_gbp": "12.21",
+        "age_18_to_20_gbp": "10.00",
+        "under_18_gbp": "7.55",
+        "apprentice_gbp": "7.55",
+        "note": "The rate depends on age and apprentice status on the date. The apprentice rate applies only under 19 or in the first year of the apprenticeship.",
+        "effective_from": "2025-04-01",
+        "effective_to": "2026-03-31",
+        "citation": "GOV.UK National Minimum Wage and National Living Wage rates",
+        "source_url": "https://www.gov.uk/national-minimum-wage-rates",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "age_21_and_over_gbp": "12.71",
+        "age_18_to_20_gbp": "10.85",
+        "under_18_gbp": "8.00",
+        "apprentice_gbp": "8.00",
+        "note": "The rate depends on age and apprentice status on the date. The apprentice rate applies only under 19 or in the first year of the apprenticeship.",
+        "effective_from": "2026-04-01",
+        "effective_to": "2027-03-31",
+        "citation": "GOV.UK National Minimum Wage and National Living Wage rates",
+        "source_url": "https://www.gov.uk/national-minimum-wage-rates",
+        "evidence_basis": "read_on_official_uk_page"
+      },
+      {
+        "age_21_and_over_gbp": "13.21",
+        "age_18_to_20_gbp": "11.27",
+        "under_18_gbp": "8.31",
+        "apprentice_gbp": "8.31",
+        "note": "The rate depends on age and apprentice status on the date. The apprentice rate applies only under 19 or in the first year of the apprenticeship. The rates page shows these rates from April 2027. The regulations were not found. effective_to is set by this pack, because rates normally change each April.",
+        "effective_from": "2027-04-01",
+        "effective_to": "2028-03-31",
+        "citation": "GOV.UK National Minimum Wage and National Living Wage rates",
+        "source_url": "https://www.gov.uk/national-minimum-wage-rates",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "workplace_pension": [
+      {
+        "minimum_age": 22,
+        "state_pension_age_question_from": 66,
+        "trigger_gbp": {
+          "weekly": "192",
+          "monthly": "833",
+          "annual": "10000"
+        },
+        "qualifying_lower_gbp": {
+          "weekly": "120",
+          "monthly": "520",
+          "annual": "6240"
+        },
+        "qualifying_upper_gbp": {
+          "weekly": "967",
+          "monthly": "4189",
+          "annual": "50270"
+        },
+        "employer_minimum_pct": "3",
+        "total_minimum_pct": "8",
+        "note": "The earnings limits are on The Pensions Regulator's page for each tax year. State Pension age depends on date of birth, so workers aged 66 or over are left for a person to check.",
+        "effective_from": "2024-04-06",
+        "effective_to": "2027-04-05",
+        "citation": "GOV.UK Workplace pensions; The Pensions Regulator earnings thresholds",
+        "source_url": "https://www.gov.uk/workplace-pensions/what-you-your-employer-and-the-government-pay",
+        "source_urls": [
+          "https://www.gov.uk/workplace-pensions/what-you-your-employer-and-the-government-pay",
+          "https://www.thepensionsregulator.gov.uk/en/employers/new-employers/im-an-employer-who-has-to-provide-a-pension/declare-your-compliance/ongoing-duties-for-employers/earnings-thresholds"
+        ],
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "paye_payment": [
+      {
+        "day_of_month": 22,
+        "by_post_day_of_month": 19,
+        "note": "For the tax month that ends on the 5th. Weekends and bank holidays are not covered on the page. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "GOV.UK Pay employers' PAYE",
+        "source_url": "https://www.gov.uk/pay-paye-tax",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "paye_late_payment_penalties": [
+      {
+        "defaults_1_to_3_pct": "1",
+        "defaults_4_to_6_pct": "2",
+        "defaults_7_to_9_pct": "3",
+        "defaults_10_or_more_pct": "4",
+        "note": "The first late payment in a tax year is not counted. Reference only.",
+        "effective_from": "2024-04-01",
+        "effective_to": null,
+        "effective_from_basis": "The official page does not say when this rule began. It was in force before effective_from, which is the earliest date this pack will use it for.",
+        "citation": "Guidance on not paying PAYE and National Insurance on time",
+        "source_url": "https://www.gov.uk/guidance/what-happens-if-you-dont-pay-paye-and-national-insurance-on-time",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ],
+    "statutory_sick_pay": [
+      {
+        "weekly_gbp": "123.25",
+        "earnings_pct": "80",
+        "weeks": 28,
+        "note": "The lower of the weekly rate and 80% of average weekly earnings, from the first full day. Reference only.",
+        "effective_from": "2026-04-06",
+        "effective_to": "2027-04-05",
+        "citation": "Guidance on sickness absences that span 6 April 2026",
+        "source_url": "https://www.gov.uk/guidance/sickness-absences-that-start-before-and-end-on-or-after-6-april-2026",
+        "evidence_basis": "read_on_official_uk_page"
+      }
+    ]
+  },
+  "upcoming": [
+    {
+      "topic": "Capital allowances",
+      "detail": "The first-year allowance for main-rate assets rises from 40% to 50% for spending from 1 January 2027.",
+      "effective_from": "2027-01-01",
+      "effective_to": null,
+      "citation": "Budget 2026 overview of tax legislation and rates, section 1.42; Annex A for the 40% and 50% rates. Confirm the text of the law",
+      "source_url": "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+      "source_urls": [
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances"
+      ],
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "Minimum wage",
+      "detail": "Rates rise on 1 April 2027 to £13.21 (21 and over), £11.27 (18 to 20) and £8.31 (under 18 and apprentices).",
+      "effective_from": "2027-04-01",
+      "effective_to": null,
+      "citation": "GOV.UK National Minimum Wage and National Living Wage rates",
+      "source_url": "https://www.gov.uk/national-minimum-wage-rates",
+      "evidence_basis": "read_on_official_uk_page"
+    },
+    {
+      "topic": "Capital allowances",
+      "detail": "The main-rate writing-down allowance falls from 14% to 12% for companies from 1 April 2027.",
+      "effective_from": "2027-04-01",
+      "effective_to": null,
+      "citation": "Budget 2026 overview of tax legislation and rates, section 1.42; Annex A for the 14% and 12% rates. Confirm the text of the law",
+      "source_url": "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+      "source_urls": [
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/annex-a-rates-and-allowances"
+      ],
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "Payroll reporting of benefits",
+      "detail": "Company cars, vans, fuel and medical benefits must be reported through payroll from 6 April 2027, and most other benefits from 6 April 2028. Loans and accommodation are left out.",
+      "effective_from": "2027-04-06",
+      "effective_to": null,
+      "citation": "GOV.UK Prepare for mandatory payrolling of benefits in kind; Budget 2026 overview, section 1.24. Confirm the text of the law",
+      "source_url": "https://www.gov.uk/guidance/prepare-for-mandatory-payrolling-of-benefits-in-kind",
+      "source_urls": [
+        "https://www.gov.uk/guidance/prepare-for-mandatory-payrolling-of-benefits-in-kind",
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar"
+      ],
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "VAT on electricity in Northern Ireland",
+      "detail": "The 0% rate on domestic electricity is expected to apply in Northern Ireland from April 2027 until the end of June 2027. VAT Notice 701/19 still says 5%, and no order was found. Check the notice before April 2027.",
+      "effective_from": "2027-04-01",
+      "effective_to": "2027-06-30",
+      "citation": "Budget 2026 document, sections on energy bills and VAT; VAT Notice 701/19",
+      "source_url": "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html",
+      "source_urls": [
+        "https://www.gov.uk/government/publications/budget-2026-document/budget-2026-html",
+        "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119"
+      ],
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "VAT on domestic electricity",
+      "detail": "The 0% rate in Great Britain is due to end on 30 June 2027. An earlier brief gives 31 March 2027, and the order for the extension was not yet made, so check before then.",
+      "effective_from": "2027-07-01",
+      "effective_to": null,
+      "citation": "VAT Notice 701/19; Revenue and Customs Brief 10 (2026); Budget 2026 overview, section 2.20",
+      "source_url": "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+      "source_urls": [
+        "https://www.gov.uk/guidance/vat-on-fuel-and-power-notice-70119",
+        "https://www.gov.uk/government/publications/revenue-and-customs-brief-10-2026-temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain/temporary-zero-rate-of-vat-for-domestic-electricity-in-great-britain",
+        "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar"
+      ],
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "Electronic invoicing",
+      "detail": "VAT invoices are due to be issued as e-invoices from 1 April 2029. The powers are in a Finance Bill that was not yet law when this was read.",
+      "effective_from": "2029-04-01",
+      "effective_to": null,
+      "citation": "Roadmap for e-invoicing implementation",
+      "source_url": "https://www.gov.uk/government/publications/e-invoicing-implementation-roadmap/roadmap-for-e-invoicing-implementation",
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "Pension salary sacrifice",
+      "detail": "National Insurance relief on pension salary sacrifice is due to be capped at £2,000 a year for each employee from April 2029.",
+      "effective_from": "2029-04-06",
+      "effective_to": null,
+      "citation": "GOV.UK Changes to salary sacrifice for pensions from April 2029. The page says April 2029. The start of the tax year is assumed",
+      "source_url": "https://www.gov.uk/government/publications/changes-to-salary-sacrifice-for-pensions-from-april-2029/changes-to-salary-sacrifice-for-pensions-from-april-2029",
+      "evidence_basis": "official_announcement_not_law_text"
+    },
+    {
+      "topic": "Direct Debit",
+      "detail": "VAT and PAYE return liabilities are due to be payable by Direct Debit from April 2029, with exceptions. The exact start day was not read, so 1 April is a placeholder.",
+      "effective_from": "2029-04-01",
+      "effective_to": null,
+      "citation": "Budget 2026 overview of tax legislation and rates, section 2.32. Legislation is planned for a later Finance Bill",
+      "source_url": "https://www.gov.uk/government/publications/budget-2026-overview-of-tax-legislation-and-rates-ootlar/budget-2026-overview-of-tax-legislation-and-rates-ootlar",
+      "evidence_basis": "official_announcement_not_law_text"
+    }
+  ],
+  "not_covered": [
+    "The official UK formula for VAT number check digits: no UK government page that states it was found. The check uses an Austrian government document and is a format screen only.",
+    "Whether a product or service qualifies for a VAT rate, partial exemption, the flat rate, cash accounting and margin schemes, and the content and timing of VAT invoices.",
+    "Penalty and interest amounts for late VAT, PAYE, Corporation Tax and accounts. The rates found are in the rules file but no penalty is calculated.",
+    "PAYE income tax and employee National Insurance calculations, PAYE payment dates, sick pay, student loans, the apprenticeship levy and the Construction Industry Scheme.",
+    "Employer National Insurance for directors, Freeport and Investment Zone categories, and pay cycles other than weekly, monthly and annual.",
+    "Whether an employer qualifies for Employment Allowance.",
+    "Corporation Tax adjustments, losses, reliefs, ring fence profits, non-resident and close investment-holding companies, and instalment dates for companies above the £20 million limit.",
+    "Companies House filing dates and penalties, except as reference figures in the rules file.",
+    "Pension minimums for schemes certified on another pay basis, postponement, opt-in rights and State Pension age.",
+    "How a change of minimum wage rate or age applies in the middle of a pay period: no official page was found.",
+    "The Act on pension salary sacrifice, the 2027 minimum wage regulations and the order extending the electricity zero rate, including to Northern Ireland: their texts could not be opened or found."
+  ]
+}

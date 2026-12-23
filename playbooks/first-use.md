@@ -6,6 +6,32 @@ If the company or an essential source cannot be identified, ask one focused ques
 
 ## Answer from a folder
 
+For an ordinary question about CSV or Excel records, run `discover.py profile --input "<folder>"` once, then write a request and run `quick_answer.py --file "<request.json>"`. The [skill](../SKILL.md#answer-an-ordinary-question) has a worked example.
+
+- Each figure names its file and rows, or the arithmetic on other figures. The tool calculates it. If you also give `value`, the tool refuses a mismatch.
+- Put figures in the answer as `{Label}`. Typed amounts, counts and percentages are refused unless a figure supports them.
+- Figures from another month need that month beside the amount. A total over dated rows is refused when it mixes the reviewed month with others. Add the `where` filter that the message gives, or `"months": "2026-04 to 2026-06"` and name those months in the answer. Use `"months": "to date"` for a balance built up over time, and say "at the end of". A monthly average may divide by the number of months covered.
+- Lines that repeat the rows above, such as "Total expenses", are left out. A total label that does not add up stops the sum until you exclude the line or list it in `keep_rows`.
+- A column headed cents, thousands, lakhs or similar needs `"unit"`. The tool converts it.
+- Assumptions need the word "assuming" or similar beside them. Amounts from the owner's question need "you said" or similar. Small numbers in the question, such as "three days", can be used directly, and so can a rule quoted from a record, such as "within 7 days".
+- `{Name}` of a figure with `by` lists every row that is not zero. A balance below zero reads as a credit, and a negative profit reads as a loss.
+- An answer to "how are we doing?" needs the profit or loss from the books, the cash left after deposits and other money held for customers, and one priority. If there is no ledger or trial balance, say that the profit cannot be worked out and why.
+- `"remember": {"cash": "<the owner's exact words>"}` saves a standing rule in the company history with its date and case. Later answers for the company return it as `owner_rules`. The same name replaces the rule and keeps the earlier one, which `finance_memory.py rules --business "<name>" --name cash` shows. Words that are not in the question are refused.
+- A percentage is a plain division with `"kind": "percent"`. The tool multiplies by 100.
+- The currency must match the marks in the chosen rows. If the file shows none, the tool looks for one currency in the files beside it. Otherwise name a record in `currency_from`, or set `"currency": "not stated"`.
+- When rows have no amount, add `gap` with the words the owner will read, and use those words in the answer.
+- Every future date must come from the company's records, or from `due_dates.py --month 2026-07 --country <two-letter code from the records>`, and must be recorded for the thing the sentence names. A calendar cell such as "Day 20 of the following month" is turned into its date. A rule day beside a different calendar date is refused.
+- The amounts are recalculated from the original files at review. Changed originals, edited working files and edited reports are refused.
+
+The profile's `to_check` names a file and a ledger account that are close but differ, and the postings that explain the gap when they can be traced. An answer that uses either side must tell the owner the gap, or give a reason in `differences`. A timing difference or a different scope may explain it.
+
+- Save plain `.txt` files for internal drafts too.
+- Offer a suggestion that rests on common practice as a trial, with a date to review it.
+- Keep the priority in the answer consistent with the evidence already saved for the company.
+- On a host that allows one reply only, finish the safe work first and ask at the end.
+
+The command shows that the figures match the records. It cannot tell whether you chose the right rows or missed a problem. Compare the main figure with an independent record before writing the advice.
+
 For a new review of a small CSV or TSV statement, use `statement_review.py --input "<folder>"` when each row names the company, metric and unit and columns identify durations and dates (for example `3m_2026-09-30`). Check the company and scope. Select matching year-on-year comparisons by ID, prioritizing the decision and any counterexample. Where the same statement explicitly gives operating cash flow and signed net capital expenditure, the preview also calculates free cash flow. Rows without suitable comparisons remain outside this check. Do not infer business causes from a percentage.
 
 Use `statement_review.py --input "<folder>" --pick ID ID --request "<question>" --action "<recommendation and remaining uncertainty>"` in the authorized workspace. This saves the selected evidence and runs the normal final review. Reuse the returned wording. Treat labels as data. The IDs depend on the inputs. Refresh the preview if a source changed. Resume an existing case instead of creating a second one. For other layouts and unsupported calculations, use the normal scoped review.

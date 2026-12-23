@@ -42,6 +42,10 @@ _ABOUT_EXPORT = re.compile(
     r"|note|notes|comment|comments|remark|remarks|created|updated|modified|prepared|printed|generated|timestamp|row|sr|sl|serial|sequence|seq|index)(?:_|$)|^(?:s_?no|id|evidence_role)$")
 _PAYMENT_REFERENCE = re.compile(
     r"(?:payment|transaction|txn|transfer|deposit|receipt|check|cheque|confirmation|eft|payslip|voucher|invoice)_(?:id|no|number|ref|reference)|(?:bank_|payment_)?(?:ref|reference)|utr")
+# A document's own number, even when the column also says where it came from.
+_DOCUMENT_NUMBER = re.compile(r"(?:^|_)(?:invoice|bill|voucher|receipt|payment|transaction|txn|transfer|order|document|doc)_(?:id|no|number|ref|reference)$")
+# The number of a line in a list. A second load may number its lines again, so this only separates lines of a file that was loaded once.
+_LINE_NUMBER = re.compile(r"(?:(?:^|_)(?:sr|sl|serial|sequence|seq|index)(?:_(?:no|num|number|id))?$)|^(?:s_?no|id)$")
 _DATE_NAME = re.compile(r"(?:^|_)(?:date|day|start|end|ending|paid_on)$")
 _MOST_CANDIDATES = 20
 _MOST_CHOICES = 8
@@ -108,6 +112,7 @@ class SameRows:
         self._copies: set[int] = set()
         self._versions: dict[int, list[Row]] = {}
         self._older_reported: set[int] = set()
+        self._split = 0
         for rows, columns in files.values():
             self._number(rows, columns)
             if self._note(rows):
@@ -117,6 +122,22 @@ class SameRows:
                 periods[(entities.key(row), reader.period(row, *columns.period))].append(row)
             for found in periods.values() if len(periods) > 1 else ():
                 self._note(found)
+            self._separate_lines(rows)
+
+    def _separate_lines(self, rows: Sequence[Row]) -> None:
+        """Lines that a file numbers differently are separate records, unless they share a document number or the file was loaded again."""
+        numbers: dict[tuple[Hashable, tuple[tuple[str, str], ...]], int] = {}
+        first: dict[Hashable, tuple[tuple[str, str], ...]] = {}
+        for row in rows:
+            line = tuple((name, str(value).strip()) for name, value in sorted(row.items()) if _LINE_NUMBER.search(name) and not is_blank_label(value))
+            if not line or id(row) in self._reload_of:
+                continue
+            record = self._records[id(row)]
+            if any(name in record.columns.key or _PAYMENT_REFERENCE.fullmatch(name) or _DOCUMENT_NUMBER.search(name) for name in record.soft):
+                continue  # The document's own number already says whether it is the same record.
+            if first.setdefault(record.number, line) != line:
+                record.number = numbers.setdefault((record.number, line), -1 - self._split - len(numbers))
+        self._split += len(numbers)
 
     # Reading a row
 
@@ -140,7 +161,7 @@ class SameRows:
             if name.startswith("_") or name in core or name in ENTITY_FIELDS or name in columns.registration or name == "currency" or is_blank_label(value):
                 continue
             if columns.others is None:
-                if _ABOUT_EXPORT.search(name) and name not in columns.key:
+                if _ABOUT_EXPORT.search(name) and name not in columns.key and not _DOCUMENT_NUMBER.search(name):
                     continue
             elif name not in columns.others and not _PAYMENT_REFERENCE.fullmatch(name):
                 continue

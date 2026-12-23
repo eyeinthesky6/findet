@@ -999,6 +999,17 @@ class SecondLoadTests(unittest.TestCase):
                 self.assertEqual([f["severity"] for f in result["findings"]], ["high", "high"])
                 self.assertEqual(amounts(result), ["6000.00"])
 
+class NumberedLineTests(unittest.TestCase):
+    """Lines told apart only by a list number are separate, unless the file was loaded again."""
+
+    NAMES = ("id", "sr_no", "serial_number", "source_invoice_no")
+
+    def test_two_equal_purchases_are_both_counted(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                books = [line(invoice_id="", side="output", vat_amount="50", **{name: "1"}), line(invoice_id="", side="output", vat_amount="50", row=3, **{name: "2"})]
+                self.assertEqual(amounts(audit(vat_books=books, vat_return=[vat_return(output_vat="50", input_vat="0")])), ["50.00"])
+
 
 if __name__ == "__main__":
     unittest.main()

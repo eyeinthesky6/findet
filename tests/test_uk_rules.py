@@ -896,6 +896,22 @@ class FifthReviewTests(unittest.TestCase):
         self.assertIn("£1,437.22 was overpaid: HMRC", question["calculation"])
         self.assertIn("1,437.22", _build_title(question, "F1"))
 
+class NumberedLineTests(unittest.TestCase):
+    """Lines told apart only by a list number are separate, unless the file was loaded again."""
+
+    NAMES = ("id", "sr_no", "serial_number", "source_invoice_no")
+
+    def test_two_equal_sales_are_both_counted(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                books = [line(invoice_id="", **{name: "1"}), line(invoice_id="", _source_row=3, **{name: "2"})]
+                self.assertEqual(amounts(audit(vat_books=books, vat_return=[ret()])), ["200.00"])
+
+    def test_a_shared_invoice_number_or_a_second_load_is_still_a_copy(self) -> None:
+        self.assertEqual(amounts(audit(vat_books=[line(sr_no="1"), line(_source_row=3, sr_no="2")], vat_return=[ret()])), [])
+        rows = [line(invoice_id="", net_amount=str(n * 100), vat_amount=str(n * 20), sr_no=str(load * 4 + n), _source_row=load * 4 + n) for load in (0, 1) for n in range(1, 5)]
+        self.assertEqual(amounts(audit(vat_books=rows, vat_return=[ret()])), [])
+
 
 if __name__ == "__main__":
     unittest.main()

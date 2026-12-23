@@ -790,6 +790,17 @@ class FifthReviewTests(unittest.TestCase):
         self.assertEqual(kinds(result), [])
         self.assertIn("us_second_version: 1", limits(result))
 
+class NumberedLineTests(unittest.TestCase):
+    """Lines told apart only by a list number are separate, unless the file was loaded again."""
+
+    NAMES = ("id", "sr_no", "serial_number", "source_invoice_no")
+
+    def test_two_equal_sales_tax_lines_are_both_counted(self) -> None:
+        for name in self.NAMES:
+            with self.subTest(name=name):
+                books = [book("165", **{name: "1"}), book("165", row=3, **{name: "2"})]
+                self.assertEqual(amounts(audit(sales_tax_books=books, sales_tax_returns=[filed("165")])), ["165.00"])
+
 
 if __name__ == "__main__":
     unittest.main()

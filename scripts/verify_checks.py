@@ -1088,7 +1088,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             marketplace_settlements=load_records(args.settlements) if args.settlements else None,
             as_of_date=args.as_of_date or None,
             variance_pct=_resolve_threshold(args.variance_pct, profile, "variance_pct", "15"),
-            min_variance_amount=_resolve_threshold(args.min_variance_amount, profile, "min_variance_amount", "25000"),
+            min_variance_amount=_resolve_monetary_threshold(args.min_variance_amount, profile, "min_variance_amount")[0],
             require_paired_budget=args.require_paired_budget,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),
@@ -1155,7 +1155,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             bank_charges=load_records(args.bank_charges) if args.bank_charges else None,
             expense_samples=args.expense_samples,
             as_of_date=args.as_of_date or None,
-            home_currency=default_cur or "INR",
+            home_currency=str(default_cur or ""),
             stale_cheque_days=args.stale_cheque_days,
             stale_deposit_days=args.stale_deposit_days,
             slow_inventory_days=args.slow_inventory_days,
@@ -1725,7 +1725,7 @@ def main(argv: list[str] | None = None) -> int:
                 store.upsert_company(
                     company_id=company_id,
                     name=company_id,
-                    default_currency=str(getattr(args, "default_currency", "") or "INR").upper(),
+                    default_currency=str(getattr(args, "default_currency", "") or "").upper(),
                 )
             store.record_check_run(
                 company_id=company_id,

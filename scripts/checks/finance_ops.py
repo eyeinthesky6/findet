@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections import defaultdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from checks.expense_heads import NON_EXPENSE_KINDS, expense_entry_kind, summarize_expense_heads
@@ -34,6 +37,7 @@ from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
 CASH_TIMING_REVISION = 1
+_INDIA_RULES = Path(__file__).resolve().parents[2] / "references" / "india-statutory-guardrails.json"
 
 _OPEN_AP_TOKENS = frozenset(
     {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR", "SUPPLIER", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
@@ -50,6 +54,14 @@ _MSME_INDICATOR_KEYS = (
     "udyam_registration",
     "udyam",
 )
+
+
+@lru_cache(maxsize=1)
+def _india_cash_limits() -> tuple[Decimal, Decimal, Decimal]:
+    """Daily cash payment, goods-transport payment and cash receipt limits from the dated India rules file."""
+    rules = json.loads(_INDIA_RULES.read_text(encoding="utf-8"))["income_tax_provisions"]
+    return (Decimal(rules["sec_40a_3"]["general_daily_cash_limit_inr"]), Decimal(rules["sec_40a_3"]["gta_goods_carriage_sec_40a_3a_limit_inr"]),
+            Decimal(rules["sec_269st"]["daily_cash_receipt_limit_inr"]))
 
 
 def _resolve_open_item_side(row: dict[str, Any]) -> tuple[str, bool]:
@@ -335,6 +347,7 @@ def check_finance_ops_summary(
         coverage.append({"kind": "spend_spike_threshold_missing", "currency": cur,
                          "detail": f"Provide an approved spend-spike amount in {cur} for the historical comparison."})
 
+    general_limit, transport_limit, receipt_limit = _india_cash_limits()
     # 2. Daily cash-limit check (e.g., India Sec 40A(3) > Rs 10,000/day, Rs 35,000 for GTA)
     unused_cash_policy: set[str] = set()
     if cash_daily_limit is not None:
@@ -347,7 +360,7 @@ def check_finance_ops_summary(
             if day_sum > limit:
                 vname = items[0]["vendor_name"]
                 is_gta_group = all(i["is_gta"] for i in items)
-                if indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                if indian_rules and cur == "INR" and is_gta_group and limit <= general_limit and day_sum <= transport_limit:
                     lookalikes.append(
                         {
                             "kind": "sec_40a3_gta_35k_exception",
@@ -364,13 +377,13 @@ def check_finance_ops_summary(
                         }
                     )
                     continue
-                eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+                eff_limit = transport_limit if (indian_rules and cur == "INR" and is_gta_group and limit <= general_limit) else limit
                 limit_note = " (Sec 40A(3) GTA Rs 35,000 daily threshold)" if eff_limit != limit else ""
                 has_freight_hint = any(i["has_freight_hint"] for i in items)
                 alt_notes = [
                     "Confirm whether the approved cash policy or an applicable statutory exception covers these payments.",
                 ]
-                if indian_rules and cur == "INR" and not is_gta_group and has_freight_hint and limit <= Decimal("10000") and day_sum <= Decimal("35000"):
+                if indian_rules and cur == "INR" and not is_gta_group and has_freight_hint and limit <= general_limit and day_sum <= transport_limit:
                     alt_notes.insert(
                         0,
                         "Income Tax Sec 40A(3A) / 2nd proviso raises the daily cash limit to Rs 35,000 specifically for plying, hiring, or leasing goods carriages (GTA); verify whether this freight/logistics vendor qualifies as a GTA carriage payment.",
@@ -403,7 +416,7 @@ def check_finance_ops_summary(
                 continue
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             is_gta_group = all(i["is_gta"] for i in items)
-            eff_limit = Decimal("35000") if (indian_rules and cur == "INR" and is_gta_group and limit <= Decimal("10000")) else limit
+            eff_limit = transport_limit if (indian_rules and cur == "INR" and is_gta_group and limit <= general_limit) else limit
             band_floor = eff_limit * Decimal("0.75")
             if eff_limit > Decimal("0") and band_floor <= day_sum <= eff_limit:
                 cash_band_by_vendor_cur[(entity, indian_rules, vkey, cur, eff_limit)].append(
@@ -474,7 +487,7 @@ def check_finance_ops_summary(
         if cash_receipt_daily_limit is not None and policy_limit is None:
             unused_cash_policy.add(cur)
         statutory = indian_rules and cur == "INR" and policy_limit is None
-        cur_limit = Decimal("200000") if statutory else policy_limit
+        cur_limit = receipt_limit if statutory else policy_limit
         if cur_limit is not None:
             day_sum = sum((i["amount"] for i in items), Decimal("0"))
             if day_sum >= cur_limit:

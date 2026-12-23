@@ -176,20 +176,31 @@ def one_way(headers: Sequence[str], rows: Sequence[Row]) -> bool:
                    for h in words if len({_text(r, h) for r in rows}) <= 12 for r in rows)
 
 
-def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measures: dict[str, dict[str, Decimal]]) -> list[str]:
-    """Point out a file whose total is close to, but not equal to, the ledger accounts named after the same thing.
+class Difference(NamedTuple):
+    """A file whose total is close to, but not equal to, the ledger accounts named after the same thing."""
+    file: str
+    column: str
+    book: str
+    accounts: tuple[tuple[str, str], ...]
+    account_rows: tuple[int, ...]
+    gap: Decimal
+    text: str
+
+
+def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measures: dict[str, dict[str, Decimal]]) -> list[Difference]:
+    """Compare each file's total with the ledger accounts named after the same thing.
 
     Both sides are plain additions. A lead needs every naming word of the file in the account and a gap of at most a tenth.
     A file that agrees with any single account or with the whole group gives no lead.
     """
-    leads: dict[tuple[str, ...], tuple[Decimal, str]] = {}
+    leads: dict[tuple[str, ...], Difference] = {}
     for book, listed in books.items():
         for name, columns in measures.items():
             wanted = _stems(re.sub(r"\.\w+$", "", name.rpartition("/")[2]))
             if not wanted or name.rpartition("/")[0] != book.rpartition("/")[0]:
                 continue
             for side in (1, -1):
-                same = [(c, n, abs(b)) for c, n, b, _ in listed if b * side > 0 and wanted <= _stems(n)]
+                same = [(c, n, abs(b), row) for c, n, b, row in listed if b * side > 0 and wanted <= _stems(n)]
                 if not same:
                     continue
                 groups = [[a] for a in same] + ([same] if len(same) > 1 else [])
@@ -202,9 +213,63 @@ def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measure
                         gap = abs(value - held)
                         if not value or gap * 10 > held:
                             continue
-                        key = (book, *(f"{c} {n}".strip() for c, n, _ in group))
+                        key = (book, *(f"{c} {n}".strip() for c, n, _, _ in group))
                         text = (f"{name} {column} comes to {value:,f}. {' + '.join(key[1:])} in {book.rpartition('/')[2]} comes to {held:,f}. "
-                                f"The gap is {gap:,f}. Check whether both should show the same amount, and which is right.")
-                        if key not in leads or gap < leads[key][0]:
-                            leads[key] = (gap, text)
-    return [text for _, text in sorted(leads.values(), key=lambda item: item[1])][:6]
+                                f"The gap is {gap:,f}.")
+                        if key not in leads or gap < leads[key].gap:
+                            leads[key] = Difference(name, column, book, tuple((c, n) for c, n, _, _ in group), tuple(r for *_, r in group), gap, text)
+    return sorted(leads.values(), key=lambda lead: lead.text)[:6]
+
+
+class Trace(NamedTuple):
+    rows: tuple[int, ...]
+    accounts: tuple[str, ...]
+    text: str
+
+
+def trace_difference(lead: Difference, listed: Sequence[tuple[str, str, Decimal, int]], headers: Sequence[str], rows: Sequence[Row],
+                     journal_headers: Sequence[str], journal: Sequence[Row]) -> Trace | None:
+    """Find the file's rows that the ledger holds in another account.
+
+    A row is matched to a posting by its amount and a reference or party that few postings share. The rows are reported
+    only when they add up to the whole gap, so a chance match explains nothing.
+    """
+    def cells(row: Row, among: Sequence[str]) -> set[str]:
+        return {t.casefold() for h in among if (t := _text(row, h))}
+
+    def label(code: str, name: str) -> str:
+        return f"{code} {name}".strip()
+
+    known = {key.casefold(): label(c, n) for c, n, _, _ in listed for key in (c, n) if key}
+    wanted = {label(c, n) for c, n in lead.accounts}
+    amounts = amount_columns(journal_headers, journal)
+    postings = [(cells(p, journal_headers), {v for h in amounts if (v := number(p.get(h))) is not None}) for p in journal]
+    seen = Counter(t for texts, _ in postings for t in texts)
+    words = [h for h in headers if h not in amount_columns(headers, rows)]
+    skip = set(total_lines(headers, rows).left_out)
+    elsewhere: list[tuple[int, str, Decimal, set[str]]] = []
+    usual: set[str] = set()
+    for row in rows:
+        value = number(row.get(lead.column))
+        if not value or row["_source_row"] in skip:
+            continue
+        keys = {t for t in cells(row, words) if len(t) >= 3 and re.search(r"[a-z]", t) and 1 <= seen[t] <= 5}
+        touched = [{known[t] for t in texts if t in known} for texts, sums in postings if value in sums and keys & texts]
+        if not touched:
+            continue
+        if any(t & wanted for t in touched):
+            usual |= set().union(*touched)
+        else:
+            name = next((t for h in words if re.search(r"name|party|customer|supplier|vendor|employee", h, re.I) and re.search(r"[A-Za-z]{3}", t := _text(row, h))), "")
+            elsewhere.append((int(row["_source_row"]), name, value, set().union(*touched)))
+    if not elsewhere or abs(sum((v for _, _, v, _ in elsewhere), Decimal(0))) != lead.gap:
+        return None
+    others = set.intersection(*(t for *_, t in elsewhere)) - usual
+    if not others:
+        return None
+    lines, names = [n for n, *_ in elsewhere], [n for _, n, *_ in elsewhere if n]
+    place = " and ".join(sorted(others))
+    return Trace(tuple(lines), tuple(sorted(others)), (
+        f"Row{'s' if len(lines) > 1 else ''} {', '.join(map(str, lines[:8]))} of {lead.file}{' (' + ', '.join(names[:8]) + ')' if names else ''} "
+        f"{'are' if len(lines) > 1 else 'is'} in {place} in the ledger, not in {' or '.join(sorted(wanted))}. That is the whole gap. "
+        f"If {lead.file} is right, {place} is misstated by {lead.gap:,f}, and so is every total or profit that includes it."))

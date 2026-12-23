@@ -1756,7 +1756,8 @@ def review_case_deliverables(
             except (OSError, ValueError, KeyError, TypeError, FinDataError, DecimalException) as exc:
                 figure_issues = [{"kind": "figures_changed", "detail": f"The figures could not be recalculated: {exc}"}]
             known_details = {e["detail"] for e in errors}
-            errors.extend(issue for issue in figure_issues if issue["detail"] not in known_details)
+            errors.extend(issue for issue in figure_issues if not issue.get("advice") and issue["detail"] not in known_details)
+            warnings.extend(issue for issue in figure_issues if issue.get("advice"))
         summary_amounts_checked = len(mentions)
         cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         checked_spans: set[int] = set()
@@ -1810,7 +1811,9 @@ def review_case_deliverables(
             _collect_pcts({k: v for k, v in jdoc.items() if k != "parameters"})
 
         qty_text = _mask_checked_bank_references(figures_text or summary_text, current_closes, tracked, registered_sources)
-        qty_text = mask_record_references(qty_text, list(registered_sources))
+        if figures_doc is not None:
+            # Other reviews tie each reference to the file named beside it. This looser rule is only for quick answers.
+            qty_text = mask_record_references(qty_text, list(registered_sources))
         def _pct_matches(raw_num: str) -> bool:
             try:
                 val = Decimal(raw_num)

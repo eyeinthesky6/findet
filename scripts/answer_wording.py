@@ -413,7 +413,7 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. The record that fits this sentence, '{rival.text[:80]}', gives "
                                  f"{rival.day.day} {calendar.month_name[rival.day.month]} {rival.day.year}, not {shown}."})
             elif not best or not fits and any(about & topics(s.text) for s in sources):
-                problems.append({"kind": "due_date_for_something_else", "raw": raw, "detail":
+                problems.append({"kind": "date_beside_other_words", "raw": raw, "detail":
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. Name that in the same sentence, or use the date recorded for what you mean."})
         earlier = sentence
     return problems
@@ -525,9 +525,6 @@ _STANDING = re.compile(
     r"\bfrom\s+(?:now|here|today|this\s+(?:point|day|month|week))\s+on(?:wards?)?\b|\bfrom\s+(?:today|now)\s+onwards?\b|\bgoing\s+forward\b|\bin\s+future\b"
     r"|\bas\s+a\s+(?:standing\s+)?rule\b|\bremember\s+(?:that|this|to)\b|\b(?:always|never)\s+(?:take|keep|pay|show|use|ask|tell|include|leave|count|let|give|send|put|check)\b"
     r"|\b(?:every|each)\s+(?:month|week|time)\s+(?:when\s+)?I\s+ask\b|\b(?:whenever|every\s+time)\s+I\s+ask\b", re.I)
-_PRIORITY = re.compile(
-    r"\b(?:first|priorit\w+|focus|most\s+(?:important|urgent)|biggest|main\s+(?:thing|job|problem)|one\s+thing|start\s+(?:with|by)|fix|chase|collect|tackle|urgent(?:ly)?"
-    r"|before\s+anything)\b", re.I)
 _CANNOT_TELL = re.compile(
     r"(?:\b(?:cannot|can\s?not|unable|not\s+(?:able|possible))\b|\bcan['\u2019]t\b)[^.\n]*\b(?:profit|loss)\b|\b(?:profit|loss)\b[^.\n]*\b(?:unknown|cannot|not\s+(?:possible|known|clear))\b", re.I)
 
@@ -538,10 +535,6 @@ def asks_overall(question: str) -> bool:
 
 def standing_words(question: str) -> str:
     return m[0] if (m := _STANDING.search(question)) else ""
-
-
-def names_priority(text: str) -> bool:
-    return bool(_PRIORITY.search(text))
 
 
 def explains_no_profit(text: str) -> bool:

@@ -227,30 +227,37 @@ def test_document_numbers_must_exist_in_the_records(company: Path) -> None:
     assert "INV-1099" in _problems(quick_answer.run(_request(company, "We paid {Paid} for INV-1099.", bank)))
 
 
-def test_assumptions_internal_words_and_repeats_are_refused(company: Path) -> None:
-    guess = [{"label": "Rise", "assume": "1.1", "why": "The owner expects a rise."}, {"label": "Next", "calc": "{Payroll cost} * {Rise}"}]
+def test_assumptions_are_disclosed_and_internal_words_are_pointed_out(company: Path) -> None:
+    guess = [{"label": "Rise", "assume": "1.1", "kind": "count", "why": "The owner expects a rise."}, {"label": "Next", "calc": "{Payroll cost} * {Rise}"}]
     assert "rests on an assumption" in _problems(quick_answer.run(_request(company, "Next month costs {Next}.", guess)))
     assert quick_answer.run(_request(company, "Assuming the rise you expect, next month costs {Next}.", guess))["passed"]
     rate = [{"label": "Rise", "assume": "12", "kind": "percent", "why": "A guess."}]
     assert "'12%' (Rise) rests on an assumption" in _problems(quick_answer.run(_request(company, "Pay will rise 12%.", rate)))
-    text = _problems(quick_answer.run(_request(
-        company, "Cost was {Gross pay}. It was {Gross pay}. Again {Gross pay}. See EV-001: 0 errors, 11 amounts checked.")))
-    assert "Give each amount once" in text and "'EV-001'" in text and "'0 errors'" in text and "'amounts checked'" in text
+    unnamed = [{"label": "Rise", "assume": "1.1", "why": "The owner expects a rise."}]
+    assert "say what this number is" in _problems(quick_answer.run(_request(company, "It rises {Rise}.", unnamed)))
+    # Style is advice. Repeating a right amount or naming a check misleads nobody about the money.
+    result = quick_answer.run(_request(company, "Pay cost {Gross pay}. That is {Gross pay} gross, and gross pay of {Gross pay} is final. See EV-001."))
+    assert result["passed"] and any("'EV-001'" in note for note in result["check"])
 
 
 def test_due_dates_must_come_from_a_record_or_a_sourced_rule(company: Path) -> None:
     assert "Due date '16 August 2026' is not in the records" in _problems(
         quick_answer.run(_request(company, "The fund of {Employer fund} is due on 16 August 2026.")))
     rule = [{"label": "Tax due", "rule": "tds_deposit"}]
-    assert "due on 7 August 2026" in quick_answer.run(_request(company, "Withheld tax is due on {Tax due}.", rule))["owner_text"]
-    assert "no sourced due date called 'pf'" in _problems(
-        quick_answer.run(_request(company, "The fund is due on {PF}.", [{"label": "PF", "rule": "pf"}])))
+    assert "due on 7 August 2026" in quick_answer.run(_request(company, "Withheld tax is due on {Tax due}.", rule, country="IN"))["owner_text"]
+    assert "no sourced due date for IN called 'pf'" in _problems(
+        quick_answer.run(_request(company, "The fund is due on {PF}.", [{"label": "PF", "rule": "pf"}], country="IN")))
+    # Another country's company never receives an Indian date, and a missing country is never taken as India.
+    assert "belongs to one country" in _problems(quick_answer.run(_request(company, "Withheld tax is due on {Tax due}.", rule)))
+    for country in ("GB", "AE", "US"):
+        assert f"no sourced due date for {country}" in _problems(
+            quick_answer.run(_request(company, "Withheld tax is due on {Tax due}.", rule, country=country)))
 
 
 def test_review_refuses_a_rule_day_that_contradicts_its_date(company: Path) -> None:
     rule = [{"label": "Tax due", "rule": "tds_deposit"}]
     text = _problems(quick_answer.run(_request(
-        company, "Tax is payable by the 7th of the following month, i.e. by 8 August 2026.", rule)))
+        company, "Tax is payable by the 7th of the following month, i.e. by 8 August 2026.", rule, country="IN")))
     assert "'7th of the following month' does not match the date beside it, '8 August 2026'" in text
     assert "7 August 2026" in text
 
@@ -270,11 +277,15 @@ def test_rule_day_and_date(text: str, wrong: bool) -> None:
 
 
 def test_due_date_command_uses_only_the_rules_file() -> None:
-    assert [d["due_date"] for d in due_dates.due_dates("2026-07")["due_dates"]] == ["2026-08-07"]
-    assert due_dates.due_dates("2027-03")["due_dates"][0]["due_date"] == "2027-04-30"
-    assert due_dates.due_dates("2026-12")["due_dates"][0]["due_date"] == "2027-01-07"
-    missing = " ".join(due_dates.due_dates("2026-07")["not_in_rules_file"])
+    assert [d["due_date"] for d in due_dates.due_dates("2026-07", "IN")["due_dates"]] == ["2026-08-07"]
+    assert due_dates.due_dates("2027-03", "in")["due_dates"][0]["due_date"] == "2027-04-30"
+    assert due_dates.due_dates("2026-12", "IN")["due_dates"][0]["due_date"] == "2027-01-07"
+    missing = " ".join(due_dates.due_dates("2026-07", "IN")["not_in_rules_file"])
     assert "GSTR-3B" in missing and "Provident Fund" in missing
+    abroad = due_dates.due_dates("2026-07", "GB")
+    assert abroad["due_dates"] == [] and "GST" not in str(abroad) and "GB" in abroad["for_the_rest"]
+    with pytest.raises(ValueError, match="country"):
+        due_dates.due_dates("2026-07", "")
 
 
 def test_comma_after_an_amount_is_punctuation() -> None:

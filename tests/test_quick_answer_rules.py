@@ -206,19 +206,19 @@ OVERALL: list[dict[str, Any]] = [
 WHOLE = "June 2026 made a loss of {Profit or loss}. The bank holds {Bank}, of which {Own cash} is your own cash. First, review wages, because they take most of sales."
 
 
-def test_overall_answer_needs_profit_own_cash_and_a_priority(shop: Path) -> None:
+def test_overall_answer_needs_profit_and_own_cash(shop: Path) -> None:
     _write(shop, "trial.csv", TRIAL)
     question = "How are we doing?"
     assert _ask(shop, WHOLE, OVERALL, question)["passed"]
     assert len(_ask(shop, "", OVERALL, question)["answer_must"]) == 3
     missing = _refused(_ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, question))
-    assert "does not give the profit or loss" in missing and "Customer deposits held" in missing and "one priority" in missing
+    assert "does not give the profit or loss" in missing and "Customer deposits held" in missing
     partial = [{**f, "where": {"Account": "5000"}} if f["label"] == "Costs" else f for f in OVERALL]
     assert "leaves out 5100 Rent" in _refused(_ask(shop, WHOLE.replace("a loss", "a profit"), partial, question))
     # A narrower question has no such needs, and the same words never borrow the check of another question.
     narrow = "What is in the bank?"
     assert _ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, narrow)["passed"]
-    assert "one priority" in _refused(_ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, question))
+    assert "Customer deposits held" in _refused(_ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, question))
     assert _ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, narrow)["passed"]
 
 
@@ -401,3 +401,56 @@ def test_extra_spaces_and_blank_lines_do_not_change_the_answer(shop: Path) -> No
     _write(shop, "sales.csv", "Date,Customer,Amount\n2026-06-14 ,A, 600\n\n2026-06-21, B,635 \n")
     second = _ask(shop, "June sales were {Sales}.", [SALES], case_dir=str(shop / "findet-cases" / "second"))
     assert first["owner_text"] == second["owner_text"] == "June sales were ₹1,235.\n"
+
+
+# --- Differences in the records behind an answer ----------------------------------------------------------------------
+
+DEPOSIT_TRIAL = "Account,Account_Name,Debit,Credit\n1000,Bank,51000,\n2100,Driver deposits payable,,31000\n4000,Rental income,,30000\n5000,Wages,10000,\n"
+JOURNAL = ("Date,Debit_Account,Credit_Account,Amount,Party,Ref\n2026-06-01,1000,2100,11000,D-01,DEP-D-01\n2026-06-02,1000,2100,20000,D-02,DEP-D-02\n"
+           "2026-06-03,1000,4000,3000,D-03,DEP-D-03\n2026-06-04,1000,4000,27000,D-01,RENT-1\n")
+REGISTER = "Date,Party,Name,Amount,Ref\n2026-06-01,D-01,Ann Lee,11000,DEP-D-01\n2026-06-02,D-02,Bo Park,20000,DEP-D-02\n2026-06-03,D-03,Cy Dale,3000,DEP-D-03\n"
+HELD: list[dict[str, Any]] = [{"label": "Deposits", "from": "driver_deposits.csv", "sum": "Amount"}, {"label": "Income", "from": "trial.csv", "column": "Credit", "where": {"Account": "4000"}},
+                              {"label": "Gap", "calc": "{Deposits} - {Ledger deposits}"}, {"label": "Ledger deposits", "from": "trial.csv", "column": "Credit", "where": {"Account": "2100"}},
+                              {"label": "Wages", "from": "trial.csv", "column": "Debit", "where": {"Account": "5000"}}]
+
+
+@pytest.mark.parametrize("currency", ["INR", "AED", "GBP"])
+def test_a_difference_behind_the_answer_is_traced_and_told(shop: Path, currency: str) -> None:
+    for name, text in (("trial.csv", DEPOSIT_TRIAL), ("journal.csv", JOURNAL), ("driver_deposits.csv", REGISTER)):
+        _write(shop, name, text)
+    lead, trace = answer_figures.differences(shop / "records")[0]
+    assert lead.gap == 3000 and trace is not None and trace.rows == (4,) and "Cy Dale" in trace.text and "4000 Rental income is misstated by 3,000" in trace.text
+    more = {"currency": currency, "currency_from": ""} if currency == "INR" else {"currency": "not stated"}
+    silent = _refused(_ask(shop, "Deposits held are {Deposits} in June.", HELD, **more))
+    assert "The records behind this answer disagree" in silent and "Cy Dale" in silent
+    # Income holds the deposit that went astray, so an answer about income needs it too. Wages do not.
+    assert "disagree" in _refused(_ask(shop, "June income was {Income}.", HELD, **more))
+    assert _ask(shop, "June wages were {Wages}.", HELD, **more)["passed"]
+    told = _ask(shop, "Deposits held are {Deposits} in June. The ledger deposits are lower by a gap of {Gap}, because one was entered as income.", HELD, **more)
+    assert told["passed"], told
+    reason = {"driver_deposits.csv": "The owner asked only for the register total."}
+    assert _ask(shop, "Deposits held are {Deposits} in June.", HELD, differences=reason, **more)["passed"]
+
+
+def test_an_untraced_difference_is_told_without_a_cause(shop: Path) -> None:
+    _write(shop, "trial.csv", DEPOSIT_TRIAL)
+    _write(shop, "driver_deposits.csv", REGISTER)
+    lead, trace = answer_figures.differences(shop / "records")[0]
+    assert lead.gap == 3000 and trace is None
+
+
+def test_counts_and_ratios_are_not_shown_as_money(shop: Path) -> None:
+    _write(shop, "trips.csv", "Date,Driver,Fare\n2026-06-01,Ann Lee,100\n2026-06-02,Bo Park,140\n")
+    figures: list[dict[str, Any]] = [{"label": "Fares", "from": "trips.csv", "sum": "Fare"}, {"label": "Trips", "from": "trips.csv", "count": "rows"},
+                                     {"label": "Days", "assume": "22", "kind": "count", "why": "Working days."}, {"label": "Trips per day", "calc": "{Trips} / {Days}"},
+                                     {"label": "Fare per trip", "calc": "{Fares} / {Trips}"}, {"label": "Times", "calc": "{Fares} / {Fare per trip}"}]
+    shown = _ask(shop, "", figures)["figures"]
+    assert (shown["Days"], shown["Trips per day"], shown["Times"], shown["Fare per trip"]) == ("22", "0.09", "2", "₹120")
+    words = [{"label": "Who", "from": "trips.csv", "row": 2, "column": "Driver"}]
+    assert "Names need no figure" in str(_ask(shop, "", words)["fix_all_of_these"])
+
+
+def test_the_draft_run_returns_the_finance_questions(shop: Path) -> None:
+    _write(shop, "trips.csv", "Date,Fare\n2026-06-01,100\n")
+    asked = _ask(shop, "", [{"label": "Fares", "from": "trips.csv", "sum": "Fare"}])["before_you_answer"]
+    assert len(asked) >= 18 and any("money held for others" in q for q in asked)

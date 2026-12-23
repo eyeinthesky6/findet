@@ -12,14 +12,14 @@ Keep the financial effect in scope and leave general business processes with the
 
 ## Answer an ordinary question
 
-Start here for a question about records in a folder. Five commands are normally enough. Do not read scripts or guides first. Run scripts as `python -B "<folder of this file>/scripts/<name>.py"` with `FINDET_WORKSPACE` set to the private workspace.
+Start here for a question about records in a folder. **Every answer with a figure goes through `quick_answer.py`, even a short list, and the owner gets only its `owner_text`.** An answer written from files you read yourself is unchecked: it can miss money entered under the wrong person, and it forgets the rule the owner just gave you. Five commands are normally enough. Do not read scripts or guides first. Run scripts as `python -B "<folder of this file>/scripts/<name>.py"` with `FINDET_WORKSPACE` set to the private workspace.
 
-1. Run `discover.py profile --input "<records folder>"`. It describes every file. Follow up `to_check`.
+1. Run `discover.py profile --input "<records folder>"`. It describes every file. `to_check` lists where the records disagree and, if it can be traced, why. Settle these before you use the figures.
 2. Write a request file in the private workspace with the host's file tool. Name each figure and its source.
-3. Run `quick_answer.py --file "<request.json>"` without `answer` to see figures. Test the main one against another record, such as the bank or ledger. Look for reversals, people or bills that should not be there, and what the records cannot show. Follow the saved `owner_rules`.
+3. Run `quick_answer.py --file "<request.json>"` without `answer` to see figures. Test the main one against another record, such as the bank or ledger. Work through `before_you_answer` and use what matters for this question. Follow the saved `owner_rules`.
 4. Add `answer` and run the same command. It saves the case and runs the full review.
-5. If it is refused, fix all of `fix_all_of_these` and rerun.
-6. Compare each sentence with `working`. The command cannot judge what a figure means. Then send `owner_text` unchanged and stop.
+5. If it is refused, fix all of `fix_all_of_these` and rerun. `check` holds advice for you to judge.
+6. Compare each sentence with `working`. The command cannot judge what a figure means. Then send `owner_text` unchanged and stop. To add or change anything, put it in `answer` and run the command again.
 
 ```json
 {"question": "What did July payroll cost and what is still to pay?", "business": "Example Traders", "period": "2026-07",
@@ -37,10 +37,12 @@ Start here for a question about records in a folder. Five commands are normally 
 - `where` takes an exact value, a list, `>0`, `4000..5999`, `!=Closed`, `~part of the text` or a month such as `2026-07`. Use `row` for a row number or `last`, `by` to split a total (`{Name}` then lists every row), and `"count": "<column>"` for different values.
 - A total takes the reviewed month only. Or add `"months": "2026-04 to 2026-06"`, or `"to date"` for a running balance. For cents, thousands or lakhs add `"unit"`.
 - For a percentage write the plain division: `{"label": "Fund share", "calc": "{Employer fund} / {Gross pay}", "kind": "percent"}`. The figure you divide by is the one after "of": "{Fund share} of gross pay".
-- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and say "assuming" beside it. Amounts from the owner use `"from": "question"` with "you said" beside them.
+- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and `kind` (`amount`, `count` or `percent`), and say "assuming" beside it. Amounts from the owner use `"from": "question"` with "you said" beside them.
 - Use the currency the records show. If the file shows none, name a record that does in `"currency_from"`, or set `"currency": "not stated"`. Put foreign amounts in a separate request.
 - Name the month beside a figure from another month. For several, name them all or say which are missing.
-- Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07` gives the few with a recorded rule. Never work a date out from memory.
+- Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07 --country IN` gives the few with a recorded rule. Take the country from the records. Never work a date out from memory.
+- For tax, payroll or filing questions first run the statutory check for the company's country in the [command guide](references/cli-routing.md), and use what it finds. If there is none for that country, say so.
+- If FinDet names a difference behind your figures, tell the owner the gap and what it does to the result. If it does not matter, give the reason in `"differences": {"<file>": "<reason>"}`.
 - Write amounts in figures, never in words. Say "paid" or "filed" only beside a figure from the bank, payment or filing record.
 
 Use the rest of this guide for broad reviews, investigations, saved or recurring work and other documents.

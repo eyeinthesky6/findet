@@ -152,6 +152,26 @@ about it, and in what order.
     "order": 12,
     "engine_revision": 3,
     "detect": "Re-run review_report.py --finish --summary-file on saved owner drafts. If it reports accusatory_language or amount_in_words, check the amount against the records and correct the answer the owner received."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "FinDet no longer assumes Indian rupees, an Indian due date or a fixed rupee size limit. Currency comes from the records or the company settings. Due-date rules need the country. Budget differences are marked by the owner's own limit, or by 1% of the largest line.",
+    "affects": "Companies saved without a stated currency were recorded as INR. Due dates taken from the TDS rule for a business outside India. Budget comparisons run without a stated limit: small businesses now see differences that were hidden, and large ones see fewer small ones.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 13,
+    "engine_revision": 4,
+    "detect": "Look for companies whose saved currency is INR but whose records use another currency, and correct it with an explicit --currency. For companies outside India, recheck any answer that used \"rule\": \"tds_deposit\". Rerun fpa-audit and cfo_brief budget comparisons that did not state min_variance_amount."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "When a file disagrees with the ledger account named after it, FinDet looks for the postings that explain the gap, and an answer that uses either side must tell the owner. Ratios and assumed numbers are no longer shown as money.",
+    "affects": "Quick answers that used a file or account listed in to_check without mentioning the gap, and answers where a count, ratio or factor was shown with a currency.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 14,
+    "engine_revision": 4,
+    "detect": "Rerun discover.py profile on the same folder. If to_check now names the postings behind a gap, compare it with the answer the owner received and send a correction if a total or profit changes."
   }
 ]
 ```

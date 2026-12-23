@@ -1748,7 +1748,7 @@ def cmd_map(args: argparse.Namespace) -> dict[str, Any]:
             store.upsert_company(
                 company_id=args.company_id,
                 name=args.company_id,
-                default_currency=default_cur or "INR",
+                default_currency=default_cur or "",
             )
         saved_cfg: dict[str, Any] = {
             "columns": col_map,

@@ -14,6 +14,7 @@ from finmath import (
     fmt_report_amount,
     make_check_result,
     make_citation,
+    material_floor,
     normalize_name,
     parse_date,
     parse_optional_decimal,
@@ -149,7 +150,7 @@ def check_fpa_and_marketplace(
     marketplace_settlements: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
     variance_pct: Decimal = Decimal("15"),
-    min_variance_amount: Decimal = Decimal("25000"),
+    min_variance_amount: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
@@ -158,7 +159,7 @@ def check_fpa_and_marketplace(
     """Run budget variance bridges, SaaS deferred revenue cutoff, and marketplace settlement tie-outs."""
     if not any((budget, actual, contracts, marketplace_orders, marketplace_settlements)):
         raise FinDataError("Supply at least one input for fpa-audit check.")
-    if tolerance < 0 or min_variance_amount < 0 or variance_pct < 0:
+    if tolerance < 0 or (min_variance_amount is not None and min_variance_amount < 0) or variance_pct < 0:
         raise FinDataError("FPA thresholds and tolerance must be nonnegative.")
 
     all_rows = (budget or []) + (actual or []) + (contracts or []) + (marketplace_orders or []) + (marketplace_settlements or [])
@@ -189,6 +190,7 @@ def check_fpa_and_marketplace(
                     entry["qty"] += parse_optional_decimal(quantity, "qty")
                 entry["rows"].append(row)
 
+        floor = material_floor(min_variance_amount, [entry["amt"] for totals in (b_map, a_map) for entry in totals.values()])
         for k in sorted(set(b_map) | set(a_map)):
             if require_paired_budget and (
                 k in {"", "unknown"} or k not in b_map or k not in a_map
@@ -205,7 +207,7 @@ def check_fpa_and_marketplace(
             b_qty = b_map.get(k, {}).get("qty", Decimal("0"))
             a_qty = a_map.get(k, {}).get("qty", Decimal("0"))
             diff = a_amt - b_amt
-            if not diff or abs(diff) < min_variance_amount:
+            if not diff or abs(diff) < floor:
                 continue
             pct = abs(diff) / abs(b_amt) * Decimal("100") if b_amt else (None if require_paired_budget else Decimal("100"))
             if pct is None or pct >= variance_pct:
@@ -311,7 +313,7 @@ def check_fpa_and_marketplace(
 
     return make_check_result(
         check_name="fpa_audit",
-        parameters={"variance_pct": str(variance_pct), "min_variance_amount": str(min_variance_amount), "tolerance": str(tolerance), "default_currency": currency},
+        parameters={"variance_pct": str(variance_pct), "min_variance_amount": "1% of the largest line" if min_variance_amount is None else str(min_variance_amount), "tolerance": str(tolerance), "default_currency": currency},
         input_summary={
             "budget_rows": len(budget or []),
             "actual_rows": len(actual or []),

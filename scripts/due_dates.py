@@ -13,14 +13,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-_RULES = Path(__file__).resolve().parents[1] / "references" / "india-statutory-guardrails.json"
+# A country is added here only when its rules file holds a sourced due-date rule. No other country borrows it.
+_RULES = {"IN": Path(__file__).resolve().parents[1] / "references" / "india-statutory-guardrails.json"}
 _MONTHS = {name.casefold(): i for i, name in enumerate(calendar.month_name) if name}
 # Capitalised full or short names only, so words such as "may" and "market" are not dates.
 _MONTH = "(?:" + "|".join([*list(calendar.month_name)[1:], "Sept", *list(calendar.month_abbr)[1:]]) + ")"
-_NOT_RECORDED = (
+_NOT_RECORDED = {"IN": (
     "GST returns and payment (GSTR-1, GSTR-3B)", "Provident Fund deposit", "Employees' State Insurance deposit",
     "Professional tax (set by each state)", "Advance income tax",
-)
+)}
 _DATE_RE = re.compile(
     rf"\b(?:(?P<iso>\d{{4}}-\d{{2}}-\d{{2}})"
     rf"|(?P<d1>\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?(?P<m1>{_MONTH})\.?(?:,?\s+(?P<y1>\d{{4}}))?"
@@ -111,9 +112,18 @@ def _words(value: date) -> str:
     return f"{value.day} {calendar.month_name[value.month]} {value.year}"
 
 
-def due_dates(month: str, rules_path: Path = _RULES) -> dict[str, Any]:
+def due_dates(month: str, country: str) -> dict[str, Any]:
     if not re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", month):
         raise ValueError("Give the month the tax or pay relates to as YYYY-MM.")
+    country = country.strip().upper()
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        raise ValueError("Give the country where the tax is due as its two-letter code, such as IN, AE, GB or US.")
+    rest = ("Quote the company's own compliance calendar with its file and row, or say the date is not confirmed. "
+            "Do not work it out from memory.")
+    if country not in _RULES:
+        return {"month": month, "jurisdiction": country, "due_dates": [], "not_in_rules_file": ["Every due date"],
+                "for_the_rest": f"FinDet holds no monthly due-date rule for {country}. {rest}"}
+    rules_path = _RULES[country]
     rules = json.loads(rules_path.read_text(encoding="utf-8"))
     tax = rules.get("tds_rates") or {}
     general = tax.get("general_rules") or {}
@@ -136,17 +146,16 @@ def due_dates(month: str, rules_path: Path = _RULES) -> dict[str, Any]:
             **({"weekend": "Falls on a weekend. Confirm whether an extension applies."} if due.weekday() >= 5 else {}),
         })
     return {"month": month, "jurisdiction": rules.get("jurisdiction"), "due_dates": result,
-            "not_in_rules_file": list(_NOT_RECORDED),
-            "for_the_rest": "FinDet holds no sourced due date for these. Quote the company's own compliance calendar "
-                            "with its file and row, or say the date is not confirmed. Do not work it out from memory."}
+            "not_in_rules_file": list(_NOT_RECORDED[country]), "for_the_rest": f"FinDet holds no sourced due date for these. {rest}"}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Statutory due dates for one month from the dated India rules file.")
+    parser = argparse.ArgumentParser(description="Statutory due dates for one month from the dated rules file of one country.")
     parser.add_argument("--month", required=True, help="Month the tax or pay relates to, YYYY-MM.")
+    parser.add_argument("--country", required=True, help="Two-letter code of the country where the tax is due, such as IN. Take it from the company's records.")
     args = parser.parse_args(argv)
     try:
-        print(json.dumps(due_dates(args.month), ensure_ascii=False, indent=1))
+        print(json.dumps(due_dates(args.month, args.country), ensure_ascii=False, indent=1))
         return 0
     except (OSError, ValueError, StopIteration) as exc:
         print(json.dumps({"error": str(exc)}))

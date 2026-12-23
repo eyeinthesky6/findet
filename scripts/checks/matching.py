@@ -1215,7 +1215,7 @@ def check_invoice_payment_matching(
             str(pay["row"].get(k) or "") for k in ("memo", "category", "record_type", "description", "narration")
         )
         age_days = (ref_date - pay["date"]).days if ref_date is not None else 0
-        is_stale_advance = bool(_ADVANCE_MARKER_RE.search(adv_text)) and pay["amount"] >= Decimal("10000") and age_days >= 90
+        is_stale_advance = bool(_ADVANCE_MARKER_RE.search(adv_text)) and (pay["currency"] != "INR" or pay["amount"] >= Decimal("10000")) and age_days >= 90
         finding_seq += 1
         if is_stale_advance and ref_date is not None:
             findings.append(

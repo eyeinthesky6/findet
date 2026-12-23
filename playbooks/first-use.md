@@ -20,10 +20,10 @@ For an ordinary question about CSV or Excel records, run `discover.py profile --
 - A percentage is a plain division with `"kind": "percent"`. The tool multiplies by 100.
 - The currency must match the marks in the chosen rows. If the file shows none, the tool looks for one currency in the files beside it. Otherwise name a record in `currency_from`, or set `"currency": "not stated"`.
 - When rows have no amount, add `gap` with the words the owner will read, and use those words in the answer.
-- Every future date must come from the company's records, or from `due_dates.py --month 2026-07`, and must be recorded for the thing the sentence names. A calendar cell such as "Day 20 of the following month" is turned into its date. A rule day beside a different calendar date is refused.
+- Every future date must come from the company's records, or from `due_dates.py --month 2026-07 --country <two-letter code from the records>`, and must be recorded for the thing the sentence names. A calendar cell such as "Day 20 of the following month" is turned into its date. A rule day beside a different calendar date is refused.
 - The amounts are recalculated from the original files at review. Changed originals, edited working files and edited reports are refused.
 
-The profile's `to_check` names a file and a ledger account that are close but differ. Treat it as something to look into. A timing difference or a different scope may explain it.
+The profile's `to_check` names a file and a ledger account that are close but differ, and the postings that explain the gap when they can be traced. An answer that uses either side must tell the owner the gap, or give a reason in `differences`. A timing difference or a different scope may explain it.
 
 - Save plain `.txt` files for internal drafts too.
 - Offer a suggestion that rests on common practice as a trial, with a date to review it.

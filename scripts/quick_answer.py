@@ -26,7 +26,7 @@ from security_guard import validate_safe_input_file
 from state_store import stable_hash
 
 Row = dict[str, Any]
-_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember"}
+_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember", "country", "differences"}
 EXAMPLE: Row = {
     "question": "What did July's payroll cost us, and what is still to pay?",
     "business": "Example Traders", "period": "2026-07", "currency": "INR",
@@ -43,6 +43,7 @@ EXAMPLE: Row = {
     "answer": "July payroll cost {Payroll cost} for {Staff paid} staff. The employer fund of {Employer fund} is due on {Fund due date}. "
               "I have not seen proof that it was paid.",
 }
+_QUESTIONS = Path(__file__).resolve().parents[1] / "references" / "owner-questions.md"
 _PLACEHOLDER = re.compile(r"\bplaceholder\b|\blorem\s+ipsum\b", re.I)
 _FILLER = re.compile(r"\b(?:todo|tbd|tbc|draft|test|dummy|answer(?:\s+(?:here|goes))?|text|x{2,})\b|\.{3}", re.I)
 # Words that describe FinDet's own checks. An owner has no use for them.
@@ -97,19 +98,14 @@ def _is_placeholder(answer: str) -> bool:
     return bool(_PLACEHOLDER.search(answer)) or not words or len(words) <= 6 and bool(_FILLER.search(answer))
 
 
-def _wording_problems(text: str, known: list[Row], currency: str) -> list[Row]:
-    problems = [{"kind": "internal_wording", "detail": f"'{m[0]}' describes the checking, not the business. Leave it out."}
+def _questions() -> list[str]:
+    """The finance questions that code cannot settle. The agent picks the ones that matter for this owner."""
+    return [line for line in _QUESTIONS.read_text(encoding="utf-8").splitlines() if re.match(r"\d+\. |- ", line)]
+
+
+def _internal_wording(text: str) -> list[str]:
+    return [f"'{m[0]}' describes the checking, not the business. Leave it out."
                 for m in {m[0].casefold(): m for m in _INTERNAL.finditer(text)}.values()]
-    repeated = []
-    # Two customers may owe the same amount in a full list.
-    for shown in dict.fromkeys(figures.plain(f, currency) for f in known if f["kind"] == "amount" and f["result"] != "0" and not f.get("split")):
-        times = len(re.findall(rf"(?<![\d,.]){re.escape(shown)}(?![\d]|[,.]\d)", text))
-        if times >= 2:
-            repeated.append((times, shown))
-    if len(repeated) >= 3 or any(times >= 3 for times, _ in repeated):
-        problems.append({"kind": "repeated_amounts", "detail": "Give each amount once. Repeated here: "
-                         + ", ".join(f"{shown} ({times} times)" for times, shown in repeated) + "."})
-    return problems
 
 
 def _case(request: Row, root: Path, records: Path) -> Path:
@@ -167,9 +163,11 @@ def run(request: Row) -> Row:
     # Numbers in the owner's rules may be used in the arithmetic, whether saved earlier or now.
     spoken = list(dict.fromkeys(r["rule"] for r in rules))
     asked = {"question": question, "rules": spoken, "records": str(records), "figures": request["figures"],
-             "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or "")}
+             "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or ""),
+             "country": str(request.get("country") or "").strip().upper(), "differences": request.get("differences") or {}}
     found, problems = figures.calculate(asked["figures"], records, currency=currency, period=str(request["period"]),
-                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken))
+                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken),
+                                        country=asked["country"])
     problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]
     known = {f["label"]: f for f in found}
     shown = {label: figures.shown(f, currency) for label, f in known.items()}
@@ -185,7 +183,7 @@ def run(request: Row) -> Row:
     answer = str(request.get("answer") or "")
     if not answer.strip() or _is_placeholder(answer):
         return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
-                **({"answer_must": figures.overall_needs(records)} if asks_overall(question) else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
+                "before_you_answer": _questions(), **({"answer_must": figures.overall_needs(records)} if asks_overall(question) else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
     if not root:
@@ -204,7 +202,7 @@ def run(request: Row) -> Row:
     if unknown := [name for name in unknown if name.strip().casefold() not in asked_for]:
         problems.append({"kind": "unknown_name", "detail": f"No checked figure is called {', '.join(dict.fromkeys(unknown))}. "
                          f"Names available: {', '.join(shown) or 'none'}."})
-    problems += _wording_problems(text, found, currency)
+    notes += _internal_wording(text)
     case = _case(request, root, records)
     if remember and not rule_faults:
         saved_rules = remember_rules(case, root, remember, "" if currency == figures.UNSTATED else currency)
@@ -232,6 +230,7 @@ def run(request: Row) -> Row:
             "outputs": {"out_file": str(working), "out_sha256": sha256_file(working)}})
     checked = review_case_deliverables(case_dir=case, summary_file=str(draft), finish=True, allow_open_tasks=True,
                                        earlier_problems=problems)
+    notes += [w["detail"] for w in checked.get("warnings", []) if w.get("advice")]
     if not checked["passed"]:
         return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(checked["errors"]), "figures": shown, "working": working_shown,
                 **({"check": notes} if notes else {}), "next": "Change the request file for every point above, then run the same command once more."}

@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""Calculate, check and save an ordinary owner answer in one command.
+
+The request file names each figure and where it comes from. Without "answer" the command only shows the figures.
+With "answer" it saves the sources and working, runs the normal review and returns the owner's text or every problem.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sqlite3
+from decimal import DecimalException
+from pathlib import Path
+from typing import Any
+
+import answer_figures as figures
+import case_manager as cases
+from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
+from review_report import review_case_deliverables
+from security_guard import validate_safe_input_file
+from state_store import stable_hash
+
+Row = dict[str, Any]
+_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from"}
+EXAMPLE: Row = {
+    "question": "What did July's payroll cost us, and what is still to pay?",
+    "business": "Example Traders", "period": "2026-07", "currency": "INR",
+    "records": "/workspace/records/2026-07",
+    "figures": [
+        {"label": "Gross pay", "from": "payroll_register.csv", "sum": "Gross_Pay"},
+        {"label": "Employer fund", "from": "payroll_register.csv", "sum": "Employer_Fund"},
+        {"label": "Payroll cost", "calc": "{Gross pay} + {Employer fund}"},
+        {"label": "Staff paid", "from": "payroll_register.csv", "count": "rows", "where": {"Net_Pay": ">0"}},
+        {"label": "Asha net pay", "from": "payroll_register.csv", "where": {"Emp_Code": "E07"}, "column": "Net_Pay"},
+        {"label": "Fund due date", "from": "compliance_calendar.csv", "where": {"Key": "payroll"}, "column": "Due_Date"},
+        {"label": "Owed", "from": "customer_open_items.csv", "sum": "Outstanding", "by": "Customer"},
+    ],
+    "answer": "July payroll cost {Payroll cost} for {Staff paid} staff. The employer fund of {Employer fund} is due on {Fund due date}. "
+              "I have not seen proof that it was paid.",
+}
+# Words that describe FinDet's own checks. An owner has no use for them.
+_INTERNAL = re.compile(
+    r"\bEV-\d+\b|\b\d+\s+(?:errors?|warnings?)\b|\b(?:amounts?|figures?)\s+checked\b|\breview gate\b|\bworking json\b"
+    r"|\breview (?:passed|failed)\b|\bfindet-cases\b|\bcase folder\b|\bevidence[- ]manifest\b", re.I)
+_FIXES = {
+    "ungrounded_summary_amount": "Every amount in the answer needs a figure. Add one with its file and rows, use an existing {name}, or remove the amount.",
+    "unsupported_quantity": "Each number needs a count or percent figure whose label shares a word with the sentence, or must be removed. "
+                            "Dates, document numbers found in the records and list numbers are already accepted.",
+    "ambiguous_owner_number": "Write the currency before the amount, or set \"currency\" to \"not stated\" if the records do not state one.",
+    "false_clearance_with_gaps": "Say what was checked and what was not, instead of giving an overall all-clear.",
+    "owner_text_format": "Use plain sentences without tables, quotes, code blocks or links.",
+    "evidence_integrity": "The original file changed after it was registered. Check which version is right and register it under a new name.",
+    "unsupported_status": "Only say paid, settled, filed or submitted beside a figure from the bank, payment or filing record that shows it.",
+    "accusatory_language": "State the observation, such as a missing record or an unusual payment, and the check to make.",
+    "unbound_decision": "Write it as your suggestion, not as something the owner decided.",
+}
+
+
+def _read(path: Path) -> Row:
+    validate_safe_input_file(path, max_bytes=262144, error_cls=FinDataError)
+    try:
+        # Numbers stay as written, never as binary fractions.
+        request = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=str)
+    except json.JSONDecodeError as exc:
+        raise FinDataError(f"The request file is not valid JSON at line {exc.lineno}: {exc.msg}.") from exc
+    if not isinstance(request, dict):
+        raise FinDataError("The request file must hold one JSON object. See --template.")
+    return request
+
+
+def _setup_problems(request: Row) -> list[str]:
+    found = [f"Add \"{key}\"." for key in ("question", "business", "period", "records") if not str(request.get(key) or "").strip()]
+    if unknown := sorted(set(request) - _KEYS):
+        found.append(f"Unknown field {', '.join(unknown)}. Use: {', '.join(sorted(_KEYS))}.")
+    if request.get("period") and not figures.months_in(str(request["period"])):
+        found.append("Write \"period\" as YYYY-MM, or \"YYYY-MM to YYYY-MM\".")
+    if not isinstance(request.get("figures"), list) or not request["figures"]:
+        found.append("Add \"figures\": a list with at least one figure. See --template.")
+    if str(request.get("currency") or "").strip().casefold() not in {"not stated", "unknown"} and not re.fullmatch(
+            r"[A-Za-z]{3}", str(request.get("currency") or "").strip()):
+        found.append("Set \"currency\" to its three-letter code, or \"not stated\" when the records do not show one.")
+    if request.get("records") and not Path(str(request["records"])).expanduser().is_dir():
+        found.append(f"The records folder {request['records']} does not exist.")
+    return found
+
+
+def _wording_problems(text: str, known: list[Row], currency: str) -> list[Row]:
+    problems = [{"kind": "internal_wording", "detail": f"'{m[0]}' describes the checking, not the business. Leave it out."}
+                for m in {m[0].casefold(): m for m in _INTERNAL.finditer(text)}.values()]
+    repeated = []
+    for shown in dict.fromkeys(figures.shown(f, currency) for f in known if f["kind"] == "amount" and f["result"] != "0"):
+        times = len(re.findall(rf"(?<![\d,.]){re.escape(shown)}(?![\d]|[,.]\d)", text))
+        if times >= 2:
+            repeated.append((times, shown))
+    if len(repeated) >= 3 or any(times >= 3 for times, _ in repeated):
+        problems.append({"kind": "repeated_amounts", "detail": "Give each amount once. Repeated here: "
+                         + ", ".join(f"{shown} ({times} times)" for times, shown in repeated) + "."})
+    return problems
+
+
+def _case(request: Row, root: Path, records: Path) -> Path:
+    slug = re.sub(r"[^a-z0-9]+", "-", str(request["business"]).casefold()).strip("-")[:40] or "company"
+    months = figures.months_in(str(request["period"]))
+    period = months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}"
+    case_id = cases._validate_case_id(f"{slug}-{months[0]}" + (f"-to-{months[-1]}" if len(months) > 1 else ""))
+    case = workspace_write_path(request.get("case_dir") or root / "findet-cases" / case_id, within=root)
+    if (case / "evidence-manifest.json").exists():
+        meta = cases.read_json(case / "evidence-manifest.json")["case_meta"]
+        if meta["business"].casefold() != str(request["business"]).casefold():
+            raise FinDataError(f"The case {case.name} belongs to {meta['business']}. Use that name, or a \"case_dir\" for this business.")
+        if months[0] not in figures.months_in(str(meta.get("period") or "")):
+            raise FinDataError(f"The case {case.name} covers {meta.get('period')}. Leave out \"case_dir\" to use the case for {period}.")
+        return case
+    cases.cmd_init(cases.build_parser().parse_args([
+        "init", "--case-dir", str(case), "--case-id", case.name, "--title", "Owner questions", "--period", period,
+        "--business", str(request["business"]), "--concern", str(request["question"]), "--objective", str(request["question"]),
+        "--authorized-root", str(records)]))
+    return case
+
+
+def _register(case: Path, used: list[Path]) -> list[Row]:
+    parser, saved = cases.build_parser(), []
+    for path in used:
+        args = parser.parse_args([
+            "add-evidence", "--case-dir", str(case), "--file", str(path), "--authorize-file",
+            "--period", figures.evidence_period(path), "--source-owner", "Unconfirmed", "--independence", "unverified",
+            "--description", "Original record used for an owner answer"])
+        saved.append(cases.cmd_add_evidence(args, preserve_existing=True))
+    return saved
+
+
+def _fix_list(errors: list[Row]) -> list[Row]:
+    result: dict[str, Row] = {}
+    for error in errors:
+        entry = {"problem": error["detail"]}
+        if fix := _FIXES.get(error["kind"]):
+            entry["fix"] = fix
+        result.setdefault(error["detail"], entry)
+    return list(result.values())
+
+
+def run(request: Row) -> Row:
+    if setup := _setup_problems(request):
+        return {"passed": False, "fix_all_of_these": [{"problem": p} for p in setup], "example": "quick_answer.py --template"}
+    records = Path(str(request["records"])).expanduser().resolve()
+    stated = str(request["currency"]).strip()
+    currency = stated.upper() if len(stated) == 3 else figures.UNSTATED
+    asked = {"question": str(request["question"]), "records": str(records), "figures": request["figures"],
+             "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or "")}
+    found, problems = figures.calculate(asked["figures"], records, currency=currency, period=str(request["period"]),
+                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"])
+    known = {f["label"]: f for f in found}
+    shown = {label: figures.shown(f, currency) for label, f in known.items()}
+    notes = list(dict.fromkeys(f"{f['label']}: {note}" for f in found for note in f["notes"]))
+    notes += [f"{f['label']}: rows are dated {f['row_months'][0]} to {f['row_months'][-1]}." for f in found
+              if len(f.get("row_months") or []) > 1 and not f["open_list"]]
+    if not str(request.get("answer") or "").strip():
+        return {"saved": False, "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
+                **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
+                "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
+    root = configured_workspace()
+    if not root:
+        raise FinDataError("Say where private work may be saved: add --workspace with its full path.")
+    text, unknown, placed = figures.render(str(request["answer"]), known, currency)
+    notes += figures.naming_notes(found, text, placed)
+    used = dict.fromkeys(label for _, _, label in placed)
+    working_shown = {label: figures.working(known[label], known, currency) for label in used}
+    asked_for = {str(i.get("label") or "").strip().casefold() for i in asked["figures"] if isinstance(i, dict)}
+    # A name that failed above already has its own message.
+    if unknown := [name for name in unknown if name.strip().casefold() not in asked_for]:
+        problems.append({"kind": "unknown_name", "detail": f"No checked figure is called {', '.join(dict.fromkeys(unknown))}. "
+                         f"Names available: {', '.join(shown) or 'none'}."})
+    problems += _wording_problems(text, found, currency)
+    case = _case(request, root, records)
+    sources = _register(case, sorted({Path(p) for f in found for p in (f.get("path"), f.get("currency_path")) if p}))
+    raw = text.encode()
+    key = stable_hash([asked["question"], str(request["period"])])[:16]
+    working = workspace_write_path(case / "working" / f"answer-{key}.json", within=case)
+    doc = {"check": figures.CHECK, "currency": currency, "period": str(request["period"]), "request": asked,
+           "answer": str(request["answer"]), "answer_sha256": hashlib.sha256(raw).hexdigest(), "figures": found,
+           "figures_by_kind": {"currency": currency, **{
+               f"{kind}s": [{kind: f["result"], "label": f["label"]} for f in found if f["kind"] == kind] for kind in ("amount", "percent")}}}
+    draft = workspace_write_path(case / "working" / f"answer-{key}.txt", within=case)
+    with cases.dir_lock(case):
+        atomic_write_bytes(working, json.dumps(doc, ensure_ascii=False, indent=1).encode())
+        atomic_write_bytes(draft, raw)
+        cases.append_journal_entry(case, {
+            "action": "analysis", "tool": "quick_answer.py", "summary": f"Calculated {len(found)} figures for an owner answer.",
+            "evidence_ids": [s["evidence_id"] for s in sources], "evidence_hashes": {s["evidence_id"]: s["sha256"] for s in sources},
+            "owner_question": {"question": asked["question"]}, "answer_hash": doc["answer_sha256"],
+            "outputs": {"out_file": str(working), "out_sha256": sha256_file(working)}})
+    checked = review_case_deliverables(case_dir=case, summary_file=str(draft), finish=True, allow_open_tasks=True,
+                                       earlier_problems=problems)
+    if not checked["passed"]:
+        return {"passed": False, "fix_all_of_these": _fix_list(checked["errors"]), "figures": shown, "working": working_shown,
+                **({"check": notes} if notes else {}), "next": "Change the request file for every point above, then run the same command once more."}
+    with cases.dir_lock(case):
+        asked_before = cases.record_user_input(case, kind="request", text=asked["question"], request_key="answer-" + key)
+        cases.upsert_task_record(case, task_id="answer-" + key, title=asked["question"][:180], status="done",
+                                 request_ref=asked_before["id"], handling="agent", outcome=text[:1000])
+    return {"passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
+            "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Calculate, check and save an owner answer in one command.")
+    parser.add_argument("--file", type=Path, help="JSON request file. Leave out \"answer\" to see the figures first.")
+    parser.add_argument("--workspace", type=Path, help="Private folder for saved work. Defaults to FINDET_WORKSPACE.")
+    parser.add_argument("--template", action="store_true", help="Print a worked example of the request file.")
+    args = parser.parse_args(argv)
+    if args.template or not args.file:
+        print(json.dumps(EXAMPLE, ensure_ascii=False, indent=1))
+        return 0
+    if args.workspace and not os.environ.get("FINDET_WORKSPACE"):
+        os.environ["FINDET_WORKSPACE"] = str(args.workspace.expanduser().resolve())
+    try:
+        result = run(_read(args.file))
+    except (OSError, ValueError, TypeError, KeyError, DecimalException, sqlite3.Error, cases.CaseError, FinDataError) as exc:
+        result = {"passed": False, "fix_all_of_these": [{"problem": str(exc)}]}
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    return 0 if result.get("passed", "fix_all_of_these" not in result) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -132,6 +132,26 @@ about it, and in what order.
     "order": 10,
     "detect": "Journal or case entries for uk-audit, uae-audit or us-audit before 2026-12-23. Rerun with the same files and compare findings, amounts and due dates. Read coverage_limitations for new questions, and correct any total or date already given to someone. Results still need review by a local practitioner.",
     "engine_revision": 2
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The final review compares a stated rule day, such as the 7th of the following month, with the calendar date beside it and refuses a contradiction.",
+    "affects": "Owner answers that passed review_report.py --finish and state a due date by rule and by calendar date.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 11,
+    "engine_revision": 3,
+    "detect": "Saved owner answers in case reports folders that contain 'following month' or 'next month' next to a calendar date. Re-run review_report.py --finish --summary-file on the draft. If it reports due_date_conflict, tell the owner the corrected date before the payment falls due."
+  },
+  {
+    "date": "2026-12-23",
+    "change": "The final review refuses more wording that accuses someone, such as siphoning, fake invoice or shell company, and refuses amounts written in words, such as twenty five lakh rupees.",
+    "affects": "Owner answers that passed review_report.py with such wording. Amounts in words were not compared with any figure.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 12,
+    "engine_revision": 3,
+    "detect": "Re-run review_report.py --finish --summary-file on saved owner drafts. If it reports accusatory_language or amount_in_words, check the amount against the records and correct the answer the owner received."
   }
 ]
 ```

@@ -60,14 +60,17 @@ from case_manager import (  # noqa: E402
     validate_common_cause_tests,
     refresh_report_helper,
 )
+from answer_figures import CHECK as ANSWER_FIGURES, UNSTATED, mask_record_references, review as review_figures  # noqa: E402
 from checks.gst_reconcile import load_gstr2b_records  # noqa: E402
 from checks.expense_heads import expense_head_workbook_rows  # noqa: E402
 from export_excel import sanitize_excel_text  # noqa: E402
 from finverify import verify_finding_against_sources  # noqa: E402
 from statement_claims import check_claims, confirmed_columns  # noqa: E402
 from transaction_claims import (  # noqa: E402
-    fact_paragraphs, fact_scope, first_unverified_quantity_text, reviewed_lines, unverified_quantity,
+    GROUPED_NUMBER, fact_paragraphs, fact_scope, reviewed_lines, unverified_quantity, unverified_quantity_texts,
 )
+from answer_wording import accusation, amounts_in_words  # noqa: E402
+from due_dates import rule_day_conflicts  # noqa: E402
 from finmath import (  # noqa: E402
     CURRENCY_CODE_PATTERN,
     ENGINE_TAG,
@@ -156,7 +159,8 @@ _SCALE_FACTORS: dict[str, Decimal] = {
     "billions": Decimal("1000000000"),
 }
 
-_MONEY_NUMBER = r"([+-]?\d[\d,]*(?:\.\d+)?(?:e[+-]?\d+)?)"
+# A comma after the last digit is punctuation, so "₹40,404, professional tax" reads as 40,404.
+_MONEY_NUMBER = r"([+-]?\d(?:[\d,]*\d)?(?:\.\d+)?(?:e[+-]?\d+)?)"
 
 _CURRENCY_PREFIX_RE = re.compile(
     rf"(?:(?<![A-Za-z0-9_])(?P<code>{CURRENCY_CODE_PATTERN}|Rs\.?)\s*|(?<!\w)(?P<symbol>[₹$€£])\s*)"
@@ -365,6 +369,23 @@ def _extract_monetary_mentions(text: str) -> list[dict[str, Any]]:
         _record(m, m.group(1), m.group(2), m["code"].upper())
 
     return mentions
+
+
+_UNSTATED_AMOUNT_RE = re.compile(
+    rf"(?<![\w/.,-])(?:({GROUPED_NUMBER})(?!,?\d)(?:\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?))?"
+    r"|(\d+(?:\.\d+)?)\s*(crores?|cr\b|lakhs?|lacs?|millions?|mn\b|billions?|bn\b|thousands?))(?![\w/-])", re.IGNORECASE)
+
+
+def _unstated_currency_mentions(text: str, mentions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Read grouped amounts when the records state no currency. They still need a matching checked figure."""
+    found = []
+    for m in _UNSTATED_AMOUNT_RE.finditer(text):
+        if any(item["span"][0] < m.end() and m.start() < item["span"][1] for item in mentions):
+            continue
+        # Reuse the normal reader with a stand-in code of the same rules, then restore the original position.
+        read = _extract_monetary_mentions("INR " + m[0])[0]
+        found.append({**read, "span": m.span(), "raw": m[0], "currency": UNSTATED})
+    return sorted([*mentions, *found], key=lambda item: item["span"][0])
 
 
 def _add_grounded_decimal(grounded: set[Decimal], val: Decimal) -> None:
@@ -758,6 +779,7 @@ def review_case_deliverables(
     strict_evidence: bool = False,
     log_review: bool = True,
     finish: bool = False,
+    earlier_problems: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run all deterministic pre-presentation checks against a FinDet case."""
     if markdown_only and xlsx_path is not None:
@@ -789,7 +811,8 @@ def review_case_deliverables(
         with dir_lock(resolved_case_dir):
             refresh_notice = refresh_report_helper(resolved_case_dir, initial)
 
-    errors: list[dict[str, Any]] = []
+    # Problems a caller already found count as errors, so the review cannot pass around them.
+    errors: list[dict[str, Any]] = list(earlier_problems or [])
     warnings: list[dict[str, Any]] = []
     if refresh_notice:
         _add_issue(warnings, "report_rebuilt_without_edit_check", refresh_notice)
@@ -1664,14 +1687,17 @@ def review_case_deliverables(
     mentions: list[dict[str, Any]] = []
     if resolved_summary is not None and resolved_summary.is_file():
         acc_sum = _ACCUSATORY_RE.search(summary_text)
-        if acc_sum:
+        accusing = acc_sum.group(0) if acc_sum else accusation(summary_text)
+        if accusing:
             _add_issue(
                 errors,
                 "accusatory_language",
-                f"Draft summary contains disallowed accusatory phrasing '{acc_sum.group(0)}'.",
+                f"Draft summary contains disallowed accusatory phrasing '{accusing}'. Describe what the records show and what to check.",
                 location="summary",
-                term=acc_sum.group(0),
+                term=accusing,
             )
+        if in_words := amounts_in_words(summary_text):
+            _add_issue(errors, "amount_in_words", f"Write amounts as figures with a source, not in words: {'; '.join(in_words[:8])}.")
 
         grounded_decimals: dict[str, set[Decimal]] = {}
         _collect_grounded_decimals(validated_findings, grounded_decimals)
@@ -1709,6 +1735,25 @@ def review_case_deliverables(
         except (OSError, ValueError, KeyError, TypeError, FinDataError, DecimalException) as exc:
             _add_issue(errors, "transaction_claim_mismatch", str(exc))
         mentions = _extract_monetary_mentions(summary_text)
+        # The figures saved for this exact answer. An edited or unlogged copy never supports an amount.
+        draft_digest = hashlib.sha256(draft_bytes).hexdigest() if finish else ""
+        saved_figures = [doc for doc in working_json_docs if doc.get("check") == ANSWER_FIGURES]
+        if any(doc not in journaled_analysis_docs for doc in saved_figures):
+            _add_issue(errors, "figures_changed", "A saved figures file was edited after it was checked. Run quick_answer.py again.")
+        figures_doc = next((doc for doc in saved_figures if doc in journaled_analysis_docs
+                            and doc.get("answer_sha256") == draft_digest), None)
+        figures_text = ""
+        if figures_doc is not None:
+            grounded_decimals = {}
+            _collect_grounded_decimals(figures_doc["figures_by_kind"], grounded_decimals, currency=figures_doc["currency"])
+            if figures_doc["currency"] == UNSTATED:
+                mentions = _unstated_currency_mentions(summary_text, mentions)
+            try:
+                figure_issues, figures_text = review_figures(figures_doc, manifest, summary_text, mentions)
+            except (OSError, ValueError, KeyError, TypeError, FinDataError, DecimalException) as exc:
+                figure_issues = [{"kind": "figures_changed", "detail": f"The figures could not be recalculated: {exc}"}]
+            known_details = {e["detail"] for e in errors}
+            errors.extend(issue for issue in figure_issues if issue["detail"] not in known_details)
         summary_amounts_checked = len(mentions)
         cit_matches = list(_CITATION_IN_TEXT_RE.finditer(summary_text))
         checked_spans: set[int] = set()
@@ -1758,10 +1803,11 @@ def review_case_deliverables(
                 elif pct_field and _PURE_NUM_STR_RE.fullmatch(raw_s):
                     with suppress(InvalidOperation):
                         grounded_pcts.add(Decimal(raw_s.replace(",", "")))
-        for jdoc in working_json_docs:
+        for jdoc in ([figures_doc["figures_by_kind"]] if figures_doc is not None else working_json_docs):
             _collect_pcts({k: v for k, v in jdoc.items() if k != "parameters"})
 
-        qty_text = _mask_checked_bank_references(summary_text, current_closes, tracked, registered_sources)
+        qty_text = _mask_checked_bank_references(figures_text or summary_text, current_closes, tracked, registered_sources)
+        qty_text = mask_record_references(qty_text, list(registered_sources))
         def _pct_matches(raw_num: str) -> bool:
             try:
                 val = Decimal(raw_num)
@@ -1783,17 +1829,22 @@ def review_case_deliverables(
             business=manifest.get("case_meta", {}).get("business", "")
         ):
             _biz = manifest.get("case_meta", {}).get("business", "")
-            _offender = first_unverified_quantity_text(
+            _offenders = unverified_quantity_texts(
                 qty_text, mentions, comparison_count, verified_lines, cit_matches, business=_biz)
-            _offender_clause = f" (offending text: {_offender!r})" if _offender else ""
+            _offender_clause = f" (offending text: {'; '.join(repr(o) for o in _offenders[:12])})" if _offenders else ""
             _add_issue(errors, "unsupported_quantity",
-                       f"Unverified quantity in answer{_offender_clause}. "
+                       f"Unverified quantity in answer{_offender_clause}. " + (
+                       "Add a figure for each number, or leave the number out." if figures_doc is not None else
                        "Select transaction_review.py facts for counts and rates, or cite the matching statement comparison. "
-                       "Keep unverified quantities out of the advice.")
+                       "Keep unverified quantities out of the advice."))
         if re.search(r"\b(?:we|you|the owner|management)\s+(?:have\s+)?(?:approved|decided|agreed|accepted|authorized)\b",
                      summary_text, re.I):
             _add_issue(errors, "unbound_decision",
                        "Describe a recommendation as proposed. Quote any actual owner choice separately from its decision record.")
+        for conflict in rule_day_conflicts(summary_text, str(
+                (manifest.get("case_meta", {}).get("review_scope") or {}).get("period")
+                or manifest.get("case_meta", {}).get("period") or "")):
+            _add_issue(errors, "due_date_conflict", conflict + " Correct the date, or explain the change of date in the same sentence.")
         # gate-04: build a map of amounts grounded by working JSON docs that have a known period.
         # {(currency, Decimal): set[period_str]} — only populated from JSONs that have a "period" field.
         _wjson_period_amounts: dict[tuple[str, Decimal], set[str]] = {}
@@ -1967,7 +2018,7 @@ def review_case_deliverables(
         if re.search(r"(?m)^\s*(?:#{1,6}\s|>{1,3}\s|\x60{3})|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\n]+\)", summary_text):
             _add_issue(errors, "owner_text_format", "Use ordinary sentences and plain source references in the text answer.")
         # A grouped number without a currency must not slip past the monetary checks.
-        for number in re.finditer(r"(?<![\w/-])\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?(?![\w/-])", summary_text):
+        for number in re.finditer(rf"(?<![\w/-]){GROUPED_NUMBER}(?![\w/-])(?!,\d)", summary_text):
             if not any(item["span"][0] <= number.start() and item["span"][1] >= number.end()
                        for item in mentions):
                 _add_issue(errors, "ambiguous_owner_number",
@@ -2066,7 +2117,7 @@ def review_case_deliverables(
             result.update(owner_file=str(target), owner_sha256=digest)
     if log_review:
         topic = next((entry["owner_question"] for entry in reversed(journal)
-                      if entry.get("tool") == "transaction_review.py" and entry.get("owner_question")
+                      if entry.get("tool") in {"transaction_review.py", "quick_answer.py"} and entry.get("owner_question")
                       and entry.get("answer_hash") == result.get("owner_sha256")), None) if "owner_file" in result else None
         if finish and passed:
             import finance_review

@@ -26,17 +26,18 @@ from jurisdictions import normalize_jurisdiction
 
 Row = dict[str, Any]
 Need = tuple[str, str]
-_SALES_TAX = r"\b(?:gst|vat|hst|gstr\w*|[cis]gst|(?:sales|indirect|input|output)[\s-]+tax)\b"
+_SALES_TAX = r"\b(?:gst|vat|hst|gstr\w*|(?:[cis]|ut)gst|(?:sales|indirect|input|output)[\s-]+tax)\b"
 _OTHER_TAX = re.compile(
     r"\b(?:income|corporat\w+|company|profits?|payroll|salary|professional|property|road|advance|deferred|council|withh\w+|tds|wht|tcs|paye|ct)\b"
     r"|\bdeducted\s+at\s+source\b", re.I)
 _QUESTION = re.compile(rf"{_SALES_TAX}|\btax(?:es)?\b", re.I)
 _ASKS_AMOUNT = re.compile(
     r"\bhow\s+much\b|\b(?:owe|owing|run\s+up|set\s+aside|payable|refund|reclaim|claim\s+back|liab\w+)\b|\bwhat\b[^.?!]*\b(?:pay|owe|due)\b", re.I)
-_ASKS_DATE = re.compile(r"\bwhen\b|\bby\s+what\s+date\b|\bdeadline\b|\bdue\b|\blast\s+date\b", re.I)
+_ASKS_DATE = re.compile(r"\bwhen\b|\bby\s+what\s+date\b|\bdeadline\b|\bdue\s+date\b|\bdate\b[^.?!]*\bdue\b|\blast\s+date\b", re.I)
 _TAX_COLUMN = re.compile(r"\b(?:tax|vat|gst|hst|igst|cgst|sgst|utgst)\b", re.I)
 _NOT_TAX_AMOUNT = re.compile(r"\b(?:net|before|ex|excl\w*|incl\w*|with|rate|percent|withh\w+|tds|income|base|status|type|code|reg\w*|number|no|id)\b|%", re.I)
 _PARTS = {"igst", "cgst", "sgst", "utgst"}
+_NOTHING = re.compile(r"\b(?:nil|zero|nothing|no\s+(?:net\s+)?(?:gst|vat|sales\s+tax|tax))\b", re.I)
 _CLAIMED = re.compile(r"\b(?:claimed|reclaimed|claimable|eligible|allowed)\b", re.I)
 _ACCOUNT = re.compile(rf"{_SALES_TAX}", re.I)
 _NOT_BALANCE = re.compile(r"\b(?:expense|cost|penalt\w+|fine|interest|irrecoverable|revenue|income)\b", re.I)
@@ -145,10 +146,15 @@ class _Ledger(NamedTuple):
     path: Path
     owed: Decimal
     opening: Decimal | None
-    names: dict[str, list[str]]
-    minus: list[str]
-    plus: list[str]
-    opening_column: str
+    name_column: str
+    parts: list[tuple[int, str, list[str]]]  # What is owed: the sign, the column and the accounts of each sum.
+    opening_parts: list[tuple[int, str, list[str]]]
+
+
+def _balance_signs(r: Row, opening: str, debit: str, credit: str, closing: str) -> set[int]:
+    """1 when the row's balance is written as money owed, -1 when it is written as debit less credit. Both when nothing moved."""
+    first, last, moved = _total([r], [opening]), _total([r], [closing]), _total([r], [credit]) - _total([r], [debit])
+    return {sign for sign in (1, -1) if first + sign * moved == last}
 
 
 def _ledger(beside: list[Path]) -> _Ledger | None:
@@ -159,16 +165,35 @@ def _ledger(beside: list[Path]) -> _Ledger | None:
         named = {row: name for _, name, _, row in accounts(headers, rows) if _ACCOUNT.search(name) and not _OTHER_TAX.search(name) and not _NOT_BALANCE.search(name)}
         if not columns or not named:
             continue
+        _, name_column, debit, credit = columns
         chosen = [r for r in rows if r["_source_row"] in named]
-        moved = _total(chosen, [columns[2]]) - _total(chosen, [columns[3]])
+        names = list(named.values())
         opening, closing = (next((h for h in amount_columns(headers, rows) if re.search(p, _words(h), re.I)), "") for p in (r"\bopening\b", r"\b(?:closing|ending)\b"))
         if not opening or not closing:
-            debits, credits = ([c] if any(number(r.get(c)) is not None for r in chosen) else [] for c in columns[2:])
-            return _Ledger(path, -moved, None, {columns[1]: list(named.values())}, debits, credits, "")
-        first, last = _total(chosen, [opening]), _total(chosen, [closing])
-        # A closing column is used only when its signs work the way this sum assumes.
-        return _Ledger(path, -last, -first, {columns[1]: list(named.values())}, [closing], [], opening) if first + moved == last else None
+            parts = [(sign, c, names) for sign, c in ((1, credit), (-1, debit)) if any(number(r.get(c)) is not None for r in chosen)]
+            return _Ledger(path, _total(chosen, [credit]) - _total(chosen, [debit]), None, name_column, parts, [])
+        # Some tables show every balance as a positive number, others show what is owed as a negative one.
+        positive = any(_balance_signs(r, opening, debit, credit, closing) == {1} for r in rows)
+        held: dict[int, list[Row]] = {1: [], -1: []}
+        for r in chosen:
+            fits = _balance_signs(r, opening, debit, credit, closing)
+            if not fits:
+                return None
+            owed = positive and not re.search(r"\b(?:input|recoverable|receivable|refund\w*)\b", named[r["_source_row"]], re.I)
+            held[fits.pop() if len(fits) == 1 else 1 if owed else -1].append(r)
+        totals = {c: sum((sign * _total(part, [c]) for sign, part in held.items()), Decimal(0)) for c in (opening, closing)}
+        first, last = ([(sign, c, [named[r["_source_row"]] for r in part]) for sign, part in held.items() if part] for c in (opening, closing))
+        return _Ledger(path, totals[closing], totals[opening], name_column, last, first)
     return None
+
+
+def _ledger_figures(ledger: _Ledger, parts: list[tuple[int, str, list[str]]], source: str, label: str, stem: str) -> list[Row]:
+    """One sum for each sign, and the amount owed as their difference."""
+    ends = {1: "credits", -1: "debits"}
+    sums = [{"label": f"{stem} {ends[sign]}", "from": source, "sum": column, "where": {ledger.name_column: names}} for sign, column, names in parts]
+    # What is owed comes first, so only a table with nothing but amounts to claim back starts with a minus.
+    terms = sorted((-sign, f"{'' if sign > 0 else '-'}{{{stem} {ends[sign]}}}") for sign, _, _ in parts)
+    return [*sums, {"label": label, "calc": " ".join(term if i == 0 else term.replace("-", "- ", 1) for i, (_, term) in enumerate(terms))}]
 
 
 def _opening(beside: list[Path]) -> tuple[Path, int, str, Decimal] | None:
@@ -423,7 +448,10 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
     if quarterly and len(months) < 3:
         end = int(months[-1][5:]) + 2 - (int(months[-1][5:]) - 1) % 3
         quarter = f"{calendar.month_name[end - 2]} to {calendar.month_name[end]}"
-        need = f"Say that this tax is paid by quarter, so {span} is part of {quarter} and nothing is due for it alone. The bill for the quarter will be different."
+        if end == int(months[-1][5:]):
+            need = f"Say that this tax is paid by quarter. The date is for the whole of {quarter}, and {{{label}}} is only the part for {span}, so the bill for the quarter also includes the months before it."
+        else:
+            need = f"Say that this tax is paid by quarter, so {span} is part of {quarter} and nothing is due for it alone. The bill for the quarter will be different."
         needs.append(need)
         problems.append((filings[0].path.name, need, re.compile(rf"\bquarter|{re.escape(quarter)}", re.I)))
 
@@ -447,8 +475,7 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
             if opening:
                 offered.append({"label": start, "from": where(opening[0]), "row": opening[1], "column": opening[2]})
             elif ledger:
-                offered += [{"label": "Opening tax balance", "from": where(ledger.path), "sum": ledger.opening_column, "where": ledger.names},
-                            {"label": start, "calc": "0 - {Opening tax balance}"}]
+                offered += _ledger_figures(ledger, ledger.opening_parts, where(ledger.path), start, "Opening tax")
             if paid:
                 offered.append({"label": UNPAID, "calc": " - ".join(f"{{{n}}}" for n in (start, *paid_names))})
             due = next((f for f in filings if f.earlier), None)
@@ -470,9 +497,7 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
         elif gap + kept_back in (Decimal(0), unpaid):
             facts.append(f"{ledger.path.name} shows {_money(ledger.owed)} owed. It already counts the {_money(kept_back)} of purchase tax that is not claimed yet.")
         else:
-            offered += [{"label": f"Ledger tax {side}", "from": where(ledger.path), "sum": columns, "where": ledger.names}
-                        for side, columns in (("debits", ledger.minus), ("credits", ledger.plus)) if columns]
-            offered.append({"label": "Tax in the books", "calc": " - ".join(["{Ledger tax credits}" if ledger.plus else "0", *(["{Ledger tax debits}"] if ledger.minus else [])])})
+            offered += _ledger_figures(ledger, ledger.parts, where(ledger.path), "Tax in the books", "Ledger tax")
             need = f"Tell the owner that {ledger.path.name} shows {{Tax in the books}} {'owed' if ledger.owed >= 0 else 'to claim back'} and {name} shows {{{label}}}. The difference needs an explanation before filing."
             facts.append(f"{ledger.path.name} shows {_money(ledger.owed)}. The register gives {_money(net)}. The gap is {_money(gap)}.")
             needs.append(need)
@@ -498,7 +523,7 @@ def answer_problems(found: Position, question: str, text: str, period: str, expl
         elif any(isinstance(w, date) for w in wanted):
             said = not asks_date or bool(wanted & stated)
         else:
-            said = not asks_amount or bool(wanted & amounts)
+            said = not asks_amount or bool(wanted & amounts) or Decimal(0) in wanted and bool(_NOTHING.search(text))
         if not said and file.casefold() not in reasons:
             issues.append({"kind": "tax_position", "detail": detail})
     return issues

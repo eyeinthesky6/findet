@@ -156,7 +156,7 @@ def _text_date(text: str, order: str) -> date | None:
         if m := _NAMED_DATE.fullmatch(text):
             return date(int(m[3]), [a.casefold() for a in calendar.month_abbr].index(m[2].casefold()), int(m[1]))
         if (m := _NUMERIC_DATE.fullmatch(text)) and order:
-            day, month = (m[1], m[2]) if order == "dmy" else (m[2], m[1])
+            day, month = (m[1], m[2]) if order.casefold() == "dmy" else (m[2], m[1])
             return date(int(m[3]), int(month), int(day))
     except ValueError:
         return None

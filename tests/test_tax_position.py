@@ -187,8 +187,55 @@ def test_invoices_missing_from_the_register_or_with_other_tax_are_named(root: Pa
     assert "lists P-1 more than once" in facts and "such as P-2: 200 and 210" in facts and "such as P-3" in facts
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_trial_balance_with_opening_and_closing_columns_is_read_either_way(root: Path, sign: int) -> None:
+    """Some tables show what is owed as a positive number, others as a negative one."""
+    folder = _company(root)
+    (folder / "opening_balances.csv").unlink()
+
+    def facts(credit: int, closing: int) -> dict[str, Any]:
+        _write(folder, "trial_balance.csv", ("Account", "Account_Name", "Opening", "Debit", "Credit", "Closing"),
+               ("1610", "Input Tax Recoverable", "0", "1,000", "0", "1,000"), ("1000", "Bank", "100", "50", "20", "130"),
+               ("2715", "VAT Payable", f"{sign * 1500:,}", "0", f"{credit:,}", f"{sign * closing:,}"))
+        return _ask(root, "KE")
+
+    draft = facts(3000, 4500)
+    said = "\n".join(draft["tax_check"])
+    assert "1,500 was owed for an earlier period" in said and "3,500 owed, which is 2,000 for July 2026 and 1,500 from before" in said
+    assert not draft.get("fix_all_of_these") and "left out" not in said
+    assert draft["figures"]["Earlier tax still unpaid"] == "KES 1,500"
+    draft = facts(3300, 4800)
+    assert draft["figures"]["Tax in the books"] == "KES 3,800" and "left out" not in "\n".join(draft["tax_check"])
+    # A table that does not add up is not used.
+    assert not any("trial_balance.csv" in fact for fact in facts(3000, 7777)["tax_check"])
+
+
+def test_the_last_month_of_a_quarter_is_not_told_that_nothing_is_due(root: Path) -> None:
+    folder = _company(root, rows=[(d.replace("/07/", "/09/"), *rest) for d, *rest in SALES + BUYS])
+    found = tax_position.position(folder, "2026-09", currency="KES")
+    assert found
+    needs = "\n".join(found.needs)
+    assert "nothing is due" not in needs and "whole of July to September" in needs
+
+
+def test_a_nil_answer_and_a_question_about_the_amount_alone_are_accepted(root: Path) -> None:
+    folder = _company(root, rows=[*SALES, ("09/07/2026", "Purchases", "P-9", "Cars", 15000, 3000)], quarterly=False, owed=0, paid=1500)
+    found = tax_position.position(folder, "2026-07", currency="KES")
+    assert found
+    waived = {"bank_statement.csv": "Asked about July only."}
+    for answer in ("No VAT is due for July.", "It is a nil return."):
+        assert not tax_position.answer_problems(found, "How much VAT is due for July?", answer, "2026-07", waived)
+    assert tax_position.answer_problems(found, "How much VAT is due for July?", "Ask your adviser.", "2026-07", waived)
+    assert tax_position.answer_problems(found, "How much VAT is due for July, and when?", "No VAT is due for July.", "2026-07", waived)
+
+
+def test_the_date_order_may_be_written_in_capitals(root: Path) -> None:
+    folder = _company(root)
+    assert tax_position.position(folder, "2026-07", currency="KES", order="DMY") == tax_position.position(folder, "2026-07", currency="KES", order="dmy")
+
+
 def test_only_sales_tax_questions_run_the_check(root: Path) -> None:
-    for question in ("How much GST do we owe?", "What tax do we pay for August and by when?", "Is our sales tax right?"):
+    for question in ("How much GST do we owe?", "What tax do we pay for August and by when?", "Is our sales tax right?", "How much UTGST is due?"):
         assert tax_position.asks_tax(question), question
     for question in ("How much TDS is due?", "What income tax will I pay?", "What did payroll cost?", "Is our payroll tax paid?"):
         assert not tax_position.asks_tax(question), question

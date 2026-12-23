@@ -138,6 +138,15 @@ def test_a_ledger_that_disagrees_must_be_explained(root: Path) -> None:
     assert "trial_balance.csv" in "\n".join(p["problem"] for p in result["fix_all_of_these"])
 
 
+def test_a_ready_figure_that_cannot_be_calculated_does_not_block_the_answer(root: Path) -> None:
+    folder = _company(root, paid=1500)
+    for path in folder.glob("*.csv"):
+        path.write_text(path.read_text(encoding="utf-8").replace("KES ", ""), encoding="utf-8")
+    draft = _ask(root, "KE", figures=[{"label": "Bank lines", "from": "bank_statement.csv", "count": "rows"}])
+    assert not draft.get("fix_all_of_these"), draft
+    assert "Net tax to pay" not in draft["figures"] and any("is in KES" in fact and "left out" in fact for fact in draft["tax_check"])
+
+
 def test_more_tax_on_purchases_gives_an_amount_to_claim_back(root: Path) -> None:
     _company(root, rows=[*SALES, ("09/07/2026", "Purchases", "P-9", "Cars", 30000, 6000)], owed=0)
     assert "3,000" in _ask(root, "KE")["figures"]["Net tax to claim back"]

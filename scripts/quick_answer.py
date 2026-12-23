@@ -170,10 +170,22 @@ def run(request: Row) -> Row:
     if position:
         # The tax figures are ready to use by name. A name the request already uses keeps its own meaning.
         taken = {str(i.get("label") or "").strip().casefold() for i in asked["figures"] if isinstance(i, dict)}
-        asked["figures"] = [*asked["figures"], *(f for f in position.figures if f["label"].casefold() not in taken)]
-    found, problems = figures.calculate(asked["figures"], records, currency=currency, period=str(request["period"]),
-                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken),
-                                        country=asked["country"])
+        added = [f for f in position.figures if f["label"].casefold() not in taken]
+    else:
+        added = []
+
+    def calculated() -> tuple[list[Row], list[Row]]:
+        return figures.calculate([*request["figures"], *added], records, currency=currency, period=str(request["period"]),
+                                 question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken),
+                                 country=asked["country"])
+
+    found, problems = calculated()
+    # The agent did not ask for the added figures, so one that cannot be calculated is a note and does not hold up the answer.
+    failed = {f["label"]: p["detail"] for f in added for p in problems if p["detail"].startswith(f"Figure '{f['label']}':")}
+    if failed:
+        added = [f for f in added if f["label"] not in failed]
+        found, problems = calculated()
+    asked["figures"] = [*request["figures"], *added]
     problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]
     known = {f["label"]: f for f in found}
     shown = {label: figures.shown(f, currency) for label, f in known.items()}
@@ -187,7 +199,7 @@ def run(request: Row) -> Row:
             f"The owner said '{words}', which sounds like a standing rule, and nothing was saved. Add \"remember\": {{\"short name\": \"the owner's exact words\"}}"
             + (". Use the name of a saved rule to replace it." if rules else "."))
     if position:
-        about_rules["tax_check"] = position.facts
+        about_rules["tax_check"] = [*position.facts, *(f"{detail} This ready figure is left out." for detail in failed.values())]
     elif tax.asks_tax(question):
         about_rules["tax_check"] = ["No table in this folder labels each row as a sale or a purchase with its tax, so the tax was not worked out. Say what is missing."]
     needs = [*(figures.overall_needs(records) if asks_overall(question) else []), *(position.needs if position else [])]

@@ -3193,6 +3193,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 "summary": f"Started paired report export for {out_path.name}.",
             })
         _atomic_write_text(out_path, "\n".join(lines))
+        _report_sha256 = hashlib.sha256(out_path.read_bytes()).hexdigest()
         xlsx_path_str: str | None = None
         xlsx_status = "not_requested"
         xlsx_error: str | None = None
@@ -3215,6 +3216,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             {
                 "action": "generate_report",
                 **report_receipt,
+                "sha256": _report_sha256,
                 "status": "partial_report" if xlsx_error is not None else "reported",
                 "xlsx_path": xlsx_path_str,
                 "xlsx_status": xlsx_status,
@@ -3243,6 +3245,64 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
             out_res["xlsx_error"] = xlsx_error
     out_res["workspace_memory"] = record_workspace_memory(case_dir, manifest, [memory_entry])
     return out_res
+
+
+def refresh_report_helper(case_dir: Path, manifest: dict[str, Any]) -> str | None:
+    """Regenerate the case report under the same name and record the new SHA256.
+
+    If the on-disk report was hand-edited (SHA256 differs from the last generate_report
+    journal entry), do not overwrite it and raise CaseError instead.  When no prior SHA
+    is recorded (older cases), FinDet cannot tell whether someone edited the report:
+    it keeps the old copy in reports/history, regenerates, and returns a notice that
+    callers must show to the user.
+    """
+    report_dir = case_dir / "reports"
+    case_id = manifest.get("case_meta", {}).get("case_id", "")
+    if not case_id:
+        raise CaseError("Cannot refresh report: case_id missing from manifest.")
+
+    report_path = report_dir / f"{case_id}-report.md"
+    if not report_path.exists():
+        # No report yet — generate it fresh; cmd_report will write the SHA.
+        cmd_report(argparse.Namespace(case_dir=str(case_dir), out=""))
+        return None
+
+    # Read the last SHA recorded in the investigation log.
+    log_path = case_dir / "investigation-log.jsonl"
+    last_known_sha: str | None = None
+    if log_path.exists():
+        for entry in reversed(list(_read_jsonl(log_path))):
+            if isinstance(entry, dict) and entry.get("action") == "generate_report":
+                last_known_sha = entry.get("sha256")
+                break
+
+    if last_known_sha is not None:
+        # Only compare when we have a recorded SHA.
+        current_sha = hashlib.sha256(report_path.read_bytes()).hexdigest()
+        if current_sha != last_known_sha:
+            raise CaseError(
+                f"Report '{report_path.name}' was hand-edited after generation "
+                f"(on-disk SHA {current_sha[:12]}… differs from recorded {last_known_sha[:12]}…). "
+                "Restore the original or delete the report and run cmd_report again."
+            )
+
+    # Save the old report to history before regenerating.
+    history_dir = case_dir / "reports" / "history"
+    history_dir.mkdir(parents=True, exist_ok=True)
+    import datetime as _dt
+    ts = _dt.datetime.now(tz=_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    history_path = history_dir / f"{case_id}-report-{ts}.md"
+    history_path.write_bytes(report_path.read_bytes())
+
+    notice = None
+    if last_known_sha is None:
+        notice = (
+            f"Report '{report_path.name}' comes from an older FinDet version, so any hand edits in it could not be detected. "
+            f"It was rebuilt. The earlier copy is saved as reports/history/{history_path.name}; copy over any edits you still need."
+        )
+        append_journal_entry(case_dir, {"action": "report_overwritten_no_sha", "detail": notice})
+    cmd_report(argparse.Namespace(case_dir=str(case_dir), out=""))
+    return notice
 
 
 def case_feedback_history(case_dir: Path, find_doc: dict[str, Any]) -> list[dict[str, Any]]:

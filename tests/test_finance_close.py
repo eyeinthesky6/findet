@@ -597,6 +597,38 @@ def test_india_budget_discovery_through_evidence_backed_followup(tmp_path: Path,
     assert result["outcome_review"]["evidence"][0]["evidence_id"] == evidence
 
 
+def test_prior_close_superseded_message_guides_rerun(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """gate-09: bank_close_previous_receipt_invalid message must explain cascade re-run after adding evidence."""
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    case = _case(tmp_path, "2026-05")
+    # Inject a journal entry that simulates a bank-close with a stale prior receipt
+    stale_receipt_path = tmp_path / "stale_receipt.json"
+    stale_receipt_path.write_text("{}", encoding="utf-8")
+    fake_sha = "aabbccdd" * 8
+    # Directly write to the investigation-log to inject a stale prior receipt scenario
+    import sys
+    sys.path.insert(0, str(SCRIPTS))
+    from case_manager import _append_jsonl
+    _append_jsonl(case / "investigation-log.jsonl", {
+        "action": "verify_bank-close",
+        "outputs": {"bank_close_review": {
+                        "entity_id": "IN-MAKER", "bank_account_id": "A", "currency": "INR",
+                        "period_from": "2026-05-01", "period_through": "2026-05-31",
+                        "state": "reconciled",
+                        "previous_close_verified": True,
+                        "previous_close_receipt": {"path": str(stale_receipt_path), "sha256": fake_sha}},
+                    "out_file": str(stale_receipt_path), "out_sha256": fake_sha}
+    })
+    # Run review (no --finish to avoid report regeneration failure on stub data)
+    result = _run("review_report.py", "--case-dir", case, "--allow-open-tasks", expected=1)
+    errors = result.get("errors", [])
+    receipt_errors = [e for e in errors if e.get("kind") == "bank_close_previous_receipt_invalid"]
+    assert receipt_errors, f"expected bank_close_previous_receipt_invalid; got: {[e['kind'] for e in errors]}"
+    msg = receipt_errors[0]["detail"]
+    assert "re-run" in msg.lower() or "rerun" in msg.lower(), (
+        f"message should guide re-running the prior close; got: {msg!r}")
+
+
 def test_in_process_runner_preserves_json_errors_and_sibling_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.syspath_prepend(str(SCRIPTS))
     import finance_close

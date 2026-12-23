@@ -714,5 +714,142 @@ class TestCfoBriefE2E(unittest.TestCase):
             self.assertIn("Segment Margin Breakdown", out["markdown"])
 
 
+class TestCfoBriefIntakeFixes(unittest.TestCase):
+    """Regression tests for fix-intake: AR/AP unknown message improvements and blank-amount handling."""
+
+    def _make_ar_rows(self, headers: list[str], rows: list[list[str]]) -> list[dict[str, Any]]:
+        result = []
+        for i, row in enumerate(rows, start=2):
+            d: dict[str, Any] = dict(zip(headers, row))
+            d["_source_file"] = "ar.csv"
+            d["_source_row"] = i
+            result.append(d)
+        return result
+
+    def test_ar_unknown_message_names_file_and_columns_and_flag(self) -> None:
+        """intake-4: unknown AR message must say file was read, list columns, mention --columns-json."""
+        ar_rows = self._make_ar_rows(
+            ["Customer", "Outstanding", "Due Dt"],
+            [["Acme", "75000", "2026-04-30"], ["Beta", "120000", "2026-05-15"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=ar_rows,
+        )
+        limitations = brief.get("limitations", [])
+        ar_lim = next((lim for lim in limitations if "--columns-json" in lim or "receivable" in lim.lower()), "")
+        # Must mention that the file was read (column info), and the flag
+        assert "--columns-json" in ar_lim, f"Expected --columns-json in limitation: {ar_lim!r}"
+        # Must list at least one of the actual columns found
+        assert any(col in ar_lim for col in ("Customer", "Outstanding", "Due Dt")), (
+            f"Expected column names in limitation: {ar_lim!r}"
+        )
+
+    def test_ar_title_case_column_match_inside_cfo_brief(self) -> None:
+        """intake-8: Title Case column names (Amount, Type) matched inside cfo_brief only."""
+        ar_rows = self._make_ar_rows(
+            ["Customer", "Amount", "Type"],
+            [["Acme", "75000", "AR"], ["Beta", "120000", "AR"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=ar_rows,
+        )
+        kpis = brief.get("kpis", {})
+        # ar_total should be recognized (not unknown)
+        assert kpis.get("ar_total") is not None, (
+            f"Expected ar_total to be matched with Title Case columns, kpis={kpis}"
+        )
+        assert kpis["ar_total"] != "unknown", f"ar_total must not be unknown: {kpis['ar_total']}"
+
+    def test_blank_amount_keeps_total_unknown_with_blank_info(self) -> None:
+        """intake-10 (task decision): blank amount row keeps total UNKNOWN; limitation explains blank rows."""
+        ar_rows = self._make_ar_rows(
+            ["customer", "amount", "ledger_side"],
+            [["Acme", "75000", "AR"], ["Beta", "120000", "AR"], ["Gamma", "", "AR"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=ar_rows,
+        )
+        kpis = brief.get("kpis", {})
+        limitations = brief.get("limitations", [])
+        # Total must remain unknown (not partial) when any amount is blank
+        ar_total_val = kpis.get("ar_total")
+        assert ar_total_val is None or str(ar_total_val) in ("unknown", "None"), (
+            f"ar_total must remain UNKNOWN with blank rows, got: {ar_total_val}"
+        )
+        # Limitation must mention blank rows and subtotal of readable rows
+        ar_lim = next((lim for lim in limitations if "receivable" in lim.lower()), "")
+        assert "1" in ar_lim and ("blank" in ar_lim.lower() or "missing" in ar_lim.lower()), (
+            f"Limitation must mention blank row count: {ar_lim!r}"
+        )
+        # Must mention the subtotal of readable rows (195000)
+        assert "195000" in ar_lim or "195,000" in ar_lim or "incomplete" in ar_lim.lower(), (
+            f"Limitation should mention subtotal of readable rows: {ar_lim!r}"
+        )
+
+
+    def test_cfo_first_supplied_collision_treated_as_unmatched(self) -> None:
+        """intake-11: when two row columns normalize to the same alias and none is an exact match, treat as unmatched."""
+        # Two columns that both normalize to "openamount": "Open Amount" and "OpenAmount".
+        # Neither is an exact match for the internal alias "open_amount", so the lookup
+        # must return None (not silently pick the first).
+        rows = self._make_ar_rows(
+            ["Open Amount", "OpenAmount", "ledger_side"],
+            [["75000", "80000", "AR"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=rows,
+        )
+        kpis = brief.get("kpis", {})
+        # ar_total must remain unknown because the amount column is ambiguous.
+        ar_total = kpis.get("ar_total")
+        assert ar_total is None or str(ar_total) in ("unknown", "None"), (
+            f"Expected ar_total to remain unknown on alias collision, got {ar_total!r}"
+        )
+
+    def test_no_payables_rows_says_no_rows_found_not_unmatched(self) -> None:
+        """intake-12: when columns ARE matched but file has only AR rows, say no payables rows were found."""
+        # All rows have side="AR"; ledger_side column is present and matched.
+        rows = self._make_ar_rows(
+            ["customer", "amount", "ledger_side"],
+            [["Acme", "75000", "AR"], ["Beta", "120000", "AR"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=rows,
+        )
+        limitations = brief.get("limitations", [])
+        ap_lim = next((lim for lim in limitations if "payable" in lim.lower()), "")
+        # Must NOT claim columns were unmatched
+        assert "--columns-json" not in ap_lim, (
+            f"Should not claim columns unmatched when side column IS matched: {ap_lim!r}"
+        )
+        # Must say no payables rows were found
+        assert "no" in ap_lim.lower() or "not found" in ap_lim.lower() or "were found" in ap_lim.lower(), (
+            f"Expected 'no payables rows found' message, got: {ap_lim!r}"
+        )
+
+    def test_unmapped_side_values_named_in_limitation(self) -> None:
+        """intake-13: when rows have a recognisable side column but values don't map to AR/AP, name them."""
+        # Row has side="Debit" which is not a recognized alias for AR or AP.
+        rows = self._make_ar_rows(
+            ["customer", "amount", "ledger_side"],
+            [["Acme", "75000", "Debit"], ["Beta", "120000", "Credit"]],
+        )
+        brief = build_cfo_brief(
+            company_id="X", entity="X", period="2026-04", currency="INR",
+            ar_ap_rows=rows,
+        )
+        limitations = brief.get("limitations", [])
+        # At least one limitation must mention the unmapped side values.
+        combined = " ".join(limitations).lower()
+        assert "debit" in combined or "credit" in combined or "unrecogni" in combined, (
+            f"Expected unmapped side values named in limitations: {limitations}"
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

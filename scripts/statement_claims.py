@@ -296,6 +296,18 @@ def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: l
                   and (not re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", period) or r.end.startswith(period))]
     if len({(r.company, r.scope, r.currency, r.end) for r in candidates}) > 1:
         return set(), ["Separate companies, scopes, currencies and period ends before comparing."], 0
+    # gate-06: detect period mismatch (candidates empty because period filter excluded all rows)
+    _ambiguous_msg = "Identify one metric, duration and matching source row for each percentage."
+    if not candidates and re.fullmatch(r"\d{4}-\d{2}(?:-\d{2})?", period):
+        all_comparable = [r for r in comparisons(rows)
+                          if set(r.refs) <= refs and (not currency or r.currency == currency)]
+        if all_comparable:
+            available_ends = sorted({r.end for r in all_comparable})
+            _ambiguous_msg = (
+                f"No comparison ends in the review period {period!r}"
+                f" (available: {', '.join(available_ends)})."
+                f" Run statement_review.py for the current period to update the statement ends."
+            )
     # Unqualified changes in a quarterly review inherit the named quarter.
     default = "3m" if re.search(r"\bquarter\b", text, re.I) else ""
     component_refs = _verify_bridge(text, candidates, rows)
@@ -338,7 +350,17 @@ def check_claims(text: str, refs: set[str], sources: Iterable[Path], mentions: l
                 prefix = sentence[:rate.start()]
                 choices = _matching(prefix, candidates, default)
                 if len(choices) != 1:
-                    problems.append("Identify one metric, duration and matching source row for each percentage.")
+                    # gate-03: if rows exist for this metric but were excluded because previous <= 0,
+                    # say so instead of the generic message.
+                    _zero_neg = [r for r in _matching(prefix, rows, default) if r.previous <= 0]
+                    if _zero_neg:
+                        r0 = _zero_neg[0]
+                        problems.append(
+                            f"State the current and prior amounts directly (e.g. 'from {r0.previous:,} to {r0.current:,} {r0.unit}');"
+                            f" a percentage change is not defined when the prior period is zero or negative (prior: {r0.previous})."
+                        )
+                    else:
+                        problems.append(_ambiguous_msg)
                     continue
                 fact = choices[0]
                 period_text = _RATE.sub("", sentence)

@@ -51,9 +51,15 @@ def _run_py(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _run_deterministic_check_twice(case_dir: Path, out_file: Path, *args: str) -> tuple[dict[str, Any], bool]:
-    """Run verify_checks.py twice and confirm byte-identical JSON output."""
-    first = _run_py(SCRIPTS_DIR / "verify_checks.py", *args).stdout
-    second = _run_py(SCRIPTS_DIR / "verify_checks.py", *args, "--case-dir", str(case_dir), "--out", str(out_file)).stdout
+    """Run verify_checks.py twice with identical arguments and confirm byte-identical JSON output.
+
+    Both subprocess calls must receive exactly the same arguments so the byte comparison is
+    meaningful.  The output file is written from the first run's result after both calls agree.
+    """
+    # Run with --case-dir and --out on BOTH calls so the arguments are identical.
+    full_args = (*args, "--case-dir", str(case_dir), "--out", str(out_file))
+    first = _run_py(SCRIPTS_DIR / "verify_checks.py", *full_args).stdout
+    second = _run_py(SCRIPTS_DIR / "verify_checks.py", *full_args).stdout
     reproducible = first == second
     return json.loads(first, parse_float=Decimal), reproducible
 
@@ -897,6 +903,33 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
                     f"{sch['id']}: expected {sch['kind']}, got {[h.get('check_kind') for h in id_hits]}"
                 )
 
+    # claims-06: detection_recall counts schemes detected (ID+kind match); amount_correct_recall
+    # counts only those whose financial_impact also matches.  A wrong amount must be visible in
+    # the headline so callers cannot mistake "detected but wrong amount" for a clean pass.
+    detection_recall = round(len(matched_schemes) / len(verifiable), 4) if verifiable else 1.0
+    amount_correct_schemes = [
+        sid for sid in matched_schemes
+        if not any(m["scheme"] == sid for m in impact_mismatches)
+        and sid not in recorded_payment_mismatches
+    ]
+    amount_correct_recall = round(len(amount_correct_schemes) / len(verifiable), 4) if verifiable else 1.0
+
+    # claims-02: flag any finding that claims a confirmed financial_impact for a scheme listed in
+    # unverifiable_without_missing_records — asserting a confirmed amount when the needed records
+    # are absent must fail, not silently pass.
+    unverifiable_without_records = answer_key.get("unverifiable_without_missing_records", [])
+    unverifiable_confirmed_impacts: list[dict[str, Any]] = []
+    for unv in unverifiable_without_records:
+        for f in substantive:
+            if _kind_aligned(f, unv["kind"]) and f.get("financial_impact") is not None:
+                unverifiable_confirmed_impacts.append({
+                    "unverifiable_scheme_id": unv["id"],
+                    "finding_id": f["id"],
+                    "claimed_kind": f.get("check_kind"),
+                    "claimed_impact": f.get("financial_impact"),
+                    "reason": unv.get("reason", "missing records"),
+                })
+
     # Lookalike false-positive check
     lookalikes = answer_key.get("innocent_lookalikes", [])
     false_positives: list[str] = []
@@ -946,12 +979,20 @@ def _grade_case(case_dir: Path, ev_dir: Path, answer_key: dict[str, Any], exec_m
         "case": answer_key["case_name"],
         "verifiable_schemes_total": len(verifiable),
         "verifiable_schemes_detected": len(matched_schemes),
-        "recall": round(len(matched_schemes) / len(verifiable), 4) if verifiable else 1.0,
+        # recall = amount_correct_recall (the meaningful headline: detected AND amount correct).
+        # detection_recall counts schemes identified (ID+kind) regardless of amount accuracy.
+        # amount_correct_recall counts only schemes with correct ID, kind, AND financial impact.
+        # A wrong amount must reduce amount_correct_recall and appear in impact_mismatches so
+        # callers cannot mistake a detected-but-wrong-amount scheme for a clean pass.
+        "recall": amount_correct_recall,
+        "detection_recall": detection_recall,
+        "amount_correct_recall": amount_correct_recall,
         "missed_schemes": missed_schemes,
         "kind_mismatches": kind_mismatches,
         "impact_evaluations_total": impact_evaluations_total,
         "impact_mismatches": impact_mismatches,
         "recorded_payment_mismatches": recorded_payment_mismatches,
+        "unverifiable_confirmed_impacts": unverifiable_confirmed_impacts,
         "substantive_findings_count": len(substantive),
         "insufficient_evidence_findings_count": len(insufficient),
         "top_5_count": len(top5),
@@ -1101,6 +1142,7 @@ def main(argv: list[str] | None = None) -> int:
         or case["kind_mismatches"]
         or case["impact_mismatches"]
         or case["recorded_payment_mismatches"]
+        or case.get("unverifiable_confirmed_impacts")
         or case["lookalike_false_positives"]
         or case["source_citations_verified"] != case["source_citations_total"]
         or not all(case[field] for field in (

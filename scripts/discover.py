@@ -59,6 +59,9 @@ _MONEY_CLEAN_RE = re.compile(r"(?:₹|Rs\.?|INR|USD|GBP|AED|\$|£|€|/-\s*$|\s+
 _DEFAULT_DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%m/%d/%Y", "%d %b %Y")
 
 
+_DRCR_CELL_RE = re.compile(r"^(.+?)\s*(dr|cr|debit|credit)\.?\s*$", re.IGNORECASE)
+
+
 def _normalize_money_cell(raw: str) -> tuple[str, bool]:
     txt = raw.strip()
     if not txt:
@@ -96,8 +99,35 @@ def _small_table(src: Path) -> bool:
             and src.stat().st_size <= 4 * 1024 * 1024)
 
 
+_DMY_NUM_RE = re.compile(r"^(\d{1,2})([-/])(\d{1,2})\2(\d{4})$")
+_ALPHA_MON_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+_ALPHA_DATE_RE = re.compile(r"^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})$")
+# Comma-grouped (lakh/international) amount normalizer — module-level to avoid
+# recreating inside every loop iteration.
+_GROUPED_NUM_RE_MODULE = re.compile(
+    r"^[+-]?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3})(?:\.[0-9]+)?$"
+)
+
+
+def _norm_for_counter(v: str) -> str:
+    """Strip grouping commas from lakh/international formatted amounts."""
+    if "," in v and _GROUPED_NUM_RE_MODULE.match(v):
+        return v.replace(",", "")
+    return v
+
+
 def _observed_months(values: list[str]) -> dict[str, Any] | None:
-    """Summarize unambiguous ISO dates without guessing fiscal periods or missing records."""
+    """Summarize unambiguous ISO dates or prove-order DD-MM-YYYY / alpha-month dates.
+
+    - ISO dates (YYYY-MM or YYYY-MM-DD): counted directly.
+    - Numeric DD/MM/YYYY or DD-MM-YYYY / MM-DD-YYYY: if at least one value has a component
+      >12 that proves which position is day vs month, and no value contradicts, extract months
+      and report the inferred order. If all components are <=12 (ambiguous), return a notice.
+    - 'DD-Mon-YYYY' / 'DD Mon YYYY' (alpha month name): always unambiguous, extract months.
+    """
     months: Counter[str] = Counter()
     for v in values:
         if not re.fullmatch(r"[0-9]{4}-[0-9]{2}(?:-[0-9]{2})?", v):
@@ -107,19 +137,130 @@ def _observed_months(values: list[str]) -> dict[str, Any] | None:
         except ValueError:
             continue
         months[v[:7]] += 1
-    if not months:
+    if months:
+        ordered = sorted(months.items(), reverse=True)
+        summary: dict[str, Any] = {
+            "first": min(months),
+            "last": max(months),
+            "distinct": len(months),
+            "unparsed_or_blank": len(values) - sum(months.values()),
+            "month_counts": dict(ordered[:24]),
+        }
+        if len(ordered) > 24:
+            summary["older_months_omitted"] = len(ordered) - 24
+        return summary
+
+    # Secondary scan: alpha-month dates ('05-Apr-2024', '05 Apr 2024')
+    alpha_months: Counter[str] = Counter()
+    for v in values:
+        m = _ALPHA_DATE_RE.match(v.strip())
+        if not m:
+            continue
+        try:
+            day = int(m.group(1))
+            mon_abbr = m.group(2).lower()[:3]
+            year = int(m.group(3))
+            mon_num = _ALPHA_MON_MAP.get(mon_abbr)
+            if mon_num is None or year < 1900:
+                continue
+            # Validate the full calendar date — impossible dates (e.g. 30-Feb-2024)
+            # are counted as unparsed rather than silently accepted.
+            date(year, mon_num, day)
+            alpha_months[f"{year:04d}-{mon_num:02d}"] += 1
+        except (ValueError, AttributeError):
+            # ValueError from date() catches impossible day/month combos.
+            continue
+    if alpha_months:
+        ordered_a = sorted(alpha_months.items(), reverse=True)
+        result_a: dict[str, Any] = {
+            "first": min(alpha_months),
+            "last": max(alpha_months),
+            "distinct": len(alpha_months),
+            "unparsed_or_blank": len(values) - sum(alpha_months.values()),
+            "month_counts": dict(ordered_a[:24]),
+            "inferred_order": "DD-Mon-YYYY",
+        }
+        if len(ordered_a) > 24:
+            result_a["older_months_omitted"] = len(ordered_a) - 24
+        return result_a
+
+    # Tertiary scan: numeric DD/MM/YYYY or MM/DD/YYYY
+    num_matches: list[tuple[int, int, int]] = []  # (first, second, year)
+    example_format: str = ""
+    for v in values:
+        m = _DMY_NUM_RE.match(v.strip())
+        if not m:
+            continue
+        try:
+            first, second, year = int(m.group(1)), int(m.group(3)), int(m.group(4))
+        except ValueError:
+            continue
+        if year < 1900:
+            continue
+        sep = m.group(2)
+        example_format = f"DD{sep}MM{sep}YYYY or MM{sep}DD{sep}YYYY"
+        num_matches.append((first, second, year))
+
+    if not num_matches:
         return None
-    ordered = sorted(months.items(), reverse=True)
-    summary: dict[str, Any] = {
-        "first": min(months),
-        "last": max(months),
-        "distinct": len(months),
-        "unparsed_or_blank": len(values) - sum(months.values()),
-        "month_counts": dict(ordered[:24]),
+
+    # Determine order: if any first>12 → day-first; if any second>12 → month-first
+    any_first_over_12 = any(f > 12 for f, _, _ in num_matches)
+    any_second_over_12 = any(s > 12 for _, s, _ in num_matches)
+
+    if any_first_over_12 and not any_second_over_12:
+        # Proven day-first (DD-MM-YYYY)
+        num_months: Counter[str] = Counter()
+        for _day, second, year in num_matches:
+            if 1 <= second <= 12:
+                try:
+                    date(year, second, _day)  # validate full calendar date
+                except ValueError:
+                    continue  # impossible date — counted as unparsed
+                num_months[f"{year:04d}-{second:02d}"] += 1
+        if num_months:
+            ordered_n = sorted(num_months.items(), reverse=True)
+            result_n: dict[str, Any] = {
+                "first": min(num_months),
+                "last": max(num_months),
+                "distinct": len(num_months),
+                "unparsed_or_blank": len(values) - sum(num_months.values()),
+                "month_counts": dict(ordered_n[:24]),
+                "inferred_order": "DD-MM-YYYY",
+            }
+            if len(ordered_n) > 24:
+                result_n["older_months_omitted"] = len(ordered_n) - 24
+            return result_n
+    elif any_second_over_12 and not any_first_over_12:
+        # Proven month-first (MM-DD-YYYY)
+        num_months2: Counter[str] = Counter()
+        for first, _day2, year in num_matches:
+            if 1 <= first <= 12:
+                try:
+                    date(year, first, _day2)  # validate full calendar date
+                except ValueError:
+                    continue  # impossible date — counted as unparsed
+                num_months2[f"{year:04d}-{first:02d}"] += 1
+        if num_months2:
+            ordered_n2 = sorted(num_months2.items(), reverse=True)
+            result_n2: dict[str, Any] = {
+                "first": min(num_months2),
+                "last": max(num_months2),
+                "distinct": len(num_months2),
+                "unparsed_or_blank": len(values) - sum(num_months2.values()),
+                "month_counts": dict(ordered_n2[:24]),
+                "inferred_order": "MM-DD-YYYY",
+            }
+            if len(ordered_n2) > 24:
+                result_n2["older_months_omitted"] = len(ordered_n2) - 24
+            return result_n2
+    # Ambiguous: all components <=12 and format cannot be determined
+    return {
+        "ambiguous": True,
+        "notice": f"Date format is ambiguous ({example_format}). "
+                  "Confirm whether the first component is day or month before relying on period counts.",
+        "count": len(num_matches),
     }
-    if len(ordered) > 24:
-        summary["older_months_omitted"] = len(ordered) - 24
-    return summary
 
 
 def _first_look(src: Path, columns: dict[str, set[str]]) -> dict[str, Any]:
@@ -151,8 +292,24 @@ def _first_look(src: Path, columns: dict[str, set[str]]) -> dict[str, Any]:
         result["sheets"] = len(table.get("sheets") or [])
     if table.get("security_warnings"):
         result["warnings"] = table["security_warnings"]
+    if table.get("suggested_skip_rows"):
+        result["suggested_skip_rows"] = table["suggested_skip_rows"]
     sample = records[:5000]
     result["rows_screened"] = len(sample)
+    # Build a set of footer/summary row indices to exclude from repeat-lead detection.
+    _FOOTER_RE = re.compile(
+        r"^(?:grand\s+)?(?:total|sub.?total|net\s+total|sum|closing\s+balance|"
+        r"opening\s+balance|balance\s+c/f|balance\s+b/f|brought\s+forward|"
+        r"carried\s+forward|end\s+of\s+statement)\b",
+        re.IGNORECASE,
+    )
+    footer_row_set: set[Any] = set()
+    for row in sample:
+        for h in headers[:8]:
+            cell = str(row.get(h, "")).strip()
+            if cell and _FOOTER_RE.match(cell):
+                footer_row_set.add(row["_source_row"])
+                break
     groups: dict[tuple[Any, ...], list[str]] = {}
     periods = []
     for field in headers[:32]:
@@ -164,14 +321,31 @@ def _first_look(src: Path, columns: dict[str, set[str]]) -> dict[str, Any]:
                 columns[field] = distinct
         if observed := _observed_months(values):
             periods.append({"column": str(field)[:64], **observed})
-        counts = Counter(v for v in values if re.fullmatch(r"-?\d{1,24}(?:\.\d{1,12})?", v)
-                         and Decimal(v) != 0)
-        if len(counts) < 2:
+        # Normalize comma-grouped (lakh/international) amounts for repeat-lead counting.
+        counts = Counter(
+            _norm_for_counter(v)
+            for v in values
+            if _norm_for_counter(v) != v
+            or (re.fullmatch(r"-?\d{1,24}(?:\.\d{1,12})?", v) and Decimal(v) != 0)
+            if _norm_for_counter(v) and re.fullmatch(r"-?\d{1,24}(?:\.\d{1,12})?", _norm_for_counter(v))
+            and Decimal(_norm_for_counter(v)) != 0
+        )
+        if not counts:
+            continue
+        # Constant-column rule: if only one distinct value and it appears in >= 5 rows,
+        # it is a stable rate/code column, not a duplicate-payment lead.
+        if len(counts) == 1 and sum(counts.values()) >= 5:
             continue
         value, count = counts.most_common(1)[0]
         if count > 1:
-            refs = tuple(r["_source_row"] for r, v in zip(sample, values) if v == value)
-            groups.setdefault(refs, []).append(str(field)[:64])
+            # Collect rows with this value, excluding footer rows.
+            refs = tuple(
+                r["_source_row"]
+                for r, v in zip(sample, values)
+                if _norm_for_counter(v) == value and r["_source_row"] not in footer_row_set
+            )
+            if len(refs) > 1:
+                groups.setdefault(refs, []).append(str(field)[:64])
     result["repeat_leads"] = [
         {"columns": names, "same_value_rows": len(refs), "examples": refs[:4]}
         for refs, names in list(groups.items())[:4]
@@ -495,6 +669,8 @@ def normalize_working_copy(
     footers_dropped = 0
     money_cells_fixed = 0
     dates_fixed = 0
+    drcr_cells_flagged = 0
+    drcr_example_rows: list[int] = []
     sample_orig = ""
     sample_fixed = ""
 
@@ -509,6 +685,12 @@ def normalize_working_copy(
         for h in headers:
             v = str(rec.get(h) or "").strip()
             if h in m_cols:
+                # Detect Dr/Cr-suffixed cells before attempting normalization
+                if v and _DRCR_CELL_RE.match(v):
+                    drcr_cells_flagged += 1
+                    if len(drcr_example_rows) < 5:
+                        drcr_example_rows.append(rec.get("_source_row", 0))
+                    # Cell stays unchanged as-is; _normalize_money_cell returns raw unchanged too
                 nv, changed = _normalize_money_cell(v)
                 if changed:
                     money_cells_fixed += 1
@@ -556,7 +738,7 @@ def normalize_working_copy(
             detail=detail,
         )
 
-    return {
+    result: dict[str, Any] = {
         "source_file": src.name,
         "source_sha256": src_sha,
         "working_csv": str(work_csv),
@@ -567,6 +749,16 @@ def normalize_working_copy(
         "dates_fixed": dates_fixed,
         "repair_logged": repair_record,
     }
+    if drcr_cells_flagged:
+        result["drcr_cells_flagged"] = drcr_cells_flagged
+        result["drcr_example_rows"] = drcr_example_rows
+        result["drcr_notice"] = (
+            f"{drcr_cells_flagged} cell(s) in the specified money column(s) carry a Dr/Cr suffix "
+            f"(e.g. rows {drcr_example_rows[:3]}) and were left unchanged. "
+            "A sign decision is needed: map Dr as positive and Cr as negative, or vice versa, "
+            "then rerun normalization with the sign convention applied."
+        )
+    return result
 
 
 def build_parser() -> argparse.ArgumentParser:

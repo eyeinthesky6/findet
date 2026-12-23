@@ -18,6 +18,7 @@ import hashlib
 import json
 import sqlite3
 import sys
+import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -31,6 +32,21 @@ from finmath import (FinDataError, atomic_write_text, parse_decimal, parse_optio
 
 DB_FILENAME = "findet_state.sqlite3"
 CURRENT_SCHEMA_VERSION = 12
+
+# Per-database-path threading lock to serialize schema initialization.
+# Multiple threads opening the same fresh database concurrently must not
+# race through the migration steps: one thread runs the full init while
+# the rest wait, then find the schema already applied and exit quickly.
+_DB_INIT_LOCKS: dict[str, threading.Lock] = {}
+_DB_INIT_LOCKS_GUARD = threading.Lock()
+
+
+def _db_init_lock(db_path: Path) -> threading.Lock:
+    key = str(db_path.resolve())
+    with _DB_INIT_LOCKS_GUARD:
+        if key not in _DB_INIT_LOCKS:
+            _DB_INIT_LOCKS[key] = threading.Lock()
+        return _DB_INIT_LOCKS[key]
 
 _VALID_TRUST_STATUS = frozenset({"verified", "derived", "forecast", "assumption", "stale", "unknown"})
 _VALID_ACCESS_STATES = frozenset({"authorized", "needs_reauth", "revoked"})
@@ -71,7 +87,11 @@ class FinDetStateStore:
         self.db_path = resolve_state_db_path(store_dir, create_dir=not read_only)
         self.read_only = read_only
         if not read_only:
-            self._init_schema()
+            # Serialize schema init per db_path so concurrent first-opens from
+            # multiple threads (or processes on the same host) do not race
+            # through the migration steps and cause "database is locked" errors.
+            with _db_init_lock(self.db_path):
+                self._init_schema()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -104,20 +124,23 @@ class FinDetStateStore:
             current = int(row["v"] or 0) if row else 0
             if current < 1:
                 self._apply_v1(conn)
+                # _apply_v* uses executescript which commits; run in autocommit mode.
+                # Use OR IGNORE so a concurrent first-open that beat us to this insert
+                # doesn't raise a UNIQUE violation — the idempotent DDL already ran.
                 conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (1, _utc_now()),
                 )
             if current < 2:
                 self._apply_v2(conn)
                 conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (2, _utc_now()),
                 )
             if current < 3:
                 self._apply_v3(conn)
                 conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?);",
+                    "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (?, ?);",
                     (3, _utc_now()),
                 )
             if current < CURRENT_SCHEMA_VERSION:
@@ -1859,11 +1882,13 @@ class FinDetStateStore:
                     ORDER BY NULLIF(followup_due,'') IS NULL, followup_due, updated_at DESC, decision_id LIMIT 5
                 """),
                 ("open_information_needs", """
-                    SELECT r.* FROM information_needs AS r
+                    SELECT r.*,
+                           json_extract(c.review_scope_json, '$.period') AS case_period
+                    FROM information_needs AS r
                     JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
                     WHERE r.company_id = :company_id AND r.status = 'open'
                     AND json_extract(c.review_scope_json, '$.entity_id') = :entity
-                    AND json_extract(c.review_scope_json, '$.period') = :period
+                    AND json_extract(c.review_scope_json, '$.period') <= :period
                     AND UPPER(json_extract(c.review_scope_json, '$.currency')) = :currency
                     AND (:jurisdiction='' OR json_extract(c.review_scope_json, '$.jurisdiction')=:jurisdiction)
                     AND json_extract(c.review_scope_json, '$.registration_id') IS :registration
@@ -1874,9 +1899,11 @@ class FinDetStateStore:
                         SELECT r.*, COALESCE(NULLIF(r.review_scope_json, '{}'), c.review_scope_json) AS scope
                         FROM control_gaps AS r LEFT JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
                         WHERE r.company_id = :company_id AND r.remediation_status = 'open'
-                    ) SELECT *, COUNT(*) OVER () AS total_open FROM records
+                    ) SELECT *, COUNT(*) OVER () AS total_open,
+                             json_extract(scope, '$.period') AS case_period
+                      FROM records
                     WHERE json_extract(scope, '$.entity_id') = :entity
-                    AND json_extract(scope, '$.period') = :period
+                    AND json_extract(scope, '$.period') <= :period
                     AND UPPER(json_extract(scope, '$.currency')) = :currency
                     AND (:jurisdiction='' OR json_extract(scope, '$.jurisdiction')=:jurisdiction)
                     AND json_extract(scope, '$.registration_id') IS :registration
@@ -2009,15 +2036,48 @@ class FinDetStateStore:
 
     def load_recent_facts(self, company_id: str, *, entity: str, period: str, currency: str,
                           jurisdiction: str = "", registration_id: str | None = None) -> list[dict[str, Any]]:
-        """Return a small, labeled preview for exactly one review scope."""
+        """Return the latest recorded value per metric for one review scope.
+
+        When multiple different values exist for the same metric and scope (a conflict),
+        the row includes ``other_recorded_values`` > 0 to signal that earlier distinct
+        values were also recorded.  Callers must not hide this field.
+        """
         with self._connect() as conn:
+            # SQLite window functions do not support COUNT(DISTINCT …), so compute
+            # the conflict summary in a separate GROUP-BY CTE.
             return [dict(row) for row in conn.execute(
-                """SELECT metric_key, value_decimal, unit_currency, trust_status, source_locator
-                FROM financial_facts
-                WHERE company_id = ? AND entity = ? AND period = ? AND unit_currency = ?
-                AND jurisdiction = ? AND registration_id = ?
-                ORDER BY recorded_at DESC, metric_key, fact_id LIMIT 5""",
-                (company_id, entity, period, currency, jurisdiction, registration_id or ""),
+                """
+                WITH scope_facts AS (
+                    SELECT metric_key, value_decimal, unit_currency, trust_status, source_locator,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY metric_key
+                               ORDER BY recorded_at DESC, fact_id DESC
+                           ) AS rn
+                    FROM financial_facts
+                    WHERE company_id = ? AND entity = ? AND period = ? AND unit_currency = ?
+                    AND jurisdiction = ? AND registration_id = ?
+                ),
+                conflict_counts AS (
+                    SELECT metric_key,
+                           COUNT(DISTINCT value_decimal) AS distinct_values,
+                           COUNT(*) AS total_rows
+                    FROM financial_facts
+                    WHERE company_id = ? AND entity = ? AND period = ? AND unit_currency = ?
+                    AND jurisdiction = ? AND registration_id = ?
+                    GROUP BY metric_key
+                )
+                SELECT f.metric_key, f.value_decimal, f.unit_currency, f.trust_status,
+                       f.source_locator,
+                       CASE WHEN c.distinct_values > 1 THEN c.total_rows - 1 ELSE 0 END
+                           AS other_recorded_values
+                FROM scope_facts f
+                JOIN conflict_counts c ON c.metric_key = f.metric_key
+                WHERE f.rn = 1
+                ORDER BY f.metric_key
+                LIMIT 5
+                """,
+                (company_id, entity, period, currency, jurisdiction, registration_id or "",
+                 company_id, entity, period, currency, jurisdiction, registration_id or ""),
             )]
 
     def upsert_semantic_mapping(

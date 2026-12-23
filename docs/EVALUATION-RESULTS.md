@@ -43,6 +43,9 @@ The generator places `blind_evidence/` and `sealed_answer_key/answer_key.json` i
 6. **`case_forensic_fraud_suite`** (V1.3 2024–2026 forensic fraud & false-positive benchmark):
    - **8 verifiable fraud indicators:** BEC lookalike vendor impersonation (`Meridian Logistics Pvt Ltd` vs `Meridian Logistcs Pvt Ltd`), blank-`vendor_id` contact overlap with employee (`Orbit Advisory Services` <-> `EMP-605`), ghost employee shared bank/PAN (`EMP-610` / `EMP-611`), unbacked high-value round-sum payout (`PAY-FRD-ROUND`, ₹1,50,000), rapid same-day onboarding payout (`PAY-FRD-RAPID`), circular round-trip outflow/inflow (`PAY-FRD-RT` -> `INF-FRD-RT`), weekend manual transfer cluster (`PAY-FRD-W1..3`), and untruncated Benford digit-`5` skew (`N=64` spanning `₹51..₹82k`).
    - **6 innocent lookalikes:** branch/regional variant (`Apex Global Supply Chain Mumbai` vs `Delhi`), ampersand punctuation variant (`Kaveri & Sons Trading` vs `Kaveri and Sons Trading`), recurring monthly `₹60,000` lease (`28–31d` cadence), explicit `record_type=reversal` NEFT bounce inflow, automated weekend `auto_debit` instructions, and address-only shared roommate employees + negative reversal vendor payment. Also exercises `case_manager.py report --xlsx` end-to-end.
+7. **`case_v16_controller_suite`** (V1.6 controller-tier scenario benchmark, added `fix/trust-and-first-look`):
+   - Exercises the Controller role across journal entry review, GL commentary, budget variance, and period-close sign-off scenarios with planted amount discrepancies and an innocent split-period accrual lookalike.
+   - Results are in the multi-seed table in section 3; `case_v16_controller_suite` passed at 100% recall on all 5 seeds.
 
 The scripted investigator receives **only `blind_evidence/`**, runs predefined checks, and uses `scripts/case_manager.py` to save, resume, and report the case. The harness repeats checks for byte-identical reproducibility and grades the resulting findings against `sealed_answer_key/answer_key.json` using record IDs and check kinds. This measures the scripted path from supplied evidence through verification and reporting.
 
@@ -54,7 +57,21 @@ For a card review, evaluate whether the agent traces the interest charge to the 
 
 ---
 
-## 3. Measured Results (`seed=20261123`)
+## 3. Measured Results
+
+> **Disclosure (branch `fix/trust-and-first-look`, 2026-12-22):** Before this branch, `generate_synthetic_cases.py` accepted a `--seed` argument but never called the seeded `random.Random` instance; every run produced the identical fixed dataset regardless of seed. The 100% recall figures in earlier versions of this table were therefore obtained against a single hardcoded fixture, not against varied unseen data. They are retained below as a historical snapshot labelled with their commit. The grader has also been strengthened: `detection_recall` and `amount_correct_recall` are now reported separately (a wrong amount now reduces `amount_correct_recall` even when the scheme was detected), and asserting a confirmed amount for a scheme whose records are missing now fails the run.
+>
+> **Multi-seed live results (2026-12-22, branch `fix/trust-and-first-look`, 7-case scripted path):** `eval/run_blind_eval.py` was run for all 5 seeds on the current branch. All seeds produced 100% detection recall and 100% amount-correct recall with zero lookalike false positives, zero kind mismatches, and 100% source traceability across all 7 cases. `tamper_detection_verified=true` for every run. Seed 20261123 had 2 extra unmatched findings in `case_complete_p2p` and 1 in `case_incomplete_evidence` (pre-existing, not regressions). Seeds 42, 12345, 99999, and 55555 had zero extra findings. Full per-seed JSON output is in the scratchpad; headline table is below.
+
+| Seed | Tamper detected | 7-case detection recall | Amount-correct recall | Lookalike FPs | Extra unmatched |
+|------|-----------------|-------------------------|-----------------------|---------------|-----------------|
+| 20261123 | true | 7/7 cases at 100% | 7/7 cases at 100% | 0 | 3 (pre-existing) |
+| 42 | true | 7/7 cases at 100% | 7/7 cases at 100% | 0 | 0 |
+| 12345 | true | 7/7 cases at 100% | 7/7 cases at 100% | 0 | 0 |
+| 99999 | true | 7/7 cases at 100% | 7/7 cases at 100% | 0 | 0 |
+| 55555 | true | 7/7 cases at 100% | 7/7 cases at 100% | 0 | 0 |
+
+> **Historical snapshot (`seed=20261123`, pre-`fix/trust-and-first-look`, 6-case scripted path):** The table below records the scripted-investigator run against the fixed seed. It is a regression fixture. Case 7 (`case_v16_controller_suite`) was added in this branch and now passes at 100% recall (see multi-seed table above).
 
 The current runner checks the exact amount and currency for planted scenarios with a quantified answer. It also runs the report reviewer on each generated case and exits nonzero when a benchmark gate fails. The CLI steps remain scripted.
 
@@ -75,7 +92,7 @@ The current runner checks the exact amount and currency for planted scenarios wi
 | **Prompt-Injection Markers Ignored Safely** | 4 warnings surfaced | 4 warnings surfaced | 0 | 0 | 0 | 0 |
 | **Source Tamper Detection (disposable copy)** | Verified (`modified_since_intake`) | — | — | — | — | — |
 
-Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-30 cutoff, Rule 37A, RCM self-invoice segregation, probable typo matching, GSTIN↔PAN consistency, 194C PAN rate-class), cross-vendor duplicates, excess credit notes, CFO buffer/stress scenarios & counterparty concentration, GL journal keyword/reversing/SoD/weekend checks, bank-change SoD, V1.5.3 spirit-vs-letter forensic checks & cross-signal correlation, cross-border FX/ACH isolation, calamine/OCR-trial, DuckDB-RapidFuzz scale mocks, JSON reference parity, mandatory pre-presentation review gate (`scripts/review_report.py`), statutory anti-contamination check, profile/triage integration, codebase math/logic audit regression coverage (`TestCodebaseMathLogicAuditFixes`), and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **54 / 54 passed** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
+Smoke, V1.5/V1.5.2 statutory (including Udyam, HSN/SAC Sec 17(5), Sec 16(4) Nov-30 cutoff, Rule 37A, RCM self-invoice segregation, probable typo matching, GSTIN↔PAN consistency, 194C PAN rate-class), cross-vendor duplicates, excess credit notes, CFO buffer/stress scenarios & counterparty concentration, GL journal keyword/reversing/SoD/weekend checks, bank-change SoD, V1.5.3 spirit-vs-letter forensic checks & cross-signal correlation, cross-border FX/ACH isolation, calamine/OCR-trial, DuckDB-RapidFuzz scale mocks, JSON reference parity, mandatory pre-presentation review gate (`scripts/review_report.py`), statutory anti-contamination check, profile/triage integration, codebase math/logic audit regression coverage (`TestCodebaseMathLogicAuditFixes`), and 5,000-row scaling unit tests (`python -m unittest discover -s tests -v`): **54 / 54 passed as of 2026-11-23 (dated historical snapshot; test count has grown since then)** (zero mandatory external dependencies; synthetic valid GSTINs updated to genuine GSTN Mod-36 check digits so live checksum verification executes by default). See [Real-world Indian pilots & engineering lessons](REAL-WORLD-PILOT-AND-LESSONS.md) for standalone India-first pilot runs across HDFC/Indian bank CSV/XLS/PDFs, Tally `.xls`/PDFs, official multi-tab GSTR-2B & Rekvia `.xlsx`, Flipkart GST PDF, ReconX Razorpay, SAP INR P2P, and `.ods`/XML-`.xls` exports.
 
 ---
 

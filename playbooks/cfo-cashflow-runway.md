@@ -55,7 +55,11 @@ Use when a founder, controller, or Virtual CFO asks for:
 
 ## Prepare next month's first budget
 
-After saving a monthly CFO snapshot, use `finance_plan.py --case-dir <next-month-case>` to draft a carry-forward budget. Use `--assumptions <plan.json>` to change the base or compare alternatives. The assumptions file has `base` and `alternatives`. Each named scenario can change revenue, operating costs, hiring, collections, payment timing or capital cash outlay. The JSON fields are `revenue_delta_pct`, `cut_opex_pct`, `new_hire_monthly_cost`, `collect_ar_amount`, `defer_ap_amount` and `capital_cash_outlay`.
+After saving a monthly CFO snapshot, use `finance_plan.py --case-dir <next-month-case>` to draft a carry-forward budget. Use `--assumptions <plan.json>` to change the base or compare alternatives. The assumptions file has `base` and `alternatives`. Each named scenario can change revenue, operating costs, hiring, collections, payment timing or capital cash outlay. The JSON fields are `revenue_delta_pct`, `cut_opex_pct`, `new_hire_monthly_cost`, `collect_ar_amount`, `defer_ap_amount`, `capital_cash_outlay` and `one_off_cost` (applied in month 1 only).
+
+**Budget file convention:** A `budgets.csv` amount is the approved budget for a line item — not the remaining available balance. Remaining = budget − actuals − commitments. Compute the remaining from the journal or the budget-vs-actual report; never approve spending against the raw budget figure.
+
+For multi-month what-if scenarios from an explicit baseline (revenue growth, cost cuts, capex, AP deferral, AR collection timing), use `scenario_plan.py --baseline <baseline.json> --scenarios <scenarios.json> [--months N]`. This tool differs from `finance_plan.py`, which drafts a single next month from a saved CFO snapshot. See [cli-routing](../references/cli-routing.md) for the full flag reference.
 
 Open `plan.md` to compare the drafts. `plan.json` gives the exact prior snapshot and assumptions. The tool requires the expected prior month and leaves cash unknown when the prior close lacks a checked balance. Save a finance-owner-approved budget through the normal budget workflow when one is agreed.
 

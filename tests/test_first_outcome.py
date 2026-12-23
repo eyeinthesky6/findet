@@ -16,6 +16,210 @@ from export_excel import write_multi_sheet_xlsx  # noqa: E402
 from test_finance_close import _case, _run  # noqa: E402
 
 
+# --- regression tests for fix-intake ---
+
+def test_repeat_lead_fires_with_one_distinct_amount(tmp_path: Path) -> None:
+    """intake-1: a column with only one distinct amount that repeats should still raise a lead."""
+    src = tmp_path / "dupe.csv"
+    src.write_text("ref,amount\nINV-001,120000\nINV-002,120000\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    leads = result["files"][0].get("repeat_leads", [])
+    assert any("amount" in lead["columns"] for lead in leads), (
+        "Expected repeat lead for identical amounts, got: " + str(leads)
+    )
+
+
+def test_repeat_lead_lakh_amounts(tmp_path: Path) -> None:
+    """intake-2: Indian lakh-notation amounts ('1,20,000') must be counted for repeat leads."""
+    src = tmp_path / "lakh.csv"
+    src.write_text('ref,credit\nINV-001,"1,20,000"\nINV-002,"1,20,000"\n')
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    leads = result["files"][0].get("repeat_leads", [])
+    assert any("credit" in lead["columns"] for lead in leads), (
+        "Expected repeat lead for lakh-notation duplicate amounts, got: " + str(leads)
+    )
+
+
+def test_constant_column_not_a_repeat_lead(tmp_path: Path) -> None:
+    """intake-7/constant-column: a column where all many rows have the same value is not a repeat lead."""
+    rows = ["ref,amount,tax_rate"]
+    for i in range(10):
+        rows.append(f"INV-{i:03d},{(i+1)*1000},18")
+    src = tmp_path / "taxed.csv"
+    src.write_text("\n".join(rows) + "\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    leads = result["files"][0].get("repeat_leads", [])
+    # tax_rate column (18 for all 10 rows) must NOT appear as a lead
+    assert not any("tax_rate" in lead["columns"] for lead in leads), (
+        "Constant tax_rate column raised spurious repeat lead: " + str(leads)
+    )
+
+
+def test_footer_row_excluded_from_repeat_leads(tmp_path: Path) -> None:
+    """intake-7: Grand Total rows must not appear in repeat_leads."""
+    src = tmp_path / "totals.csv"
+    src.write_text(
+        "description,amount\n"
+        "Invoice A,50000\n"
+        "Invoice B,75000\n"
+        "Invoice A,50000\n"
+        "Grand Total,50000\n"
+    )
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    leads = result["files"][0].get("repeat_leads", [])
+    for lead in leads:
+        if "amount" in lead["columns"]:
+            # Grand Total row (row 5) must not be in examples
+            assert 5 not in lead["examples"] and 5 not in lead.get("footer_rows", []), (
+                "Grand Total row appeared in repeat lead examples: " + str(lead)
+            )
+
+
+def test_unparsed_or_blank_counts_invalid_calendar_dates_dmy(tmp_path: Path) -> None:
+    """FIND-001 regression: 30-Feb-2024 matches the DD-MM-YYYY regex but fails calendar validation;
+    it must count toward unparsed_or_blank, not disappear silently."""
+    src = tmp_path / "dmy_bad.csv"
+    # 30-02-2024 is impossible (Feb has no 30th); 20-01-2024 and 21-01-2024 are valid.
+    # Day=30 > 12 proves DD-first order.  Only 2 of 3 rows survive calendar validation.
+    src.write_text("ref,date,amount\nA,30-02-2024,100\nB,20-01-2024,200\nC,21-01-2024,300\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    obs = result["files"][0].get("observed_months")
+    assert obs, "Expected observed_months for DD-MM-YYYY dates"
+    col_obs = next((o for o in obs if o["column"] == "date"), None)
+    assert col_obs is not None, "No entry for 'date' column"
+    assert col_obs.get("inferred_order") == "DD-MM-YYYY"
+    # Must count the invalid calendar date as unparsed, not zero.
+    assert col_obs.get("unparsed_or_blank", 0) == 1, (
+        f"Expected unparsed_or_blank=1 (30-Feb-2024 is impossible), got: {col_obs}"
+    )
+
+
+def test_unparsed_or_blank_counts_invalid_calendar_dates_mdy(tmp_path: Path) -> None:
+    """FIND-001 regression: 02-29-2023 is not a leap-year date; it must count as unparsed
+    in the MM-DD-YYYY path, not silently disappear from unparsed_or_blank."""
+    src = tmp_path / "mdy_bad.csv"
+    # Second component 29 > 12 proves day-second (MM-DD) order.
+    # 02-29-2023 is invalid (2023 is not a leap year); 03-15-2024 is valid.
+    src.write_text("ref,date,amount\nA,02-29-2023,100\nB,03-15-2024,200\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    obs = result["files"][0].get("observed_months")
+    assert obs, "Expected observed_months for MM-DD-YYYY dates"
+    col_obs = next((o for o in obs if o["column"] == "date"), None)
+    assert col_obs is not None, "No entry for 'date' column"
+    assert col_obs.get("inferred_order") == "MM-DD-YYYY"
+    assert col_obs.get("unparsed_or_blank", 0) == 1, (
+        f"Expected unparsed_or_blank=1 (02-29-2023 is not a leap-year date), got: {col_obs}"
+    )
+
+
+def test_observed_months_dmy_dates_proven_order(tmp_path: Path) -> None:
+    """intake-3: DD-MM-YYYY dates where day>12 proves order should report months + inferred order."""
+    src = tmp_path / "dmy.csv"
+    # Day component 25 and 15 prove day-first order
+    src.write_text("ref,date,amount\nA,25-01-2024,1000\nB,15-02-2024,2000\nC,10-03-2024,3000\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    obs = result["files"][0].get("observed_months")
+    assert obs, "Expected observed_months for DD-MM-YYYY dates, got None"
+    col_obs = next((o for o in obs if o["column"] == "date"), None)
+    assert col_obs is not None, "No entry for 'date' column in observed_months"
+    assert col_obs.get("first") == "2024-01" or col_obs.get("inferred_order"), (
+        "Expected months or inferred_order in: " + str(col_obs)
+    )
+    # Must not leak raw cell values
+    assert "25-01-2024" not in str(result) and "15-02-2024" not in str(result)
+
+
+def test_observed_months_alpha_month_dates(tmp_path: Path) -> None:
+    """intake-3: '05-Apr-2024' and '05 Apr 2024' style dates should produce observed_months."""
+    src = tmp_path / "alpha.csv"
+    src.write_text("ref,date,amount\nA,05-Apr-2024,1000\nB,15 May 2024,2000\nC,20-Jun-2024,3000\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    obs = result["files"][0].get("observed_months")
+    assert obs, "Expected observed_months for Mon-name dates, got None"
+    col_obs = next((o for o in obs if o["column"] == "date"), None)
+    assert col_obs is not None, "No entry for 'date' column"
+    assert "first" in col_obs, "Expected first month in result"
+
+
+def test_observed_months_ambiguous_dates_returns_notice(tmp_path: Path) -> None:
+    """intake-3: Ambiguous dates (all components <=12) must return a notice, not guess."""
+    src = tmp_path / "ambig.csv"
+    # All dates ambiguous: day and month both <=12
+    src.write_text("ref,date,amount\nA,01-02-2024,1000\nB,03-04-2024,2000\nC,05-06-2024,3000\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    obs = result["files"][0].get("observed_months")
+    if obs:
+        col_obs = next((o for o in obs if o["column"] == "date"), None)
+        if col_obs:
+            # If result provided, it must have an ambiguous notice, not raw dates
+            assert col_obs.get("ambiguous") or col_obs.get("notice") or "confirm" in str(col_obs).lower(), (
+                "Ambiguous dates must produce a notice, not guess: " + str(col_obs)
+            )
+            assert "01-02-2024" not in str(result), "Raw cell value must not appear in output"
+
+
+def test_first_look_surfaces_suggested_skip_rows(tmp_path: Path) -> None:
+    """intake-6: When a file has title rows, brief mode must surface suggested_skip_rows."""
+    src = tmp_path / "titled.csv"
+    src.write_text(
+        "Account Statement - ABC Corp\n"
+        "Month: April 2024\n"
+        "Date,Description,Amount,Balance\n"
+        "2024-04-01,Opening,,100000\n"
+        "2024-04-05,Payment,5000,95000\n"
+    )
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    file_result = result["files"][0]
+    assert "suggested_skip_rows" in file_result and file_result["suggested_skip_rows"] > 0, (
+        "Expected suggested_skip_rows > 0 for titled CSV, got: " + str(file_result.get("suggested_skip_rows"))
+    )
+
+
+def test_semicolon_csv_read_as_multiple_columns(tmp_path: Path) -> None:
+    """intake-5: semicolon-delimited CSV must be parsed as a multi-column table with a notice."""
+    src = tmp_path / "bank_semi.csv"
+    src.write_text("Date;Narration;Debit;Credit;Balance\n2024-04-01;Opening;;0;100000\n2024-04-05;Payment;5000;;95000\n")
+    result = discover.inspect_sources(inputs=[src], brief=True)
+    file_result = result["files"][0]
+    # Must detect multiple columns (at least Date and Narration)
+    assert file_result.get("column_count", 1) >= 3, (
+        "Expected semicolon CSV to parse as multi-column, got column_count=" + str(file_result.get("column_count"))
+    )
+    # First column must not contain semicolons (not a single-column parse)
+    cols = file_result.get("columns", [])
+    assert not any(";" in str(c) for c in cols), (
+        "Semicolons must not appear in column names (misread as single column): " + str(cols)
+    )
+
+
+def test_normalize_drcr_cells_stay_unchanged_but_flagged(tmp_path: Path, monkeypatch: "pytest.MonkeyPatch") -> None:
+    """intake-9: --money-cols must leave Dr/Cr-suffixed cells unchanged but count and report them."""
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    src = tmp_path / "drcr.csv"
+    src.write_text("ref,amount\nINV-001,120000 Cr\nINV-002,80000\nINV-003,50000 Dr\n")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    result = discover.normalize_working_copy(
+        input_path=src,
+        workspace_dir=ws,
+        company_id="test-co",
+        money_cols=["amount"],
+    )
+    # Dr/Cr cells must remain unchanged (not stripped)
+    import csv as _csv
+    out_path = result["working_csv"]
+    with open(out_path, encoding="utf-8") as _fh:
+        rows = list(_csv.DictReader(_fh))
+    unchanged = {r["amount"] for r in rows if "Cr" in r["amount"] or "Dr" in r["amount"]}
+    assert "120000 Cr" in unchanged and "50000 Dr" in unchanged, (
+        "Dr/Cr cells must stay unchanged: " + str([r["amount"] for r in rows])
+    )
+    # Result must report the count and flag them
+    assert result.get("drcr_cells_flagged", 0) >= 2, (
+        "Expected drcr_cells_flagged >= 2 in result: " + str(result)
+    )
+
+
 def test_taskboard_accepts_only_omitted_trailing_blanks() -> None:
     rows = [["Task", "Owner", "Due", "Result"], ["Collect", "", "Friday", ""]]
     assert review_report._task_rows_match(rows, [rows[0], ["Collect", "", "Friday"]])

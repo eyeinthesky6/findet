@@ -112,7 +112,13 @@ def test_unpaid_tax_from_before_is_raised_and_explains_the_ledger(root: Path) ->
     assert "1,500 was owed for an earlier period and the bank record shows no payment" in facts and "28 July 2026" in facts
     assert "3,500 owed, which is 2,000 for July 2026 and 1,500 from before" in facts
     draft = _ask(root, "KE")
-    assert "1,500" in draft["figures"]["Earlier tax still unpaid"]
+    assert "1,500" in draft["figures"]["Earlier tax still unpaid"] and draft["figures"]["Earlier tax due"] == "28 July 2026"
+    answer = _good("VAT").split("\n\n")[0] + "\n\n{Earlier tax still unpaid} of VAT from the last period has no payment in these records. That earlier amount was due on {Earlier tax due}, so check it first."
+    result = _ask(root, "KE", answer)
+    assert result["passed"], result.get("fix_all_of_these")
+    # The earlier date must not be given for July's own tax.
+    wrong = _ask(root, "KE", answer.replace("{VAT Return due}", "{Earlier tax due}"))
+    assert "28 October 2026, not 28 July 2026" in "\n".join(p["problem"] for p in wrong["fix_all_of_these"])
 
 
 def test_part_payment_leaves_the_rest_unpaid(root: Path) -> None:

@@ -472,7 +472,8 @@ def _last_day(month: str) -> str:
 
 
 def _from_file(item: Row, root: Path, order: str, months: list[str], currency: str = UNSTATED, named: Path | None = None) -> list[Row]:
-    month = months[-1] if months else ""
+    # A rule such as 'Day 20 of the following month' gives the date for the month the figure names, or else for the reviewed month.
+    month = next(reversed(months_in(str(item.get("months") or "")) or months), "")
     path = _find(str(item["from"]), root)
     headers, rows = table(path)
     dated, proven = file_dates(path, str(item.get("date_order") or order or ""))
@@ -570,6 +571,8 @@ def _from_file(item: Row, root: Path, order: str, months: list[str], currency: s
             cell = _cell(item, group, headers, path.name, proven, month)
             column = _column(item["column"], headers, path.name) if "column" in item else ""
             note = cell.pop("note", "")
+            if note:
+                cell["rule_month"] = month
             entry = made(label, group, missing_rows=[], measure=column, taken="cell", **cell)
             entry["notes"] += [note] if note else []
             if money and entry["kind"] == "amount" and column:
@@ -1615,7 +1618,8 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
             text = f"{f.get('row_text', '')} {f.get('file', '')}" if f.get("path") else f.get("row_text", "")
             calendar_entry = not f.get("path") or _is_calendar(f["file"], ())
             found.append(DueSource(date.fromisoformat(f["result"]), text, f["label"], calendar_entry,
-                                   calendar_entry or bool(_DUE_COLUMN.search(f["measure"].replace("_", " "))) or "Worked out from" in " ".join(f["notes"])))
+                                   calendar_entry or bool(_DUE_COLUMN.search(f["measure"].replace("_", " "))) or "Worked out from" in " ".join(f["notes"]),
+                                   bool(month and f.get("rule_month", month) < month)))
     for ev in manifest.get("evidence", []):
         path = Path(ev["resolved_path"])
         try:

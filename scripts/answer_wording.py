@@ -368,10 +368,14 @@ class DueSource(NamedTuple):
     label: str
     is_calendar: bool
     is_due: bool = True
+    before: bool = False  # Worked out for a month before the reviewed one.
 
 
 def _score(about: set[str], kinds: set[str], source: DueSource) -> int:
     return 3 * len(about & topics(source.text)) + len(about & topics(source.label)) + len(kinds & _kinds(f"{source.text} {source.label}"))
+
+
+_BEFORE = re.compile(r"\b(?:earlier|previous|prior|preceding|last|before|brought\s+forward|carried\s+over|overdue)\b", re.I)
 
 
 def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: list[DueSource], period_end: date) -> list[Row]:
@@ -405,6 +409,9 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
             if not any(topics(context) & topics(f"{s.text} {s.label}") for s in sources):
                 context = f"{earlier} {sentence}"
             about, kinds = topics(context), _kinds(context)
+            # The same calendar line gives this month's date too. Words such as 'the last period' show which one is meant.
+            if any(s.before and about & topics(f"{s.text} {s.label}") for s in same) and _BEFORE.search(sentence):
+                continue
             fits = any(about & topics(f"{s.text} {s.label}") for s in same)
             best = max(_score(about, kinds, s) for s in same)
             rivals = [s for s in sources if s.day != day and s.is_calendar] if any(s.is_calendar for s in same) else []

@@ -45,6 +45,7 @@ _NET_COLUMN = re.compile(r"\b(?:taxable|net)\b", re.I)
 _REGISTRATION = re.compile(r"\b(?:gstin|trn|vat\s+(?:reg\w*|no|number|id)|tax\s+(?:reg\w*|id|no|number)|registration)\b", re.I)
 SALES, PURCHASES, NET, REFUND = "Tax on sales", "Tax on purchases", "Net tax to pay", "Net tax to claim back"
 STATEMENT, PAID, UNPAID = "Purchase tax on supplier statement", "Tax payment for an earlier period", "Earlier tax still unpaid"
+UNPAID_DUE = "Earlier tax due"
 
 
 class Position(NamedTuple):
@@ -210,6 +211,7 @@ class _Filing(NamedTuple):
     day: date
     quarterly: bool
     earlier: date | None
+    earlier_month: str
 
 
 def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
@@ -233,7 +235,7 @@ def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
                 quarterly = bool(re.search(r"\bquarter", line, re.I))
                 before = _earlier_month(month, (int(month[5:]) - 1) % 3 + 1 if quarterly else 1)
                 name = next((str(r.get(h)) for h in headers if str(r.get(h) or "").strip()), "Tax")
-                found.append(_Filing(path, int(r["_source_row"]), header, name, day, quarterly, rule_date(rule, before) if rule else None))
+                found.append(_Filing(path, int(r["_source_row"]), header, name, day, quarterly, rule_date(rule, before) if rule else None, before))
                 break
     paying = [f for f in found if re.search(r"\bpay", f.name, re.I)]
     return paying or found
@@ -452,7 +454,10 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
             due = next((f for f in filings if f.earlier), None)
             facts.append(f"{_money(earlier)} was owed for an earlier period and the bank record shows {'only part' if paid else 'no payment'} of it by the end of {span}."
                          + (f" The calendar rule makes it due on {_long(due.earlier)}." if due and due.earlier else ""))
-            need = f"Tell the owner that {{{UNPAID}}} from an earlier period is on top of {span}'s tax and has no payment in these records, and to check it now."
+            if due:
+                offered.append({"label": UNPAID_DUE, "from": where(due.path), "row": due.row, "column": due.column, "months": due.earlier_month})
+            need = (f"Tell the owner that {{{UNPAID}}} from an earlier period is on top of {span}'s tax and has no payment in these records"
+                    + (f", that it is due on {{{UNPAID_DUE}}}," if due else "") + " and to check it now.")
             problems.append((owner, need, {earlier, unpaid}))
         needs.append(need)
     elif payments:

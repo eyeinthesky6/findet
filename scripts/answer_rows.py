@@ -16,7 +16,7 @@ from finmath import FinDataError, currency_minor_unit, parse_decimal
 Row = dict[str, Any]
 _BARE_TOTAL = re.compile(r"(?:grand\s+|sub.?\s*|net\s+)?totals?\s*:?", re.I)
 _TOTAL_WORD = re.compile(r"^(?:grand\s+|sub.?\s*|net\s+)?totals?\b|\btotals?\s*(?:\([^)]*\))?\s*:?$|^sum\b", re.I)
-_KEY = re.compile(r"(?:^|_|\b)(?:id|no|ref|code|voucher|year|phone)\.?(?:$|_|\b)|(?:^|_|\b)account\s*$", re.I)
+_KEY = re.compile(r"(?:^|_|\b)(?:id|no|ref|code|voucher|year|phone)\.?(?:$|_|\b)|(?:^|_|\b)account\s*$|\ba/c\b|\b(?:mobile|ifsc|iban)\b", re.I)
 _UNIT = re.compile(
     r"(?:^|[\s_(/'\u2019-])(?:(?P<minor>cents?|paise|paisa|pence|fils|minor(?:[\s_]units?)?)|(?P<thousand>0{3}s?|thousands?)|(?P<lakh>lakhs?|lacs?)"
     r"|(?P<crore>crores?)|(?P<million>millions?|mn)|(?P<billion>billions?|bn))(?=$|[\s_)/-])", re.I)
@@ -107,6 +107,15 @@ def heading_unit(heading: str) -> str:
     return _UNIT_NAME[next(k for k, v in m.groupdict().items() if v)] if m else ""
 
 
+_TITLE_UNIT = re.compile(
+    r"(?:\bin\s+|\(\s*)(?:the\s+)?(?:(?:[\u20b9$\u20ac\u00a3\u00a5]|rs\.?|[A-Z]{3})\s*)?(?:in\s+)?(['\u2019]?0{3}s?|thousands?|lakhs?|lacs?|crores?|millions?|mn|billions?|bn|cents|paise|pence|fils)\b", re.I)
+
+
+def title_unit(titles: Sequence[str]) -> str:
+    """The unit that a line above the table gives for all its amounts, such as '(Rs. in lakhs)'. A limit of 'Rs 2.5 crore' is not one."""
+    return next((heading_unit(m[1]) for t in titles if (m := _TITLE_UNIT.search(t))), "")
+
+
 def unit_factor(unit: str, currency: str) -> Decimal:
     """How many whole currency units one unit of the column is worth."""
     m = _UNIT.fullmatch(" " + unit.strip())
@@ -123,7 +132,7 @@ def ledger_columns(headers: Sequence[str]) -> tuple[str, str, str, str] | None:
 
     debit = [h for h in pick(r"\bdebits?\b|\bdr\b") if not re.search(r"account|name|code", h, re.I)]
     credit = [h for h in pick(r"\bcredits?\b|\bcr\b") if not re.search(r"account|name|code", h, re.I)]
-    accounts = [h for h in pick(r"\baccount|\bledger\b|\bhead\b") if h not in (*debit, *credit)]
+    accounts = [h for h in pick(r"\baccount|\bledger\b|\bhead\b") if h not in (*debit, *credit)] or (pick(r"^particulars$") if _lists_particulars(headers) else [])
     if not debit or not credit or not accounts:
         return None
     name = next((h for h in accounts if re.search(r"name|title|ledger|head", h, re.I)), accounts[-1])
@@ -131,10 +140,17 @@ def ledger_columns(headers: Sequence[str]) -> tuple[str, str, str, str] | None:
     return code, name, debit[0], credit[0]
 
 
+def _lists_particulars(headers: Sequence[str]) -> bool:
+    """Some accounting programs head the account names 'Particulars'. A bank statement does too, but it has dates and no voucher."""
+    text = " ".join(headers)
+    return bool(re.search(r"\bparticulars\b", text, re.I)) and not re.search(r"balance|cheque|chq|\bvalue d", text, re.I) and (
+        not re.search(r"\bdate\b", text, re.I) or bool(re.search(r"\bvch\b|voucher|journal", text, re.I)))
+
+
 def is_books(headers: Sequence[str]) -> bool:
     """A ledger, journal or trial balance has both a debit and a credit side and names accounts."""
     text = " ".join(headers).replace("_", " ")
-    return bool(re.search(r"\bdebit|\bdr\b", text, re.I) and re.search(r"\bcredit|\bcr\b", text, re.I) and re.search(r"\baccount|\bledger\b", text, re.I))
+    return bool(re.search(r"\bdebit|\bdr\b", text, re.I) and re.search(r"\bcredit|\bcr\b", text, re.I) and (re.search(r"\baccount|\bledger\b", text, re.I) or _lists_particulars(headers)))
 
 
 def accounts(headers: Sequence[str], rows: Sequence[Row]) -> list[tuple[str, str, Decimal, int]]:
@@ -198,7 +214,7 @@ def balance_leads(books: dict[str, list[tuple[str, str, Decimal, int]]], measure
     leads: dict[tuple[str, ...], Difference] = {}
     for book, listed in books.items():
         for name, columns in measures.items():
-            wanted = _stems(re.sub(r"\.\w+$", "", name.rpartition("/")[2]))
+            wanted = _stems(re.sub(r"\.\w+(?=$|#)", " ", name.rpartition("/")[2]))
             if not wanted or name.rpartition("/")[0] != book.rpartition("/")[0]:
                 continue
             for side in (1, -1):

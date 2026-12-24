@@ -12,6 +12,8 @@ import json
 import os
 import re
 import sqlite3
+import sys
+import tempfile
 from decimal import DecimalException
 from pathlib import Path
 from typing import Any
@@ -66,10 +68,16 @@ _FIXES = {
 
 
 def _read(path: Path) -> Row:
-    validate_safe_input_file(path, max_bytes=262144, error_cls=FinDataError)
+    if str(path) == "-":
+        raw = sys.stdin.buffer.read(262145)
+        if len(raw) > 262144:
+            raise FinDataError("The request is too large.")
+    else:
+        validate_safe_input_file(path, max_bytes=262144, error_cls=FinDataError)
+        raw = path.read_bytes()
     try:
         # Numbers stay as written, never as binary fractions.
-        request = json.loads(path.read_text(encoding="utf-8-sig"), parse_float=str)
+        request = json.loads(raw.decode("utf-8-sig"), parse_float=str)
     except json.JSONDecodeError as exc:
         raise FinDataError(f"The request file is not valid JSON at line {exc.lineno}: {exc.msg}.") from exc
     if not isinstance(request, dict):
@@ -211,7 +219,7 @@ def run(request: Row) -> Row:
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
     if not root:
-        raise FinDataError("Say where private work may be saved: add --workspace with its full path.")
+        raise FinDataError("Say where private work may be saved: add --workspace with its full path. For a first review add --no-save, which runs every check and keeps nothing.")
     text, unknown, placed = figures.render(answer, known, currency)
     notes += figures.naming_notes(found, text, placed)
     split = {f["split"]: [x["label"] for x in found if x.get("split") == f["split"] and x["result"] not in ("0", "0.00")] for f in found if f.get("split")}
@@ -236,7 +244,7 @@ def run(request: Row) -> Row:
         about_rules.pop("owner_rules", None)
         if kept := [r for r in rules if r["name"] not in {s["name"] for s in saved_rules}]:
             about_rules["owner_rules"] = [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in kept]
-    used_paths = {Path(p) for f in found for p in (f.get("path"), f.get("currency_path")) if p}
+    used_paths = {figures.real_file(Path(p)) for f in found for p in (f.get("path"), f.get("currency_path")) if p}
     sources = _register(case, sorted({*used_paths, *figures.quoted_sources(text, records, {str(p) for p in used_paths})}))
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
@@ -268,9 +276,32 @@ def run(request: Row) -> Row:
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
 
 
+def run_unsaved(request: Row) -> Row:
+    """Calculate and check the whole answer, then keep nothing. For a first review before the owner has chosen where to save."""
+    if request.get("remember"):
+        raise FinDataError("A standing rule has to be saved. Leave out \"remember\", or set a private workspace.")
+    request = {k: v for k, v in request.items() if k != "case_dir"}
+    earlier = os.environ.get("FINDET_WORKSPACE")
+    with tempfile.TemporaryDirectory(prefix="findet-", ignore_cleanup_errors=True) as folder:
+        os.environ["FINDET_WORKSPACE"] = str(Path(folder).resolve())
+        try:
+            result = run(request)
+        finally:
+            if earlier is None:
+                os.environ.pop("FINDET_WORKSPACE", None)
+            else:
+                os.environ["FINDET_WORKSPACE"] = earlier
+    result.pop("saved_file", None)
+    if result.get("passed"):
+        result |= {"saved": False, "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is, "
+                   "and add that nothing was saved."}
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Calculate, check and save an owner answer in one command.")
-    parser.add_argument("--file", type=Path, help="JSON request file. Leave out \"answer\" to see the figures first.")
+    parser.add_argument("--file", type=Path, help="JSON request file, or - to read the request from standard input. Leave out \"answer\" to see the figures first.")
+    parser.add_argument("--no-save", action="store_true", help="Run every check and keep nothing. For a first review when no private workspace is set.")
     parser.add_argument("--workspace", type=Path, help="Private folder for saved work. Defaults to FINDET_WORKSPACE.")
     parser.add_argument("--template", action="store_true", help="Print a worked example of the request file.")
     args = parser.parse_args(argv)
@@ -280,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.workspace and not os.environ.get("FINDET_WORKSPACE"):
         os.environ["FINDET_WORKSPACE"] = str(args.workspace.expanduser().resolve())
     try:
-        result = run(_read(args.file))
+        result = (run_unsaved if args.no_save else run)(_read(args.file))
     except (OSError, ValueError, TypeError, KeyError, DecimalException, sqlite3.Error, cases.CaseError, FinDataError) as exc:
         result = {"passed": False, "fix_all_of_these": [{"problem": str(exc)}]}
     print(json.dumps(result, ensure_ascii=False, indent=1))

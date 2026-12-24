@@ -6,6 +6,8 @@ If the company or an essential source cannot be identified, ask one focused ques
 
 ## Answer from a folder
 
+With no question yet, do the [first review](../SKILL.md#opened-without-a-question) and report findings before asking anything.
+
 For an ordinary question about CSV or Excel records, run `discover.py profile --input "<folder>"` once, then write a request and run `quick_answer.py --file "<request.json>"`. The [skill](../SKILL.md#answer-an-ordinary-question) has a worked example.
 
 - Each figure names its file and rows, or the arithmetic on other figures. The tool calculates it. If you also give `value`, the tool refuses a mismatch.
@@ -38,7 +40,7 @@ Use `statement_review.py --input "<folder>" --pick ID ID --request "<question>" 
 
 Keep exports separate until you can show they belong together. For shared column names, the scan compares distinct short values in the first 512 records. Zero overlap can mean different books, different periods or different keys. A shared name can refer to different people. Confirm the applicable source before questioning a supplier, advising a pause or applying an approval policy. When the answer depends on which version is current, give the owner the filenames and one question that resolves it.
 
-When a folder is supplied, use `discover.py inspect --brief --input <folder>` once. It screens up to 20 entries, the first 5,000 rows and 32 columns per supported table. Large files, unsupported documents and additional sheets need targeted inspection. A preview never proves coverage. Verify one lead against the original and any offset or newer evidence. In the first one to five minutes give one useful observation and a practical next step, even if the wider review is still open. If the file cannot answer the question, say exactly which record would.
+When a folder is supplied, use `discover.py inspect --brief --input <folder>` once. For an owner's records prefer `discover.py profile`, which covers every inner folder and sheet. `inspect` screens up to 20 entries, the first 5,000 rows and 32 columns per supported table. Large files, unsupported documents and additional sheets need targeted inspection. A preview never proves coverage. Verify one lead against the original and any offset or newer evidence. In the first one to five minutes give one useful observation and a practical next step, even if the wider review is still open. If the file cannot answer the question, say exactly which record would.
 
 The observed months describe the sampled column only. Check what the date means and which periods are missing before relying on it. Use `discover.py compare --input "<file>" --row <original row> --match <column> --show <column1,column2>`. Pick a stable reference shared by corrections and originals. Matching on the amount alone can hide a refund. The result includes the chosen row and up to 15 more matches across the selected table. Inspect omitted rows, clipped fields and related sources before making a claim that depends on them. Use the normal case review for financial conclusions.
 

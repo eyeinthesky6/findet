@@ -12,6 +12,10 @@ on:
         description: Previous release tag or commit to test upgrade and rollback against
         default: HEAD^
         type: string
+      needs_approval:
+        description: Why owners must agree before this update is installed (new outside access, new dependencies, changed saved data). Leave empty for a routine update
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -44,13 +48,17 @@ jobs:
       - name: Build candidate ZIP and checksum
         env:
           FINDET_RELEASE_VERSION: ${{ inputs.version }}
-        run: python -B tools/build_skill_release.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA"
+          FINDET_NEEDS_APPROVAL: ${{ inputs.needs_approval }}
+        run: |
+          python -B tools/build_skill_release.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA" \
+            --manifest dist/findet-release.json --needs-approval "$FINDET_NEEDS_APPROVAL"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: findet-release-candidate
           path: |
             dist/findet-${{ inputs.version }}.zip
             dist/findet-${{ inputs.version }}.zip.sha256
+            dist/findet-release.json
           if-no-files-found: error
 
   package-lifecycle:
@@ -107,3 +115,31 @@ jobs:
           gh attestation verify "candidate/findet-$FINDET_RELEASE_VERSION.zip" \
             --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/package-lifecycle.yml" \
             --source-ref refs/heads/main --source-digest "$GITHUB_SHA" --bundle "$FINDET_ATTESTATION"
+
+  sign-candidate:
+    name: Sign the update description
+    needs: attest-candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # The key lives in this environment, so its protection rules decide who can release.
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: findet-release-candidate
+          path: candidate
+      - name: Sign, then check with the keys that installed copies trust
+        env:
+          FINDET_RELEASE_KEY: ${{ secrets.FINDET_RELEASE_KEY }}
+        run: python -B tools/sign_skill_release.py --folder candidate
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: findet-release-signature
+          path: candidate/findet-release.json.sig
+          if-no-files-found: error

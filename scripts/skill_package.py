@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
+
+from finmath import FINDET_VERSION
 
 RELEASE_FILES = (
     "LICENSE",
@@ -77,3 +80,46 @@ def link_development_notes(files: dict[str, bytes], tracked: list[str], revision
                     files[document] = files[document].replace(f"]({name}".encode(), f"]({url}".encode())
                 elif document.startswith(("playbooks/", "references/")) and document.endswith(".md"):
                     files[document] = files[document].replace(f"](../{source}".encode(), f"]({url}".encode())
+
+
+_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
+
+
+def parse_semver(raw: str) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
+    m = _SEMVER_RE.fullmatch(str(raw or "").strip())
+    if not m:
+        return None
+    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    pre = m.group(4) or ""
+    if not pre:
+        return (major, minor, patch, 1, ())
+    pre_parts: list[tuple[int, int | str]] = []
+    for tok in pre.split("."):
+        if tok.isdigit():
+            pre_parts.append((0, int(tok)))
+        else:
+            pre_parts.append((1, tok))
+    return (major, minor, patch, 0, tuple(pre_parts))
+
+
+def read_skill_metadata(skill_dir: Path) -> dict[str, str]:
+    skill_md = skill_dir / "SKILL.md"
+    info = {"version": FINDET_VERSION, "version_basis": "engine_fallback", "source_revision": "", "skill_dir": str(skill_dir)}
+    if not skill_md.is_file():
+        return info
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return info
+    parts = text.split("---\n", 2)
+    if len(parts) < 3 or parts[0].strip():
+        return info
+    fm = parts[1]
+    ver_m = re.search(r'^\s*version:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
+    rev_m = re.search(r'^\s*source-revision:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
+    if ver_m:
+        info["version"] = ver_m.group(1).strip()
+        info["version_basis"] = "package"
+    if rev_m:
+        info["source_revision"] = rev_m.group(1).strip()
+    return info

@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
+from typing import NamedTuple
 
 from answer_rows import Row, accounts, amount_columns, ledger_columns, number
 
@@ -87,6 +88,14 @@ def same_amount_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[in
             "Check that each pair is two separate transactions."]
 
 
+class CashFact(NamedTuple):
+    """Something in the bank records that an owner asking how the business is doing has to hear."""
+    topic: str
+    text: str
+    amount: Decimal
+    day: date | None
+
+
 def _statement(headers: Sequence[str]) -> tuple[str, str, str]:
     """The balance, paid out and received columns of a bank or cash statement."""
     balance = next((h for h in headers if re.search(r"balance", h, re.I)), "")
@@ -95,7 +104,7 @@ def _statement(headers: Sequence[str]) -> tuple[str, str, str]:
     return balance, paid, received
 
 
-def payments_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+def payments_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[CashFact]:
     """The same amount leaving under the same reference within three weeks. Monthly payments are further apart."""
     balance, paid, received = _statement(headers)
     if not (balance and paid and received):
@@ -107,12 +116,12 @@ def payments_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[int, 
         if int(r["_source_row"]) in days and (value := number(r.get(paid))) and re.search(r"\d", details):
             groups[(re.sub(r"\s+", " ", details).strip().casefold(), abs(value))].append(int(r["_source_row"]))
     close = [(value, lines) for (_, value), lines in groups.items() if len(lines) == 2 and abs(days[lines[0]] - days[lines[1]]).days <= 21]
-    return [f"{value:,f} left twice with the same details, in rows {_rows(lines)}, on {days[lines[0]]} and {days[lines[1]]}. "
-            "Check whether it was paid twice." for value, lines in close[:4]] + (
-        [f"{len(close) - 4} more payments left twice with the same details."] if len(close) > 4 else [])
+    close.sort(key=lambda pair: -pair[0])
+    return [CashFact("paid twice", f"{value:,f} left twice with the same details, in rows {_rows(lines)}, on {days[lines[0]]} and {days[lines[1]]}. "
+                     "Check whether it was paid twice.", value, max(days[n] for n in lines)) for value, lines in close[:4]]
 
 
-def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[CashFact]:
     """A statement that is usually in credit and went below zero."""
     balance, paid, received = _statement(headers)
     lines = [(b, int(r["_source_row"])) for r in rows if balance and paid and received and (b := number(r.get(balance))) is not None]
@@ -121,14 +130,18 @@ def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date
         return []
     lowest, row = min(under)
     on = f" on {days[row]}" if row in days else ""
-    return [f"{balance} went below zero in {len(under)} of {len(lines)} rows. The lowest is {lowest:,f} in row {row}{on}."]
+    return [CashFact("below zero", f"{balance} went below zero in {len(under)} of {len(lines)} rows. The lowest is {lowest:,f} in row {row}{on}.",
+                     abs(lowest), days.get(row))]
 
 
-def next_payment_short(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+def next_payment_short(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[CashFact]:
     """Monthly payments, such as pay and rent, that come round within two weeks and are more than the closing balance."""
     balance, paid, received = _statement(headers)
-    dated = sorted((days[int(r["_source_row"])], r) for r in rows if int(r["_source_row"]) in days) if balance and paid and received and len(
-        set(days.values())) > 1 and list(days.values()) == sorted(days.values()) else []
+    dated = [(days[int(r["_source_row"])], r) for r in rows if int(r["_source_row"]) in days] if balance and paid and received else []
+    if dated and dated[0][0] > dated[-1][0]:
+        dated.reverse()  # Many banks list the newest entry first.
+    if any(later[0] < earlier[0] for earlier, later in zip(dated, dated[1:])):
+        return []
     held = [b for _, r in dated if (b := number(r.get(balance))) is not None]
     if not held:
         return []
@@ -146,8 +159,37 @@ def next_payment_short(headers: Sequence[str], rows: Sequence[Row], days: dict[i
     if not coming or total <= held[-1]:
         return []
     listed = ", ".join(f"{name} {value:,f} (last on {day})" for name, day, value in coming[:4])
-    return [f"The balance on {end} is {held[-1]:,f}. Payments that leave about every month and are next due soon come to {total:,f}: {listed}. "
-            "Check what comes in before then."]
+    return [CashFact("next payments", f"The balance on {end} is {held[-1]:,f}. Payments that leave about every month and are next due soon come to {total:,f}: {listed}. "
+                     "Check what comes in before then.", total, end)]
+
+
+def open_but_paid(headers: Sequence[str], rows: Sequence[Row], payments: Sequence[tuple[str, Decimal, date]]) -> list[CashFact]:
+    """Bills marked as open for which the bank shows the same amount paid under the same number."""
+    status = next((h for h in headers if re.search(r"status", h, re.I)), "")
+    documents, amounts = _document_columns(headers, rows), amount_columns(headers, rows)
+    if not (status and documents and amounts and payments):
+        return []
+    found: dict[str, tuple[list[int], Decimal, list[date], str]] = {}
+    for r in rows:
+        name = _text(r, documents[0])
+        if not re.fullmatch(r"open|unpaid|pending|outstanding|due|overdue|not paid", _text(r, status), re.I) or len(name) < 3:
+            continue
+        values = {abs(v) for h in amounts if (v := number(r.get(h)))}
+        whole = re.compile(rf"(?<![A-Za-z0-9]){re.escape(name)}(?![A-Za-z0-9])", re.I)
+        if on := [(value, day) for details, value, day in payments if value in values and whole.search(details)]:
+            found.setdefault(name, ([], on[0][0], [day for _, day in on], _text(r, status)))[0].append(int(r["_source_row"]))
+    return [CashFact("open but paid", f"{documents[0]} {name} is marked {state} in rows {_rows(lines)}, but the bank shows {value:,f} paid under that number on "
+                     f"{' and '.join(map(str, paid_on))}. Do not count it as still owed before checking.", value, max(paid_on))
+            for name, (lines, value, paid_on, state) in sorted(found.items(), key=lambda item: -item[1][1])[:4]]
+
+
+def bank_payments(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[tuple[str, Decimal, date]]:
+    """Details, amount and day of every payment on a statement."""
+    balance, paid, received = _statement(headers)
+    if not (balance and paid and received):
+        return []
+    return [(" ".join(_text(r, h) for h in headers if h not in (balance, paid, received)), abs(value), days[int(r["_source_row"])])
+            for r in rows if int(r["_source_row"]) in days and (value := number(r.get(paid)))]
 
 
 def missing_numbers(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:

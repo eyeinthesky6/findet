@@ -492,8 +492,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
         days_of = {int(r["_source_row"]): d for r in kept if dated and (d := figures.cell_date(r.get(dated), order or usual))}
         found_here = [*record_leads.repeated_documents(headers, kept), *record_leads.missing_numbers(headers, kept),
                       *record_leads.same_amount_twice(headers, kept, {} if orders else days_of),
-                      *record_leads.payments_twice(headers, kept, days_of), *record_leads.below_zero(headers, kept, days_of),
-                      *record_leads.next_payment_short(headers, kept, days_of),
+
                       *record_leads.broken_balances(headers, kept), *record_leads.unequal_sides(headers, rows)]
         due = next((h for h in headers if re.search(r"\bdue\b", h.replace("_", " "), re.I)), "")
         days_due = {int(r["_source_row"]): d for r in kept if due and (d := figures.cell_date(r.get(due), order or usual))}
@@ -510,6 +509,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
         if every_row:
             entry["all_rows"] = [f"{r['_source_row']}: " + " | ".join(str(r.get(h) or "") for h in headers)[:400] for r in rows]
         files[name] = entry
+    look = [f"{name}: {fact.text}" for name, fact in figures.cash_facts(root)] + look
     found = []
     names = list(keys)
     for index, left in enumerate(names):

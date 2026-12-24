@@ -21,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import record_leads
 from answer_rows import (
     Difference, TotalLines, Trace, accounts, amount_columns, balance_leads, heading_unit, is_books, left_out_accounts, ledger_columns, money_held,
     number as number, one_way, title_unit, total_lines, trace_difference, unit_factor,
@@ -1478,6 +1479,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     issues.extend(_difference_problems([f for u in used for f in u["same"]], by_label, Path(request["records"]), text, request.get("differences") or {}))
     if asks_overall(request["question"]):
         issues.extend(overall_problems(text, [f for u in used for f in u["same"]], by_label, Path(request["records"])))
+        issues.extend(_cash_not_told(Path(request["records"]), doc["period"], text, request.get("differences") or {}))
     flat = re.sub(r"\s+", " ", text).casefold()
     for f in figures:
         if f.get("gap") and re.sub(r"\s+", " ", f["gap"]).casefold() not in flat:
@@ -1692,6 +1694,56 @@ def _books_in(root: Path) -> tuple[list[Path], list[str]]:
     return sorted(books, key=lambda p: (not accounts(*table(p)), "opening" in p.name.casefold())), list(dict.fromkeys(held))
 
 
+_CASH_WORDS = {
+    "paid twice": r"twice|duplicat|repeat|same (?:details|reference|amount)|two (?:payments|bank)|both",
+    "below zero": r"below zero|overdr|negative|minus|went under",
+    "next payments": r"cover|short|not enough|exceed|more than|less than|next|coming|due",
+    "open but paid": r"\bpaid\b|settled|left the bank|cleared|twice",
+}
+
+
+def cash_facts(root: Path) -> list[tuple[str, record_leads.CashFact]]:
+    """What the bank statements in a folder show that changes how the business stands, with the file it came from."""
+    tables, payments, facts = [], [], []
+    # A file that cannot show whether the day comes first is read like the others in the folder.
+    usual = date_order([v for p in all_tables(root) for v in _all_date_text(p)])
+    for path in all_tables(root):
+        try:
+            headers, rows = table(path)
+            dated, order = file_dates(path)
+            skip = set(file_totals(path).left_out)
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        kept = [r for r in rows if r["_source_row"] not in skip]
+        days = {int(r["_source_row"]): d for r in kept if dated and (d := cell_date(r.get(dated), order or usual))}
+        name = path.relative_to(root).as_posix()
+        tables.append((name, headers, kept))
+        payments += record_leads.bank_payments(headers, kept, days)
+        for check in (record_leads.payments_twice, record_leads.below_zero, record_leads.next_payment_short):
+            facts += [(name, fact) for fact in check(headers, kept, days)]
+    for name, headers, kept in tables:
+        facts += [(name, fact) for fact in record_leads.open_but_paid(headers, kept, payments)]
+    return facts
+
+
+def _cash_not_told(root: Path, period: str, text: str, explained: Any) -> list[Row]:
+    """An answer about the whole business must give each cash fact of the period, or say why it does not matter."""
+    months = months_in(period)
+    reasons = {str(k).casefold(): str(v).strip() for k, v in explained.items()} if isinstance(explained, dict) else {}
+    said = [(sentence, {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", sentence) if (v := number(t)) is not None}) for _, sentence in sentences(text)]
+    issues: list[Row] = []
+    for name, fact in cash_facts(root):
+        key = f"{name} {fact.topic}"
+        if (months and fact.day and fact.day.isoformat()[:7] not in months or len(reasons.get(key.casefold(), "")) >= 15
+                # Two payments of one amount may be given as their total, and a rounded amount is still the amount.
+                or any(re.search(_CASH_WORDS[fact.topic], sentence, re.I) and any(abs(v - n * fact.amount) < 1 for v in amounts for n in (1, 2))
+                       for sentence, amounts in said)):
+            continue
+        issues.append({"kind": "cash_fact_not_told", "detail": f"{name}: {fact.text} Tell the owner in plain words, using a figure for the amount. "
+                       f"If it does not matter here, add \"differences\": {{\"{key}\": \"the reason\"}}."})
+    return issues
+
+
 def overall_needs(root: Path) -> list[str]:
     """What an answer about overall performance has to say, in words that name the files to use."""
     books, held = _books_in(root)
@@ -1706,7 +1758,8 @@ def overall_needs(root: Path) -> list[str]:
     cash = ("Say how much of the bank balance is really the owner's: subtract " + ", ".join(held[:4]) + ", which the business holds for others.") if held else (
         "Give the bank balance, less any money held for others.")
     corrected = [f"{trace.text} If that is an income or cost account, also give the profit or loss after correcting it." for _, trace in differences(root) if trace]
-    return [profit + how, cash, "Give one priority and its reason, such as 'First, ... because ...'.", *corrected]
+    return [profit + how, cash, "Give one priority and its reason, such as 'First, ... because ...'.", *corrected,
+            *(f"Tell the owner: {fact.text}" for _, fact in cash_facts(root))]
 
 
 def overall_problems(text: str, used: list[Row], by_label: dict[str, Row], root: Path) -> list[Row]:

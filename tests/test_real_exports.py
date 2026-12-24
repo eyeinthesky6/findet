@@ -305,3 +305,26 @@ def test_a_row_number_written_inside_where_still_chooses_the_row(tmp_path: Path)
                "figures": [{"label": "Bank balance", "from": "bank.csv", "where": {"row": "last"}, "column": "Balance"}], "answer": "The bank balance is {Bank balance}."}
     result = quick_answer.run_unsaved(request)
     assert result["passed"] and "balance is 7." in result["owner_text"]
+
+
+def test_an_overall_answer_must_give_the_cash_facts(tmp_path: Path) -> None:
+    (tmp_path / "bills.csv").write_text("Bill No,Supplier,Bill Date,Amount,Status\nP-1,Pine,2026-04-04,8400,Open\nH-7,Hale,2026-04-18,2150,Open\n", encoding="utf-8")
+    # Two entries on one day, newest first, as many banks export them.
+    (tmp_path / "bank.csv").write_text(
+        "Date,Details,Money out,Money in,Balance\n2026-04-29,Sale,,900,550\n2026-04-29,Payroll,15050,,-350\n2026-04-15,Pine P-1,8400,,14700\n2026-04-08,Pine P-1,8400,,23100\n2026-04-01,Opening,,,31500\n", encoding="utf-8")
+    facts = {fact.topic: fact.text for _, fact in figures.cash_facts(tmp_path)}
+    assert set(facts) == {"paid twice", "below zero", "open but paid"} and "Do not count it as still owed" in facts["open but paid"]
+    request: dict[str, Any] = {"question": "How are we doing?", "business": "Example Traders", "period": "2026-04", "currency": "not stated", "records": str(tmp_path),
+               "figures": [{"label": "Bank balance", "from": "bank.csv", "row": 2, "column": "Balance"}, {"label": "Pine payment", "from": "bank.csv", "row": 4, "column": "Money out"},
+                           {"label": "Lowest balance", "from": "bank.csv", "row": 3, "column": "Balance"}],
+               "answer": "I cannot tell whether April made a profit or a loss, because there is no ledger. The bank balance is {Bank balance}. First, call Pine because we still owe {Pine payment}."}
+    refused = quick_answer.run_unsaved(request)
+    problems = json.dumps(refused["fix_all_of_these"])
+    assert not refused["passed"] and all(part in problems for part in ("left twice", "went below zero", "marked Open"))
+    request["answer"] = ("I cannot tell whether April made a profit or a loss, because there is no ledger. The bank balance is {Bank balance}. It was overdrawn at its lowest balance of {Lowest balance}. "
+                         "First, call Pine because the bank shows its payment of {Pine payment} left twice.")
+    told = quick_answer.run_unsaved(request)
+    assert told["passed"], told
+    request["answer"] = request["answer"].replace(" It was overdrawn at its lowest balance of {Lowest balance}.", "")
+    assert not quick_answer.run_unsaved(request)["passed"]
+    assert quick_answer.run_unsaved({**request, "differences": {"bank.csv below zero": "The owner has an agreed overdraft."}})["passed"]

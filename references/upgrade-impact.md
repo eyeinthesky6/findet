@@ -195,13 +195,13 @@ about it, and in what order.
   },
   {
     "date": "2026-12-24",
-    "change": "FinDet can install its own new versions. You choose once: install them by itself, only tell you, or stay on this version. The earlier version is kept, so you can go back.",
+    "change": "FinDet can install its own new versions. You choose once: install them by itself, only tell you, or stay on this version. The earlier version is kept, so you can go back. FinDet is also packaged as a Claude plugin, which Claude updates. If you agree, FinDet can tell its maker whether a session worked and where in its own code something failed. It asks again even if you agreed to an earlier version.",
     "affects": "No earlier figures change because of this entry. Release 1.6.1 also contains every change listed above for 1.6.0-rc.6 and 1.6.0-rc.7. Saved check results from version 1.6.0 are worked out again when they are next needed.",
     "action": "verify",
     "release": "1.6.1",
     "order": 17,
     "engine_revision": 6,
-    "detect": "Run self_update.py status to see the installed version and the update choice. Then work through the entries above for any case with an older engine revision."
+    "detect": "Run self_update.py status to see the installed version and the update choice. A plugin does not have that command, so look in Claude's plugin list. Run maker_feedback.py status to see the sharing choice. Then work through the entries above for any case with an older engine revision."
   }
 ]
 ```

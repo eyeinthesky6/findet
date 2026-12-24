@@ -52,6 +52,7 @@ jobs:
         run: |
           python -B tools/build_skill_release.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA" \
             --manifest dist/findet-release.json --needs-approval "$FINDET_NEEDS_APPROVAL"
+          python -B tools/build_plugin.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: findet-release-candidate
@@ -59,6 +60,7 @@ jobs:
             dist/findet-${{ inputs.version }}.zip
             dist/findet-${{ inputs.version }}.zip.sha256
             dist/findet-release.json
+            dist/findet-plugin-${{ inputs.version }}.zip
           if-no-files-found: error
 
   package-lifecycle:

@@ -35,7 +35,13 @@ Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Cod
 
 FinDet is a beta. It has been tested on made-up companies, public company records and simulated businesses. It has not yet been proven on a real company's month-end closes, and no accountant has reviewed it in live work. UK, UAE and US rules have not been checked by local practitioners. Use copies of your records and have a finance person check the results before you act on them.
 
-## Updates
+## Install and update
+
+Install in Claude Code:
+
+```text
+/plugin install findet --marketplace eyeinthesky6/findet
+```
 
 Claude Code installs new versions by itself once you turn that on: type `/plugin`, open **Marketplaces**, choose **findet** and turn on auto-update.
 

@@ -192,6 +192,16 @@ about it, and in what order.
     "order": 16,
     "engine_revision": 6,
     "detect": "Run discover.py profile on the same folder. If it now lists sheets or files that the earlier answer did not use, ask the same question again and compare the figures."
+  },
+  {
+    "date": "2026-12-24",
+    "change": "FinDet can install its own new versions. You choose once: install them by itself, only tell you, or stay on this version. The earlier version is kept, so you can go back.",
+    "affects": "No earlier figures change because of this entry. Release 1.6.1 also contains every change listed above for 1.6.0-rc.6 and 1.6.0-rc.7. Saved check results from version 1.6.0 are worked out again when they are next needed.",
+    "action": "verify",
+    "release": "1.6.1",
+    "order": 17,
+    "engine_revision": 6,
+    "detect": "Run self_update.py status to see the installed version and the update choice. Then work through the entries above for any case with an older engine revision."
   }
 ]
 ```

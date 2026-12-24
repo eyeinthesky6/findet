@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "findet"
-version = "1.6.0"
+version = "1.6.1"
 description = "India-first, local-first Financial Controller & Forensic Detective AI skill for founders, finance teams, and CAs."
 readme = "README.md"
 requires-python = ">=3.11"

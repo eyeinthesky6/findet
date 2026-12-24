@@ -29,7 +29,7 @@ from typing import Any
 
 from security_guard import validate_safe_input_file
 
-FINDET_VERSION = "1.6.0"
+FINDET_VERSION = "1.6.1"
 ENGINE_REVISION = 6  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
 ENGINE_TAG = f"findet-v{FINDET_VERSION}+r{ENGINE_REVISION}"
 VALID_FINDING_STATUS = (

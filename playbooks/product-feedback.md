@@ -1,18 +1,22 @@
 # Product feedback
 
-FinDet can share a short product report after it verifies a local fix or builds a useful local improvement. Start the finance work first. When the user is ready to consider sharing, explain what goes where and offer the choice once. Local use remains available with either choice.
+FinDet can tell its maker how the work went, and which local fixes it had to make. Start the finance work first, then offer the choice once. Local use remains available with either choice.
 
-The default intake is `https://findet-feedback.6edroid.workers.dev/v1/reports`. A report contains the FinDet version, area, change, reason and a broad role category. The version, area, change and reason can appear together in a [public FinDet issue](https://github.com/eyeinthesky6/findet/issues). The private inbox keeps the report ID and role. Financial records, company details, file paths, the user's wording and diagnostic notes stay in the private workspace.
+The default intake is `https://findet-feedback.6edroid.workers.dev/v1/reports`. A report contains the FinDet version, area, change, reason, a broad role category, the app and system, a random number for this copy, and the place in FinDet's own code where something failed. The version, area, change, reason and place can appear together in a [public FinDet issue](https://github.com/eyeinthesky6/findet/issues). The private inbox keeps the report ID, role, app, system and copy number. A report that all went well stays private. [What is sent](https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md) Financial records, company details, file paths, the user's wording and diagnostic notes stay in the private workspace.
 
 Financial analysis tools stay offline. The consent-aware feedback command has a separate audited HTTPS sender for the fixed product report format.
 
 ## Agent operation
 
+For how a session went, use `maker_feedback.py tell` as described in `SKILL.md`. `choose allow` or `choose decline`, with `--reply` holding the owner's own words, saves their answer to the question it returns. The answer covers one workspace, or the whole computer when no workspace is set. When the owner has agreed, a crash in a FinDet script leaves a note of the script, line and kind of error for the next report. The steps below cover a local fix recorded in a case.
+
 1. Read `maker_feedback.py status`. Reuse the saved choice. If the user needs to make a choice, disclose the exact destination and public issue tracker shown in that status. Record their actual reply in the case with `case_manager.py record-input`, kind `approval` for allow or `constraint` for decline or revoke. The JSON contains `purpose: findet-product-feedback`, the returned `policy_version`, `choice`, and verbatim `user_text`. An approval includes the exact `destination`. Apply it using `maker_feedback.py record-choice --case-dir <case> --input-id <id>`.
 2. Record and verify the improvement with `case_manager.py record-fix`. When sharing is active, run `maker_feedback.py stage --case-dir <case> --fix-id <fix> --area <area> --change <change> --reason <reason> --role <role>` and then `maker_feedback.py flush`. Routine deliveries happen in the background. The workspace retains its intake receipt and retries pending deliveries.
-3. A new destination or publication policy requires a new approval. Revocation prevents unsent reports from leaving the workspace. Earlier accepted reports and issues retain their prior receipts. Set `FINDET_FEEDBACK_ENDPOINT=off` to omit the sharing prompt in a local or offline deployment. Policy 1 receipts stay private at the receiver.
+3. A new destination or publication policy requires a new approval. Revocation prevents unsent reports from leaving the workspace. Earlier accepted reports and issues retain their prior receipts. Set `FINDET_FEEDBACK_ENDPOINT=off` to omit the sharing prompt in a local or offline deployment. Policy 1 receipts stay private at the receiver. Policy 3 added the outcome, copy number, app, system and place, so an earlier approval must be renewed.
 
 ## Maintainer operation
+
+Deploy `tools/feedback_worker.mjs` before releasing a client with a new policy version. An older Worker refuses the new reports, and they wait on the owner's computer until it accepts them. In the review sheet, the Release column of a policy 3 report also shows the copy, app and system, and the Change column shows the place in the code. That is how to see which copies have moved to a new version. Mark a `worked` row **Skip**.
 
 The `findet-feedback` Cloudflare Worker on the existing Cloudflare account hosts the HTTPS endpoint and a private SQLite Durable Object. Its source is `tools/feedback_worker.mjs`. The initial deploy binds `INBOX` to the `FeedbackInbox` class with a SQLite migration and sets the Worker-only `MAINTAINER_KEY` secret. Keep the Worker and its storage namespace separate from other applications on the account.
 

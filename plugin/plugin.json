@@ -1,0 +1,14 @@
+{
+  "name": "findet",
+  "displayName": "FinDet",
+  "description": "A finance department for founders and small teams. Point it at your bank, sales, bills, payroll or tax records and it tells you what needs attention, shows the records behind each figure and proposes what to do next.",
+  "author": {"name": "FinDet", "url": "https://github.com/eyeinthesky6/findet"},
+  "homepage": "https://github.com/eyeinthesky6/findet",
+  "repository": "https://github.com/eyeinthesky6/findet",
+  "license": "MIT",
+  "keywords": ["finance", "accounting", "cash-flow", "reconciliation", "payroll", "tax", "small-business"],
+  "icon": "./icon.svg",
+  "documentationUrl": "https://github.com/eyeinthesky6/findet#readme",
+  "supportUrl": "https://github.com/eyeinthesky6/findet/issues",
+  "privacyPolicyUrl": "https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md"
+}

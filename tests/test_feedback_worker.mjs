@@ -96,3 +96,24 @@ test("private intake ack, grouped claims, and idempotent issue receipt", async (
   assert.equal(reports[1].reports_in_group, 2);
   assert.equal(reports[2].issue_url, receipt.issue_url);
 });
+
+test("policy 3 keeps the copy private and shows the place", async () => {
+  const request = start();
+  const report = { ...example, policy_version: 3, change: "none", reason: "broken", copy: "3f2a9c0b71de",
+    host: "claude", system: "windows", where: "checks/fpa.py:12", failure: "KeyError" };
+  for (const bad of [{ where: "Sharma Traders.xlsx" }, { failure: "owes 48,213" }, { copy: "someone@example.org" }, { host: 1 }, { note: "x" }]) {
+    assert.equal((await request("/v1/reports", { ...report, ...bad })).status, 400);
+  }
+  assert.equal((await request("/v1/reports", { ...example, copy: report.copy })).status, 400);
+  assert.equal((await request("/v1/reports", report)).status, 201);
+  assert.equal((await request("/v1/reports", { ...report, report_id: "d".repeat(32), reason: "worked", where: "", failure: "" })).status, 201);
+  const sheet = "/v1/sheet/sync";
+  const shown = await (await request(sheet, { after: 0, ready: [] }, "sheet")).json();
+  assert.deepEqual(shown.reports.map(({ reason, change }) => [reason, change]), [["broken", "checks/fpa.py:12 KeyError"], ["worked", "none"]]);
+  assert.match(shown.reports[0].release, /1\.6\.3 · copy 3f2a9c0b71de · claude · windows/);
+  await request(sheet, { after: shown.cursor, ready: [report.report_id, "d".repeat(32)] }, "sheet");
+  const { group } = await (await request("/v1/maintainer/claim", {}, true)).json();
+  assert.deepEqual(group.fields, { release: "1.6.3", area: "mapping", change: "none", reason: "broken",
+    where: "checks/fpa.py:12", failure: "KeyError" });
+  assert.equal((await (await request("/v1/maintainer/claim", {}, true)).json()).group, null);
+});

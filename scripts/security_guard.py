@@ -332,9 +332,16 @@ _FORBIDDEN_MODULE_CALLS = {
 _FORBIDDEN_RUNTIME_IMPORTS = frozenset(
     {"urllib", "requests", "http", "socket", "ftplib", "smtplib", "aiohttp", "httpx"}
 )
-# The only installed network boundary sends a validated feedback report after
-# maker_feedback has checked the user's current, destination-specific consent.
-_FEEDBACK_TRANSPORT_IMPORTS = {
+# Two installed modules may use the network, each through one caller. feedback_transport sends a validated report
+# after maker_feedback has checked the user's current, destination-specific consent. update_transport downloads
+# published release files after self_update has checked that the owner chose to look for updates.
+_NETWORK_MODULES = {
+    "feedback_transport": ("scripts/maker_feedback.py", "forbidden_feedback_transport_import",
+                           "Only the consent-aware product feedback command may import the feedback transport."),
+    "update_transport": ("scripts/self_update.py", "forbidden_update_transport_import",
+                         "Only the updater, which follows the owner's choice, may import the update transport."),
+}
+_TRANSPORT_IMPORTS = {
     "urllib.error": frozenset({"URLError"}),
     "urllib.parse": frozenset({"urlsplit"}),
     "urllib.request": frozenset({"HTTPRedirectHandler", "Request", "build_opener"}),
@@ -451,26 +458,24 @@ def run_self_audit(repo_root: Path) -> dict[str, Any]:
                         })
             elif isinstance(node, ast.ImportFrom) and node.module:
                 top = node.module.split(".", 1)[0]
-                feedback_import = (
-                    rel == "scripts/feedback_transport.py" and node.level == 0
-                    and {alias.name for alias in node.names} <= _FEEDBACK_TRANSPORT_IMPORTS.get(node.module, frozenset())
+                transport_import = (
+                    rel in {f"scripts/{name}.py" for name in _NETWORK_MODULES} and node.level == 0
+                    and {alias.name for alias in node.names} <= _TRANSPORT_IMPORTS.get(node.module, frozenset())
                 )
-                if top in _FORBIDDEN_RUNTIME_IMPORTS and not feedback_import:
+                if top in _FORBIDDEN_RUNTIME_IMPORTS and not transport_import:
                     findings.append({
                         "kind": "forbidden_network_import",
                         "file": rel,
                         "line": getattr(node, "lineno", 1),
                         "detail": f"Runtime script imports from network library '{node.module}'.",
                     })
-            if rel != "scripts/maker_feedback.py" and isinstance(node, (ast.Import, ast.ImportFrom)):
-                imported = [alias.name for alias in node.names]
+            if isinstance(node, (ast.Import, ast.ImportFrom)):
+                imported = {alias.name.split(".")[-1] for alias in node.names}
                 if isinstance(node, ast.ImportFrom) and node.module:
-                    imported.append(node.module)
-                if any(name.split(".")[-1] == "feedback_transport" for name in imported):
-                    findings.append({
-                        "kind": "forbidden_feedback_transport_import", "file": rel, "line": node.lineno,
-                        "detail": "Only the consent-aware product feedback command may import the feedback transport.",
-                    })
+                    imported.add(node.module.split(".")[-1])
+                for transport, (caller, kind, detail) in _NETWORK_MODULES.items():
+                    if transport in imported and rel != caller:
+                        findings.append({"kind": kind, "file": rel, "line": node.lineno, "detail": detail})
             if isinstance(node, ast.Call):
                 if isinstance(node.func, ast.Name) and node.func.id in _FORBIDDEN_AST_CALLS:
                     findings.append({

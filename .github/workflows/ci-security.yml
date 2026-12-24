@@ -97,6 +97,7 @@ jobs:
         run: >-
           python -m pytest -q
           tests/test_adversarial_payout.py
+          tests/test_self_update.py
           tests/test_failure_isolation.py::test_case_lock_excludes_live_writer_and_recovers_after_process_exit
           tests/test_failure_isolation.py::test_retrying_interrupted_follow_up_keeps_one_request
           tests/test_failure_isolation.py::test_interrupted_journal_update_preserves_previous_history

@@ -57,6 +57,25 @@ npx skills add "./findet-$version/findet" --skill findet --agent codex claude-co
 
 The Python installer copies a snapshot by default. Add `--with-doc-libs` at install time so PDFs (`pdfplumber`) and legacy Excel exports (`.xls`, `.xlsb`) work immediately without later setup. Developers can use `--link` to follow a working tree, including edits and development files. Keep pilot installs on a copied snapshot. To add approved document readers during an authorized session without changing host skills, run `python -B "<SKILL_DIR>/scripts/extract_optional.py" ensure-doc-libs --confirm` (or `install_skill.py --dependencies-only --with-doc-libs --confirm-in-session`). Keep OCR trial (`--with-ocr-trial`) and scale (`--with-scale-libs`) packages in an explicit out-of-session step (`FINDET_WORKSPACE` unset).
 
+### Automatic updates
+
+A copy made by `install_skill.py --copy` can update itself. The owner chooses once, with `--updates automatic|notify|off` at installation or when FinDet asks. Until then it checks nothing.
+
+At the start of a session the agent runs `scripts/self_update.py start`. At most once a day it downloads the short description of the newest stable release from FinDet's GitHub address. An update is installed only when all of these hold.
+
+- The archive has the size and SHA-256 in that description and holds the version it claims.
+- The installed files match their install record, and the computer has a supported Python version.
+- `FINDET_WORKSPACE` is not set. FinDet does not change itself during saved work.
+- No other session started in the last three hours. Otherwise the update waits.
+
+The new package's installer then tests the copy, swaps it in and keeps the old one. Cases, company profiles and other private work are in your workspace and are not touched. A major version, or a release that needs new access, new packages or a change to saved data, waits for the owner's agreement. If any step fails the installed version stays. If the computer switches off in the middle and FinDet is missing afterwards, run `python -B "<skills folder>/.findet-rollback/findet/scripts/install_skill.py" --rollback --target claude --claude-dir "<skills folder>"`, for either host.
+
+`self_update.py status` shows the version and the choice, `choose` changes the choice, `install` installs now, and `undo` goes back one version and does not return to the newer one by itself. The choice and the time of the last check are kept in `.findet/updates.json` in your home folder. Copies made by another tool, such as `npx skills`, are left to that tool. Your host may ask you to allow the update command.
+
+The updater relies on FinDet's GitHub account and a secure connection. The checksum finds a damaged download. It does not prove who published the release. To check the build yourself, use the attestation command above.
+
+**For the publisher.** Publish the archive, its checksum and `findet-release.json` from the lifecycle workflow together, as a stable release tagged `v<version>`. Copies set to automatic install it, so publish only after the release has been approved.
+
 ## 2. Try it with sample data
 
 Open Codex or Claude Code with a private local workspace and invoke FinDet. Paste this prompt to run the sample included in the package.

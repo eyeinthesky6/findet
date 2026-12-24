@@ -134,6 +134,19 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
     return files
 
 
+def release_manifest(version: str, commit: str, archive_name: str, archive: bytes, needs_approval: str = "") -> bytes:
+    """What an installed copy reads to decide on an update."""
+    import json as _json
+
+    notes = _json.loads(re.search(r"```json\n(.*?)```", git("show", f"{commit}:{UPGRADE_IMPACT}").decode("utf-8"), re.S)[1])  # type: ignore[index]
+    changes = [str(e["change"]) for e in notes if e.get("release") == version]
+    return (_json.dumps({
+        "schema": 1, "name": "findet", "version": version, "revision": commit, "archive": archive_name,
+        "sha256": hashlib.sha256(archive).hexdigest(), "size": len(archive), "python": ["3.11", "3.13"],
+        "needs_approval": needs_approval, "changes": changes[:10],
+    }, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
+
+
 def build_release(version: str, ref: str) -> Path:
     if not VERSION.fullmatch(version):
         raise ValueError("Use a version like 1.0.0 or 1.0.0-rc.1.")
@@ -169,9 +182,15 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True, help="Release version such as 1.0.0-rc.1")
     parser.add_argument("--ref", default="HEAD", help="Git revision for the skill runtime (default: HEAD)")
+    parser.add_argument("--manifest", type=Path, help="Also write the description that installed copies read, such as dist/findet-release.json.")
+    parser.add_argument("--needs-approval", default="",
+                        help="Why the owner must agree before this version is installed: new outside access, new dependencies or changed saved data.")
     args = parser.parse_args()
     try:
         archive = build_release(args.version, args.ref)
+        if args.manifest:
+            commit = git("rev-parse", "--verify", "--end-of-options", f"{args.ref}^{{commit}}").decode("ascii").strip()
+            args.manifest.write_bytes(release_manifest(args.version, commit, archive.name, archive.read_bytes(), args.needs_approval))
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"Cannot build skill archive: {exc}\n")
     print(archive)

@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "approval_id": "FD-CAP-20261224-release-signing",
+  "decision": "approved",
+  "approved_by": "Jai",
+  "approval_source": "direct_user_instruction",
+  "user_approval_quote": "Remove and merge",
+  "approved_on": "2026-12-24",
+  "base_commit": "e9712854d4d209dd17ff7f9cdb52f0f755396ec4",
+  "change_fingerprint": "d5b3a62a769da8c2ba53adda5ab33875167e89950b3ecd579f904e24968571f7",
+  "capability_audit": [
+    {
+      "action": "capability_file_deletion",
+      "path": "tools/sign_skill_release.py",
+      "current_relevance": "Signed the release description for the updater in PR 88. The owner was asked 'Shall I remove signing from PR 88 and merge it once its checks pass?' and agreed. The file was never on main.",
+      "current_callers_reviewed": [
+        "The sign-candidate job in package-lifecycle.yml, removed in the same change.",
+        "tests/test_self_update.py, which now publishes a local release without a signature."
+      ],
+      "nested_behaviors_reviewed": [
+        "The updater still checks the source address, the published checksum, the version and the installer's self-check.",
+        "The build attestation in package-lifecycle.yml is unchanged."
+      ],
+      "replacement_owner": null,
+      "verification": [
+        "tests/test_self_update.py passes on Windows without signing.",
+        "No reference to the removed file is left in scripts, tools, tests, guides or workflows."
+      ],
+      "rollback": "Restore the file, the sign-candidate job and the signature check from commit e9712854d4d209dd17ff7f9cdb52f0f755396ec4."
+    }
+  ]
+}

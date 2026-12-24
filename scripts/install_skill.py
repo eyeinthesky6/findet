@@ -25,11 +25,12 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
-from finmath import FINDET_VERSION, FinDataError, configured_workspace, workspace_write_path
+from finmath import FinDataError, configured_workspace, workspace_write_path
 from security_guard import INSTALL_RECEIPT, snapshot_files, verify_snapshot
 from skill_package import (
-    PACKAGED_README_SOURCE, RELEASE_DOCS, dependency_command, link_development_notes, local_names, runtime_fingerprint,
+    PACKAGED_README_SOURCE, RELEASE_DOCS, dependency_command, link_development_notes, local_names, parse_semver, read_skill_metadata, runtime_fingerprint,
 )
+from self_update import MODES, choose, mode_chosen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -118,60 +119,19 @@ def _populate_copy(target: Path) -> None:
     # Published archives already carry revision-pinned links. Checkout copies
     # reference the repository rather than shipping pilot answers and private notes.
     guides = {name: (target / name).read_bytes() for name in names if name.endswith(".md")
-              and (name in RELEASE_DOCS or name.startswith(("playbooks/", "references/")))}
+              and (name in (*RELEASE_DOCS, PACKAGED_README_SOURCE) or name.startswith(("playbooks/", "references/")))}
     link_development_notes(guides, [p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "docs").glob("*.md")], "main")
     for name, data in guides.items():
         if data != (target / name).read_bytes():
             (target / name).write_bytes(data)
-    metadata = _read_skill_metadata(target)
+    metadata = read_skill_metadata(target)
     record = {"source": {"kind": "package" if metadata["source_revision"] else "local_copy",
                          "revision": metadata["source_revision"] or None, "version": metadata["version"],
                          "version_basis": metadata["version_basis"]}, "files": snapshot_files(target)}
     (target / INSTALL_RECEIPT).write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf8")
 
 
-_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$")
 DEFAULT_RELEASE_REPO = "eyeinthesky6/findet"
-
-
-def _parse_semver(raw: str) -> tuple[int, int, int, int, tuple[tuple[int, int | str], ...]] | None:
-    m = _SEMVER_RE.fullmatch(str(raw or "").strip())
-    if not m:
-        return None
-    major, minor, patch = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    pre = m.group(4) or ""
-    if not pre:
-        return (major, minor, patch, 1, ())
-    pre_parts: list[tuple[int, int | str]] = []
-    for tok in pre.split("."):
-        if tok.isdigit():
-            pre_parts.append((0, int(tok)))
-        else:
-            pre_parts.append((1, tok))
-    return (major, minor, patch, 0, tuple(pre_parts))
-
-
-def _read_skill_metadata(skill_dir: Path) -> dict[str, str]:
-    skill_md = skill_dir / "SKILL.md"
-    info = {"version": FINDET_VERSION, "version_basis": "engine_fallback", "source_revision": "", "skill_dir": str(skill_dir)}
-    if not skill_md.is_file():
-        return info
-    try:
-        text = skill_md.read_text(encoding="utf-8")
-    except OSError:
-        return info
-    parts = text.split("---\n", 2)
-    if len(parts) < 3 or parts[0].strip():
-        return info
-    fm = parts[1]
-    ver_m = re.search(r'^\s*version:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
-    rev_m = re.search(r'^\s*source-revision:\s*"?([^"\r\n]+)"?\s*$', fm, re.MULTILINE)
-    if ver_m:
-        info["version"] = ver_m.group(1).strip()
-        info["version_basis"] = "package"
-    if rev_m:
-        info["source_revision"] = rev_m.group(1).strip()
-    return info
 
 
 def _rollback_dir_for(dest: Path) -> Path:
@@ -326,7 +286,7 @@ def _rollback_dest(dest: Path) -> dict[str, Any]:
     finally:
         if staging.exists():
             _remove_existing(staging)
-    meta = _read_skill_metadata(dest)
+    meta = read_skill_metadata(dest)
     return {"path": str(dest), "rolled_back_to_version": meta["version"], "source_revision": meta["source_revision"]}
 
 
@@ -462,6 +422,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Restore the previous copied FinDet skill snapshot after verifying self-check (preserves cases/profiles).",
     )
+    parser.add_argument("--updates", choices=MODES, default="",
+                        help="Save the owner's choice for new versions: install them automatically, only notify, or stay on this version.")
     return parser
 
 
@@ -533,12 +495,12 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
     if cache_path is not None and configured_workspace() is not None:
         cache_path = workspace_write_path(cache_path)
     now_epoch = time.time()
-    source_meta = _read_skill_metadata(REPO_ROOT)
+    source_meta = read_skill_metadata(REPO_ROOT)
     source_digest = runtime_fingerprint(REPO_ROOT)
     installed_targets: list[dict[str, Any]] = []
     for harness, dest in targets:
         present = (dest / "SKILL.md").is_file()
-        meta = _read_skill_metadata(dest) if present else source_meta
+        meta = read_skill_metadata(dest) if present else source_meta
         digest = None
         if present:
             # Older or incomplete installations may lack required package files.
@@ -595,12 +557,12 @@ def _check_updates(args: argparse.Namespace, targets: list[tuple[str, Path]]) ->
     else:
         latest_raw = str(release_doc.get("tag_name") or release_doc.get("tagName") or release_doc.get("version") or "").strip().lstrip("v")
         is_pre = bool(release_doc.get("prerelease")) or ("-" in latest_raw)
-        latest_parsed = _parse_semver(latest_raw)
+        latest_parsed = parse_semver(latest_raw)
         eligible = not is_pre or args.include_prerelease
         if latest_parsed is None:
             raise ValueError("Release metadata needs a valid version.")
         for item in installed_targets:
-            parsed = _parse_semver(item["version"])
+            parsed = parse_semver(item["version"])
             item["update_available"] = bool(eligible and parsed and latest_parsed > parsed)
         newer = any(item["update_available"] for item in active or installed_targets)
         result = {
@@ -702,11 +664,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
 
+    if args.updates and not args.dry_run:
+        choose(args.updates)
     workspace = workspace or Path.cwd().resolve()
     output = {
         "status": "dry_run" if args.dry_run else "installed",
         "source": str(REPO_ROOT),
         "targets": installed,
+        "updates": mode_chosen() or "not chosen. Add --updates automatic, notify or off.",
         "document_format_readiness": _doc_readiness(),
         "default_save_locations": {
             "workspace_dir": str(workspace),

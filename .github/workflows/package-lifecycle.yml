@@ -12,6 +12,10 @@ on:
         description: Previous release tag or commit to test upgrade and rollback against
         default: HEAD^
         type: string
+      needs_approval:
+        description: Why owners must agree before this update is installed (new outside access, new dependencies, changed saved data). Leave empty for a routine update
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -44,13 +48,17 @@ jobs:
       - name: Build candidate ZIP and checksum
         env:
           FINDET_RELEASE_VERSION: ${{ inputs.version }}
-        run: python -B tools/build_skill_release.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA"
+          FINDET_NEEDS_APPROVAL: ${{ inputs.needs_approval }}
+        run: |
+          python -B tools/build_skill_release.py --version "$FINDET_RELEASE_VERSION" --ref "$GITHUB_SHA" \
+            --manifest dist/findet-release.json --needs-approval "$FINDET_NEEDS_APPROVAL"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: findet-release-candidate
           path: |
             dist/findet-${{ inputs.version }}.zip
             dist/findet-${{ inputs.version }}.zip.sha256
+            dist/findet-release.json
           if-no-files-found: error
 
   package-lifecycle:

@@ -1,4 +1,4 @@
-"""An installed copy updates itself from a signed release, and stays as it is when anything is wrong."""
+"""An installed copy updates itself from a published release, and stays as it is when anything is wrong."""
 from __future__ import annotations
 
 import io
@@ -16,51 +16,37 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
+sys.path.insert(0, str(ROOT / "scripts"))
 
 import security_guard  # noqa: E402
 import self_update as updates  # noqa: E402
-import sign_skill_release  # noqa: E402
 import skill_package  # noqa: E402
 import update_transport  # noqa: E402
 
 REVISION = "a" * 40
 
 
-def new_key(folder: Path, name: str = "key") -> tuple[Path, str]:
-    subprocess.run([str(updates._ssh_keygen()), "-q", "-t", "ed25519", "-N", "", "-C", "test", "-f", str(folder / name)], check=True, capture_output=True)
-    return folder / name, " ".join((folder / f"{name}.pub").read_text(encoding="ascii").split()[:2])
-
-
-def package(version: str, public_key: str, broken: bool = False) -> dict[str, bytes]:
+def package(version: str, broken: bool = False) -> dict[str, bytes]:
     files = {name: (ROOT / name).read_bytes().replace(b"\r\n", b"\n") for name in skill_package.local_names(ROOT)}
     opening, front, body = files["SKILL.md"].decode().split("---\n", 2)
     files["SKILL.md"] = f'---\n{front}metadata:\n  version: "{version}"\n  source-revision: "{REVISION}"\n---\n{body}'.encode()
-    code = files["scripts/self_update.py"].decode()
-    start = code.index("RELEASE_KEYS: tuple[str, ...] = ")
-    files["scripts/self_update.py"] = (code[:start] + f"RELEASE_KEYS: tuple[str, ...] = ({public_key!r},)" + code[code.index("\n", start):]).encode()
     files["README.md"] = files[skill_package.PACKAGED_README_SOURCE]
     if broken:
         files["scripts/triage.py"] = b"raise SystemExit(3)\n"
     return files
 
 
-def publish(folder: Path, version: str, private: Path, public: str, *, broken: bool = False, **changes: Any) -> None:
+def publish(folder: Path, version: str, *, broken: bool = False, **changes: Any) -> None:
     folder.mkdir(exist_ok=True)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, data in sorted(package(version, public, broken).items()):
+        for name, data in sorted(package(version, broken).items()):
             archive.writestr(f"findet/{name}", data)
     raw = out.getvalue()
     (folder / f"findet-{version}.zip").write_bytes(raw)
     (folder / updates.MANIFEST).write_text(json.dumps({
         "schema": 1, "name": "findet", "version": version, "revision": REVISION, "archive": f"findet-{version}.zip", "sha256": sha256(raw).hexdigest(),
         "size": len(raw), "python": ["3.11", "3.99"], "needs_approval": "", "changes": ["Reads more files."], **changes}), encoding="utf-8")
-    keys, updates.RELEASE_KEYS = updates.RELEASE_KEYS, (public,)
-    try:
-        sign_skill_release.sign(folder, private)
-    finally:
-        updates.RELEASE_KEYS = keys
 
 
 class Copy:
@@ -69,10 +55,9 @@ class Copy:
     def __init__(self, root: Path) -> None:
         self.home, self.release = root / "home", root / "release"
         self.home.mkdir()
-        self.private, self.public = new_key(root)
         self.skill = root / "skills" / "findet"
         source = root / "source" / "findet"
-        for name, data in package("1.0.0", self.public).items():
+        for name, data in package("1.0.0").items():
             (source / name).parent.mkdir(parents=True, exist_ok=True)
             (source / name).write_bytes(data)
         self.env = {**os.environ, "HOME": str(self.home), "USERPROFILE": str(self.home), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -121,8 +106,8 @@ def test_nothing_is_checked_before_the_owner_chooses(copy: Copy) -> None:
     assert copy.start()["asked_for"] == []
 
 
-def test_a_signed_release_installs_itself_and_can_be_undone(copy: Copy) -> None:
-    publish(copy.release, "1.1.0", copy.private, copy.public)
+def test_a_published_release_installs_itself_and_can_be_undone(copy: Copy) -> None:
+    publish(copy.release, "1.1.0")
     case = copy.home / "case.json"
     case.write_text("{}", encoding="utf-8")
     copy.do("u.choose('automatic')")
@@ -136,22 +121,22 @@ def test_a_signed_release_installs_itself_and_can_be_undone(copy: Copy) -> None:
     copy.forget_checks()
     assert copy.start()["status"] == "nothing_to_do" and copy.version() == "1.0.0"
     copy.forget_checks()
-    publish(copy.release, "1.2.0", copy.private, copy.public)
+    publish(copy.release, "1.2.0")
     assert copy.start()["to"] == "1.2.0"
 
 
-def test_a_wrong_or_broken_release_changes_nothing(copy: Copy, tmp_path: Path) -> None:
+def test_a_wrong_or_broken_release_changes_nothing(copy: Copy) -> None:
     copy.do("u.choose('automatic')")
     before = security_guard.snapshot_files(copy.skill)
-    other_private, other_public = new_key(tmp_path, "other")
-    publish(copy.release, "1.1.0", other_private, other_public)
-    assert "not signed" in copy.start()["why"]
-    publish(copy.release, "1.1.0", copy.private, copy.public)
+    publish(copy.release, "1.1.0")
     description = copy.release / updates.MANIFEST
     good = description.read_bytes()
-    description.write_bytes(good.replace(b'"needs_approval": ""', b'"needs_approval": "x"'))
-    copy.forget_checks()
-    assert "not signed" in copy.start()["why"]
+    for bad in (b"not json", good.replace(b'"findet-1.1.0.zip"', b'"../other.zip"'), good.replace(b'"version": "1.1.0"', b'"version": "1.1.0-rc.1"')):
+        description.write_bytes(bad)
+        assert "cannot read" in copy.start()["why"]
+        copy.forget_checks()
+    description.write_bytes(good.replace(REVISION.encode(), b"b" * 40))
+    assert "the version it claims" in copy.start()["say"]
     description.write_bytes(good)
     archive = copy.release / "findet-1.1.0.zip"
     raw = bytearray(archive.read_bytes())
@@ -160,20 +145,20 @@ def test_a_wrong_or_broken_release_changes_nothing(copy: Copy, tmp_path: Path) -
     copy.forget_checks()
     failed = copy.start()
     assert failed["status"] == "failed" and "does not match" in failed["say"]
-    publish(copy.release, "1.1.0", copy.private, copy.public, broken=True)
+    publish(copy.release, "1.1.0", broken=True)
     copy.forget_checks()
     assert copy.start()["status"] == "failed"
     assert security_guard.snapshot_files(copy.skill) == before and [p.name for p in copy.skill.parent.iterdir() if p.name.startswith(".f") and p.name != ".findet-rollback"] == []
 
 
 def test_an_update_waits_for_the_owner_or_a_quiet_moment(copy: Copy) -> None:
-    publish(copy.release, "2.0.0", copy.private, copy.public)
+    publish(copy.release, "2.0.0")
     copy.do("u.choose('automatic')")
     assert copy.start()["status"] == "needs_approval"
-    publish(copy.release, "1.1.0", copy.private, copy.public, needs_approval="It adds a package.")
+    publish(copy.release, "1.1.0", needs_approval="It adds a package.")
     copy.forget_checks()
     assert "It adds a package." in copy.start()["say"]
-    publish(copy.release, "1.1.0", copy.private, copy.public)
+    publish(copy.release, "1.1.0")
     copy.forget_checks()
     private = copy.home / "private"
     private.mkdir()
@@ -195,7 +180,7 @@ def test_an_update_waits_for_the_owner_or_a_quiet_moment(copy: Copy) -> None:
 
 
 def test_the_owner_can_install_exactly_the_version_they_agreed_to(copy: Copy) -> None:
-    publish(copy.release, "2.0.0", copy.private, copy.public)
+    publish(copy.release, "2.0.0")
     copy.do("u.choose('notify')")
     assert "not 1.9.0" in copy.do("u.install_now('1.9.0', fetch)")["say"]
     assert "major" in copy.do("u.install_now('', fetch)")["say"]
@@ -223,7 +208,7 @@ def test_no_network_no_release_and_no_saved_settings_never_stop_the_work(tmp_pat
 
 
 def test_the_old_copy_returns_when_the_install_is_cut_short(copy: Copy) -> None:
-    publish(copy.release, "1.1.0", copy.private, copy.public)
+    publish(copy.release, "1.1.0")
     copy.do("u.choose('automatic')")
     before = security_guard.snapshot_files(copy.skill)
     kept = copy.skill.parent / ".findet-rollback" / "findet"
@@ -278,16 +263,3 @@ def test_downloads_stay_on_github_and_other_scripts_stay_offline(tmp_path: Path)
     (scripts / "maker_feedback.py").write_text("import update_transport\n", encoding="utf-8")
     found = {(f["file"], f["line"], f["kind"]) for f in security_guard.run_self_audit(tmp_path)["findings"]}
     assert found == {("scripts/update_transport.py", 2, "forbidden_network_import"), ("scripts/maker_feedback.py", 1, "forbidden_update_transport_import")}
-
-
-@pytest.mark.skipif(os.name == "nt", reason="The release job runs on Linux.")
-def test_the_release_job_signs_with_the_key_from_its_secret(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    private, public = new_key(tmp_path)
-    publish(tmp_path / "release", "1.1.0", private, public)
-    signature = tmp_path / "release" / f"{updates.MANIFEST}.sig"
-    signature.unlink()
-    monkeypatch.setattr(updates, "RELEASE_KEYS", (public,))
-    monkeypatch.setattr(sys, "argv", ["sign_skill_release.py", "--folder", str(tmp_path / "release")])
-    monkeypatch.setenv("FINDET_RELEASE_KEY", private.read_text(encoding="ascii"))
-    assert sign_skill_release.main() == 0 and signature.is_file()
-    assert "PRIVATE" not in capsys.readouterr().out

@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""Keep an installed FinDet up to date with published, signed releases.
+"""Keep an installed FinDet up to date with published releases.
 
-The owner chooses once: automatic, notify or off. Before a choice nothing is checked. An update is installed only when its
-description carries a valid signature by a key in this copy, the archive matches that description, and the installed files
-are unchanged. The package's own installer then tests the new copy, swaps it in and keeps the old one for `undo`.
+The owner chooses once: automatic, notify or off. Before a choice nothing is checked. Updates come only from
+FinDet's own GitHub releases. The archive must match the release description and the installed files must be unchanged. The package's own installer then tests the new copy, swaps it in and keeps the old one for `undo`.
 """
 
 from __future__ import annotations
@@ -34,10 +33,6 @@ Row = dict[str, Any]
 Fetch = Callable[..., bytes]
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
-# Public halves of the release signing keys, as 'ssh-ed25519 AAAA...'. A copy without a key never looks for updates.
-# To change the key, publish one release signed with the old key that lists both.
-RELEASE_KEYS: tuple[str, ...] = ()
-SIGNATURE_NAME = "findet-release"
 MANIFEST = "findet-release.json"
 MODES = ("automatic", "notify", "off")
 MANIFEST_LIMIT = 64 * 1024
@@ -125,33 +120,10 @@ def choose(mode: str) -> Row:
         "off": "FinDet will stay on this version and will not check for new ones."}[mode]}
 
 
-# ---- trust ----
+# ---- the release ----
 
-def _ssh_keygen() -> Path:
-    """The signature tool that comes with Windows, macOS and Linux. The places are fixed, because the search path or a changed setting can lead to another program."""
-    windows = [Path(r"C:\Windows\System32\OpenSSH\ssh-keygen.exe"), Path(r"C:\Program Files\Git\usr\bin\ssh-keygen.exe")]
-    for path in windows if os.name == "nt" else [Path("/usr/bin/ssh-keygen"), Path("/bin/ssh-keygen")]:
-        if path.is_file():
-            return path
-    raise UpdateError("This computer has no ssh-keygen, which checks that an update really comes from FinDet.")
-
-
-def check_signature(data: bytes, signature: bytes) -> None:
-    if not RELEASE_KEYS:
-        raise UpdateError("This copy has no release key, so it cannot check an update.")
-    with tempfile.TemporaryDirectory(prefix="findet-sig-") as folder:
-        signers, signed = Path(folder) / "signers", Path(folder) / "signature"
-        signers.write_text("".join(f'{SIGNATURE_NAME} namespaces="{SIGNATURE_NAME}" {key}\n' for key in RELEASE_KEYS), encoding="ascii", newline="\n")
-        signed.write_bytes(signature)
-        done = subprocess.run([str(_ssh_keygen()), "-Y", "verify", "-f", str(signers), "-I", SIGNATURE_NAME, "-n", SIGNATURE_NAME, "-s", str(signed)],
-                              input=data, capture_output=True, timeout=30, cwd=folder)
-    if done.returncode != 0:
-        raise UpdateError("The update is not signed by FinDet's publisher.")
-
-
-def read_release(data: bytes, signature: bytes) -> Release:
-    """The release description, once its signature has been checked."""
-    check_signature(data, signature)
+def read_release(data: bytes) -> Release:
+    """The description that is published with a release."""
     try:
         doc = json.loads(data)
         low, high = doc["python"]
@@ -170,7 +142,7 @@ def read_release(data: bytes, signature: bytes) -> Release:
 def unpack(archive: bytes, release: Release, folder: Path) -> Path:
     """Write the checked archive to an empty folder and confirm that it holds the version it claims."""
     if len(archive) != release.size or sha256(archive).hexdigest() != release.sha256:
-        raise UpdateError("The download does not match the signed release.")
+        raise UpdateError("The download does not match the published release.")
     with ZipFile(io.BytesIO(archive)) as package:
         members = [m for m in package.infolist() if not m.is_dir()]
         names = [m.filename for m in members]
@@ -200,8 +172,6 @@ def _not_ours() -> str:
         return "This is a development copy."
     if not (SKILL_DIR / INSTALL_RECEIPT).is_file():
         return "This copy was not made by FinDet's installer. Update it with the tool that installed it."
-    if not RELEASE_KEYS:
-        return "This copy has no release key yet, so it cannot check an update."
     return ""
 
 
@@ -285,8 +255,7 @@ def _nothing(why: str) -> Row:
 
 
 def _latest(fetch: Fetch) -> Release:
-    # The two files can come from different releases while a new one is being published. Then the signature fails and the next check succeeds.
-    return read_release(fetch(f"latest/download/{MANIFEST}", MANIFEST_LIMIT), fetch(f"latest/download/{MANIFEST}.sig", MANIFEST_LIMIT))
+    return read_release(fetch(f"latest/download/{MANIFEST}", MANIFEST_LIMIT))
 
 
 def _reason(exc: Exception) -> str:
@@ -420,11 +389,11 @@ def _go_back() -> None:
 def status() -> Row:
     state = _copy_state(_load())
     return {"status": "ok", "installed": _installed(), "mode": mode_chosen() or "not chosen", "waiting": state.get("waiting"), "stays_away_from": state.get("skip"),
-            "note": _not_ours() or "Updates come only from signed FinDet releases."}
+            "note": _not_ours() or "Updates come only from published FinDet releases."}
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Keep an installed FinDet up to date with published, signed releases.")
+    parser = argparse.ArgumentParser(description="Keep an installed FinDet up to date with published releases.")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("start", help="Run once when a session starts. Checks at most once a day and follows the owner's choice.")
     commands.add_parser("choose", help="Save the owner's choice.").add_argument("mode", choices=MODES)

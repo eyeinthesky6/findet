@@ -135,7 +135,7 @@ def release_files(commit: str, version: str) -> dict[str, bytes]:
 
 
 def release_manifest(version: str, commit: str, archive_name: str, archive: bytes, needs_approval: str = "") -> bytes:
-    """What an installed copy reads to decide on an update. It is trusted only with a signature by a release key."""
+    """What an installed copy reads to decide on an update."""
     import json as _json
 
     notes = _json.loads(re.search(r"```json\n(.*?)```", git("show", f"{commit}:{UPGRADE_IMPACT}").decode("utf-8"), re.S)[1])  # type: ignore[index]

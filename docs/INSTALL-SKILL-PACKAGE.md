@@ -63,7 +63,6 @@ A copy made by `install_skill.py --copy` can update itself. The owner chooses on
 
 At the start of a session the agent runs `scripts/self_update.py start`. At most once a day it downloads the short description of the newest stable release from FinDet's GitHub address. An update is installed only when all of these hold.
 
-- The description is signed by a release key in the installed copy. `ssh-keygen`, which comes with Windows, macOS and most Linux systems, checks the signature.
 - The archive has the size and SHA-256 in that description and holds the version it claims.
 - The installed files match their install record, and the computer has a supported Python version.
 - `FINDET_WORKSPACE` is not set. FinDet does not change itself during saved work.
@@ -73,7 +72,9 @@ The new package's installer then tests the copy, swaps it in and keeps the old o
 
 `self_update.py status` shows the version and the choice, `choose` changes the choice, `install` installs now, and `undo` goes back one version and does not return to the newer one by itself. The choice and the time of the last check are kept in `.findet/updates.json` in your home folder. Copies made by another tool, such as `npx skills`, are left to that tool. Your host may ask you to allow the update command.
 
-**For the publisher.** Create one key with `ssh-keygen -t ed25519 -f findet-release-key`. Put the public half in `RELEASE_KEYS` in `scripts/self_update.py`. Put the private half in the secret `FINDET_RELEASE_KEY` of a protected GitHub environment named `release-signing`, and keep a safe copy offline. The lifecycle workflow then signs the description. Publish the archive, its checksum, `findet-release.json` and `findet-release.json.sig` together as a stable release tagged `v<version>`. Copies without a key never check for updates, so the first signed release has to be installed by hand.
+The updater relies on FinDet's GitHub account and a secure connection. The checksum finds a damaged download. It does not prove who published the release. To check the build yourself, use the attestation command above.
+
+**For the publisher.** Publish the archive, its checksum and `findet-release.json` from the lifecycle workflow together, as a stable release tagged `v<version>`. Copies set to automatic install it, so publish only after the release has been approved.
 
 ## 2. Try it with sample data
 

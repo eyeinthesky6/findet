@@ -14,7 +14,7 @@ Work from the records. Answer the owner's question first. Use this list to check
 **By topic**
 - How are we doing (CFO): Did we make or lose money? How much of the cash is really ours after money held for others and taxes? What changed, and what one thing matters most?
 - Books and close (controller): Does the trial balance balance? Do the bank and registers agree with the ledger? Is anything in the wrong month, or treated as income or cost when it is not?
-- Cash (treasury): What comes in and goes out, week by week? When is cash lowest, and is that above the owner's minimum?
+- Cash (treasury): What comes in and goes out, week by week? When is cash lowest, and is that above the owner's minimum? Did the account go below zero? Does the cash left cover the next payroll, tax and bills, judged by what they cost last time?
 - Bills (payables): What is due, already paid, billed twice, or different from the order, goods received or contract?
 - Money owed to us (receivables): Who owes what, how late, is it disputed, and are receipts under the right customer? List everyone asked about.
 - Payroll: Do pay, days, overtime and deductions follow the stated rules? What is owed to staff and to the authorities?

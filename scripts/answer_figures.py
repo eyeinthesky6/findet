@@ -604,6 +604,10 @@ def _from_file(item: Row, root: Path, order: str, months: list[str], currency: s
     month = next(reversed(months_in(str(item.get("months") or "")) or months), "")
     path = _find(str(item["from"]), root, str(item.get("sheet") or ""))
     headers, rows = table(path)
+    where = item.get("where")
+    if isinstance(where, dict) and "row" in where and "row" not in item and not any(_plain(h) == "row" for h in headers):
+        # "row" chooses a row by its number. Written inside "where" it can only mean the same.
+        item = {**item, "row": where["row"], "where": {k: v for k, v in where.items() if k != "row"}}
     others = [n for n in sheet_names(path)[1:] if table(path.with_name(f"{path.name}#{n}"))[1]] if not split_sheet(path)[1] else []
     if others and any(str(c) not in headers and not any(_plain(h) == _plain(str(c)) for h in headers) for c in _wanted_columns(item)):
         raise FinDataError(f"{path.name} has more than one sheet and the first, '{sheet_names(path)[0]}', does not have these columns. Add \"sheet\" with one of: "

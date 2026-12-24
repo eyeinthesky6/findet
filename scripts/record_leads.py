@@ -36,12 +36,12 @@ def _rows(numbers: Sequence[int]) -> str:
 
 
 def _document_columns(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
-    """Columns that number the documents, where nearly every row has its own number."""
+    """Columns that number the documents, where nearly every row has its own number. In a short list one repeat is allowed."""
     found = []
     for header in headers:
         name = header.replace("_", " ")
         values = [v.casefold() for r in rows if (v := _text(r, header))]
-        if (_DOCUMENT.search(name) and not _NOT_A_NUMBER.search(name) and len(values) * 10 >= len(rows) * 9 and len(set(values)) * 20 >= len(values) * 19
+        if (_DOCUMENT.search(name) and not _NOT_A_NUMBER.search(name) and len(values) * 10 >= len(rows) * 9 and len(values) - len(set(values)) <= max(len(values) // 20, 1 if len(set(values)) > 1 else 0)
                 and sum(1 for v in values if re.search(r"\d", v)) * 10 >= len(values) * 9):
             found.append(header)
     return found
@@ -87,6 +87,43 @@ def same_amount_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[in
             "Check that each pair is two separate transactions."]
 
 
+def _statement(headers: Sequence[str]) -> tuple[str, str, str]:
+    """The balance, paid out and received columns of a bank or cash statement."""
+    balance = next((h for h in headers if re.search(r"balance", h, re.I)), "")
+    paid = next((h for h in headers if h != balance and _OUT.search(h.replace("_", " "))), "")
+    received = next((h for h in headers if h not in (balance, paid) and _IN.search(h.replace("_", " "))), "")
+    return balance, paid, received
+
+
+def payments_twice(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+    """The same amount leaving under the same reference within three weeks. Monthly payments are further apart."""
+    balance, paid, received = _statement(headers)
+    if not (balance and paid and received):
+        return []
+    groups: dict[tuple[str, Decimal], list[int]] = defaultdict(list)
+    for r in rows:
+        details = " ".join(_text(r, h) for h in headers if h not in (balance, paid, received) and not re.search(r"date", h, re.I))
+        # A reference with a number in it names one document. 'Fuel' or 'Salary' does not.
+        if int(r["_source_row"]) in days and (value := number(r.get(paid))) and re.search(r"\d", details):
+            groups[(re.sub(r"\s+", " ", details).strip().casefold(), abs(value))].append(int(r["_source_row"]))
+    close = [(value, lines) for (_, value), lines in groups.items() if len(lines) == 2 and abs(days[lines[0]] - days[lines[1]]).days <= 21]
+    return [f"{value:,f} left twice with the same details, in rows {_rows(lines)}, on {days[lines[0]]} and {days[lines[1]]}. "
+            "Check whether it was paid twice." for value, lines in close[:4]] + (
+        [f"{len(close) - 4} more payments left twice with the same details."] if len(close) > 4 else [])
+
+
+def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+    """A statement that is usually in credit and went below zero."""
+    balance, paid, received = _statement(headers)
+    lines = [(b, int(r["_source_row"])) for r in rows if balance and paid and received and (b := number(r.get(balance))) is not None]
+    under = [line for line in lines if line[0] < 0]
+    if not under or len(under) * 2 > len(lines):
+        return []
+    lowest, row = min(under)
+    on = f" on {days[row]}" if row in days else ""
+    return [f"{balance} went below zero in {len(under)} of {len(lines)} rows. The lowest is {lowest:,f} in row {row}{on}."]
+
+
 def missing_numbers(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
     """Numbers left out of an unbroken series, such as invoice 41 between 40 and 42."""
     leads = []
@@ -109,9 +146,7 @@ def missing_numbers(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
 
 def broken_balances(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
     """Rows of a statement whose balance does not follow from the row above."""
-    balance = next((h for h in headers if re.search(r"balance", h, re.I)), "")
-    paid = next((h for h in headers if h != balance and _OUT.search(h.replace("_", " "))), "")
-    received = next((h for h in headers if h not in (balance, paid) and _IN.search(h.replace("_", " "))), "")
+    balance, paid, received = _statement(headers)
     lines = [(int(r["_source_row"]), number(r.get(paid)) or Decimal(0), number(r.get(received)) or Decimal(0), b)
              for r in rows if balance and paid and received and (b := number(r.get(balance))) is not None]
     if len(lines) < 5:
@@ -138,10 +173,25 @@ def unequal_sides(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
 def overdue(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date], due_column: str, as_at: date) -> list[str]:
     """What an open list shows as past its due date."""
     column = next((h for h in amount_columns(headers, rows) if _PENDING.search(h) and h != due_column), "")
-    late = [(int(r["_source_row"]), v) for r in rows if column and (v := number(r.get(column))) and v > 0 and (d := days.get(int(r["_source_row"]))) and d < as_at]
+    billed = settled = ""
+    if not column:
+        # An invoice list may show what was billed and what came in, and leave the rest to the reader.
+        amounts = amount_columns(headers, rows)
+        settled = next((h for h in amounts if re.search(r"\breceived\b|\bpaid\b", h.replace("_", " "), re.I)), "")
+        billed = next((h for h in amounts if h != settled and re.search(r"\b(?:amount|total|value|gross|invoiced|billed)\b", h.replace("_", " "), re.I)), "")
+        if not (billed and settled):
+            return []
+
+    def unpaid(row: Row) -> Decimal | None:
+        if column:
+            return number(row.get(column))
+        full = number(row.get(billed))
+        return None if full is None else full - (number(row.get(settled)) or Decimal(0))
+
+    late = [(int(r["_source_row"]), v) for r in rows if (v := unpaid(r)) and v > 0 and (d := days.get(int(r["_source_row"]))) and d < as_at]
     if not late:
         return []
-    return [f"{len(late)} of {len(rows)} rows were past {due_column} on {as_at.isoformat()}. Their {column} adds up to {sum((v for _, v in late), Decimal(0)):,f}."]
+    return [f"{len(late)} of {len(rows)} rows were past {due_column} on {as_at.isoformat()}. Their {column or f'{billed} less {settled}'} adds up to {sum((v for _, v in late), Decimal(0)):,f}."]
 
 
 def month_named(name: str) -> str:

@@ -42,7 +42,7 @@ Report honestly, including your own mistakes with FinDet. If the result is `not_
 3. Take the business, country, currency and latest full month from the records. Open the notes, mail, contracts and bills under `not_in_this_summary` that bear on the result.
 4. Test each line of `to_check` and `look_into` against the original rows and look for an ordinary explanation. Then work through every topic in [the finance questions](references/owner-questions.md) that the records can answer. Compare the books with the bank, the registers, the stock and the filings.
 5. Put the result in one request with `"question": "How are we doing?"` as described below. Without a workspace use `quick_answer.py --file - --no-save` and pass the request on standard input. It runs every check and keeps nothing.
-6. Send the checked answer: profit or loss, the cash that is really the owner's, the three to five findings that matter most by money or deadline with where each was seen, what could not be checked, and the first thing to do. Only then may you ask one question, such as where to save the work.
+6. Send the checked answer: profit or loss, the cash that is really the owner's, whether it covers the pay, tax and bills that fall due next, the three to five findings that matter most by money or deadline with where each was seen, what could not be checked, and the first thing to do. Only then may you ask one question, such as where to save the work.
 
 If a step fails, finish the others and say what is missing. Ask first only when there are no records in the current folder or none was named. Then ask for the folder.
 
@@ -71,7 +71,7 @@ Start here for a question about records in a folder. **Every answer with a figur
 - "How are we doing?" needs the profit or loss from the books (or why it cannot be worked out), the cash left after money held for others, and one priority with its reason.
 - If the owner states a standing wish ("from now on ..."), add `"remember": {"cash": "<their exact words>"}`. The same name replaces an earlier rule. Never save your own suggestion.
 - For a workbook with several sheets add `"sheet": "May-26"`. Row numbers are those of the original file. Title lines above the heading are found and skipped, and `heading_row` shows where the heading is.
-- `where` takes an exact value, a list, `>0`, `4000..5999`, `!=Closed`, `~part of the text` or a month such as `2026-07`. Use `row` for a row number or `last`, `by` to split a total (`{Name}` then lists every row), and `"count": "<column>"` for different values.
+- `where` takes an exact value, a list, `>0`, `4000..5999`, `!=Closed`, `~part of the text` or a month such as `2026-07`. Beside `where`, use `"row"` for a row number or `"last"`, `by` to split a total (`{Name}` then lists every row), and `"count": "<column>"` for different values.
 - A total takes the reviewed month only. Or add `"months": "2026-04 to 2026-06"`, or `"to date"` for a running balance. For cents, thousands or lakhs add `"unit"`.
 - For a percentage write the plain division: `{"label": "Fund share", "calc": "{Employer fund} / {Gross pay}", "kind": "percent"}`. The figure you divide by is the one after "of": "{Fund share} of gross pay".
 - For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and `kind` (`amount`, `count` or `percent`), and say "assuming" beside it. Amounts from the owner use `"from": "question"` with "you said" beside them.

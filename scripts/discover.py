@@ -489,12 +489,15 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
         kept = [r for r in rows if r["_source_row"] not in skip]
         # Orders and open lists repeat what the bills and payments already show.
         orders = bool(re.search(r"order|outstanding|age?ing|open", figures.subject(path), re.I))
+        days_of = {int(r["_source_row"]): d for r in kept if dated and (d := figures.cell_date(r.get(dated), order or usual))}
         found_here = [*record_leads.repeated_documents(headers, kept), *record_leads.missing_numbers(headers, kept),
-                      *record_leads.same_amount_twice(headers, kept, {int(r["_source_row"]): d for r in kept if dated and not orders and (d := figures.cell_date(r.get(dated), order or usual))}),
+                      *record_leads.same_amount_twice(headers, kept, {} if orders else days_of),
+                      *record_leads.payments_twice(headers, kept, days_of), *record_leads.below_zero(headers, kept, days_of),
                       *record_leads.broken_balances(headers, kept), *record_leads.unequal_sides(headers, rows)]
         due = next((h for h in headers if re.search(r"\bdue\b", h.replace("_", " "), re.I)), "")
-        if as_at and due and "due date" in due.replace("_", " ").casefold():
-            days_due = {int(r["_source_row"]): d for r in kept if (d := figures.cell_date(r.get(due), order or usual))}
+        days_due = {int(r["_source_row"]): d for r in kept if due and (d := figures.cell_date(r.get(due), order or usual))}
+        # A column named 'Due' can also hold an amount.
+        if as_at and len(days_due) * 2 > len([r for r in kept if str(r.get(due) or "").strip()]):
             found_here += record_leads.overdue(headers, kept, days_due, due, as_at)
         look += [f"{name}: {text}" for text in found_here]
         # Sheets with the same columns, such as one for each month, are described once in full.

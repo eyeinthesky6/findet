@@ -57,7 +57,8 @@ def _crash(tmp_path: Path) -> None:
 def test_nothing_is_kept_or_sent_until_the_owner_says_yes(home: Path, sent: list[dict[str, Any]], tmp_path: Path) -> None:
     asked = maker_feedback.MakerFeedback().tell("worked", area="cash")
     assert asked["status"] == "not_chosen" and "never includes your figures" in asked["ask"]
-    assert "feedback.example.org" in asked["ask"] and "--outcome worked --area cash" in asked["then"]["yes"]
+    assert asked["ask"] == maker_feedback.ASK.format(inbox="feedback.example.org") and "{inbox}" in maker_feedback.ASK
+    assert "--outcome worked --area cash" in asked["then"]["yes"]
     assert asked["sent_to"] == "https://feedback.example.org/v1/reports"
     _crash(tmp_path)
     assert not (home / ".findet").exists()

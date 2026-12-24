@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "engine_version": "1.6.0",
+  "engine_version": "1.6.1",
   "last_verified": "2026-11-25",
   "title": "ACFE Occupational Fraud Taxonomy Mapped to FinDet Checks & Lookalike Guards",
   "disclaimer": "Taxonomy mapping derived from the ACFE Occupational Fraud and Abuse Classification System (Fraud Tree) for investigative triage only. A mathematical anomaly never proves fraud on its own.",

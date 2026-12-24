@@ -1,0 +1,12 @@
+{
+  "name": "findet",
+  "owner": {"name": "FinDet"},
+  "metadata": {"description": "FinDet, a finance department for founders and small teams."},
+  "plugins": [
+    {
+      "name": "findet",
+      "description": "Reviews your finance records, shows what needs attention and proposes what to do next.",
+      "source": {"source": "github", "repo": "eyeinthesky6/findet", "ref": "plugin"}
+    }
+  ]
+}

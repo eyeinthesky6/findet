@@ -270,3 +270,61 @@ def test_the_guide_starts_with_a_review_when_nothing_was_asked() -> None:
     assert guide.index("## Opened without a question") < guide.index("## Answer an ordinary question")
     for part in ("before asking anything", "discover.py profile", "--no-save", '"question": "How are we doing?"'):
         assert part in section
+
+
+def test_a_short_list_shows_repeats_overdrafts_and_late_customers(tmp_path: Path) -> None:
+    (tmp_path / "bills.csv").write_text("Bill No,Supplier,Bill Date,Amount\nP-1,Pine,2026-04-04,8400\nP-1,Pine,2026-04-04,8400\nH-7,Hale,2026-04-18,2150\nP-2,Pine,2026-05-09,9100\n", encoding="utf-8")
+    (tmp_path / "bank.csv").write_text(
+        "Date,Details,Money out,Money in,Balance\n01/04/2026,Opening,,,31500\n08/04/2026,Pine P-1,8400,,23100\n15/04/2026,Pine P-1,8400,,14700\n"
+        "17/04/2026,Loan 4471,500,,14200\n17/05/2026,Loan 4471,500,,13700\n18/05/2026,Fuel,90,,13610\n19/05/2026,Fuel,90,,13520\n29/05/2026,Payroll,13870,,-350\n30/05/2026,Sale 9,,900,550\n", encoding="utf-8")
+    (tmp_path / "invoices.csv").write_text("Invoice,Customer,Invoice Date,Due,Amount,Received\nS-1,A,2026-04-02,2026-05-12,100,100\nS-2,B,2026-04-30,2026-05-14,140,20\nS-3,C,2026-05-10,2026-07-10,240,0\n", encoding="utf-8")
+    text = "\n".join(discover.profile_folder(tmp_path)["look_into"])
+    for part in ("Bill No P-1 is in rows 2, 3 for the same supplier", "8,400 left twice with the same details, in rows 3, 4, on 2026-04-08 and 2026-04-15",
+                 "Balance went below zero in 1 of 9 rows. The lowest is -350 in row 9 on 2026-05-29", "1 of 3 rows were past Due on 2026-05-31. Their Amount less Received adds up to 120"):
+        assert part in text, text
+    assert "500 left" not in text and "90 left" not in text
+
+
+def test_a_payroll_larger_than_the_cash_left_is_named(tmp_path: Path) -> None:
+    rows = "Date,Details,Out,In,Balance\n2026-04-01,Opening,,,31500\n2026-04-30,Payroll April,11200,,1350\n2026-05-06,Sale,,18600,19950\n2026-05-29,Payroll May,11200,,8750\n"
+    for last, short in ("5650", True), ("15650", False):
+        (tmp_path / "bank.csv").write_text(rows.replace("Out,In", "Money out,Money in") + f"2026-06-19,Transfer,3000,,{last}\n", encoding="utf-8")
+        text = "\n".join(discover.profile_folder(tmp_path).get("look_into", []))
+        assert ("next due soon come to 11,200: Payroll 11,200 (last on 2026-05-29)" in text) is short, text
+
+
+def test_an_order_with_several_lines_and_an_overdraft_account_are_not_reported(tmp_path: Path) -> None:
+    (tmp_path / "bills.csv").write_text("Bill No,Supplier,Date,Item,Amount\nB1,X,2026-04-01,a,5\nB1,X,2026-04-01,b,6\nB2,X,2026-04-02,a,7\nB2,X,2026-04-02,b,8\n", encoding="utf-8")
+    (tmp_path / "overdraft.csv").write_text("Date,Details,Paid,Received,Balance\n2026-04-01,x,5,,-5\n2026-04-02,y,5,,-10\n2026-04-03,z,,20,10\n", encoding="utf-8")
+    assert "look_into" not in discover.profile_folder(tmp_path)
+
+
+def test_a_row_number_written_inside_where_still_chooses_the_row(tmp_path: Path) -> None:
+    (tmp_path / "bank.csv").write_text("Date,Details,Balance\n2026-08-01,a,10\n2026-08-02,b,7\n", encoding="utf-8")
+    request = {"question": "What is in the bank?", "business": "Example Traders", "period": "2026-08", "currency": "not stated", "records": str(tmp_path),
+               "figures": [{"label": "Bank balance", "from": "bank.csv", "where": {"row": "last"}, "column": "Balance"}], "answer": "The bank balance is {Bank balance}."}
+    result = quick_answer.run_unsaved(request)
+    assert result["passed"] and "balance is 7." in result["owner_text"]
+
+
+def test_an_overall_answer_must_give_the_cash_facts(tmp_path: Path) -> None:
+    (tmp_path / "bills.csv").write_text("Bill No,Supplier,Bill Date,Amount,Status\nP-1,Pine,2026-04-04,8400,Open\nH-7,Hale,2026-04-18,2150,Open\n", encoding="utf-8")
+    # Two entries on one day, newest first, as many banks export them.
+    (tmp_path / "bank.csv").write_text(
+        "Date,Details,Money out,Money in,Balance\n2026-04-29,Sale,,900,550\n2026-04-29,Payroll,15050,,-350\n2026-04-15,Pine P-1,8400,,14700\n2026-04-08,Pine P-1,8400,,23100\n2026-04-01,Opening,,,31500\n", encoding="utf-8")
+    facts = {fact.topic: fact.text for _, fact in figures.cash_facts(tmp_path)}
+    assert set(facts) == {"paid twice", "below zero", "open but paid"} and "Do not count it as still owed" in facts["open but paid"]
+    request: dict[str, Any] = {"question": "How are we doing?", "business": "Example Traders", "period": "2026-04", "currency": "not stated", "records": str(tmp_path),
+               "figures": [{"label": "Bank balance", "from": "bank.csv", "row": 2, "column": "Balance"}, {"label": "Pine payment", "from": "bank.csv", "row": 4, "column": "Money out"},
+                           {"label": "Lowest balance", "from": "bank.csv", "row": 3, "column": "Balance"}],
+               "answer": "I cannot tell whether April made a profit or a loss, because there is no ledger. The bank balance is {Bank balance}. First, call Pine because we still owe {Pine payment}."}
+    refused = quick_answer.run_unsaved(request)
+    problems = json.dumps(refused["fix_all_of_these"])
+    assert not refused["passed"] and all(part in problems for part in ("left twice", "went below zero", "marked Open"))
+    request["answer"] = ("I cannot tell whether April made a profit or a loss, because there is no ledger. The bank balance is {Bank balance}. It was overdrawn at its lowest balance of {Lowest balance}. "
+                         "First, call Pine because the bank shows its payment of {Pine payment} left twice.")
+    told = quick_answer.run_unsaved(request)
+    assert told["passed"], told
+    request["answer"] = request["answer"].replace(" It was overdrawn at its lowest balance of {Lowest balance}.", "")
+    assert not quick_answer.run_unsaved(request)["passed"]
+    assert quick_answer.run_unsaved({**request, "differences": {"bank.csv below zero": "The owner has an agreed overdraft."}})["passed"]

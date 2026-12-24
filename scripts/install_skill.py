@@ -30,7 +30,6 @@ from security_guard import INSTALL_RECEIPT, snapshot_files, verify_snapshot
 from skill_package import (
     PACKAGED_README_SOURCE, RELEASE_DOCS, dependency_command, link_development_notes, local_names, parse_semver, read_skill_metadata, runtime_fingerprint,
 )
-from self_update import MODES, choose, mode_chosen
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -422,7 +421,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Restore the previous copied FinDet skill snapshot after verifying self-check (preserves cases/profiles).",
     )
-    parser.add_argument("--updates", choices=MODES, default="",
+    parser.add_argument("--updates", choices=("automatic", "notify", "off"), default="",
                         help="Save the owner's choice for new versions: install them automatically, only notify, or stay on this version.")
     return parser
 
@@ -663,6 +662,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, FinDataError, RuntimeError, OSError) as exc:
         print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
         return 2
+
+    # A plugin has no updater, and still uses this file to add document readers.
+    from self_update import choose, mode_chosen
 
     if args.updates and not args.dry_run:
         choose(args.updates)

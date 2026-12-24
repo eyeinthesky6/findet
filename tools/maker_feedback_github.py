@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, build_opener
 
 from finmath import FinDataError
-from feedback_transport import POLICY_VERSION, PUBLIC_ISSUE_REPOSITORY, PUBLIC_ISSUES_URL, _NoRedirect, validate_report
+from feedback_transport import _FAILURE, _WHERE, PUBLIC_ISSUE_REPOSITORY, PUBLIC_ISSUES_URL, _NoRedirect, validate_report
 
 API_URL = f"https://api.github.com/repos/{PUBLIC_ISSUE_REPOSITORY}/issues"
 CREDENTIAL_VARIABLE = "FINDET_FEEDBACK_GITHUB_TOKEN"
@@ -26,20 +26,23 @@ class DeliveryError(Exception):
 
 
 def issue_contents(marker: str, fields: dict[str, str]) -> dict[str, str]:
-    """Only the four checked product categories can reach the public issue."""
-    if set(fields) != {"area", "change", "reason", "release"} or not re.fullmatch(r"[a-f0-9]{32}", marker):
+    """Only the checked product categories and a place in FinDet's own code can reach the public issue."""
+    fields = dict(fields)
+    where, failure = fields.pop("where", ""), fields.pop("failure", "")
+    if not _WHERE.fullmatch(where) or not _FAILURE.fullmatch(failure) or fields.get("reason") == "worked" or set(fields) != {"area", "change", "reason", "release"} or not re.fullmatch(r"[a-f0-9]{32}", marker):
         raise DeliveryError("The feedback issue payload failed validation.")
     try:
-        validate_report({**fields, "role": "unspecified", "report_id": marker, "policy_version": POLICY_VERSION})
+        validate_report({**fields, "role": "unspecified", "report_id": marker, "policy_version": 2}, accept_private_reports=True)
     except FinDataError:
         raise DeliveryError("The feedback issue payload failed validation.") from None
     area, change, reason = (fields[key].replace("_", " ") for key in ("area", "change", "reason"))
+    place = f"- Place `{where}` {failure}\n" if where else ""
     return {
         "title": f"[FinDet feedback] {area} · {reason} · {fields['release']}",
         "body": (
-            "Product feedback described this type of local improvement. Review the pattern for a reusable change.\n\n"
+            "A FinDet copy reported this. The report holds only these fixed choices.\n\n"
             f"- Release `{fields['release']}`\n"
-            f"- Area {area}\n- Change {change}\n- Reason {reason}\n\n"
+            f"- Area {area}\n- Change {change}\n- Reason {reason}\n{place}\n"
             f"<!-- findet-feedback-delivery:{marker} -->"
         ),
     }

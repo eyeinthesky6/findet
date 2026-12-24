@@ -18,7 +18,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
-from feedback_transport import POLICY_VERSION, REPORT_LIMIT, REPORT_PATH, validate_report  # noqa: E402
+from feedback_transport import REPORT_LIMIT, REPORT_PATH, validate_report  # noqa: E402
 from finmath import FinDataError  # noqa: E402
 from maker_feedback_github import DeliveryError, GitHubIssues, issue_contents  # noqa: E402
 from state_store import stable_hash  # noqa: E402
@@ -75,8 +75,10 @@ class Inbox:
             if count >= 10_000:
                 return HTTPStatus.TOO_MANY_REQUESTS, {"accepted": False}
             conn.execute("INSERT INTO reports VALUES (?, ?, ?)", (report_id, _now(), payload))
-            if report["policy_version"] == POLICY_VERSION:
+            if report["policy_version"] >= 2 and report["reason"] != "worked":
                 fields = {key: report[key] for key in ISSUE_FIELDS}
+                if report.get("where"):
+                    fields.update(where=report["where"], failure=report["failure"])
                 group_key = stable_hash(fields)
                 conn.execute("INSERT OR IGNORE INTO issue_groups (group_key, fields, state) VALUES (?, ?, 'pending')",
                              (group_key, json.dumps(fields)))

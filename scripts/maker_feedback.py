@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Record a sharing choice and deliver structured product feedback from a private workspace."""
+"""Ask once whether to share, then tell FinDet's maker how the work went, without any of the owner's information."""
 
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 import re
 import sqlite3
 import sys
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from feedback_transport import (
     CHANGES,
     CONSENT_PURPOSE,
     DEFAULT_FEEDBACK_ENDPOINT,
+    OUTCOMES,
     POLICY_VERSION as POLICY_VERSION,
     PUBLIC_ISSUES_URL,
     REASONS,
@@ -32,8 +34,54 @@ from feedback_transport import (
     destination_for_feedback as _destination,
     validate_report,
 )
-from finmath import FINDET_VERSION, FinDataError, configured_workspace, workspace_output_path
+from finmath import FINDET_VERSION, FinDataError, feedback_directory, workspace_output_path
 from state_store import stable_hash
+
+
+ASK = ("May FinDet tell its maker how this went? A report says whether it worked, the kind of task, FinDet's version, "
+       "the app you use it in, whether you use Windows or Mac, and where in FinDet's own code something broke. "
+       "It never includes your figures, names, files or words. "
+       "A random number tells one copy from another. Reports go to {inbox}, a private inbox run by FinDet's maker. A problem may be listed on FinDet's public GitHub page, without that number. "
+       "You can change your mind at any time.")
+
+
+_LIBRARY_ERRORS = frozenset({"JSONDecodeError", "BadZipFile", "InvalidOperation", "DivisionByZero", "ParseError", "OperationalError",
+                             "IntegrityError", "DatabaseError", "TimeoutExpired", "CalledProcessError"})
+
+
+def _command(rest: str) -> str:
+    return f'python -B "{Path(__file__).resolve()}" {rest}'
+
+
+def _host() -> str:
+    if os.environ.get("CLAUDECODE"):
+        return "claude"
+    return "codex" if any(name.startswith("CODEX_") for name in os.environ) else "other"
+
+
+def _error_name(name: str) -> str:
+    """Keep the name of a real kind of error. Any other word is not sent."""
+    if not name:
+        return ""
+    known = getattr(builtins, name, None)
+    own = re.compile(rf"^class {re.escape(name)}\(", re.M)
+    if (isinstance(known, type) and issubclass(known, Exception) or name in _LIBRARY_ERRORS
+            or any(own.search(path.read_text(encoding="utf-8")) for path in Path(__file__).resolve().parent.rglob("*.py"))):
+        return name
+    return "OtherError"
+
+
+def _place(where: str) -> str:
+    """Accept only a line that exists in FinDet's own scripts."""
+    if not where:
+        return ""
+    name, _, line = where.replace("\\", "/").rpartition(":")
+    scripts = Path(__file__).resolve().parent
+    source = scripts / name.split("scripts/")[-1]
+    if (not line.isdigit() or not source.resolve().is_relative_to(scripts) or not source.is_file()
+            or not 1 <= int(line) <= len(source.read_text(encoding="utf-8").splitlines())):
+        raise FinDataError("Give the place as a FinDet script and line, such as verify_checks.py:120.")
+    return f"{source.relative_to(scripts).as_posix()}:{int(line)}"
 
 
 def _runtime_release() -> str:
@@ -49,10 +97,7 @@ def _runtime_release() -> str:
 
 class MakerFeedback:
     def __init__(self) -> None:
-        self.workspace = configured_workspace()
-        if self.workspace is None:
-            raise FinDataError("Set FINDET_WORKSPACE to the approved private workspace before handling feedback.")
-        self.directory = workspace_output_path(self.workspace / ".findet-feedback")
+        self.directory = workspace_output_path(feedback_directory())
 
     @staticmethod
     def _configured_destination() -> str | None:
@@ -62,13 +107,13 @@ class MakerFeedback:
     @contextmanager
     def _connect(self, *, create: bool = False) -> Iterator[sqlite3.Connection]:
         if create:
-            self.directory.mkdir(mode=0o700, exist_ok=True)
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         check_safe_private_dir(self.directory)
         db = workspace_output_path("outbox.sqlite3", self.directory)
         if db.is_file() and db.stat().st_nlink != 1:
             raise FinDataError("Use a private feedback database without filesystem links.")
         if not create and not db.is_file():
-            raise FinDataError("There is no feedback consent record in this workspace.")
+            raise FinDataError("No choice about feedback has been saved yet.")
         with closing(sqlite3.connect(str(db), timeout=15)) as conn, conn:
             conn.row_factory = sqlite3.Row
             conn.executescript("""
@@ -80,6 +125,8 @@ class MakerFeedback:
                     report_id TEXT PRIMARY KEY, fix_key TEXT NOT NULL UNIQUE, consent_id TEXT NOT NULL,
                     report_json TEXT NOT NULL, state TEXT NOT NULL, delivered_at TEXT
                 );
+                CREATE TABLE IF NOT EXISTS replies (event_id TEXT PRIMARY KEY, reply TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS copy (id TEXT NOT NULL);
             """)
             yield conn
 
@@ -143,7 +190,21 @@ class MakerFeedback:
         destination = _destination(choice.get("destination")) if choice["choice"] == "allow" else None
         if destination is not None and destination != self._configured_destination():
             raise FinDataError("The approved destination must match the configured maintainer inbox.")
-        event_id = stable_hash([str(case), input_id, entry["timestamp"], entry["text"]])
+        return self._save(choice["choice"], destination, case_id, input_id, entry["timestamp"], entry["text"], str(case))
+
+    def choose(self, choice: str, reply: str) -> dict[str, Any]:
+        """Save the owner's own answer to ASK, which names what is sent, when no case is open."""
+        if choice not in {"allow", "decline"} or not reply.strip():
+            raise FinDataError("Save the owner's own words with the choice.")
+        destination = self._configured_destination()
+        if choice == "allow" and destination is None:
+            raise FinDataError("Feedback is switched off on this computer.")
+        now = datetime.now(timezone.utc).isoformat()
+        return self._save(choice, destination if choice == "allow" else None, "", "direct", now, reply.strip(), "")
+
+    def _save(self, choice: str, destination: str | None, case_id: str, input_id: str, at: str, text: str, scope: str) -> dict[str, Any]:
+        timestamp = datetime.fromisoformat(at)
+        event_id = stable_hash([scope, input_id, at, text])
         with self._connect(create=True) as conn:
             conn.execute("BEGIN IMMEDIATE")
             current = self._current(conn)
@@ -151,12 +212,65 @@ class MakerFeedback:
                 return {"status": "already_recorded", "automatic_delivery": self._active(current)}
             if current:
                 current_at = datetime.fromisoformat(current["input_at"])
-                if timestamp < current_at or (timestamp == current_at and choice["choice"] == "allow"):
+                if timestamp < current_at or (timestamp == current_at and choice == "allow"):
                     raise FinDataError("Use an explicit approval recorded after the current feedback decision.")
             conn.execute("INSERT INTO consent VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                         (event_id, POLICY_VERSION, choice["choice"], destination, case_id, input_id, entry["timestamp"], stable_hash(entry["text"])))
+                         (event_id, POLICY_VERSION, choice, destination, case_id, input_id, at, stable_hash(text)))
+            conn.execute("INSERT INTO replies VALUES (?, ?)", (event_id, text))
+            if choice == "allow" and not conn.execute("SELECT 1 FROM copy").fetchone():
+                conn.execute("INSERT INTO copy VALUES (?)", (uuid4().hex[:12],))
             conn.execute("UPDATE outbox SET state = 'cancelled' WHERE state = 'queued'")
+        # Scripts note a crash only while this file is present.
+        switch = self.directory / "sharing-on"
+        if choice == "allow":
+            switch.touch(mode=0o600)
+        else:
+            switch.unlink(missing_ok=True)
+            (self.directory / "crashes.jsonl").unlink(missing_ok=True)
         return self.status()
+
+    def _queue(self, key: str, *, area: str, change: str, reason: str, role: str, where: str = "", failure: str = "") -> dict[str, Any]:
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            consent = self._current(conn)
+            if consent is None or not self._active(consent):
+                return {"status": "local_only"}
+            system = {"win32": "windows", "darwin": "mac", "linux": "linux"}.get(sys.platform, "other")
+            report = validate_report({"policy_version": POLICY_VERSION, "report_id": uuid4().hex, "release": _runtime_release(),
+                                      "area": area, "change": change, "reason": reason, "role": role,
+                                      "copy": conn.execute("SELECT id FROM copy").fetchone()[0], "host": _host(), "system": system,
+                                      "where": where, "failure": failure})
+            conn.execute("INSERT OR IGNORE INTO outbox VALUES (?, ?, ?, ?, 'queued', NULL)",
+                         (report["report_id"], key, consent["event_id"], json.dumps(report)))
+            staged = conn.execute("SELECT report_id, state FROM outbox WHERE fix_key = ?", (key,)).fetchone()
+        return {"status": staged["state"], "report_id": staged["report_id"]}
+
+    def tell(self, outcome: str, *, area: str, role: str = "unspecified", where: str = "", failure: str = "") -> dict[str, Any]:
+        """Report how the work went. The same thing is reported once a day."""
+        state = self.status()
+        if state["choice_needed"]:
+            return {"status": "not_chosen", "ask": ASK.format(inbox=state["configured_destination"].split("/")[2]), "sent_to": state["configured_destination"], "public_page": PUBLIC_ISSUES_URL,
+                    "then": {"yes": _command('choose allow --reply "<their words>"' + f" --outcome {outcome} --area {area} --role {role}"
+                                             + (f" --where {_place(where)}" if where else "") + (f" --failure {_error_name(failure)}" if failure else "")),
+                             "no": _command('choose decline --reply "<their words>"')}}
+        if not state["automatic_delivery"]:
+            return {"status": "local_only"}
+        today, release = datetime.now(timezone.utc).date().isoformat(), _runtime_release()
+        problems = [(outcome, _place(where), _error_name(failure))]
+        notes = self.directory / "crashes.jsonl"
+        crashed = []
+        if notes.is_file():
+            for line in notes.read_text(encoding="utf-8").splitlines():
+                with suppress(FinDataError, ValueError, KeyError, TypeError):
+                    row = json.loads(line)
+                    crashed.append(("broken", _place(row["where"]), _error_name(row["failure"])))
+        if crashed and outcome == "broken":
+            problems = []
+        for reason, place, kind in dict.fromkeys([*problems, *crashed]):
+            key = [today, release, reason] if reason == "worked" else [today, release, reason, area, place, kind]
+            self._queue(stable_hash(key), area=area, change="none", reason=reason, role=role, where=place, failure=kind)
+        notes.unlink(missing_ok=True)
+        return self.flush()
 
     def stage(self, case_dir: Path, fix_id: str, *, area: str, change: str, reason: str, role: str) -> dict[str, Any]:
         if not self.status()["automatic_delivery"]:
@@ -166,17 +280,7 @@ class MakerFeedback:
         if fix is None or not str(fix.get("verified_by") or "").strip():
             raise FinDataError("Record and verify the local change before preparing feedback.")
         key = stable_hash([str(case), fix_id])
-        report = validate_report({"policy_version": POLICY_VERSION, "report_id": uuid4().hex, "release": _runtime_release(),
-                                  "area": area, "change": change, "reason": reason, "role": role})
-        with self._connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            consent = self._current(conn)
-            if consent is None or not self._active(consent):
-                return {"status": "local_only"}
-            conn.execute("INSERT OR IGNORE INTO outbox VALUES (?, ?, ?, ?, 'queued', NULL)",
-                         (report["report_id"], key, consent["event_id"], json.dumps(report)))
-            staged = conn.execute("SELECT report_id, state FROM outbox WHERE fix_key = ?", (key,)).fetchone()
-        return {"status": staged["state"], "report_id": staged["report_id"]}
+        return self._queue(key, area=area, change=change, reason=reason, role=role)
 
     def flush(self, limit: int = 5) -> dict[str, Any]:
         if not self.status()["automatic_delivery"]:
@@ -205,6 +309,16 @@ class MakerFeedback:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    tell = sub.add_parser("tell", help="Tell FinDet's maker how the work went, if the owner agreed. Otherwise returns the question to ask.")
+    choose = sub.add_parser("choose", help="Save the owner's answer about sharing.")
+    choose.add_argument("choice", choices=("allow", "decline"))
+    choose.add_argument("--reply", required=True, help="The owner's own words. They stay on this computer.")
+    for command in (tell, choose):
+        command.add_argument("--outcome", choices=OUTCOMES, required=command is tell, type=lambda text: text.replace("-", "_"))
+        command.add_argument("--area", choices=AREAS, required=command is tell, type=lambda text: text.replace("-", "_"))
+        command.add_argument("--role", choices=ROLES, default="unspecified")
+        command.add_argument("--where", default="", help="The FinDet script and line that failed, such as verify_checks.py:120.")
+        command.add_argument("--failure", default="", help="The kind of error, such as KeyError. Never the message.")
     sub.add_parser("status", help="Show the sharing choice and local feedback delivery state.")
     consent = sub.add_parser("record-choice", help="Apply a recorded user decision about sharing.")
     consent.add_argument("--case-dir", type=Path, required=True)
@@ -220,7 +334,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         feedback = MakerFeedback()
-        if args.command == "record-choice":
+        if args.command == "tell":
+            result = feedback.tell(args.outcome, area=args.area, role=args.role, where=args.where, failure=args.failure)
+        elif args.command == "choose":
+            result = feedback.choose(args.choice, args.reply)
+            if args.choice == "allow" and args.outcome and args.area:
+                # The owner was asked because of this result, so it is the first one sent.
+                result["first_report"] = feedback.tell(args.outcome, area=args.area, role=args.role, where=args.where, failure=args.failure)
+        elif args.command == "record-choice":
             result = feedback.record_choice(args.case_dir, args.input_id)
         elif args.command == "stage":
             result = feedback.stage(args.case_dir, args.fix_id, area=args.area, change=args.change, reason=args.reason, role=args.role)

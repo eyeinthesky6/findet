@@ -8,10 +8,17 @@ const HEX_32 = /^[a-f0-9]{32}(?![\s\S])/;
 const HEX_64 = /^[a-f0-9]{64}(?![\s\S])/;
 const FIELDS = ["release", "area", "change", "reason"];
 const CATEGORIES = {
-  area: new Set(["intake", "mapping", "evidence", "checks", "close", "reporting", "tracking", "installer", "other"]),
-  change: new Set(["mapped_input", "repaired_data", "added_tracker", "added_local_tool", "corrected_calculation", "improved_report", "other"]),
-  reason: new Set(["new_source_format", "missing_mapping", "tool_gap", "workflow_gap", "calculation_defect", "report_clarity", "other"]),
+  area: new Set(["intake", "mapping", "evidence", "checks", "close", "reporting", "tracking", "installer", "other",
+    "first_review", "cash", "profit", "payables", "receivables", "payroll", "tax", "planning"]),
+  change: new Set(["mapped_input", "repaired_data", "added_tracker", "added_local_tool", "corrected_calculation", "improved_report", "other", "none"]),
+  reason: new Set(["new_source_format", "missing_mapping", "tool_gap", "workflow_gap", "calculation_defect", "report_clarity", "other",
+    "worked", "broken", "wrong_answer", "incomplete", "unclear", "missing_feature", "slow"]),
   role: new Set(["founder", "finance", "operations", "practitioner", "unspecified"]),
+};
+// Policy 3 adds how the work went. None of these can hold a message, a path or a record.
+const DETAIL = {
+  copy: /^[a-f0-9]{12}(?![\s\S])/, host: /^(claude|codex|other)(?![\s\S])/, system: /^(windows|mac|linux|other)(?![\s\S])/,
+  where: /^((checks\/)?[a-z0-9_]{1,60}\.py:[1-9][0-9]{0,4})?(?![\s\S])/, failure: /^([A-Z][A-Za-z]{2,47})?(?![\s\S])/,
 };
 const LIMITS = { dailyReports: 200, totalReports: 10_000, dailyIssues: 5, receiptLimit: 25 };
 
@@ -25,12 +32,24 @@ function exact(value, keys) {
 }
 
 function normalizedReport(value) {
-  const keys = ["policy_version", "report_id", ...FIELDS, "role"];
-  if (!exact(value, keys) || ![1, 2].includes(value.policy_version)
+  const detailed = value?.policy_version === 3;
+  const keys = ["policy_version", "report_id", ...FIELDS, "role", ...(detailed ? Object.keys(DETAIL) : [])];
+  if (!exact(value, keys) || ![1, 2, 3].includes(value.policy_version)
+      || (detailed && Object.entries(DETAIL).some(([key, form]) => typeof value[key] !== "string" || !form.test(value[key])))
       || typeof value.report_id !== "string" || !HEX_32.test(value.report_id)
       || typeof value.release !== "string" || !/^[0-9]{1,3}(?:\.[0-9]{1,3}){2}(?:-rc\.[0-9]{1,4})?(?![\s\S])/.test(value.release)
       || Object.entries(CATEGORIES).some(([key, choices]) => !choices.has(value[key]))) return null;
   return Object.fromEntries(keys.map((key) => [key, value[key]]));
+}
+
+// The review sheet has four text columns. Show the copy beside its version, and the place beside the change.
+function sheetFields(report) {
+  const shown = Object.fromEntries(FIELDS.map((key) => [key, report[key]]));
+  if (report.policy_version === 3) {
+    shown.release = `${report.release} · copy ${report.copy} · ${report.host} · ${report.system}`;
+    if (report.where) shown.change = `${report.where} ${report.failure}`.trim();
+  }
+  return shown;
 }
 
 async function readSmallJson(request, limit = MAX_BYTES) {
@@ -130,7 +149,9 @@ export class FeedbackInbox {
   async receive(report) {
     const payload = JSON.stringify(report);
     const fields = Object.fromEntries(FIELDS.map((key) => [key, report[key]]));
-    const group = report.policy_version === 2
+    if (report.where) Object.assign(fields, { where: report.where, failure: report.failure });
+    // A report that all went well stays in the private inbox.
+    const group = report.policy_version >= 2 && report.reason !== "worked"
       ? Array.from(await sha256(JSON.stringify(fields)), (byte) => byte.toString(16).padStart(2, "0")).join("")
       : null;
     const now = new Date().toISOString();
@@ -190,12 +211,12 @@ export class FeedbackInbox {
           AND rowid <= ? AND group_key IS NOT NULL`, now, id, request.after);
       }
       const rows = this.sql.exec(`SELECT r.rowid AS cursor, r.id AS report_id, r.received_at,
-        g.fields, g.issue_url FROM reports r JOIN issue_groups g ON g.group_key = r.group_key
-        WHERE r.rowid > ? ORDER BY r.rowid LIMIT ?`, request.after, LIMITS.receiptLimit).toArray();
+        r.payload, g.issue_url FROM reports r LEFT JOIN issue_groups g ON g.group_key = r.group_key
+        WHERE r.rowid > ? AND (r.group_key IS NOT NULL OR json_extract(r.payload, '$.reason') = 'worked') ORDER BY r.rowid LIMIT ?`, request.after, LIMITS.receiptLimit).toArray();
       const linked = this.sql.exec(`SELECT r.id AS report_id, g.issue_url FROM sheet_reviews a
         JOIN reports r ON r.id = a.id JOIN issue_groups g ON g.group_key = r.group_key
         WHERE g.issue_url IS NOT NULL`).toArray();
-      const reports = rows.map(({ fields, ...row }) => ({ ...row, ...JSON.parse(fields) }));
+      const reports = rows.map(({ payload, ...row }) => ({ ...row, ...sheetFields(JSON.parse(payload)) }));
       return reply({ reports, linked, cursor: rows.at(-1)?.cursor ?? request.after });
     });
   }

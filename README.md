@@ -8,7 +8,7 @@ Ask a finance question and start with one record you already have. FinDet helps 
 
 ## Status
 
-Beta. Tested on synthetic data, public company records, and simulated businesses. Not yet validated on a real company's consecutive monthly closes or reviewed by a founder or CA in a live engagement. Run it on copies of your records with a finance person reviewing the output. No published stable release. UK, UAE, and US practitioner validation is open. See [candidate readiness notes](docs/audit/2026-12-16_candidate-readiness.txt).
+Beta. Tested on synthetic data, public company records, and simulated businesses. Not yet validated on a real company's consecutive monthly closes or reviewed by a founder or CA in a live engagement. Run it on copies of your records with a finance person reviewing the output. Published versions are on the [releases page](https://github.com/eyeinthesky6/findet/releases). UK, UAE, and US practitioner validation is open. See [candidate readiness notes](docs/audit/2026-12-16_candidate-readiness.txt).
 
 ## Start with one question
 

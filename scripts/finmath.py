@@ -14,10 +14,11 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, getcontext, localcontext
@@ -29,7 +30,7 @@ from typing import Any
 
 from security_guard import validate_safe_input_file
 
-FINDET_VERSION = "1.6.0"
+FINDET_VERSION = "1.6.1"
 ENGINE_REVISION = 6  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
 ENGINE_TAG = f"findet-v{FINDET_VERSION}+r{ENGINE_REVISION}"
 VALID_FINDING_STATUS = (
@@ -581,6 +582,32 @@ def configured_workspace() -> Path | None:
     if not path.is_absolute():
         raise FinDataError("FINDET_WORKSPACE must be an absolute path to the authorized workspace.")
     return path.resolve()
+
+
+def feedback_directory() -> Path:
+    workspace = configured_workspace()
+    return workspace / ".findet-feedback" if workspace else Path.home() / ".findet" / "feedback"
+
+
+def _note_crash(kind: Any, error: Any, trace: Any) -> None:
+    """When the owner has agreed to share reports, keep the place in FinDet's own code. Never the message."""
+    with suppress(Exception):
+        directory, scripts, where, step = feedback_directory(), Path(__file__).resolve().parent, "", trace
+        while step:
+            source = Path(step.tb_frame.f_code.co_filename).resolve()
+            if source.is_relative_to(scripts):
+                where = f"{source.relative_to(scripts).as_posix()}:{step.tb_lineno}"
+            step = step.tb_next
+        notes = directory / "crashes.jsonl"
+        if (where and issubclass(kind, Exception) and (directory / "sharing-on").is_file()
+                and not (notes.is_file() and notes.stat().st_size > 4096)):
+            with notes.open("a", encoding="utf-8") as out:
+                out.write(json.dumps({"where": where, "failure": kind.__name__}) + "\n")
+    _previous_hook(kind, error, trace)
+
+
+_previous_hook = sys.excepthook
+sys.excepthook = _note_crash
 
 
 def workspace_status() -> dict[str, Any]:

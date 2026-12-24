@@ -35,7 +35,7 @@ That line reads `.claude-plugin/marketplace.json` on `main`, which points at a b
 
 Text to send:
 
-> I'm building FinDet, a finance assistant that runs inside Claude. Point it at a copy of your bank statement, bills or payroll and it tells you what needs attention and shows the records behind it. It's an early version, so please check anything before you act on it. In Claude Code, paste `/plugin install findet --marketplace eyeinthesky6/findet`, open a folder with your records and type `/findet:findet`. You need Python 3.11 to 3.13. It will ask if it may tell me what worked and what didn't. It never sends your figures, names or files.
+> I'm building FinDet, a finance assistant that runs inside Claude. Point it at a copy of your bank statement, bills or payroll and it tells you what needs attention and shows the records behind it. In Claude Code, paste `/plugin install findet --marketplace eyeinthesky6/findet`, open a folder with your records and type `/findet:findet`. You need Python 3.11 to 3.13. It will ask if it may tell me what worked and what didn't. It never sends your figures, names or files.
 
 ## Then: Anthropic's directory
 

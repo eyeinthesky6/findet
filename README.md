@@ -6,10 +6,6 @@ Ask a finance question and start with one record you already have. FinDet helps 
 [![Agent Skills for Claude Code and Codex](https://img.shields.io/badge/agent%20skills-Claude%20Code%20%26%20Codex-blueviolet.svg)](SKILL.md)
 [![MIT License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-## Status
-
-Beta. Tested on synthetic data, public company records, and simulated businesses. Not yet validated on a real company's consecutive monthly closes or reviewed by a founder or CA in a live engagement. Run it on copies of your records with a finance person reviewing the output. Published versions are on the [releases page](https://github.com/eyeinthesky6/findet/releases). UK, UAE, and US practitioner validation is open. See [candidate readiness notes](docs/audit/2026-12-16_candidate-readiness.txt).
-
 ## Start with one question
 
 Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.
@@ -30,7 +26,7 @@ You can also ask a narrower question, such as “Which customer receipts reached
 | Indian purchase register and GSTR-2B | Which credits need reconciliation or supplier follow-up? |
 | Open receivables and payables | What could change my cash position over the next 13 weeks? |
 
-FinDet is built India-first. For the UK, UAE, and US, the jurisdiction guides show available checks and where local practitioner validation is still needed. [Country guides](references/jurisdiction-packs.md) · [Evaluation results](docs/EVALUATION-RESULTS.md)
+FinDet is built India-first. For the UK, UAE, and US, the country guides show which checks are available. [Country guides](references/jurisdiction-packs.md) · [Evaluation results](docs/EVALUATION-RESULTS.md)
 
 ## Follow up on a decision
 
@@ -45,6 +41,8 @@ For an unfamiliar analysis FinDet first checks what your current systems can ans
 Local reminders and recurring checks are optional. They need an active computer and a running watcher or scheduled job. A saved task alone stays on your list. [Tasks and workflows](playbooks/tasks-and-workflows.md) · [Recurring finance checks](playbooks/recurring-finance-operations.md)
 
 ## Install FinDet
+
+Published versions are on the [releases page](https://github.com/eyeinthesky6/findet/releases).
 
 Use Python 3.11–3.13 and the local Codex or Claude Code client. To try the current development version, choose either method below.
 

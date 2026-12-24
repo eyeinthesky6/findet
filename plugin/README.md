@@ -20,7 +20,7 @@ It reads CSV and Excel files, and PDFs after you agree to add a reader. Each fig
 
 ## What you need
 
-Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Code. Cowork has not been tested yet. In ordinary chat, results depend on whether Claude can run Python there.
+Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Code. In ordinary chat, results depend on whether Claude can run Python there.
 
 ## Your records
 
@@ -30,10 +30,6 @@ Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Cod
 - FinDet asks before it installs an extra file reader, sends a message or changes anything outside its own work.
 
 [Privacy](https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md)
-
-## Before you rely on it
-
-FinDet is a beta. It has been tested on made-up companies, public company records and simulated businesses. It has not yet been proven on a real company's month-end closes, and no accountant has reviewed it in live work. UK, UAE and US rules have not been checked by local practitioners. Use copies of your records and have a finance person check the results before you act on them.
 
 ## Install and update
 

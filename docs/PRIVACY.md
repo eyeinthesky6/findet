@@ -10,7 +10,7 @@ The AI app you use, such as Claude or Codex, reads parts of your records so it c
 
 ## Reports to FinDet's maker
 
-FinDet asks once whether it may report how things went. Until you say yes, it sends nothing.
+FinDet asks once whether it may report how things went. Until you say yes, it sends nothing. Your answer is kept on your computer.
 
 | Sent, if you agree | Example |
 | --- | --- |

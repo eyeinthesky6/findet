@@ -18,7 +18,7 @@ sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 import feedback_transport  # noqa: E402
 import maker_feedback  # noqa: E402
 from finmath import FinDataError  # noqa: E402
-from maker_feedback_github import issue_contents  # noqa: E402
+from maker_feedback_github import DeliveryError, issue_contents  # noqa: E402
 from maker_feedback_inbox import Inbox  # noqa: E402
 
 SECRET = "Sharma Traders owes 48,213.55"
@@ -57,6 +57,7 @@ def _crash(tmp_path: Path) -> None:
 def test_nothing_is_kept_or_sent_until_the_owner_says_yes(home: Path, sent: list[dict[str, Any]], tmp_path: Path) -> None:
     asked = maker_feedback.MakerFeedback().tell("worked", area="cash")
     assert asked["status"] == "not_chosen" and "never includes your figures" in asked["ask"]
+    assert "feedback.example.org" in asked["ask"] and "--outcome worked --area cash" in asked["then"]["yes"]
     assert asked["sent_to"] == "https://feedback.example.org/v1/reports"
     _crash(tmp_path)
     assert not (home / ".findet").exists()
@@ -95,9 +96,18 @@ def test_a_place_must_be_in_findets_own_code(home: Path, sent: list[dict[str, An
     for where in ("Sharma Traders.xlsx:4", "../SKILL.md:1", "finmath.py:999999", "finmath.py"):
         with pytest.raises(FinDataError):
             feedback.tell("broken", area="cash", where=where)
-    with pytest.raises(FinDataError):
-        feedback.tell("broken", area="cash", failure=SECRET)
     assert sent == []
+    for word in (SECRET, "JohnSmith"):
+        feedback.tell("broken", area="cash", failure=word)
+    assert [item["failure"] for item in sent] == ["OtherError"]
+
+
+def test_a_yes_sends_the_result_the_owner_was_asked_about(home: Path, sent: list[dict[str, Any]], capsys: Any) -> None:
+    assert maker_feedback.main(["choose", "allow", "--reply", "ok", "--outcome", "incomplete", "--area", "first-review"]) == 0
+    assert json.loads(capsys.readouterr().out)["first_report"] == {"status": "checked", "sent": 1}
+    assert [(item["reason"], item["area"]) for item in sent] == [("incomplete", "first_review")]
+    with pytest.raises(DeliveryError):
+        issue_contents("a" * 32, {"release": "1.6.1", "area": "cash", "change": "none", "reason": "worked"})
 
 
 def test_a_public_issue_shows_the_place_and_not_the_copy(home: Path, sent: list[dict[str, Any]], tmp_path: Path) -> None:

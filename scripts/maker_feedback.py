@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import builtins
 import json
 import os
 import re
@@ -38,9 +39,14 @@ from state_store import stable_hash
 
 
 ASK = ("May FinDet tell its maker how this went? A report says whether it worked, the kind of task, FinDet's version, "
-       "whether you use Windows or Mac, and where in FinDet's own code something broke. It never includes your figures, names, files or words. "
-       "A random number tells one copy from another. A problem may be listed on FinDet's public GitHub page, without that number. "
+       "the app you use it in, whether you use Windows or Mac, and where in FinDet's own code something broke. "
+       "It never includes your figures, names, files or words. "
+       "A random number tells one copy from another. Reports go to {inbox}, a private inbox run by FinDet's maker. A problem may be listed on FinDet's public GitHub page, without that number. "
        "You can change your mind at any time.")
+
+
+_LIBRARY_ERRORS = frozenset({"JSONDecodeError", "BadZipFile", "InvalidOperation", "DivisionByZero", "ParseError", "OperationalError",
+                             "IntegrityError", "DatabaseError", "TimeoutExpired", "CalledProcessError"})
 
 
 def _command(rest: str) -> str:
@@ -51,6 +57,18 @@ def _host() -> str:
     if os.environ.get("CLAUDECODE"):
         return "claude"
     return "codex" if any(name.startswith("CODEX_") for name in os.environ) else "other"
+
+
+def _error_name(name: str) -> str:
+    """Keep the name of a real kind of error. Any other word is not sent."""
+    if not name:
+        return ""
+    known = getattr(builtins, name, None)
+    own = re.compile(rf"^class {re.escape(name)}\(", re.M)
+    if (isinstance(known, type) and issubclass(known, Exception) or name in _LIBRARY_ERRORS
+            or any(own.search(path.read_text(encoding="utf-8")) for path in Path(__file__).resolve().parent.rglob("*.py"))):
+        return name
+    return "OtherError"
 
 
 def _place(where: str) -> str:
@@ -231,19 +249,21 @@ class MakerFeedback:
         """Report how the work went. The same thing is reported once a day."""
         state = self.status()
         if state["choice_needed"]:
-            return {"status": "not_chosen", "ask": ASK, "sent_to": state["configured_destination"], "public_page": PUBLIC_ISSUES_URL,
-                    "then": {"yes": _command('choose allow --reply "<their words>"'), "no": _command('choose decline --reply "<their words>"')}}
+            return {"status": "not_chosen", "ask": ASK.format(inbox=state["configured_destination"].split("/")[2]), "sent_to": state["configured_destination"], "public_page": PUBLIC_ISSUES_URL,
+                    "then": {"yes": _command('choose allow --reply "<their words>"' + f" --outcome {outcome} --area {area} --role {role}"
+                                             + (f" --where {_place(where)}" if where else "") + (f" --failure {_error_name(failure)}" if failure else "")),
+                             "no": _command('choose decline --reply "<their words>"')}}
         if not state["automatic_delivery"]:
             return {"status": "local_only"}
         today, release = datetime.now(timezone.utc).date().isoformat(), _runtime_release()
-        problems = [(outcome, _place(where), failure)]
+        problems = [(outcome, _place(where), _error_name(failure))]
         notes = self.directory / "crashes.jsonl"
         crashed = []
         if notes.is_file():
             for line in notes.read_text(encoding="utf-8").splitlines():
                 with suppress(FinDataError, ValueError, KeyError, TypeError):
                     row = json.loads(line)
-                    crashed.append(("broken", _place(row["where"]), row["failure"]))
+                    crashed.append(("broken", _place(row["where"]), _error_name(row["failure"])))
         if crashed and outcome == "broken":
             problems = []
         for reason, place, kind in dict.fromkeys([*problems, *crashed]):
@@ -290,14 +310,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
     tell = sub.add_parser("tell", help="Tell FinDet's maker how the work went, if the owner agreed. Otherwise returns the question to ask.")
-    tell.add_argument("--outcome", choices=OUTCOMES, required=True)
-    tell.add_argument("--area", choices=AREAS, required=True)
-    tell.add_argument("--role", choices=ROLES, default="unspecified")
-    tell.add_argument("--where", default="", help="The FinDet script and line that failed, such as verify_checks.py:120.")
-    tell.add_argument("--failure", default="", help="The kind of error, such as KeyError. Never the message.")
     choose = sub.add_parser("choose", help="Save the owner's answer about sharing.")
     choose.add_argument("choice", choices=("allow", "decline"))
     choose.add_argument("--reply", required=True, help="The owner's own words. They stay on this computer.")
+    for command in (tell, choose):
+        command.add_argument("--outcome", choices=OUTCOMES, required=command is tell, type=lambda text: text.replace("-", "_"))
+        command.add_argument("--area", choices=AREAS, required=command is tell, type=lambda text: text.replace("-", "_"))
+        command.add_argument("--role", choices=ROLES, default="unspecified")
+        command.add_argument("--where", default="", help="The FinDet script and line that failed, such as verify_checks.py:120.")
+        command.add_argument("--failure", default="", help="The kind of error, such as KeyError. Never the message.")
     sub.add_parser("status", help="Show the sharing choice and local feedback delivery state.")
     consent = sub.add_parser("record-choice", help="Apply a recorded user decision about sharing.")
     consent.add_argument("--case-dir", type=Path, required=True)
@@ -317,6 +338,9 @@ def main(argv: list[str] | None = None) -> int:
             result = feedback.tell(args.outcome, area=args.area, role=args.role, where=args.where, failure=args.failure)
         elif args.command == "choose":
             result = feedback.choose(args.choice, args.reply)
+            if args.choice == "allow" and args.outcome and args.area:
+                # The owner was asked because of this result, so it is the first one sent.
+                result["first_report"] = feedback.tell(args.outcome, area=args.area, role=args.role, where=args.where, failure=args.failure)
         elif args.command == "record-choice":
             result = feedback.record_choice(args.case_dir, args.input_id)
         elif args.command == "stage":

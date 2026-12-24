@@ -493,6 +493,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
         found_here = [*record_leads.repeated_documents(headers, kept), *record_leads.missing_numbers(headers, kept),
                       *record_leads.same_amount_twice(headers, kept, {} if orders else days_of),
                       *record_leads.payments_twice(headers, kept, days_of), *record_leads.below_zero(headers, kept, days_of),
+                      *record_leads.next_payment_short(headers, kept, days_of),
                       *record_leads.broken_balances(headers, kept), *record_leads.unequal_sides(headers, rows)]
         due = next((h for h in headers if re.search(r"\bdue\b", h.replace("_", " "), re.I)), "")
         days_due = {int(r["_source_row"]): d for r in kept if due and (d := figures.cell_date(r.get(due), order or usual))}

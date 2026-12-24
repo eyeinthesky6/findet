@@ -471,7 +471,7 @@ def _named_currency(source: str, root: Path, currency: str) -> Path:
     text = " ".join([*headers, *layout(path).titles, *(str(v) for r in rows for k, v in r.items() if not k.startswith("_"))])
     marks = {code for m in _HEADING_MARK.finditer(text) for code in _codes(m)}
     if currency not in marks and _CURRENCY_WORDS.get(currency, "\n") not in text.casefold():
-        raise FinDataError(f"{path.name} does not state {currency}. Name a record that does in \"currency_from\", or set \"currency\" to \"not stated\".")
+        raise FinDataError(f"{path.name} does not state {currency}. Name a record that does in \"currency_from\", beside \"currency\" in the request, or set \"currency\" to \"not stated\".")
     return path
 
 
@@ -522,7 +522,7 @@ def _check_currency(entry: Row, group: list[Row], columns: list[str], headers: t
         entry.update(currency_path=str(source))
         entry["notes"].append(f"{path.name} shows no currency. {currency} is taken from {source.name} in the same folder.")
         return
-    raise FinDataError(f"nothing in {path.name} shows that {', '.join(columns)} is in {currency}. Add \"currency_from\" with the name of a record that "
+    raise FinDataError(f"nothing in {path.name} shows that {', '.join(columns)} is in {currency}. Beside \"currency\" in the request, not in the figure, add \"currency_from\" with the name of a record that "
                        "states it, or set \"currency\" to \"not stated\".")
 
 

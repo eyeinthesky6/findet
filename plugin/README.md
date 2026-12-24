@@ -26,7 +26,7 @@ Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Cod
 
 - FinDet's calculations run where Claude runs its commands. Your original files are not changed.
 - Claude reads parts of your records to answer you, as it does with any file you share. Anthropic's terms for your plan apply.
-- FinDet asks once whether it may tell its maker how things went. If you say no, it sends nothing. If you say yes, it sends the version, the kind of task, whether it worked, Windows or Mac, the place in FinDet's own code where something failed, and a random number for your copy. It never sends figures, names, files or your words.
+- FinDet asks once whether it may tell its maker how things went. If you say no, it sends nothing. If you say yes, it sends the version, the kind of task, whether it worked, the app you use, Windows or Mac, the place in FinDet's own code where something failed, and a random number for your copy. It never sends figures, names, files or your words.
 - FinDet asks before it installs an extra file reader, sends a message or changes anything outside its own work.
 
 [Privacy](https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md)

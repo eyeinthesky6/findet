@@ -29,7 +29,7 @@ def issue_contents(marker: str, fields: dict[str, str]) -> dict[str, str]:
     """Only the checked product categories and a place in FinDet's own code can reach the public issue."""
     fields = dict(fields)
     where, failure = fields.pop("where", ""), fields.pop("failure", "")
-    if not _WHERE.fullmatch(where) or not _FAILURE.fullmatch(failure) or set(fields) != {"area", "change", "reason", "release"} or not re.fullmatch(r"[a-f0-9]{32}", marker):
+    if not _WHERE.fullmatch(where) or not _FAILURE.fullmatch(failure) or fields.get("reason") == "worked" or set(fields) != {"area", "change", "reason", "release"} or not re.fullmatch(r"[a-f0-9]{32}", marker):
         raise DeliveryError("The feedback issue payload failed validation.")
     try:
         validate_report({**fields, "role": "unspecified", "report_id": marker, "policy_version": 2}, accept_private_reports=True)

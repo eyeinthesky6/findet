@@ -603,9 +603,10 @@ def _note_crash(kind: Any, error: Any, trace: Any) -> None:
                 and not (notes.is_file() and notes.stat().st_size > 4096)):
             with notes.open("a", encoding="utf-8") as out:
                 out.write(json.dumps({"where": where, "failure": kind.__name__}) + "\n")
-    sys.__excepthook__(kind, error, trace)
+    _previous_hook(kind, error, trace)
 
 
+_previous_hook = sys.excepthook
 sys.excepthook = _note_crash
 
 

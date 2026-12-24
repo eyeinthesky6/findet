@@ -285,6 +285,14 @@ def test_a_short_list_shows_repeats_overdrafts_and_late_customers(tmp_path: Path
     assert "500 left" not in text and "90 left" not in text
 
 
+def test_a_payroll_larger_than_the_cash_left_is_named(tmp_path: Path) -> None:
+    rows = "Date,Details,Out,In,Balance\n2026-04-01,Opening,,,31500\n2026-04-30,Payroll April,11200,,1350\n2026-05-06,Sale,,18600,19950\n2026-05-29,Payroll May,11200,,8750\n"
+    for last, short in ("5650", True), ("15650", False):
+        (tmp_path / "bank.csv").write_text(rows.replace("Out,In", "Money out,Money in") + f"2026-06-19,Transfer,3000,,{last}\n", encoding="utf-8")
+        text = "\n".join(discover.profile_folder(tmp_path).get("look_into", []))
+        assert ("next due soon come to 11,200: Payroll 11,200 (last on 2026-05-29)" in text) is short, text
+
+
 def test_an_order_with_several_lines_and_an_overdraft_account_are_not_reported(tmp_path: Path) -> None:
     (tmp_path / "bills.csv").write_text("Bill No,Supplier,Date,Item,Amount\nB1,X,2026-04-01,a,5\nB1,X,2026-04-01,b,6\nB2,X,2026-04-02,a,7\nB2,X,2026-04-02,b,8\n", encoding="utf-8")
     (tmp_path / "overdraft.csv").write_text("Date,Details,Paid,Received,Balance\n2026-04-01,x,5,,-5\n2026-04-02,y,5,,-10\n2026-04-03,z,,20,10\n", encoding="utf-8")

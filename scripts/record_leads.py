@@ -124,6 +124,32 @@ def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date
     return [f"{balance} went below zero in {len(under)} of {len(lines)} rows. The lowest is {lowest:,f} in row {row}{on}."]
 
 
+def next_payment_short(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[str]:
+    """Monthly payments, such as pay and rent, that come round within two weeks and are more than the closing balance."""
+    balance, paid, received = _statement(headers)
+    dated = sorted((days[int(r["_source_row"])], r) for r in rows if int(r["_source_row"]) in days) if balance and paid and received and len(
+        set(days.values())) > 1 and list(days.values()) == sorted(days.values()) else []
+    held = [b for _, r in dated if (b := number(r.get(balance))) is not None]
+    if not held:
+        return []
+    groups: dict[str, list[tuple[date, Decimal]]] = defaultdict(list)
+    for day, r in dated:
+        details = " ".join(_text(r, h) for h in headers if h not in (balance, paid, received) and not re.search(r"date", h, re.I))
+        name = " ".join(re.sub(rf"\b(?:{_MONTHS})[a-z]*\b|[\W\d_]+", " ", details, flags=re.I).split())
+        if name and (value := number(r.get(paid))):
+            groups[name].append((day, abs(value)))
+    end = dated[-1][0]
+    coming = [(name, *paid_on[-1]) for name, paid_on in groups.items() if len(paid_on) > 1
+              and all(25 <= (later[0] - earlier[0]).days <= 36 for earlier, later in zip(paid_on, paid_on[1:]))
+              and 16 <= (end - paid_on[-1][0]).days <= 36]
+    total = sum((value for _, _, value in coming), Decimal(0))
+    if not coming or total <= held[-1]:
+        return []
+    listed = ", ".join(f"{name} {value:,f} (last on {day})" for name, day, value in coming[:4])
+    return [f"The balance on {end} is {held[-1]:,f}. Payments that leave about every month and are next due soon come to {total:,f}: {listed}. "
+            "Check what comes in before then."]
+
+
 def missing_numbers(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
     """Numbers left out of an unbroken series, such as invoice 41 between 40 and 42."""
     leads = []

@@ -21,7 +21,7 @@ import sys
 import xml.etree.ElementTree as ET  # nosec B405
 import zipfile
 from datetime import date, datetime, timedelta
-from decimal import Decimal, DecimalException
+from decimal import Context, Decimal, DecimalException
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
@@ -123,6 +123,37 @@ def _suggest_header_skip_rows(non_empty: list[tuple[int, list[str]]]) -> int:
     return 0
 
 
+# Years, months and the day ranges of an ageing report.
+_HEADING_NUMBER = re.compile(r"(?:19|20)\d{2}(?:-\d{2}){0,2}(?:[ T].*)?|\d{1,3}\s*(?:-|\u2013|to)\s*\d{1,3}|[<>]=?\s*\d{1,3}|\d{1,3}\s*\+")
+
+
+def find_heading_row(non_empty: list[tuple[Any, list[str]]]) -> int:
+    """Index of the row that names the columns, for exports that put a company name, a period or notes above the table.
+
+    The first row stays the heading unless it is clearly narrower than the rows below it. A later row is chosen only when
+    it is all labels and names most of the columns that are in use. If no row fits, the first row is used as before.
+    """
+    for idx, (_, row) in enumerate(non_empty[:20]):
+        below = [r for _, r in non_empty[idx + 1:idx + 31]]
+        filled = {i for i, c in enumerate(row) if c.strip()}
+        if not below:
+            return 0
+        need = 1 if len(below) < 4 else 2
+        used = {i for i in range(max(map(len, below))) if sum(1 for r in below if i < len(r) and r[i].strip()) >= need}
+        # A merged title repeats one text across the sheet.
+        names = {row[i].strip().casefold() for i in filled}
+        if len(filled & used) * 5 < len(used) * 3 or len(names) == 1 < len(filled):
+            continue
+        if idx == 0:
+            return 0
+        labels = [row[i].strip() for i in filled]
+        if len(labels) >= 2 and any(re.search(r"[^\W\d_]", c) for c in labels) and all(
+                re.search(r"[^\W\d_]", c) or not re.search(r"\d", c) or _HEADING_NUMBER.fullmatch(c) for c in labels):
+            return idx if len(names) == len(filled) else 0
+        return 0
+    return 0
+
+
 def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
@@ -212,6 +243,48 @@ def _list_xlsx_sheets(zf: zipfile.ZipFile, wb_root: ET.Element | None = None) ->
     return sheets
 
 
+def _is_date_format(code: str) -> bool:
+    """True when a number format shows a calendar day, month or year. A time or a plain number is not a date."""
+    plain = re.sub(r'"[^"]*"|\\.|_.|\*.|\[[^\]]*\]', "", code.split(";")[0]).casefold()
+    return bool(re.search(r"[dy]", plain)) or "mmm" in plain
+
+
+def _xlsx_date_styles(zf: zipfile.ZipFile) -> frozenset[int]:
+    """Cell style numbers that Excel shows as a date."""
+    if "xl/styles.xml" not in zf.namelist():
+        return frozenset()
+    root = _safe_parse_xml(_safe_read_zip_member(zf, "xl/styles.xml"), "xl/styles.xml")
+    custom = {el.attrib.get("numFmtId", ""): el.attrib.get("formatCode", "") for el in root.iter() if _local_tag(el.tag) == "numFmt"}
+    built_in = {str(n) for n in (*range(14, 18), 22, *range(27, 32), 36, *range(50, 59))}
+    cells = next((el for el in root if _local_tag(el.tag) == "cellXfs"), None)
+    formats = [el.attrib.get("numFmtId", "0") for el in cells if _local_tag(el.tag) == "xf"] if cells is not None else []
+    return frozenset(i for i, n in enumerate(formats) if (_is_date_format(custom[n]) if n in custom else n in built_in))
+
+
+def _shown_date(raw: str, date1904: bool) -> str:
+    """The day, and the time if there is one, that Excel shows for a date cell. Anything else is returned unchanged."""
+    try:
+        stamp = Decimal(raw)
+        if not 1 <= stamp < 2958466:
+            return raw
+        day, part = _excel_serial_to_iso(str(int(stamp)), date1904=date1904), stamp % 1
+    except (ArithmeticError, ValueError, FinDataError):
+        return raw
+    minutes = int((part * 1440).to_integral_value())
+    return day if not 0 < minutes < 1440 else f"{day} {minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _shown_number(raw: str) -> str:
+    """Excel keeps 15 digits. A file may store 0.1 + 0.2 as 0.30000000000000004, which would look like a difference."""
+    # A long whole number is an account, card or reference number and stays as it is.
+    if "." not in raw or len(re.sub(r"\D", "", raw)) <= 15:
+        return raw
+    try:
+        return format(Context(prec=15).create_decimal(raw).normalize(), "f")
+    except ArithmeticError:
+        return raw
+
+
 def _extract_xlsx_cell(cell: ET.Element, shared_strings: list[str]) -> str:
     ctype = cell.attrib.get("t", "n")
     if ctype == "inlineStr":
@@ -235,7 +308,7 @@ def _parse_cell_coord(ref: str) -> tuple[int, int] | None:
     return int(m.group(2)), _col_letters_to_idx(m.group(1))
 
 
-def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "") -> tuple[list[str], str, list[tuple[int, list[str]]], bool]:
+def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "", *, as_shown: bool = False) -> tuple[list[str], str, list[tuple[int, list[str]]], bool]:
     """Read raw rows plus workbook date1904 metadata from .xlsx/.xlsm archive."""
     scan_zip_archive_safety(path, allow_macros_readonly=True, error_cls=FinDataError)
     with zipfile.ZipFile(path, "r") as zf:
@@ -259,6 +332,7 @@ def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "") -> tuple[list[st
             raise FinDataError(f"Worksheet XML '{member}' missing in '{path}'.")
 
         shared = _read_xlsx_shared_strings(zf)
+        date_styles = _xlsx_date_styles(zf) if as_shown else frozenset()
         ws_root = _safe_parse_xml(_safe_read_zip_member(zf, member), member)
         row_map: dict[int, dict[int, str]] = {}
         merge_ranges: list[str] = []
@@ -283,7 +357,10 @@ def _read_xlsx_rows_with_meta(path: Path, sheet_name: str = "") -> tuple[list[st
                 m = _CELL_REF_RE.match(ref)
                 c_idx = _col_letters_to_idx(m.group(1)) if m else (max_col + 1)
                 max_col = max(max_col, c_idx)
-                sparse[c_idx] = _extract_xlsx_cell(cell, shared)
+                value = _extract_xlsx_cell(cell, shared)
+                if as_shown and value and cell.attrib.get("t", "n") == "n":
+                    value = _shown_date(value, date1904) if int(cell.attrib.get("s") or 0) in date_styles else _shown_number(value)
+                sparse[c_idx] = value
 
         for mref in merge_ranges:
             start_ref, _, end_ref = mref.partition(":")
@@ -827,13 +904,18 @@ def _read_raw_table(
     path: Path,
     *,
     sheet: str = "",
-    skip_rows: int = 0,
+    skip_rows: int | None = 0,
     preview_rows: int = 15,
     pdf_password: str = "",
     ocr_trial: bool = False,
     allow_macro_readonly: bool = False,
+    as_shown: bool = False,
 ) -> dict[str, Any]:
-    """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, XLSB, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly."""
+    """Read CSV, TSV, JSON, JSONL, XLSX, XLSM, XLSB, ODS, legacy XLS (binary/HTML/XML), or PDF cleanly.
+
+    `skip_rows=None` finds the heading below any title lines. `as_shown=True` gives Excel date cells as YYYY-MM-DD
+    and numbers with the 15 digits that Excel keeps.
+    """
     validate_safe_input_file(path, error_cls=FinDataError)
     check_intake([path], ocr=ocr_trial)
     if not path.is_file():
@@ -850,6 +932,8 @@ def _read_raw_table(
     hint_headers: list[str] = []
     hint_records: list[dict[str, Any]] = []
     suggested_skip = 0
+    above: list[tuple[Any, str]] = []
+    heading_row: Any = 1
     encoding_detected = detected_fmt
     conversion_notice: str | None = None
 
@@ -907,6 +991,10 @@ def _read_raw_table(
         all_rows = read_csv_rows(text, delimiter=delim)
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)
+        if skip_rows is None:
+            skip_rows = find_heading_row(non_empty)
+        above = [(rn, " | ".join(c for c in r if c)) for rn, r in non_empty[:skip_rows]]
+        heading_row = non_empty[skip_rows][0] if skip_rows < len(non_empty) else 1
         raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
         headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=path.name)
         hint_headers, hint_records = (
@@ -935,7 +1023,7 @@ def _read_raw_table(
                 except (ImportError, OSError, ValueError):
                     use_calamine = False
             if not use_calamine:
-                sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet)
+                sheets, selected_sheet, raw_non_empty, date1904 = _read_xlsx_rows_with_meta(path, sheet_name=sheet, as_shown=as_shown)
                 src_label = f"{path.name}#{selected_sheet}" if selected_sheet else path.name
                 if detected_fmt == "xlsm":
                     conversion_notice = "Read macro-enabled .xlsm workbook data read-only ignoring macros (original file untouched)."
@@ -1013,6 +1101,10 @@ def _read_raw_table(
 
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in raw_non_empty]
         suggested_skip = _suggest_header_skip_rows(non_empty)
+        if skip_rows is None:
+            skip_rows = find_heading_row(non_empty)
+        above = [(rn, " | ".join(c for c in r if c)) for rn, r in non_empty[:skip_rows]]
+        heading_row = non_empty[skip_rows][0] if skip_rows < len(non_empty) else 1
         raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
         headers, records = _build_tabular_records(non_empty, skip_rows=skip_rows, src_label=src_label)
         hint_headers, hint_records = (
@@ -1068,7 +1160,9 @@ def _read_raw_table(
         "sheets": sheets,
         "selected_sheet": selected_sheet,
         "date1904": date1904,
-        "skip_rows": skip_rows,
+        "skip_rows": skip_rows or 0,
+        "title_lines": above,
+        "heading_row": heading_row,
         "suggested_skip_rows": suggested_skip,
         "headers": headers,
         "hint_headers": hint_headers,

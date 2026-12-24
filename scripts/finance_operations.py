@@ -1100,6 +1100,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise FinDataError("Use the same absolute authorized workspace for the local scheduler action.")
             root = args.workspace.resolve()
             os.environ["FINDET_WORKSPACE"] = str(root)
+        if root is None and args.command == "next" and not (args.advance or args.resume or args.workflow_id or args.focus):
+            print(json.dumps({"saved_work": "none", "why": "No private workspace is set, so there is no earlier work to continue. That does not stop a review.",
+                              "next": "If the user opened or named a folder of records, start the first review now with discover.py profile --input \"<folder>\". "
+                                      "See 'Opened without a question' in SKILL.md. Do not ask for a workspace first."}, ensure_ascii=False))
+            return 0
         if root is None:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
         operations = FinanceOperations(root)

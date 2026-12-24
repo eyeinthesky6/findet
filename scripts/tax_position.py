@@ -199,7 +199,7 @@ def _ledger_figures(ledger: _Ledger, parts: list[tuple[int, str, list[str]]], so
 def _opening(beside: list[Path]) -> tuple[Path, int, str, Decimal] | None:
     """The sales tax owed at the start, from a list of opening balances."""
     for path in beside:
-        if not re.search(r"opening", path.stem, re.I):
+        if not re.search(r"opening", figures.subject(path), re.I):
             continue
         headers, rows = figures.table(path)
         amounts = amount_columns(headers, rows)
@@ -213,7 +213,7 @@ def _payments(beside: list[Path], months: list[str], order: str) -> list[tuple[P
     """Money that left the bank for tax during the period, apart from income, payroll and withheld taxes."""
     found = []
     for path in beside:
-        if not re.search(r"bank", path.stem, re.I):
+        if not re.search(r"bank", figures.subject(path), re.I):
             continue
         headers, rows = figures.table(path)
         dated, proven = figures.file_dates(path, order)
@@ -244,7 +244,7 @@ def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
     found = []
     for path in beside:
         headers, rows = figures.table(path)
-        if not re.search(r"calendar|compliance|filing|due.?date", path.stem, re.I):
+        if not re.search(r"calendar|compliance|filing|due.?date", figures.subject(path), re.I):
             continue
         order_here = figures.file_dates(path, order)[1] or order
         for r in rows:
@@ -269,7 +269,7 @@ def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
 def _supplier_statement(beside: list[Path], months: list[str], order: str) -> tuple[Path, list[str], Decimal] | None:
     """The purchase tax that suppliers have reported, where a tax portal gives the company such a statement."""
     for path in beside:
-        name = _words(path.stem)
+        name = _words(figures.subject(path))
         if re.search(r"\b(?:supplier|vendor|purchase|gstr2b|2b)\b", name, re.I) and re.search(r"\b(?:statement|gstr2b|2b|portal)\b", name, re.I):
             headers, rows = figures.table(path)
             columns = _tax_columns(headers, rows)
@@ -301,7 +301,7 @@ def _documents(register: _Register, beside: list[Path], months: list[str]) -> li
     for path in beside:
         columns, rows = figures.table(path)
         tax = _tax_columns(columns, rows)
-        if path == register.path or not tax or not rows or re.search(r"statement", path.stem, re.I):
+        if path == register.path or not tax or not rows or re.search(r"statement", figures.subject(path), re.I):
             continue
         column = max(columns, key=lambda h: sum(1 for r in rows if str(r.get(h) or "").strip() in listed))
         same = [r for r in rows if str(r.get(column) or "").strip() in listed]

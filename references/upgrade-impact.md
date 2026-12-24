@@ -182,6 +182,16 @@ about it, and in what order.
     "order": 15,
     "engine_revision": 5,
     "detect": "Find saved owner answers about GST, VAT or sales tax and run the same question again. Compare the net tax, the date and any earlier unpaid tax with what the owner was told. Drop rate findings on whole-unit books that no longer appear."
+  },
+  {
+    "date": "2026-12-24",
+    "change": "Folder summaries and quick answers find the heading below title lines, show Excel dates as dates, cover every sheet and every inner folder, and use a unit such as 'Rs in lakhs' given in a title. A figure can name its sheet. Opened without a question, FinDet reviews the records and reports findings before asking anything.",
+    "affects": "Quick answers and folder summaries for workbooks with several sheets, for files with a company name or period above the headings, and for records kept in folders inside folders. Earlier work read only the first sheet and may have missed those records.",
+    "action": "verify",
+    "release": "1.6.0-rc.7",
+    "order": 16,
+    "engine_revision": 6,
+    "detect": "Run discover.py profile on the same folder. If it now lists sheets or files that the earlier answer did not use, ask the same question again and compare the figures."
   }
 ]
 ```

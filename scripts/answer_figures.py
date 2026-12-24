@@ -9,20 +9,21 @@ import ast
 import calendar
 import json
 import re
+import zipfile
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from answer_rows import (
     Difference, TotalLines, Trace, accounts, amount_columns, balance_leads, heading_unit, is_books, left_out_accounts, ledger_columns, money_held,
-    number as number, one_way, total_lines, trace_difference, unit_factor,
+    number as number, one_way, title_unit, total_lines, trace_difference, unit_factor,
 )
 from answer_wording import (
     QUOTED, RULE_DAY, DueSource, MonthRef, asks_overall, attached_months, claim_problems, claimed_span, direction_problems, due_date_problems,
@@ -31,7 +32,7 @@ from answer_wording import (
 )
 from due_dates import dates_in, due_dates, joined
 from finmath import CURRENCY_CODE_PATTERN, FinDataError, quantize_money, read_text_auto, round_fraction, sha256_file
-from map_table import _read_raw_table
+from map_table import _list_xlsx_sheets, _read_raw_table
 
 CHECK = "answer_figures"
 UNSTATED = "NOT STATED"
@@ -39,7 +40,7 @@ KINDS = ("amount", "count", "percent", "date")
 Row = dict[str, Any]
 # The date is in the records, but the words beside it match no record. No record contradicts it, so the agent is told and decides.
 _ADVICE = frozenset({"date_beside_other_words"})
-_KEYS = {"label", "from", "sum", "count", "column", "row", "where", "by", "calc", "assume", "why", "rule",
+_KEYS = {"label", "from", "sheet", "sum", "count", "column", "row", "where", "by", "calc", "assume", "why", "rule",
          "value", "kind", "decimals", "date_order", "gap", "months", "unit", "keep_rows"}
 # Unpaid leave in a payroll register is not an open list of bills.
 _OPEN_LIST = re.compile(r"outstanding|overdue|settled|unpaid(?!\s+leave)|\bage?ing\b", re.I)
@@ -47,7 +48,7 @@ _OPEN_FILE = re.compile(r"\bopen\b|outstanding|\bage?ing\b|unpaid|\b(?:receivabl
 _DUE_COLUMN = re.compile(r"\bdue|deadline|pay(?:able)?\s*(?:by|before|on)\b|last\s*(?:date|day)|promis|expir|renew|valid|matur|\bends?\b", re.I)
 _OTHER_DATE = re.compile(r"due|join|left|last|birth|expir|valid|start|end|promis|required", re.I)
 _NUMERIC_DATE = re.compile(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})")
-_NAMED_DATE = re.compile(r"(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s](\d{4})")
+_NAMED_DATE = re.compile(r"(\d{1,2})[-\s]([A-Za-z]{3})[a-z]*[-\s](\d{4}|\d{2})")
 _WORD_NUMBERS = {w: i for i, w in enumerate(
     ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], 1)}
 # Unit conversions only. Any other number is a figure and needs its own source.
@@ -83,23 +84,82 @@ def months_in(period: str) -> list[str]:
     return months
 
 
-@lru_cache(maxsize=128)
+_SHEET = re.compile(r"(.+\.xlsx)#(.+)", re.I)
+
+
+def split_sheet(path: Path) -> tuple[Path, str]:
+    """The file and the sheet behind a name such as 'Payroll.xlsx#May'. The first sheet goes by the name of the file alone."""
+    m = _SHEET.fullmatch(path.name)
+    return (path.with_name(m[1]), m[2]) if m and not path.is_file() else (path, "")
+
+
+def real_file(path: Path) -> Path:
+    return split_sheet(path)[0]
+
+
+def _sha(path: Path) -> str:
+    return sha256_file(real_file(path))
+
+
+class Layout(NamedTuple):
+    heading_row: int
+    titles: tuple[str, ...]
+
+
+@lru_cache(maxsize=512)
+def _read(path: str, digest: str) -> tuple[tuple[str, ...], tuple[Row, ...], Layout]:
+    book, sheet = split_sheet(Path(path))
+    raw = _read_raw_table(book, sheet=sheet, skip_rows=None, as_shown=True)
+    return (tuple(str(h) for h in raw["headers"]), tuple(raw["records"]),
+            Layout(int(raw["heading_row"]), tuple(text for _, text in raw["title_lines"])))
+
+
 def _load(path: str, digest: str) -> tuple[tuple[str, ...], tuple[Row, ...]]:
-    raw = _read_raw_table(Path(path), skip_rows=0)
-    return tuple(str(h) for h in raw["headers"]), tuple(raw["records"])
+    return _read(path, digest)[:2]
 
 
 def table(path: Path) -> tuple[tuple[str, ...], tuple[Row, ...]]:
-    return _load(str(path), sha256_file(path))
+    return _load(str(path), _sha(path))
 
 
-@lru_cache(maxsize=128)
+def layout(path: Path) -> Layout:
+    """Where the heading is, and the title lines above it."""
+    return _read(str(path), _sha(path))[2]
+
+
+@lru_cache(maxsize=512)
+def _sheets(path: str, digest: str) -> tuple[str, ...]:
+    try:
+        with zipfile.ZipFile(path) as book:
+            return tuple(name for name, _ in _list_xlsx_sheets(book))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile):
+        return ()
+
+
+def sheet_names(path: Path) -> tuple[str, ...]:
+    book = real_file(path)
+    return _sheets(str(book), _version(book)) if book.suffix.lower() == ".xlsx" else ()
+
+
+def subject(path: Path) -> str:
+    """What a table is about: the file name without its ending, and the sheet name when there are several sheets."""
+    book, sheet = split_sheet(path)
+    names = sheet_names(path)
+    return f"{book.stem} {sheet or names[0]}" if len(names) > 1 else book.stem
+
+
+def with_sheets(path: Path) -> list[Path]:
+    """One table for each sheet of a workbook. Any other file is one table."""
+    return [path, *(path.with_name(f"{path.name}#{name}") for name in sheet_names(path)[1:])]
+
+
+@lru_cache(maxsize=512)
 def _total_lines(path: str, digest: str) -> TotalLines:
     return total_lines(*_load(path, digest))
 
 
 def file_totals(path: Path) -> TotalLines:
-    return _total_lines(str(path), sha256_file(path))
+    return _total_lines(str(path), _sha(path))
 
 
 _LOOK: ContextVar[dict[Path, Any] | None] = ContextVar("one_look", default=None)
@@ -126,6 +186,7 @@ def _digest(path: str, stamp: tuple[int, ...]) -> str:
 def _version(path: Path) -> str:
     """Fingerprint used to date a file. The file is read again only after its size or change time moves."""
     seen = _LOOK.get()
+    path = real_file(path)
     if seen is not None and path in seen:
         return str(seen[path])
     s = path.stat()
@@ -154,7 +215,7 @@ def _text_date(text: str, order: str) -> date | None:
         if re.fullmatch(r"\d{4}-\d{2}", text):
             return date.fromisoformat(text + "-01")
         if m := _NAMED_DATE.fullmatch(text):
-            return date(int(m[3]), [a.casefold() for a in calendar.month_abbr].index(m[2].casefold()), int(m[1]))
+            return date(int(m[3]) + (2000 if len(m[3]) == 2 else 0), [a.casefold() for a in calendar.month_abbr].index(m[2].casefold()), int(m[1]))
         if (m := _NUMERIC_DATE.fullmatch(text)) and order:
             day, month = (m[1], m[2]) if order.casefold() == "dmy" else (m[2], m[1])
             return date(int(m[3]), int(month), int(day))
@@ -185,15 +246,53 @@ def file_dates(path: Path, order: str = "") -> tuple[str, str]:
     return next((h for h, _ in columns if not _OTHER_DATE.search(h)), ""), proven
 
 
+LARGEST = 4 * 1024 * 1024
+_TABLE_FILES = frozenset({".csv", ".tsv", ".xlsx", ".json", ".jsonl"})
+
+
+def listing(folder: Path) -> list[Path]:
+    """What a folder holds. One that may not be opened holds nothing, and discover.py names it."""
+    try:
+        return sorted(folder.iterdir())
+    except PermissionError:
+        return []
+
+
 def tables_in(folder: Path) -> list[Path]:
+    """Every table in one folder. Each sheet of a workbook is a table."""
     seen = _LOOK.get()
     if seen is not None and folder in seen:
         return list(seen[folder])
-    found = [p for p in sorted(folder.iterdir())
-             if p.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and not p.name.startswith(".")
-             and p.is_file() and not p.is_symlink() and p.stat().st_size <= 4 * 1024 * 1024][:80]
+    found = [t for p in listing(folder)
+             if p.suffix.lower() in _TABLE_FILES and not p.name.startswith((".", "~$"))
+             and p.is_file() and not p.is_symlink() and p.stat().st_size <= LARGEST for t in with_sheets(p)]
     if seen is not None:
         seen[folder] = found
+    return list(found)
+
+
+def _is_link(folder: Path) -> bool:
+    # Python 3.11 cannot name a Windows junction, but resolving one gives another place.
+    return folder.is_symlink() or folder.resolve() != folder.parent.resolve() / folder.name
+
+
+def folders_in(root: Path) -> list[Path]:
+    """The folder and every folder inside it, without hidden folders and links that lead elsewhere."""
+    seen = _LOOK.get()
+    key = root / "*"
+    if seen is not None and key in seen:
+        return list(seen[key])
+    found = []
+    waiting = [root]
+    while waiting:
+        folder = waiting.pop(0)
+        found.append(folder)
+        if len(found) > 500:
+            raise FinDataError(f"{root} holds more than 500 folders. Choose the folder with this company's records.")
+        waiting += [d for d in listing(folder) if d.is_dir() and not _is_link(d) and not d.name.startswith(".")]
+    found = [root, *sorted(found[1:])]
+    if seen is not None:
+        seen[key] = found
     return list(found)
 
 
@@ -215,7 +314,20 @@ def source_months(path: Path) -> list[str]:
     own = file_months(path)
     if own:
         return sorted(own)
+    if named := _sheet_month(path):
+        return [named]
     return list(_months_beside(tuple((str(p), _version(p)) for p in tables_in(path.parent))))
+
+
+def _sheet_month(path: Path) -> str:
+    """The month that a sheet is named after, such as 'May 2026' or 'May-26'."""
+    names = sheet_names(path)
+    if len(names) < 2:
+        return ""
+    m = re.fullmatch(r"\W*(" + "|".join(calendar.month_abbr[1:]) + r")[a-z]*[\s_'\u2019-]*(\d{4}|\d{2})\W*", split_sheet(path)[1] or names[0], re.I)
+    if not m:
+        return ""
+    return f"{int(m[2]) + (2000 if len(m[2]) == 2 else 0)}-{[a.casefold() for a in calendar.month_abbr].index(m[1].casefold()):02d}"
 
 
 @lru_cache(maxsize=64)
@@ -305,7 +417,8 @@ def _select(item: Row, headers: tuple[str, ...], rows: tuple[Row, ...], order: s
             numbers = {int(n) for n in (wanted if isinstance(wanted, list) else [wanted]) if str(n).isdigit()}
             chosen = [r for r in chosen if r["_source_row"] in numbers]
             if not numbers or len(chosen) != len(numbers):
-                raise FinDataError(f"{source} has no data row {wanted}. Count the heading as row 1.")
+                raise FinDataError(f"{source} has no data row {wanted}. Use the row number in the original file, counting title lines, the heading and blank rows."
+                                   + (f" The rows run from {rows[0]['_source_row']} to {rows[-1]['_source_row']}." if rows else ""))
     return chosen
 
 
@@ -341,8 +454,8 @@ def _row_currency(row: Row, column: str, headers: tuple[str, ...]) -> frozenset[
 @lru_cache(maxsize=256)
 def _file_currencies(path: str, digest: str) -> frozenset[frozenset[str]]:
     """Every currency shown by the amounts, headings and Currency column of one file."""
-    headers, rows = _load(path, digest)
-    seen = {_codes(m) for h in headers if (m := _HEADING_MARK.search(h.replace("_", " ")))}
+    headers, rows, above = _read(path, digest)
+    seen = {_codes(m) for h in (*headers, *above.titles) if (m := _HEADING_MARK.search(h.replace("_", " ")))}
     for row in rows:
         for header in headers:
             text = str(row.get(header) or "").strip()
@@ -355,7 +468,7 @@ def _file_currencies(path: str, digest: str) -> frozenset[frozenset[str]]:
 def _named_currency(source: str, root: Path, currency: str) -> Path:
     path = _find(source, root)
     headers, rows = table(path)
-    text = " ".join([*headers, *(str(v) for r in rows for k, v in r.items() if not k.startswith("_"))])
+    text = " ".join([*headers, *layout(path).titles, *(str(v) for r in rows for k, v in r.items() if not k.startswith("_"))])
     marks = {code for m in _HEADING_MARK.finditer(text) for code in _codes(m)}
     if currency not in marks and _CURRENCY_WORDS.get(currency, "\n") not in text.casefold():
         raise FinDataError(f"{path.name} does not state {currency}. Name a record that does in \"currency_from\", or set \"currency\" to \"not stated\".")
@@ -391,7 +504,7 @@ def _check_currency(entry: Row, group: list[Row], columns: list[str], headers: t
         if named and unmarked:
             entry.update(currency_path=str(named))
         return
-    inside = _file_currencies(str(path), sha256_file(path))
+    inside = _file_currencies(str(path), _sha(path))
     if len(inside) == 1:
         if currency not in next(iter(inside)):
             raise FinDataError(f"{path.name} shows {_code_name(next(iter(inside)))}, not {currency}. Correct \"currency\".")
@@ -400,7 +513,7 @@ def _check_currency(entry: Row, group: list[Row], columns: list[str], headers: t
     if not inside:
         for other in tables_in(path.parent):
             try:
-                for mark in _file_currencies(str(other), sha256_file(other)):
+                for mark in _file_currencies(str(other), _sha(other)):
                     beside.setdefault(mark, other)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
@@ -417,19 +530,28 @@ def _code_name(mark: frozenset[str]) -> str:
     return "USD" if "USD" in mark else "INR" if "INR" in mark else sorted(mark)[0]
 
 
-def _find(source: str, root: Path) -> Path:
+def _find(source: str, root: Path, sheet: str = "") -> Path:
     path = Path(source)
-    path = (path if path.is_absolute() else root / path).resolve()
+    path, named = split_sheet((path if path.is_absolute() else root / path).resolve())
+    if sheet and named and sheet.casefold() != named.casefold():
+        raise FinDataError(f"\"from\" names the sheet {named} and \"sheet\" names {sheet}. Give one.")
+    sheet = sheet or named
     if not path.is_relative_to(root.resolve()) or not path.is_file():
-        inside = [*tables_in(root), *(p for d in sorted(root.iterdir()) if d.is_dir() and not d.is_symlink()
-                                      and not d.name.startswith(".") for p in tables_in(d))]
-        same = [p for p in inside if p.name.casefold() == source.casefold()]
+        inside = list(dict.fromkeys(real_file(p) for p in all_tables(root)))
+        # Only a bare file name is looked up elsewhere. A path that is wrong must not turn into another month's file.
+        same = [p for p in inside if p.name.casefold() == path.name.casefold()] if not re.search(r"[\\/]", source) else []
         if len(same) != 1:
-            names = ", ".join(p.relative_to(root).as_posix() for p in (same or inside)[:60])
+            listed = ", ".join(p.relative_to(root).as_posix() for p in (same or inside)[:60])
             raise FinDataError(f"{'Choose one file' if same else f'No file {source!r} in the records folder'}. "
-                               f"Files there: {names or 'none, check the folder'}.")
+                               f"Files there: {listed or 'none, check the folder'}.")
         path = same[0].resolve()
-    return path
+    if not sheet:
+        return path
+    names = sheet_names(path)
+    index = next((i for i, n in enumerate(names) if n.casefold() == sheet.casefold()), None)
+    if index is None:
+        raise FinDataError(f"{path.name} has no sheet '{sheet}'. " + (f"Its sheets are: {', '.join(names)}." if names else "It is not a workbook with sheets."))
+    return path.with_name(f"{path.name}#{names[index]}") if index else path
 
 
 def _order_that_fits(values: list[str], months: list[str]) -> bool:
@@ -471,11 +593,21 @@ def _last_day(month: str) -> str:
     return f"{month}-{calendar.monthrange(int(month[:4]), int(month[5:]))[1]}"
 
 
+def _wanted_columns(item: Row) -> list[str]:
+    where = item.get("where")
+    named = item.get("sum") if isinstance(item.get("sum"), list) else [item.get("sum")]
+    return [str(c) for c in [*(named or []), item.get("column"), item.get("by"), *(where if isinstance(where, dict) else {})] if c]
+
+
 def _from_file(item: Row, root: Path, order: str, months: list[str], currency: str = UNSTATED, named: Path | None = None) -> list[Row]:
     # A rule such as 'Day 20 of the following month' gives the date for the month the figure names, or else for the reviewed month.
     month = next(reversed(months_in(str(item.get("months") or "")) or months), "")
-    path = _find(str(item["from"]), root)
+    path = _find(str(item["from"]), root, str(item.get("sheet") or ""))
     headers, rows = table(path)
+    others = [n for n in sheet_names(path)[1:] if table(path.with_name(f"{path.name}#{n}"))[1]] if not split_sheet(path)[1] else []
+    if others and any(str(c) not in headers and not any(_plain(h) == _plain(str(c)) for h in headers) for c in _wanted_columns(item)):
+        raise FinDataError(f"{path.name} has more than one sheet and the first, '{sheet_names(path)[0]}', does not have these columns. Add \"sheet\" with one of: "
+                           f"{', '.join(others)}. The first sheet has: {', '.join(headers)}.")
     dated, proven = file_dates(path, str(item.get("date_order") or order or ""))
     if not proven:
         proven = date_order([v for p in tables_in(path.parent) for v in _all_date_text(p)])
@@ -486,6 +618,8 @@ def _from_file(item: Row, root: Path, order: str, months: list[str], currency: s
     usable = tuple(r for r in rows if r["_source_row"] not in left_out)
     chosen = _select(item, headers, rows if "row" in item else usable, proven, path.name)
     notes = []
+    if others and not item.get("sheet") and "#" not in str(item["from"]):
+        notes.append(f"Read from the first sheet, '{sheet_names(path)[0]}'. {path.name} also has {', '.join(others[:12])}. Add \"sheet\" to choose.")
     if totals and "row" not in item:
         notes.append(f"Left out total line in row {', '.join(str(r['_source_row']) for r in totals)}.")
     if "sum" in item or "count" in item:
@@ -506,7 +640,7 @@ def _from_file(item: Row, root: Path, order: str, months: list[str], currency: s
     by_date = "row" in item or any(_column(c, headers, path.name) in date_columns for c in (item.get("where") or {}))
     filtered = "row" in item or any(_column(c, headers, path.name) == dated for c in (item.get("where") or {}))
     due_columns = [h for h in date_columns if _DUE_COLUMN.search(h.replace("_", " "))]
-    open_list = any(_OPEN_LIST.search(h.replace("_", " ")) for h in headers) or bool(_OPEN_FILE.search(path.stem.replace("_", " ")))
+    open_list = any(_OPEN_LIST.search(h.replace("_", " ")) for h in headers) or bool(_OPEN_FILE.search(subject(path).replace("_", " ")))
     name_column = _name_column(headers, rows)
     chosen_by = " ".join(f"{k} {v}" for k, v in (item.get("where") or {}).items())
     money = str(item.get("kind") or "amount") == "amount"
@@ -599,6 +733,12 @@ def _convert_unit(item: Row, entry: Row, currency: str) -> None:
     if len(headings) > 1:
         raise FinDataError(f"{entry['measure']} mixes amounts in different units. Give each column its own figure.")
     heading = headings.pop()
+    if not heading and (titled := title_unit(layout(Path(entry["path"])).titles)):
+        if stated.casefold() == "whole":
+            return
+        if not stated:
+            raise FinDataError(f"the title of {entry['file']} says its amounts are in {titled}. Add \"unit\": \"{titled}\", or \"unit\": \"whole\" if {entry['measure']} is not.")
+        heading = titled
     if not stated:
         if heading:
             raise FinDataError(f"{entry['measure']} in {entry['file']} is in {heading}. Add \"unit\": \"{heading}\" so that it is converted.")
@@ -1070,7 +1210,7 @@ def _own_months(leaf: Row) -> set[str]:
 
 
 def evidence_period(path: Path) -> str:
-    months = source_months(path)
+    months = sorted({m for p in with_sheets(real_file(path)) for m in source_months(p)})
     return months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}" if months else "Not dated"
 
 
@@ -1084,7 +1224,7 @@ def _out_of_period(entry: Row, periods: dict[str, str], months: list[str]) -> se
     """Months behind a figure when none of its rows, or none of its file, belongs to the reviewed period."""
     if not months or "path" not in entry:
         return set()
-    covered = months_in(periods.get(entry["path"], ""))
+    covered = source_months(Path(entry["path"])) if len(sheet_names(Path(entry["path"]))) > 1 else months_in(periods.get(entry["path"], ""))
     rows = entry["row_months"]
     if covered and not set(covered) & set(months):
         return set(rows or covered)
@@ -1247,7 +1387,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     if [{k: f.get(k) for k in ("label", "kind", "result")} for f in figures] != [
             {k: f.get(k) for k in ("label", "kind", "result")} for f in doc["figures"]]:
         issues.append({"kind": "figures_changed", "detail": "The saved figures differ from the original rows. Run the same command again."})
-    if unknown := sorted({Path(p).name for f in figures for p in (f.get("path"), f.get("currency_path")) if p and p not in registered}):
+    if unknown := sorted({Path(p).name for f in figures for p in (f.get("path"), f.get("currency_path")) if p and str(real_file(Path(p))) not in registered}):
         issues.append({"kind": "figures_changed", "detail": f"{', '.join(unknown)} is not registered in this case. Run quick_answer.py again."})
     by_label = {f["label"]: f for f in figures}
     periods = {path: str(ev.get("period") or "") for path, ev in registered.items()}
@@ -1400,7 +1540,7 @@ def _file_measures(path: Path) -> dict[str, Decimal]:
             continue
         if dated and re.search(r"balance", header, re.I) and len({r.get(dated) for r in rows}) > 1:
             result[header] = values[-1]
-        elif steady and not heading_unit(header):
+        elif steady and not heading_unit(header) and not title_unit(layout(path).titles):
             result[header] = sum(values, Decimal(0))
     return result
 
@@ -1492,9 +1632,10 @@ def _record_lines(path: Path) -> list[str]:
     """Rows that hold written terms, such as 'Returned within 7 days'."""
     try:
         headers, rows = table(path)
+        titles = layout(path).titles
     except (OSError, ValueError, KeyError, TypeError):
         return []
-    lines = (" ".join(str(r.get(h) or "") for h in headers) for r in rows[:2000])
+    lines = (*titles, *(" ".join(str(r.get(h) or "") for h in headers) for r in rows[:2000]))
     return [line for line in lines if QUOTED.search(line)]
 
 
@@ -1511,7 +1652,7 @@ def _mask_quoted(text: str, left: list[str], parts: list[tuple[int, str]], spoke
             continue
         known = any(quoted_from(sentence, m, source, shared=0 if owner_said(sentence) else 1) for source in spoken) if not m[2] else False
         if not known:
-            lines = lines if lines is not None else [line for p in registered for line in _record_lines(Path(p))]
+            lines = lines if lines is not None else [line for p in registered for t in with_sheets(Path(p)) for line in _record_lines(t)]
             known = any(quoted_from(sentence, m, line, shared=2) for line in lines)
         if known:
             left[start:end] = " " * (end - start)
@@ -1523,13 +1664,13 @@ def quoted_sources(text: str, root: Path, used: set[str]) -> list[Path]:
     paths = sorted(all_tables(root), key=lambda p: str(p) not in used)
     for sentence, m, _ in _quotes(text):
         source = next((p for p in paths if any(quoted_from(sentence, m, line, shared=2) for line in _record_lines(p))), None)
-        if source and source not in found:
-            found.append(source)
+        if source and real_file(source) not in found:
+            found.append(real_file(source))
     return found
 
 
 def all_tables(root: Path) -> list[Path]:
-    return [p for d in [root, *(d for d in sorted(root.iterdir()) if d.is_dir() and not d.is_symlink() and not d.name.startswith("."))] for p in tables_in(d)]
+    return [p for d in folders_in(root) for p in tables_in(d)]
 
 
 def _books_in(root: Path) -> tuple[list[Path], list[str]]:
@@ -1543,8 +1684,8 @@ def _books_in(root: Path) -> tuple[list[Path], list[str]]:
         if is_books(headers):
             books.append(path)
             held += money_held(headers, rows)
-    # A trial balance has one row for each account, so it comes before a journal.
-    return sorted(books, key=lambda p: not accounts(*table(p))), list(dict.fromkeys(held))
+    # A trial balance has one row for each account, so it comes before a journal. Opening balances show no result for the period.
+    return sorted(books, key=lambda p: (not accounts(*table(p)), "opening" in p.name.casefold())), list(dict.fromkeys(held))
 
 
 def overall_needs(root: Path) -> list[str]:
@@ -1620,8 +1761,7 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
             found.append(DueSource(date.fromisoformat(f["result"]), text, f["label"], calendar_entry,
                                    calendar_entry or bool(_DUE_COLUMN.search(f["measure"].replace("_", " "))) or "Worked out from" in " ".join(f["notes"]),
                                    bool(month and f.get("rule_month", month) < month)))
-    for ev in manifest.get("evidence", []):
-        path = Path(ev["resolved_path"])
+    for path in (t for ev in manifest.get("evidence", []) for t in with_sheets(Path(ev["resolved_path"]))):
         try:
             headers, rows = table(path)
             order = date_order([v for p in tables_in(path.parent) for v in _all_date_text(p)])
@@ -1638,7 +1778,7 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
                     days[d] = days.get(d, False) or listed or bool(_DUE_COLUMN.search(h.replace("_", " ")))
             if month:
                 days |= {d: True for m in RULE_DAY.finditer(text) if (d := rule_date(m, month))}
-            found += [DueSource(d, text[:400], path.stem, listed, is_due) for d, is_due in sorted(days.items())]
+            found += [DueSource(d, text[:400], subject(path), listed, is_due) for d, is_due in sorted(days.items())]
     return found
 
 
@@ -1701,18 +1841,19 @@ _DOCUMENT_NUMBER = re.compile(r"\b(?:invoices?|bills?|receipts?|vouchers?|orders
 _NUMBER_COLUMN = re.compile(r"invoice|bill|receipt|voucher|order|cheque|challan|\bno\b|number|\bref|document|\bid\b", re.I)
 
 
+def _registered_tables(paths: list[Path]) -> list[Path]:
+    return [t for p in paths if p.suffix.lower() in _TABLE_FILES and p.is_file() for t in with_sheets(p)]
+
+
 def _mask_account_codes(text: str, paths: list[Path]) -> str:
     """Blank out 'account 4000' or 'accounts 2100 + 2110' when a registered ledger has those account codes."""
     found = list(re.finditer(r"\b(?:accounts?|a/c)\s+(?:(?:nos?\.?|codes?)\s+)?\(?(\d{3,}(?:\s*(?:,|\+|/|and|&)\s*\d{3,})*)(?![\d,.]*\d)", text, re.I))
     if not found:
         return text
     codes: set[str] = set()
-    for path in paths:
-        if path.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and path.is_file():
-            try:
-                codes |= {code for code, *_ in accounts(*table(path))}
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+    for path in _registered_tables(paths):
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            codes |= {code for code, *_ in accounts(*table(path))}
     for m in reversed(found):
         for n in re.finditer(r"\d+", m[1]):
             if n[0] in codes:
@@ -1736,12 +1877,9 @@ def _mask_plain_numbers(text: str, paths: list[Path]) -> str:
     if not found:
         return text
     known: set[str] = set()
-    for path in paths:
-        if path.suffix.lower() in {".csv", ".tsv", ".xlsx", ".json", ".jsonl"} and path.is_file():
-            try:
-                headers, rows = table(path)
-            except (OSError, ValueError, KeyError, TypeError):
-                continue
+    for path in _registered_tables(paths):
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            headers, rows = table(path)
             known |= {str(r.get(h) or "").strip() for h in headers if _NUMBER_COLUMN.search(h.replace("_", " ")) for r in rows}
     for m in found:
         for n in re.finditer(r"\d+", m[1]):
@@ -1762,6 +1900,12 @@ def mask_record_references(text: str, paths: list[Path]) -> str:
         if path.suffix.lower() in {".csv", ".tsv", ".json", ".jsonl", ".txt"} and path.is_file() and path.stat().st_size <= 4 * 1024 * 1024:
             body = read_text_auto(path)[0].casefold()
             found |= {t for t in wanted - found if re.search(rf"(?<![\w/-]){re.escape(t)}(?![\w-])", body)}
+    for path in _registered_tables([p for p in paths if p.suffix.lower() == ".xlsx"]):
+        if wanted - found:
+            with suppress(OSError, ValueError, KeyError, TypeError):
+                headers, rows = table(path)
+                body = "\n".join(str(r.get(h) or "") for r in rows for h in headers).casefold()
+                found |= {t for t in wanted - found if re.search(rf"(?<![\w/-]){re.escape(t)}(?![\w-])", body)}
     for m in reversed(tokens):
         if m[0].casefold() in found:
             text = text[:m.start()] + " " * len(m[0]) + text[m.end():]

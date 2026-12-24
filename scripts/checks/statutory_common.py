@@ -61,6 +61,7 @@ _SCIENTIFIC_RE = re.compile(r"(\d)(?:[.,](\d+))?[eE]\+?(\d{1,2})")
 SIDE_FIELDS = ("side", "ledger_side", "type")
 CLAIMED_FIELDS = ("vat_reclaimed", "input_vat_reclaimed", "vat_claimed")
 VAT_ROUNDING = Decimal("0.05")  # Allows for VAT rounded on each line of an invoice, whatever its size.
+_HALF = Decimal("0.5")
 _ZERO = Decimal("0")
 _LARGEST_EXPONENT = 15  # Amounts of 1,000,000,000,000,000 or more are not real company records.
 _FINEST_EXPONENT = -30
@@ -83,6 +84,13 @@ def rule_on(rows: Sequence[dict[str, Any]], day: date) -> dict[str, Any] | None:
         and (row["effective_to"] is None or day <= date.fromisoformat(row["effective_to"]))
     ]
     return live[0] if len(live) == 1 else None
+
+
+def vat_allowance(net: Decimal, vat: Decimal, rate_pct: Decimal) -> Decimal:
+    """How far VAT may sit from net times rate through rounding. Books kept in whole units round both amounts by up to a half."""
+    if net == net.to_integral_value() and vat == vat.to_integral_value():
+        return _HALF + _HALF * rate_pct / 100
+    return VAT_ROUNDING
 
 
 # Labels

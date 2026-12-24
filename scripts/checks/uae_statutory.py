@@ -23,7 +23,7 @@ from checks.statutory_common import (
     OUTPUT,
     REVIEW_STATUS,
     SIDE_FIELDS,
-    VAT_ROUNDING,
+    vat_allowance,
     WHOLE_FILE,
     EntityIndex,
     FindingsBuilder,
@@ -238,7 +238,7 @@ class _Audit:
         expected = (rate,) if standard else (_ZERO_AMOUNT,) if known else (_ZERO_AMOUNT, rate)
         actual = vat / net * _HUNDRED
         # Compared in money, because a small percentage of a large invoice is a large amount.
-        if any(abs(quantize_money(net * option / _HUNDRED, self.currency) - vat) <= VAT_ROUNDING for option in expected):
+        if any(abs(quantize_money(net * option / _HUNDRED, self.currency) - vat) <= vat_allowance(net, vat, option) for option in expected):
             return
         shown = quantize_money(actual, self.currency)
         stated = f" recorded as '{treatment}'" if treatment else ""

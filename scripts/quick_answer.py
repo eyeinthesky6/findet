@@ -18,6 +18,7 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+import tax_position as tax
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
@@ -165,9 +166,27 @@ def run(request: Row) -> Row:
     asked = {"question": question, "rules": spoken, "records": str(records), "figures": request["figures"],
              "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or ""),
              "country": str(request.get("country") or "").strip().upper(), "differences": request.get("differences") or {}}
-    found, problems = figures.calculate(asked["figures"], records, currency=currency, period=str(request["period"]),
-                                        question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken),
-                                        country=asked["country"])
+    position = tax.position(records, str(request["period"]), currency=currency, country=asked["country"], order=asked["date_order"]) if tax.asks_tax(question) else None
+    if position:
+        # The tax figures are ready to use by name. A name the request already uses keeps its own meaning.
+        taken = {str(i.get("label") or "").strip().casefold() for i in asked["figures"] if isinstance(i, dict)}
+        added = [f for f in position.figures if f["label"].casefold() not in taken]
+    else:
+        added = []
+
+    def calculated() -> tuple[list[Row], list[Row]]:
+        return figures.calculate([*request["figures"], *added], records, currency=currency, period=str(request["period"]),
+                                 question=asked["question"], order=asked["date_order"], currency_from=asked["currency_from"], rules="\n".join(spoken),
+                                 country=asked["country"])
+
+    found, problems = calculated()
+    # The agent did not ask for the added figures, so one that cannot be calculated is a note and does not hold up the answer.
+    failed: dict[str, str] = {}
+    while broken := {f["label"]: p["detail"] for f in added for p in problems if p["detail"].startswith(f"Figure '{f['label']}':")}:
+        failed |= broken
+        added = [f for f in added if f["label"] not in broken]
+        found, problems = calculated()
+    asked["figures"] = [*request["figures"], *added]
     problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]
     known = {f["label"]: f for f in found}
     shown = {label: figures.shown(f, currency) for label, f in known.items()}
@@ -180,10 +199,15 @@ def run(request: Row) -> Row:
         about_rules["rule_not_saved"] = (
             f"The owner said '{words}', which sounds like a standing rule, and nothing was saved. Add \"remember\": {{\"short name\": \"the owner's exact words\"}}"
             + (". Use the name of a saved rule to replace it." if rules else "."))
+    if position:
+        about_rules["tax_check"] = [*position.facts, *(f"{detail} This ready figure is left out." for detail in failed.values())]
+    elif tax.asks_tax(question):
+        about_rules["tax_check"] = ["No table in this folder labels each row as a sale or a purchase with its tax, so the tax was not worked out. Say what is missing."]
+    needs = [*(figures.overall_needs(records) if asks_overall(question) else []), *(position.needs if position else [])]
     answer = str(request.get("answer") or "")
     if not answer.strip() or _is_placeholder(answer):
         return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
-                "before_you_answer": _questions(), **({"answer_must": figures.overall_needs(records)} if asks_overall(question) else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
+                "before_you_answer": _questions(), **({"answer_must": needs} if needs else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
     if not root:
@@ -195,6 +219,8 @@ def run(request: Row) -> Row:
         for name, rows in split.items():
             if absent := set(rows) - {label for _, _, label in placed}:
                 notes.append(f"The owner asked about each one. {len(absent)} of {len(rows)} in '{name}' are not in the answer. Write {{{name}}} to list them all.")
+    if position:
+        problems += tax.answer_problems(position, question, text, str(request["period"]), asked["differences"])
     used = dict.fromkeys(label for _, _, label in placed)
     working_shown = {label: figures.working(known[label], known, currency) for label in used}
     asked_for = {str(i.get("label") or "").strip().casefold() for i in asked["figures"] if isinstance(i, dict)}

@@ -26,6 +26,7 @@ from checks.statutory_common import (
     REVIEW_STATUS,
     SIDE_FIELDS,
     VAT_ROUNDING,
+    vat_allowance,
     EntityIndex,
     FindingsBuilder,
     Limitations,
@@ -429,9 +430,9 @@ class _Audit:
         options = self.expected_rates(row, treatment)
         self.question_electricity_rate(row, net, vat, treatment)
         wanted = [quantize_money(net * option / _HUNDRED, self.currency) for option in options]
-        if not options or any(abs(vat - amount) <= VAT_ROUNDING for amount in wanted):
+        if not options or any(abs(vat - amount) <= vat_allowance(net, vat, option) for amount, option in zip(wanted, options)):
             return
-        if side == INPUT and self.vehicle_deal(row) == "lease" and any(abs(vat - amount / 2) <= VAT_ROUNDING for amount in wanted):
+        if side == INPUT and self.vehicle_deal(row) == "lease" and any(abs(vat - amount / 2) <= vat_allowance(net, vat, option) for amount, option in zip(wanted, options)):
             return
         shown, known = quantize_money(vat / net * _HUNDRED, self.currency), len(options) == 1
         stated = f", recorded as '{str(first_supplied(row, *_TREATMENT_FIELDS)).strip()}'," if treatment else ""

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from uuid import uuid4
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,7 +15,8 @@ from typing import Any
 from case_manager import CaseError, _read_jsonl, append_journal_entry, read_json
 import finance_review
 from discover import inspect_sources
-from finance_close import ON_DEMAND, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file
+from jurisdictions import SUPPORTED_JURISDICTIONS
+from finance_close import ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
 from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, workspace_output_path
 
 
@@ -51,13 +53,13 @@ ROLES = {
     "payroll": Role("Payroll review", "Check approved payroll and final settlements against bank outflows.",
                     ("payroll",), ("controller-audit.md",)),
     "tax": Role("Tax and compliance", "Reconcile scoped statutory records and prepare the review queue.",
-                ("purchase_gst", "sales_gst", "tds"), ("gst-itc-reconciliation.md",),
+                tuple(TAX_COUNTRIES), ("gst-itc-reconciliation.md",),
                 ("verify_checks.py jurisdiction-plan", "verify_checks.py in-discover", "verify_checks.py statutory-audit",
                  "verify_checks.py uk-discover", "verify_checks.py uk-audit", "verify_checks.py uae-discover", "verify_checks.py uae-audit",
                  "verify_checks.py us-discover", "verify_checks.py us-audit")),
     "ca-cs": Role("CA/CS coordination and corporate governance",
                   "Prepare accounting and governance questions for the appropriate practitioner and track replies.",
-                  ("controller", "bank_to_books", "purchase_gst", "sales_gst", "tds"),
+                  ("controller", "bank_to_books", *TAX_COUNTRIES),
                   ("finance-department.md", "controller-audit.md", "gst-itc-reconciliation.md", "tasks-and-workflows.md"),
                   ("finance_tasks.py brief", "finance_tasks.py agenda", "finance_memory.py recall", "finance_resources.py find"),
                   "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
@@ -117,7 +119,11 @@ def _examples() -> dict[str, Objective]:
     return result
 
 
-OBJECTIVES = _examples()
+try:
+    OBJECTIVES = _examples()
+except (AttributeError, OSError, KeyError, TypeError, ValueError):
+    # Preset questions are optional. Reject requests for them until the file is restored.
+    OBJECTIVES = {}
 
 
 def question_arguments(command: argparse.ArgumentParser) -> None:
@@ -165,15 +171,25 @@ def objective_review(questions: dict[str, Objective], result: dict[str, Any]) ->
     return answers
 
 
-def _role_questions() -> dict[str, dict[str, str]]:
+def _role_questions(*, strict: bool = True) -> dict[str, dict[str, str]]:
     """The agent chooses the perspective. These prompts do not classify records or authorize actions."""
-    guidance = read_json(Path(__file__).resolve().parents[1] / "references" / "role-questions.json")
+    try:
+        guidance = read_json(Path(__file__).resolve().parents[1] / "references" / "role-questions.json")
+    except (OSError, ValueError):
+        if strict:
+            raise
+        return {}
     if not isinstance(guidance, dict):
+        if not strict:
+            return {}
         raise FinDataError("Check the installed role-questions.json.")
     fields = ("goal", "tradeoff", "question", "investigate", "pattern_test", "challenge", "follow_up", *ACTION_FIELDS)
     for key in ROLES:
         row = guidance.get(key)
         if not isinstance(row, dict) or any(not isinstance(row.get(k), str) or not row[k].strip() for k in fields):
+            if not strict:
+                guidance.pop(key, None)
+                continue
             raise FinDataError(f"Incomplete finance guidance for {key}. Check the installed role-questions.json.")
     return guidance
 
@@ -200,7 +216,8 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
                                       "options": WORKSTREAMS[name].options, "one_input_required": WORKSTREAMS[name].min_one_input}
                                 for name in role.workstreams}
         result[key] = detail
-    return {"roles": result, "coordinated_close_jurisdiction": "IN"}
+    return {"roles": result, "coordinated_close_jurisdictions": list(SUPPORTED_JURISDICTIONS),
+            "tax_workstreams": TAX_COUNTRIES}
 
 
 def _inspect(case_path: Path, inputs: list[Path]) -> dict[str, Any]:
@@ -257,7 +274,8 @@ def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, 
                 lead["source"] = item["receipt"]["path"]
                 if item["receipt"].get("sha256"):
                     lead["source_sha256"] = item["receipt"]["sha256"]
-                if item.get("answer") and (result.get("report") or {}).get("status") == "reviewed":
+                if (item.get("answer") and (result.get("report") or {}).get("status") == "reviewed"
+                        and result["report"]["review"].get("passed") is True):
                     lead["checked_summary"] = item["answer"]
             if item.get("dependency"):
                 lead["dependency"] = item["dependency"]
@@ -286,7 +304,10 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     role_ids = list(dict.fromkeys(roles)) if roles else [key for key, role in ROLES.items() if not selected or any(
         name in role.workstreams for name in selected
     )]
-    chosen = selected or list(role_workstreams)
+    chosen = selected or [name for name in role_workstreams if name not in TAX_COUNTRIES
+                          or name in close.modules or TAX_COUNTRIES[name] == close.scope["jurisdiction"]]
+    if roles and not chosen:
+        raise FinDataError("No matching workstream for these roles in this jurisdiction.")
     questions = {key: OBJECTIVES[key] for key in objectives or []}
     if inquiry:
         if not chosen:
@@ -328,12 +349,13 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     else:
         board = workspace_output_path("tasks.json", close.case)
         previous = {row["id"]: row for row in read_json(board)["tasks"]} if board.is_file() else {}
-        guidance = _role_questions()
+        guidance = _role_questions(strict=False)
         close.review_keys = {}
         pack = close.run(chosen, include_brief=with_brief)
         workstreams = pack["modules"]
         ready = (chosen and not _gaps(workstreams) and not pack["task_errors"] and not pack["open_findings"]
-                 and pack.get("report", {}).get("status") == "reviewed" and not pack["report"]["review"].get("warnings")
+                 and pack.get("report", {}).get("status") == "reviewed" and pack["report"]["review"].get("passed") is True
+                 and not pack["report"]["review"].get("warnings")
                  and pack.get("draft_outlook", {"status": "draft"})["status"] == "draft"
                  and pack["cfo_brief"]["status"] in {"checked", "not_requested"})
         result = {"status": "ready_for_role_review" if ready else pack["status"], "close_status": pack["status"],
@@ -349,7 +371,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
             "title": ROLES[key].title,
             "workstreams": [name for name in workstreams if name in ROLES[key].workstreams
                             or (key == "strategy" and name == "cash" and "forecast" in workstreams)],
-            "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams],
+            "available_on_demand": [name for name in ROLES[key].workstreams if name in ON_DEMAND and name not in workstreams
+                                    and TAX_COUNTRIES.get(name, close.scope["jurisdiction"]) == close.scope["jurisdiction"]],
         }
         for key in role_ids
     }
@@ -373,9 +396,43 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         result["needs_cfo_review"] = sorted({row["decision_id"] for row in pending_decisions})
         if pending_decisions:
             result["status"] = "open"
+        verified = None
+        if close.repair_ref:
+            module = workstreams[selected[0]]
+            if (module["status"] in {"checked", "needs_review"} and not result["task_errors"]
+                    and (result.get("report") or {}).get("status") == "reviewed"
+                    and result["report"]["review"].get("passed") is True
+                    and all(c["status"] in {"checked", "needs_review"} and c.get("receipt")
+                            and not any(g.get("kind") == "check_input_scope_unverified" for g in c.get("coverage", []))
+                            for c in module.get("accounts", [module]))):
+                verified = close.repair_ref
+                result["verified_repair"] = verified
+        defects = []
+        for name, item in workstreams.items():
+            failed = next((c for c in item.get("accounts", [item]) if c.get("tool_defect")), None)
+            if failed and name not in close.holds:
+                defects.append(_defect(name, "runtime", failed["reason"]))
+        repairs = [issue for issue in close.holds.values() if issue["ref"] != verified] + defects
+        result["repair_first"] = repairs
+        if repairs:
+            result["status"] = "open"
         for key, role in role_details.items():
+            if key not in guidance:
+                result["status"] = "open"
+                result["task_errors"][key] = {"status": "error", "reason": "Repair the installed role guidance."}
+                role["handover"] = {"from_role": key, "repair_first": [result["task_errors"][key]],
+                                    "open": [], "authority": "No guidance available. Check individual receipts."}
+                continue
             role["owner_review"] = _owner_review(role["workstreams"], result, previous, guidance[key],
                                                   include_brief=key == "cfo")
+            role["handover"] = {
+                "from_role": key, "handoff": guidance[key]["handoff"],
+                "repair_first": [repair for repair in repairs if key in repair["roles"]],
+                "open": [{**lead, "shared_with": [k for k, other in ROLES.items()
+                                                  if k != key and lead["workstream"] in other.workstreams]}
+                         for lead in role["owner_review"]["needs_attention"]],
+                "authority": "Review only. No new access or action permission.",
+            }
         result["review_keys"] = close.review_keys
         if review_days is not None:
             result["review_days"] = review_days
@@ -390,7 +447,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         append_journal_entry(close.case, {"action": "analysis", "tool": "finance_department.py",
                                          "roles": {key: role["workstreams"] for key, role in role_details.items()},
-                                         "review_events": leads,
+                                         "review_events": leads, "defects": defects, "verified_repair": verified,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
                                          "status": result["status"],
@@ -418,14 +475,25 @@ def _receipt_index(result: dict[str, Any]) -> dict[str, Any]:
         "review_limits": {key: role["review_limit"] for key, role in result["roles"].items() if "review_limit" in role},
         "workstreams": {key: item.get("status", "see_receipt") for key, item in result["workstreams"].items()},
         "attention_by_workstream": attention,
+        "repair_first": result.get("repair_first", []),
+        **({"verified_repair": result["verified_repair"]} if result.get("verified_repair") else {}),
         "options_to_compare": len(result["needs_cfo_review"]),
         **({"cfo_review": result["cfo_review"]} if "cfo_review" in result else {}),
         "task_error_count": len(result["task_errors"]),
         "report_status": report.get("status", "unavailable"),
         "review_passed": review.get("passed"),
-        "warning_count": len(review["warnings"]) if "warnings" in review else None,
-        "next": "Read selected roles.<role>.owner_review and supporting records in the receipt before concluding.",
+        "warning_count": len(review["warnings"]) if isinstance(review.get("warnings"), list) else None,
+        "next": ("Resolve the reported defects before using affected checks." if result.get("repair_first") else
+                 "Read selected roles.<role>.owner_review and supporting records in the receipt before concluding."),
     }
+
+
+def _defect(name: str, reporter: str, reason: str) -> dict[str, Any]:
+    if not reason.strip() or len(reason) > 500:
+        raise FinDataError("Give a short reproducible defect description without private records.")
+    return {"workstream": name, "reported_by": reporter, "ref": uuid4().hex, "reason": reason.strip(),
+            "roles": [key for key, role in ROLES.items() if name in role.workstreams],
+            "action": "Repair the tool, rerun this module with --repair-ref and verify the result."}
 
 
 def _saved_output(path: str, digest: str, root: Path) -> Path:
@@ -458,6 +526,13 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
             outputs = entry["outputs"]
             path = _saved_output(outputs["out_file"], outputs["out_sha256"], root)
             doc = read_json(path)
+            if (not isinstance(doc.get("workstreams"), dict) or not isinstance(doc.get("roles"), dict)
+                    or not isinstance(doc.get("review_days", {}), dict) or not isinstance(doc.get("review_keys", {}), dict)
+                    or not isinstance(doc.get("report") or {}, dict)
+                    or not isinstance((doc.get("report") or {}).get("review") or {}, dict)
+                    or any(not isinstance(row, dict) or not isinstance(row.get("workstreams"), list)
+                           for row in doc["roles"].values())):
+                raise ValueError("Incomplete department receipt.")
             when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
             if when > now or doc["scope"] != scope or doc["company_id"] != company:
                 raise ValueError("Check the original case scope and timestamp.")
@@ -479,8 +554,16 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
             latest.setdefault(name, current)
             for role in roles:
                 history[role].setdefault(name, current)
-            item = doc["workstreams"][name]
+            item = doc["workstreams"].get(name)
+            if not isinstance(item, dict) or not item.get("status") or type(interval) is not int or interval < 1:
+                continue
             checks = item.get("accounts", [item])
+            if (not isinstance(checks, list) or not checks or any(
+                    not isinstance(c, dict) or not c.get("status") or type(c.get("findings", 0)) is not int for c in checks)):
+                continue
+            if any(c.get("tool_defect") for c in checks):
+                current.update(state="repair_first", result="error")
+                continue
             if any(c["status"] not in {"checked", "needs_review"} for c in checks):
                 current["state"] = "not_applicable" if item["status"] == "not_applicable" else "incomplete"
                 current["result"] = item["status"]
@@ -511,6 +594,11 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
                 if "last_checked_at" not in last:
                     history[role][name] = {**last, "last_checked_at": entry["timestamp"],
                                            "last_checked_receipt": str(path)}
+    for name, issue in open_repairs(case).items():
+        hold = {"state": "repair_first", "defect": issue}
+        latest[name] = {**latest.get(name, {}), **hold}
+        for owner in issue["roles"]:
+            history[owner][name] = {**history[owner].get(name, {}), **hold}
     return latest, history
 
 
@@ -538,8 +626,12 @@ def department_history(case: Path, company: str, scope: dict[str, Any], *,
         }
         if not brief:
             summary[key]["checks"] = {name: checks.get(name, {"state": "never_run"}) for name in ROLES[key].workstreams}
+    repairs = list({state["defect"]["ref"]: state["defect"] for key in summary
+                    for state in history[key].values() if state.get("defect")}.values())
     return {"period": scope["period"], "roles": summary, "without_completed_checks": unrun,
-            "next": "Check coverage with the current plan for changed evidence and work still due."}
+            "repair_first": repairs,
+            "next": ("Resolve reported defects first. Continue independent checks only." if repairs else
+                     "Check coverage with the current plan for changed evidence and work still due.")}
 
 
 def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
@@ -556,7 +648,11 @@ def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
     roles: dict[str, Any] = {}
     for name, item in items.items():
         item.update(latest.get(name, {"state": "never_run"}))
-        if name not in close.modules:
+        if item.get("defect"):
+            continue
+        if item["status"] == "not_applicable":
+            item["state"] = "not_applicable"
+        elif name not in close.modules:
             item["state"] = "unmapped"
         elif item["status"] not in {"inputs_present", "depends_on"} and not item.get("partial_check"):
             item["state"] = item["status"]
@@ -594,6 +690,7 @@ def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
     values = set(intervals.values())
     return {"company_id": close.company, "scope": close.scope, "roles": roles, "review_days": intervals,
             "days": next(iter(values), days or 30) if len(values) <= 1 else None,
+            "repair_first": sorted(name for name, item in latest.items() if item["state"] == "repair_first"),
             "run_modules": close.workstreams(list(due)) if due else [], "workstreams": items}
 
 
@@ -604,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     inspect = sub.add_parser("inspect", help="Preview authorized inputs without guessing their business meaning.")
     inspect.add_argument("--case-dir", type=Path, required=True)
     inspect.add_argument("--input", type=Path, required=True, action="append")
-    scan = sub.add_parser("coverage", help="Find checks due across roles for one India monthly case.")
+    scan = sub.add_parser("coverage", help="Find checks due across roles for one scoped monthly case.")
     scan.add_argument("--case-dir", type=Path, required=True)
     scan.add_argument("--plan", type=Path, required=True)
     scan.add_argument("--days", type=int, help="Review interval for this run. Defaults to the saved interval or 30 days.")
@@ -614,6 +711,12 @@ def main(argv: list[str] | None = None) -> int:
     history.add_argument("--role", action="append", choices=tuple(ROLES))
     history.add_argument("--brief", action="store_true")
     run = sub.add_parser("run", help="Run the whole monthly close or a selected role or module.")
+    flag = sub.add_parser("flag-defect", help="Hold a broken workstream for repair across the case.")
+    flag.add_argument("--case-dir", type=Path, required=True)
+    flag.add_argument("--role", required=True, choices=tuple(ROLES))
+    flag.add_argument("--module", required=True, choices=tuple(WORKSTREAMS))
+    flag.add_argument("--reason", required=True)
+    run.add_argument("--repair-ref", help="Verify a repair with one targeted module rerun.")
     run.add_argument("--brief", action="store_true", help="Print a small index and save the complete receipt.")
     for command in (sub.add_parser("plan", help="Report which workstreams have inputs without executing checks."), run):
         command.add_argument("--case-dir", type=Path, required=True)
@@ -631,9 +734,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "catalog":
             result = catalog(list(dict.fromkeys(args.role)), brief=args.brief)
             if args.objectives:
+                if not OBJECTIVES:
+                    raise FinDataError("Repair the installed owner-questions.json before using preset questions.")
                 result = {"objectives": {key: obj.question if args.brief else vars(obj) for key, obj in OBJECTIVES.items()}}
         elif args.command == "inspect":
             result = _inspect(args.case_dir, args.input)
+        elif args.command == "flag-defect":
+            close = FinanceClose(args.case_dir)
+            issue = _defect(args.module, args.role, args.reason)
+            append_journal_entry(close.case, {"action": "defect", "tool": "finance_department.py",
+                                             "defects": [issue], "status": "repair_first",
+                                             "summary": f"{args.role} requested repair of {args.module}."})
+            result = {"repair_first": [issue]}
         elif args.command == "history":
             close = FinanceClose(args.case_dir)
             result = department_history(close.case, close.company, close.scope, brief=args.brief, roles=args.role)
@@ -646,6 +758,11 @@ def main(argv: list[str] | None = None) -> int:
                 result["run"] = _receipt_index(executed)
         else:
             close = FinanceClose(args.case_dir, args.plan, run_key=args.run_key)
+            if args.command == "run" and args.repair_ref:
+                if (len(args.module) != 1 or args.role or args.objective or args.run_key
+                        or close.holds.get(args.module[0], {}).get("ref") != args.repair_ref):
+                    raise FinDataError("Use the current repair reference with only its affected module.")
+                close.repair_ref = args.repair_ref
             if args.run_key and args.command == "run" and (close.directory / "department.json").exists():
                 raise FinDataError("This workflow revision has a saved receipt. Resume it through finance operations.")
             result = department(close, args.role, args.module, preview=args.command == "plan", objectives=args.objective,

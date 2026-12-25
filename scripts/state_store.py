@@ -28,7 +28,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from checks.process_gaps import CONTROL_GAP_TYPES
+from checks import CONTROL_GAP_TYPES
 from finmath import (FinDataError, atomic_write_text, parse_decimal, parse_optional_decimal, quantize_money,
                      require_amount_currency, sha256_file, workspace_write_path)
 

@@ -53,41 +53,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, require_case_task, resolve_case_store_settings, resolve_prior_finance_case
-from checks.ar_close import check_ar_close_controls
-from checks.bank_activity import check_bank_activity
-from checks.bank_close import check_bank_close
-from checks.bank_patterns import check_bank_patterns
-from checks.bank_register import check_bank_register, check_cross_border_transfers, forecast_movements
-from checks.bank_review import check_bank_review
-from checks.collections import check_customer_collections
-from checks.completeness import check_completeness_and_controls
-from checks.controller import check_controller_audit
-from checks.dashboard_review import check_dashboard_review
-from checks.delta_watch import check_delta_watchlist
-from checks.discrepancies import check_amount_qty_rate
-from checks.duplicates import check_duplicates
-from checks.asset_continuity import CONTINUITY_WINDOWS, check_asset_continuity, parse_continuity_window
-from checks.finance_ops import CASH_TIMING_REVISION, check_cfo_cashflow_forecast, check_declarative_rules, check_finance_ops_summary
-from checks.forensics import check_forensic_red_flags
-from checks.fpa_marketplace import check_fpa_and_marketplace
-from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
-from checks.invoice_forensics import check_invoice_forensics
-from checks.matching import check_invoice_payment_matching
-from checks.payroll import check_payroll_reconciliation
-from checks.process_gaps import check_process_gaps
-from checks.profitability import check_profitability
-from checks.operational_intake import load_operational_packet
-from checks.operational_review import check_operational_review
-from checks.procurement import check_procurement_bids
-from checks.register import check_register_reconciliation
-from checks.statutory_caro import check_statutory_caro_audit
-from checks.tax_crossfile import check_tax_crossfile_reconciliation
-from checks.treasury_inventory import check_treasury_and_inventory
-from checks.uae_statutory import check_uae_statutory_audit
-from checks.uk_statutory import check_uk_statutory_audit
-from checks.us_statutory import check_us_statutory_audit
-from checks.working_capital import check_working_capital
-from checks.vendors import check_vendor_beneficiaries
 from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
@@ -651,6 +616,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
     date_fmt = args.date_format
     review_jurisdiction = getattr(args, "review_jurisdiction", None) or ""
     if args.command == "bank-activity":
+        from checks.bank_activity import check_bank_activity
+
         return check_bank_activity(
             load_records(args.input), positive_means=args.positive_means, movement_id_field=args.movement_id_field,
             default_currency=str(default_cur or ""), date_format=date_fmt,
@@ -660,6 +627,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             printed_debits=args.printed_debits, printed_credits=args.printed_credits, totals_row=args.totals_row,
         )
     if args.command == "bank-patterns":
+        from checks.bank_patterns import check_bank_patterns
+
         _require_distinct_inputs(*args.bank_statements, args.return_expectations, args.bank_coverage, args.owned_accounts)
         return check_bank_patterns(
             [row for path in args.bank_statements for row in load_records(path)],
@@ -670,6 +639,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""), date_format=date_fmt,
         )
     if args.command == "bank-close":
+        from checks.bank_close import check_bank_close
+
         _require_distinct_inputs(args.bank_statement, args.cash_book, args.close_balances, args.timing_items, args.previous_close, args.vouchers)
         balances = load_records(args.close_balances)
         timing = load_records(args.timing_items) if args.timing_items else []
@@ -688,6 +659,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             }
         return {**result, "original_evidence_files": originals}
     if args.command == "bank-register":
+        from checks.bank_register import check_bank_register
+
         _require_distinct_inputs(*args.bank_statements, args.owned_accounts, args.statement_controls)
         return check_bank_register(
             [row for path in args.bank_statements for row in load_records(path)], load_records(args.owned_accounts),
@@ -696,6 +669,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             supplied_files={Path(path).name for path in args.bank_statements},
         )
     if args.command == "cross-border-transfers":
+        from checks.bank_register import check_cross_border_transfers
+
         _require_distinct_inputs(*args.bank_statements, args.owned_accounts, args.settlements)
         return check_cross_border_transfers(
             [row for path in args.bank_statements for row in load_records(path, include_input_identity=True)],
@@ -705,6 +680,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt, transfer_days=args.transfer_days,
         )
     if args.command == "bank-review":
+        from checks.bank_review import check_bank_review
+
         _require_distinct_inputs(args.cash_register, args.bill_lines, args.rates, args.renewals, args.invoice_summaries)
         document, receipt = _read_cash_register(args.cash_register, args.case_dir) if args.cash_register else (None, None)
         review = check_bank_review(
@@ -717,11 +694,16 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         )
         return {**review, "cash_register_source": receipt} if receipt is not None else review
     if args.command == "procurement":
+        from checks.procurement import check_procurement_bids
+
         _require_distinct_inputs(args.bids, args.awards)
         return check_procurement_bids(
             load_records(args.bids), awards=load_records(args.awards) if args.awards else None, date_format=date_fmt,
         )
     if args.command == "operational-review":
+        from checks.operational_intake import load_operational_packet
+        from checks.operational_review import check_operational_review
+
         if args.evidence_packet:
             if not args.case_dir or args.operational_proof:
                 raise FinDataError("Use --case-dir with --evidence-packet and include any proof inside the packet.")
@@ -740,6 +722,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             as_of=parse_date(args.as_of_date, fmt=date_fmt), date_format=date_fmt,
         )
     if args.command == "asset-continuity":
+        from checks.asset_continuity import CONTINUITY_WINDOWS, check_asset_continuity, parse_continuity_window
+
         paths = (args.asset_purchases, args.asset_register, args.asset_usage, args.open_payables, args.operating_dependencies)
         _require_distinct_inputs(*paths)
         purchases, assets, usage, payables, dependencies = [load_records(p) if p else [] for p in paths]
@@ -754,6 +738,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "register":
+        from checks.register import check_register_reconciliation
+
         _require_distinct_inputs(args.pos_events, args.bookings, args.settlements, args.return_evidence)
         return check_register_reconciliation(
             load_records(args.pos_events),
@@ -766,6 +752,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""), date_format=date_fmt,
         )
     if args.command == "duplicates":
+        from checks.duplicates import check_duplicates
+
         duplicate_input: dict[str, str] = {}
         records = load_records(args.input, input_snapshot=duplicate_input)
         result = check_duplicates(
@@ -780,6 +768,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         result["comparison_source"] = duplicate_input
         return result
     if args.command == "match":
+        from checks.matching import check_invoice_payment_matching
+
         if not (args.invoices or args.payments):
             raise FinDataError("Supply --invoices, --payments, or both for invoice-to-payment matching.")
         rates = (
@@ -806,6 +796,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         result["comparison_source"] = payment_input
         return result
     if args.command == "vendors":
+        from checks.vendors import check_vendor_beneficiaries
+
         return check_vendor_beneficiaries(
             load_records(args.vendors),
             load_records(args.payments) if args.payments else [],
@@ -816,6 +808,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             jurisdiction=review_jurisdiction,
         )
     if args.command == "completeness":
+        from checks.completeness import check_completeness_and_controls
+
         if not any((args.invoices, args.payments, args.purchase_orders, args.goods_receipts)):
             raise FinDataError(
                 "Supply at least one input (--invoices, --payments, --purchase-orders, or --goods-receipts) for completeness check."
@@ -840,6 +834,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             jurisdiction=review_jurisdiction,
         )
     if args.command == "discrepancies":
+        from checks.discrepancies import check_amount_qty_rate
+
         return check_amount_qty_rate(
             load_records(args.invoice_lines),
             invoices=load_records(args.invoices) if args.invoices else None,
@@ -853,6 +849,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "gst-itc":
+        from checks.gst_reconcile import check_gst_itc_reconciliation, load_gstr2b_records
+
         if args.receipt_evidence:
             _require_distinct_inputs(args.books, args.gstr2b, args.receipt_evidence)
         return check_gst_itc_reconciliation(
@@ -868,6 +866,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             screen_blocked_credits=not args.no_blocked_credit_screen,
         )
     if args.command == "spend-summary":
+        from checks.finance_ops import check_finance_ops_summary
+
         th = (profile.get("investigation_thresholds") or {}) if profile else {}
         cash_lim, cash_cur = _resolve_monetary_threshold(args.cash_daily_limit, profile, "cash_daily_limit")
         cash_receipt_lim, cash_receipt_cur = _resolve_monetary_threshold(args.cash_receipt_daily_limit, profile, "cash_receipt_daily_limit")
@@ -908,6 +908,9 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             jurisdiction=review_jurisdiction,
         )
     if args.command == "cfo-cashflow":
+        from checks.bank_register import forecast_movements
+        from checks.finance_ops import check_cfo_cashflow_forecast
+
         if not any((args.input, args.cash_register, args.open_invoices)):
             raise FinDataError(
                 "Supply at least one input (--input, --cash-register or --open-invoices) for cfo-cashflow forecast."
@@ -973,6 +976,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             result["cash_register_source"] = forecast_receipt
         return result
     if args.command == "custom-rules":
+        from checks.finance_ops import check_declarative_rules
+
         recipe_path = _resolve_recipe_path(args.recipe, getattr(args, "profile_dir", ""))
         return check_declarative_rules(
             load_records(args.input),
@@ -981,6 +986,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "forensics":
+        from checks.forensics import check_forensic_red_flags
+
         if not any((args.payments, args.vendors, args.employees, args.inflows, args.journals)):
             raise FinDataError(
                 "Supply at least one input (--payments, --vendors, --employees, --inflows, or --journals) for forensics check."
@@ -1010,6 +1017,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             jurisdiction=review_jurisdiction,
         )
     if args.command == "controller":
+        from checks.controller import check_controller_audit
+
         if not any((args.trial_balance, args.pnl, args.balance_sheet)):
             raise FinDataError(
                 "Supply at least one input (--trial-balance, --pnl, or --balance-sheet) for controller check."
@@ -1031,6 +1040,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""),
         )
     if args.command == "invoice-forensics":
+        from checks.invoice_forensics import check_invoice_forensics
+
         return check_invoice_forensics(
             invoices=load_records(args.invoices) if args.invoices else None,
             doc_paths=_invoice_doc_paths(args),
@@ -1040,6 +1051,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "payroll":
+        from checks.payroll import check_payroll_reconciliation
+
         _require_distinct_inputs(args.payroll_register, args.bank_payments)
         if args.payroll_register and args.bank_payments and sha256_file(Path(args.payroll_register).expanduser()) == sha256_file(Path(args.bank_payments).expanduser()):
             raise FinDataError("The bank export is a copy of the payroll register. Supply separate payout records.")
@@ -1058,6 +1071,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             jurisdiction=review_jurisdiction,
         )
     if args.command == "tax-crossfile":
+        from checks.tax_crossfile import check_tax_crossfile_reconciliation
+
         return check_tax_crossfile_reconciliation(
             sales_register=load_records(args.sales_register) if args.sales_register else None,
             gstr1_rows=load_records(args.gstr1) if args.gstr1 else None,
@@ -1071,6 +1086,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "ar-close":
+        from checks.ar_close import check_ar_close_controls
+
         return check_ar_close_controls(
             ar_receipts=load_records(args.ar_receipts) if args.ar_receipts else None,
             ar_credit_notes=load_records(args.ar_credit_notes) if args.ar_credit_notes else None,
@@ -1084,6 +1101,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "fpa-audit":
+        from checks.fpa_marketplace import check_fpa_and_marketplace
+
         if args.require_paired_budget:
             if not args.budget or not args.actual:
                 raise FinDataError("Supply both the scoped budget and the actuals for a paired comparison.")
@@ -1103,6 +1122,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "collections-close":
+        from checks.collections import check_customer_collections
+
         if not args.scope_json:
             raise FinDataError("Confirm the entity, period, jurisdiction and currency for customer collections using --scope-json.")
         _require_distinct_inputs(args.ar_invoices, args.ar_receipts, args.receipt_allocations, args.bank_credits)
@@ -1112,6 +1133,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""),
         )
     if args.command == "working-capital":
+        from checks.working_capital import check_working_capital
+
         if not args.scope_json:
             raise FinDataError("Confirm the entity, currency, jurisdiction and month for working-capital review using --scope-json.")
         config = load_json_object(args.scope_json)
@@ -1122,12 +1145,16 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             currency=str(default_cur or ""),
         )
     if args.command == "dashboard-review":
+        from checks.dashboard_review import check_dashboard_review
+
         if not args.scope_json:
             raise FinDataError("Confirm the review scope for dashboard metrics using --scope-json.")
         _require_distinct_inputs(args.reported_metrics, args.metric_controls)
         return check_dashboard_review(load_records(args.reported_metrics, include_input_identity=True),
                                       load_records(args.metric_controls, include_input_identity=True))
     if args.command == "profitability":
+        from checks.profitability import check_profitability
+
         if not args.scope_json:
             raise FinDataError("Confirm entity, period, jurisdiction and currency for profitability using --scope-json.")
         _require_distinct_inputs(args.profitability_entries, args.profitability_controls, args.shared_allocations)
@@ -1137,6 +1164,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             load_records(args.shared_allocations) if args.shared_allocations else [], currency=str(default_cur or ""),
         )
     if args.command == "statutory-audit":
+        from checks.statutory_caro import check_statutory_caro_audit
+
         _require_distinct_inputs(args.transactions, args.relationship_register, args.rpt_approvals)
         return check_statutory_caro_audit(
             transactions=load_records(args.transactions) if args.transactions else None,
@@ -1153,6 +1182,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "treasury-audit":
+        from checks.treasury_inventory import check_treasury_and_inventory
+
         return check_treasury_and_inventory(
             brs_items=load_records(args.brs_items) if args.brs_items else None,
             fx_open_items=load_records(args.fx_open_items) if args.fx_open_items else None,
@@ -1171,6 +1202,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "check-delta":
+        from checks.delta_watch import check_delta_watchlist
+
         wcols = [c.strip() for c in args.watch_cols.split(",") if c.strip()] if args.watch_cols else None
         return check_delta_watchlist(
             load_records(args.current),
@@ -1179,6 +1212,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             watch_cols=wcols,
         )
     if args.command == "uk-audit":
+        from checks.uk_statutory import check_uk_statutory_audit
+
         return check_uk_statutory_audit(
             vat_books=load_records(args.vat_books) if args.vat_books else None,
             vat_return=load_records(args.vat_return) if args.vat_return else None,
@@ -1192,6 +1227,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "uae-audit":
+        from checks.uae_statutory import check_uae_statutory_audit
+
         return check_uae_statutory_audit(
             vat_books=load_records(args.vat_books) if args.vat_books else None,
             vat_return=load_records(args.vat_return) if args.vat_return else None,
@@ -1204,6 +1241,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             date_format=date_fmt,
         )
     if args.command == "us-audit":
+        from checks.us_statutory import check_us_statutory_audit
+
         _require_distinct_inputs(args.vendors, args.vendor_payments)
         _require_distinct_inputs(args.sales_tax_books, args.sales_tax_returns)
         _require_distinct_inputs(args.payroll_register, args.form_941_payments, args.form_941_returns)
@@ -1233,6 +1272,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             records=sample_rows,
         )
     if args.command == "process-gaps":
+        from checks.process_gaps import check_process_gaps
+
         return check_process_gaps(
             payments=load_records(args.payments) if args.payments else None,
             invoices=load_records(args.invoices) if args.invoices else None,
@@ -1638,6 +1679,8 @@ def _resolve_check_cache_context(
     if getattr(args, "profile_dir", ""):
         profile_rules = load_profile(args.profile_dir) or {}
     coa_roles_policy = _resolve_coa_roles(args, profile_rules) if args.command in {"completeness", "controller", "ar-close", "forensics"} else None
+    if args.command == "cfo-cashflow":
+        from checks import CASH_TIMING_REVISION
     policy_rules = {
         "findet_version": FINDET_VERSION,
         **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),

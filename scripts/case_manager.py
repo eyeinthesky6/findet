@@ -72,14 +72,7 @@ from finmath import (
     workspace_write_path,
     workspace_write_scope,
 )
-from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
-from checks.payout_reassessment import assess_payout
-from checks.process_gaps import CONTROL_GAP_TYPES
-from checks.supplier_credit import REF as CREDIT_REF
-from checks.supplier_credit import SCOPE_FIELDS as CREDIT_SCOPE_FIELDS
-from checks.supplier_credit import SOURCE_FIELDS as CREDIT_SOURCE_FIELDS
-from checks.supplier_credit import SOURCE_TYPES as CREDIT_SOURCE_TYPES
-from checks.supplier_credit import assess_supplier_credit, credit_date
+from checks import CONTROL_GAP_TYPES, CREDIT_SOURCE_TYPES
 from founder_report import (
     CASH_PROJECTIONS,
     COMMON_CAUSE_OUTCOMES,
@@ -711,9 +704,9 @@ def cmd_init(args: argparse.Namespace, *, finish_interrupted: bool = False) -> d
         if not all(str(v or "").strip() for v in (args.scope_json, args.store_dir, args.company_id)):
             raise CaseError("Supply --scope-json, --store-dir and --company-id for a monthly department case.")
         month_scope = normalize_review_scope(load_json_object(args.scope_json))
-        if (month_scope["jurisdiction"] != "IN" or month_scope["period"] != args.period
+        if (month_scope["period"] != args.period
                 or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", args.period) or args.period.startswith("0000")):
-            raise CaseError("Use the same India calendar month (YYYY-MM) for the period and review scope.")
+            raise CaseError("Use the same calendar month (YYYY-MM) for the period and review scope.")
     workspace = configured_workspace() or Path.cwd().resolve()
     case_dir = workspace_write_path(args.case_dir) if args.case_dir else workspace_write_path(workspace / "findet-cases" / case_id, within=workspace)
     warnings = check_safe_private_dir(case_dir, allow_non_private=args.allow_non_private_dir)
@@ -1513,6 +1506,8 @@ def upsert_finding_record(
 
 
 def _credit_scope(values: tuple[str, ...]) -> tuple[str, str, str, str]:
+    from checks.supplier_credit import REF as CREDIT_REF
+
     entity, supplier, currency, credit_id = values
     if not all(CREDIT_REF.fullmatch(ref) for ref in (entity, supplier, credit_id)):
         raise CaseError("Supply exact entity, supplier and credit IDs using letters, digits or reference punctuation.")
@@ -1534,6 +1529,10 @@ def supplier_credit_sources(manifest: dict[str, Any]) -> dict[str, dict[str, Any
 def compute_supplier_credit(
     manifest: dict[str, Any], scope: tuple[str, str, str, str], as_of: str,
 ) -> dict[str, Any]:
+    from checks.supplier_credit import SCOPE_FIELDS as CREDIT_SCOPE_FIELDS
+    from checks.supplier_credit import SOURCE_FIELDS as CREDIT_SOURCE_FIELDS
+    from checks.supplier_credit import assess_supplier_credit
+
     sources = supplier_credit_sources(manifest)
     rows: dict[str, list[dict[str, Any]]] = {role: [] for role in CREDIT_SOURCE_TYPES}
     periods: dict[str, list[tuple[str, set[str]]]] = {role: [] for role in CREDIT_SOURCE_TYPES}
@@ -1592,6 +1591,8 @@ def latest_supplier_credit_entries(journal: list[dict[str, Any]]) -> dict[tuple[
 
 
 def cmd_reassess_supplier_credit(args: argparse.Namespace) -> dict[str, Any]:
+    from checks.supplier_credit import credit_date
+
     case_dir = Path(args.case_dir).expanduser().resolve()
     _ensure_case_exists(case_dir)
     scope = _credit_scope((args.entity_id, args.supplier_id, args.currency, args.credit_id))
@@ -1681,6 +1682,9 @@ def _pending_payout_reassessments(journal: list[dict[str, Any]]) -> dict[str, di
 
 
 def cmd_reassess_payout(args: argparse.Namespace) -> dict[str, Any]:
+    from checks.payout_reassessment import ALTERNATIVE as PAYOUT_ALTERNATIVE
+    from checks.payout_reassessment import assess_payout
+
     case_dir = Path(args.case_dir).expanduser().resolve()
     _ensure_case_exists(case_dir)
     payment_id = args.payment_id.strip()
@@ -3804,7 +3808,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", help="Initialize a private local case workspace.")
     p_init.add_argument("--department-month", action="store_true",
-                        help="Validate the India monthly department scope and shared store before creating a case.")
+                        help="Validate the monthly department scope and shared store before creating a case.")
     p_init.add_argument("--case-dir", default="", help="The case folder. Defaults to findet-cases/<case-id> in the workspace.")
     p_init.add_argument("--case-id", required=True)
     p_init.add_argument("--title", required=True)

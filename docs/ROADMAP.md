@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Cross-country review and recovery
+
+On `feat/department-coverage` above `8489945`, scoped monthly work now shares the close and history across jurisdictions. The [approved host tick](../playbooks/recurring-finance-operations.md) supports company intervals. The [handover](../playbooks/finance-department.md#report-a-defect-and-hand-over-work) isolates broken checks and requires a verified repair. See the [coverage audit](audit/department-coverage.md) for the comparison, test evidence and limits. Next, measure independent use of the new workflow on an unfamiliar business and verify the target host schedule with explicit authorization.
+
 ## Department coverage and suspicious transactions
 
 On `feat/department-coverage` from `d9f8189`, reuse the role catalog, case journal, close runner and investigation playbooks. Show due, incomplete and unavailable checks per role. Test a first review, changed evidence, a fresh process and a suspicious payment alongside an ordinary explanation. Preserve historical receipts and recheck work without a verifiable input history. Keep company rules private. Leave scheduled scopes and external actions under their existing approvals. See the [package comparison](audit/department-coverage.md).

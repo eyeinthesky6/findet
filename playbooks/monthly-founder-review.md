@@ -44,7 +44,7 @@ The Markdown report and optional workbook include the same ledger, and report re
 
 ### Run the monthly close
 
-Use `finance_close.py --case-dir <case> --plan <plan.json>` for an Indian calendar-month close with a confirmed review scope and the company's shared local store. Prepare the plan after inspecting and mapping authorized evidence. The founder can ask for a month-end review in ordinary language. Use `--module` for a specific workstream. A run saves the management pack, check receipts, report review, CFO brief and next evidence requests in the case.
+Use `finance_close.py --case-dir <case> --plan <plan.json>` for a calendar-month close with a confirmed review scope and the company's shared local store. Prepare the plan after inspecting and mapping authorized evidence. The founder can ask for a month-end review in ordinary language. Use `--module` for a specific workstream. Keep each scope separate. In `modules` use `purchase_gst`, `sales_gst` and `tds` only in India. For UK, UAE or US records map the corresponding `uk_statutory`, `uae_statutory` or `us_statutory` module with a confirmed registration. Read `finance_department.py catalog --role tax` for inputs. Use the country tools separately for longer periods or unregistered entities. Verify applicability, completeness and dates before giving advice. A run saves the management pack, check receipts, report review, CFO brief and next evidence requests in the case.
 
 ### Business-line profit and decisions
 

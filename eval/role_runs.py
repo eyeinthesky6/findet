@@ -64,6 +64,9 @@ def exercise(root: Path, *, brief: bool = False) -> None:
             assert output["review_limits"][role] == result["roles"][role]["review_limit"]
         assert all(review["actions"][key] for key in ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff"))
         assert not any(item["status"] == "error" for item in review["needs_attention"]), review["needs_attention"]
+        transfer = result["roles"][role]["handover"]
+        assert transfer["from_role"] == role and transfer["handoff"] and not transfer["repair_first"]
+        assert [item["workstream"] for item in transfer["open"]] == [item["workstream"] for item in review["needs_attention"]]
         stream = result["workstreams"][check]
         assert stream.get("answer"), (role, check, stream)
         lead, = [row for row in review["needs_attention"] + review["checked"] if row["workstream"] == check]

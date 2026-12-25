@@ -15,6 +15,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Any
 
+from checks import CONTROL_GAP_TYPES as CONTROL_GAP_TYPES
 from finmath import (
     first_supplied,
     fmt_report_amount,
@@ -25,14 +26,6 @@ from finmath import (
     parse_optional_decimal,
     require_single_currency,
 )
-
-CONTROL_GAP_TYPES = frozenset({
-    "control_never_existed",
-    "policy_not_followed",
-    "no_independent_evidence_of_operation",
-    "evidence_incomplete",
-    "compensating_control_recorded",
-})
 
 
 def _index_by_key(rows: list[dict[str, Any]] | None, *keys: str) -> dict[str, list[dict[str, Any]]]:

@@ -9,14 +9,11 @@ from decimal import Decimal
 from fractions import Fraction
 from typing import Any
 
+from checks import CREDIT_SOURCE_TYPES
 from finmath import FinDataError, currency_minor_unit, fmt_report_amount, make_citation, parse_decimal, resolve_currency
 
-SOURCE_TYPES = {
-    "supplier_credit_note": {"independent_operational"},
-    "supplier_credit_invoice": {"independent_operational", "internal_accounting"},
-    "supplier_credit_offset": {"independent_operational"},
-    "supplier_credit_bank": {"independent_financial"},
-}
+SOURCE_TYPES = CREDIT_SOURCE_TYPES
+
 SOURCE_FIELDS = {
     "supplier_credit_note": {"credit_id", "invoice_id"},
     "supplier_credit_invoice": {"invoice_id"},

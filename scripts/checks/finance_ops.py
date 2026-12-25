@@ -12,6 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from checks import CASH_TIMING_REVISION as CASH_TIMING_REVISION
 from checks.expense_heads import NON_EXPENSE_KINDS, expense_entry_kind, summarize_expense_heads
 from checks.spend_channels import is_petty_cash_row
 from finmath import (
@@ -39,7 +40,6 @@ from finmath import (
 from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
-CASH_TIMING_REVISION = 2
 _DIRECTION_FIELDS = ("direction", "cashflow_type", "txn_type", "dc", "dr_cr")
 _MONEY_IN_LABELS = frozenset({
     "in", "inflow", "money in", "cash in", "paid in", "payment in", "transfer in", "incoming", "c", "cr", "credit", "bank giro credit",

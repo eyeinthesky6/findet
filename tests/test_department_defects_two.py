@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import case_manager  # noqa: E402
 import extract_optional  # noqa: E402
 import incidents  # noqa: E402
+import pdf_access  # noqa: E402
 import triage  # noqa: E402
 import verify_checks  # noqa: E402
 from checks.ar_close import check_ar_close_controls  # noqa: E402
@@ -366,21 +367,36 @@ def test_paid_bills_margins_and_the_payroll_screen_are_reachable(tmp_path: Path,
 
 # --- bank details on bills
 
-def test_a_bill_with_another_bank_account_is_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("reader", ["installed", "known_lines"])
+def test_a_bill_with_another_bank_account_is_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path / "ws"))
-    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws").mkdir(mode=0o700)
     folder = tmp_path / "bills"
     folder.mkdir()
     texts = {"a": ["Oak Supplies Ltd", "Invoice 1", "Account No: 1234567890"], "b": ["Oak Supplies Ltd", "Invoice 2", "Account No: 1234567890"],
              "c": ["Oak Supplies Ltd", "Invoice 3", "Account No: 9999888877"], "d": ["Elm Works Ltd", "Invoice 4", "Account No: 5555666677"],
              "e": ["Town Bank Ltd", "Bank statement", "Account No: 1111222233"], "f": ["Town Bank Ltd", "Bank statement", "Account No: 4444555566"]}
+    if reader == "known_lines":
+        # Exercise indexing, matching and restart even on hosts without an optional PDF decoder.
+        def extract(path: Path, **kwargs: Any) -> dict[str, Any]:
+            rows = texts[path.stem]
+            return {"engine": "fixture", "page_count": 1, "text_pages": 1, "table_pages": 0, "security_warnings": [],
+                    "line_rows": [(1, i, line) for i, line in enumerate(rows, 1)], "table_rows": [], "total_text_chars": sum(map(len, rows))}
+
+        monkeypatch.setattr(extract_optional, "pdf_reader_status", lambda: {"digital_pdf_ready": True})
+        monkeypatch.setattr(extract_optional, "extract_digital_pdf_content", extract)
+
     for name, lines in texts.items():
         (folder / f"{name}.pdf").write_bytes(_build_minimal_pdf(lines))
     out = tmp_path / "ws" / "index.json"
     for _ in range(2):  # The second run reads the saved progress and must give the same flags.
         args = extract_optional.build_parser().parse_args(["pdf-batch", "--input", str(folder), "--index-only", "--out", str(out)])
         code, result = extract_optional.cmd_pdf_batch(args)
-        assert code == 0 and result["bills_with_another_bank_account"] == ["c.pdf"]
+        if reader == "installed" and not pdf_access.pdf_reader_status()["digital_pdf_ready"]:
+            assert code == 2 and result["missing_package"] == "pdfplumber" and not out.exists()
+            return
+        assert code == 0, result
+        assert result["bills_with_another_bank_account"] == ["c.pdf"]
         flagged = [doc["source_file"] for doc in json.loads(out.read_text(encoding="utf-8"))["documents"] if "bank_account_differs" in doc["signal_flags"]]
         assert flagged == ["c.pdf"]
 

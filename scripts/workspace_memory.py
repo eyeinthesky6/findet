@@ -354,6 +354,27 @@ def case_directory(root: Path, company_id: str | None = None) -> list[dict[str, 
         return [{**dict(row), "scope": json.loads(row["scope"])} for row in rows]
 
 
+def review_directory(root: Path, business: str) -> list[dict[str, Any]]:
+    """A missed index write must not hide a prior decision in the configured workspace."""
+    from case_manager import read_json, same_company
+
+    rows = case_directory(root)
+    if not business.strip() or _temporary_db(root) is not None or configured_workspace() != root:
+        return rows
+    indexed = {root / row["path"] for row in rows}
+    missing = []
+    for case in default_cases(root):
+        if case in indexed or not (case / "investigation-log.jsonl").is_file():
+            continue
+        manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
+        if same_company(str(manifest.get("case_meta", {}).get("business") or ""), business):
+            missing.append(case)
+    if missing:
+        with journal_view(root, missing):
+            rows.extend(case_directory(root))
+    return rows
+
+
 def department_cases(root: Path, company_id: str) -> set[str]:
     """Locate prior department runs in the rebuildable index. The caller selects the exact scope."""
     with _index_db(root) as conn:

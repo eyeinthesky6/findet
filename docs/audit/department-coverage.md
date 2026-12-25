@@ -1,5 +1,7 @@
 # Can the finance team spot a problem before the owner asks?
 
+**26 December update.** The [new trials](2026-12-26-department-trials.md) test mapped comparisons, cross-department decisions and follow-through. [Tool results](../OSS-EVALUATION-RESULTS.md#finished-accounts-and-departmental-tools-26-december-2026) cover the new simplified linked forecast and its limits. The cases below remain acceptance targets unless specifically demonstrated.
+
 **25 December 2026 · Review of `d9f8189` and the department coverage change**
 
 Keep one installed FinDet skill. Put the investigation decision before the first answer, give every role a concrete test and make missing checks visible on return. Fourteen separate installations would duplicate evidence, permissions and follow-up state.

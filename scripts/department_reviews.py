@@ -116,10 +116,10 @@ def _folder(root: Path) -> tuple[list[tuple[str, Sequence[str]]], list[str]]:
 
 def _entries(root: Path, business: str) -> list[tuple[Path, dict[str, Any]]]:
     from case_manager import same_company
-    from workspace_memory import case_directory
+    from workspace_memory import review_directory
 
     found = []
-    for row in case_directory(root):
+    for row in review_directory(root, business):
         if not business.strip() or not same_company(str(row["business"] or ""), business):
             continue
         log = root / row["path"] / "investigation-log.jsonl"

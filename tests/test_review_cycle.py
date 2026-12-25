@@ -331,3 +331,26 @@ def test_earlier_rows_do_not_count_as_later_evidence(request_data: Row) -> None:
                                "figures": [{"label": "Gross pay", "from": wrong.name, "sum": "Gross_Pay"}],
                                "review": data})
     assert not result["passed"] and prior in result["review"]["outcomes_due"]
+
+
+def test_recover_due_work_from_journals_without_expanding_a_selected_case(
+    request_data: Row, tmp_path: Path,
+) -> None:
+    import workspace_memory
+
+    root = tmp_path / "workspace"
+    july = quick_answer.run({**request_data, "review": work()})
+    assert july["passed"]
+    key = july["review"]["key"]
+    (root / ".findet-memory" / "index.sqlite3").rename(tmp_path / "prior-index.sqlite3")
+    assert not workspace_memory.case_directory(root)
+    assert key in review_cycle.handoff(root, "Asha Traders")["verify_outcomes"]
+    assert not review_cycle.history(root, "Other firm")
+    assert not workspace_memory.case_directory(root)
+    other = quick_answer.run({**request_data, "business": "Other firm", "review": work()})
+    assert other["passed"]
+    assert key in review_cycle.history(root, "Asha Traders")
+    selected = [root / row["path"] for row in workspace_memory.case_directory(root)]
+    assert len(selected) == 1
+    with workspace_memory.journal_view(root, selected):
+        assert not review_cycle.history(root, "Asha Traders")

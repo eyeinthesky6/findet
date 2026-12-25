@@ -18,7 +18,7 @@ from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore, stable_hash
 
 
-def evidence_status(event: dict[str, Any]) -> str:
+def evidence_status(event: dict[str, Any], *, hashes: dict[Path, str] | None = None) -> str:
     if not event.get("evidence"):
         return "unverified"
     for item in event["evidence"]:
@@ -26,7 +26,11 @@ def evidence_status(event: dict[str, Any]) -> str:
             if not configured_workspace() or not item.get("source_file") or not item.get("sha256"):
                 return "recheck_access"
             source = workspace_write_path(item["source_file"])
-            if not source.is_file() or sha256_file(source) != item["sha256"]:
+            if not source.is_file():
+                return "stale"
+            if hashes is not None and source not in hashes:
+                hashes[source] = sha256_file(source)
+            if (hashes[source] if hashes is not None else sha256_file(source)) != item["sha256"]:
                 return "stale"
         except (OSError, FinDataError):
             return "recheck_access"

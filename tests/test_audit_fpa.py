@@ -139,3 +139,40 @@ def test_fpa_cli_runs_all_three_checks_with_partial_inputs(tmp_path: Path) -> No
         (g["contract_id"], g["citations"][0]["file"], g["citations"][0]["row"])
         for g in result["coverage_limitations"] if g["kind"] in {"contract_date_invalid", "contract_amount_invalid"}
     ] == [("bad-date", "contracts.json", 2), ("bad-amount", "contracts.json", 3)]
+
+
+def test_mix_is_not_a_price_increase_and_unmatched_units_block_explanation(tmp_path: Path) -> None:
+    def rows(a: int, b: int) -> list[dict[str, Any]]:
+        return [{"category": "Products", "sku": sku, "unit": "piece", "qty": n, "amount": n * price}
+                for sku, n, price in [("A", a, 10), ("B", b, 30)]]
+    budget, actual = rows(8, 2), rows(2, 8)
+    finding = _fpa(tmp_path, budget=budget, actual=actual)["findings"][0]
+    assert finding["drivers"] == {"basis": "matched_products", "volume": "0.00", "mix": "120.00", "price": "0.00"}
+    assert finding["variance_amount"] == "120.00"
+    for change in [{"unit": "box"}, {"sku": "C"}, {"sku": ""}, {"unit": ""}]:
+        result = _fpa(tmp_path, budget=budget, actual=[actual[0], {**actual[1], **change}])
+        finding = result["findings"][0]
+        assert "drivers" not in finding and "Price var" not in finding["calculation"]
+        assert finding["variance_amount"] == "120.00"
+        assert result["coverage_limitations"][0]["kind"] == "bva_volume_bridge_incomplete"
+
+
+def test_cfo_preserves_product_identity_and_signed_driver_totals(tmp_path: Path, monkeypatch: Any) -> None:
+    from decimal import Decimal
+    monkeypatch.syspath_prepend(str(VERIFY.parent))
+    from cfo_brief import _compute_budget_variance
+
+    def row(sku: str, qty: int, value: str) -> dict[str, Any]:
+        return {"account_name": "Goods", "account_role": "revenue", "product_id": sku, "uom": "kg",
+                "qty": qty, "amount": value, "currency": "INR"}
+
+    result = _compute_budget_variance(budget_rows=[row("A", 3, "10.00"), row("B", 7, "100.00")],
+                                      pnl_rows=[row("A", 2, "5.00"), row("B", 2, "20.00")],
+                                      pnl_totals={}, columns={}, coa={}, currency="INR",
+                                      variance_pct=Decimal(0), min_variance_amount=Decimal(0), has_stale=False)
+    assert result
+    line = result["outliers"][0]
+    assert line["drivers"]["volume"] == "-66.00"
+    assert line["drivers"]["mix"] == "-8.76"
+    assert line["drivers"]["price"] == "-10.24"
+    assert sum(Decimal(line["drivers"][k]) for k in ("volume", "mix", "price")) == Decimal(line["variance"])

@@ -152,3 +152,54 @@ def test_company_intervals_are_selective_and_survive_restart(tmp_path: Path, mon
     assert _run(*args)["review_days"] == saved
     for bad in [("--days", "7"), ("--review-every", "payroll=5"), ("--review-every", "collections=1")]:
         assert "error" in _run(*args, *mixed, *bad, expected=2)
+
+
+def test_single_snapshot_keeps_scope_and_bad_topics_separate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts"))
+    import finance_decisions as decisions
+    import finance_department as department
+    import sqlite3
+    from contextlib import AbstractContextManager
+    from finmath import sha256_file
+    from state_store import FinDetStateStore
+
+    april = _case(tmp_path, "2026-04")
+    may = _case(tmp_path, "2026-05")
+    current = decisions.FinanceDecisions(april)
+    future = decisions.FinanceDecisions(may)
+    doc = tmp_path / "sales.txt"
+    doc.write_text("April", encoding="utf-8")
+    event = {"kind": "lesson", "text": "Review", "evidence": [{"source_file": str(doc), "sha256": sha256_file(doc)}]}
+    for key in ("commercial", "controls", "planning"):
+        current.store.remember(current.company, current.case_id, current.scope, "improvement/" + key, event)
+    future.store.remember(future.company, future.case_id, future.scope, "improvement/commercial", {"kind": "proposal"})
+    with current.store._connect() as conn:
+        conn.execute("UPDATE finance_history SET event_json='invalid' WHERE topic='improvement/planning'")
+    assert not current.store.latest_topics("different", current.scope, ["improvement/controls"])
+    assert not current.store.latest_topics(current.company, {**current.scope, "currency": "USD"}, ["improvement/controls"])
+    calls: list[str] = []
+    connect = FinDetStateStore._connect
+
+    def counted_connect(store: FinDetStateStore) -> AbstractContextManager[sqlite3.Connection]:
+        calls.append("read")
+        return connect(store)
+
+    def counted_hash(path: Path) -> str:
+        calls.append("hash")
+        return sha256_file(path)
+
+    monkeypatch.setattr(FinDetStateStore, "_connect", counted_connect)
+    monkeypatch.setattr(decisions, "sha256_file", counted_hash)
+
+    def inspect() -> dict[str, list[str]]:
+        history = department.department_history(april, current.company, current.scope, brief=False)
+        states: dict[str, list[str]] = history["improvements"]["by_state"]
+        return states
+
+    groups = inspect()
+    assert calls == ["read", "hash"]
+    assert groups["memory_unavailable"] == ["planning"]
+    assert set(groups["reviewed"]) == {"commercial", "controls"}
+    doc.write_text("updated", encoding="utf-8")
+    assert set(inspect()["recheck_source"]) == {"commercial", "controls"}

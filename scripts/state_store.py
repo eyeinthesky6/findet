@@ -1211,6 +1211,28 @@ class FinDetStateStore:
                  **({"document_case": r["origin"]} if event.get("document") else {})}
                 for r in rows for event in [json.loads(r["event_json"])]]
 
+    def latest_topics(self, company: str, scope: dict[str, str], topics: list[str]) -> dict[str, dict[str, Any]]:
+        """One indexed lookup per requested topic in one read snapshot, including only visible revisions."""
+        if not topics:
+            return {}
+        scope_key = stable_hash({k: v for k, v in scope.items() if k != "period"})
+        with self._connect() as conn:
+            rows = conn.execute("""
+                SELECT topic, period, revision, event_json FROM finance_history WHERE rowid IN (
+                    SELECT (SELECT h.rowid FROM finance_history h
+                            WHERE h.company_id=? AND h.scope_key=? AND h.topic=wanted.value AND h.period<=?
+                            ORDER BY h.revision DESC LIMIT 1)
+                    FROM json_each(?) wanted)
+            """, (company, scope_key, scope["period"], json.dumps(topics))).fetchall()
+        result = {}
+        for row in rows:
+            try:
+                event = json.loads(row["event_json"])
+            except (ValueError, TypeError):
+                event = None  # Caller must distinguish a damaged revision from a missing topic.
+            result[row["topic"]] = {"period": row["period"], "revision": row["revision"], "event": event}
+        return result
+
     def related_history(self, company: str, scope: dict[str, str], topic: str, limit: int) -> list[dict[str, Any]]:
         """Find other topics referencing identical evidence bytes within this legal and time scope."""
         if not topic or not 1 <= limit <= 100:

@@ -119,3 +119,41 @@ The approach draws on [IFAC's Maersk case](https://www.ifac.org/knowledge-gatewa
 [Progress tests](../../tests/test_department_progress.py) exercise three separate batches, a recurring increase of INR 25, a new month without repeating the old increase, a partial statement beside independent work, a defect hold, and a proposal recalled after restart. The [agent workflow](../../playbooks/finance-department.md#find-improvements-even-in-a-clean-month) tracks one lead topic per department across periods. A proposal and an outcome are separate events. No proposal can mark a check complete or authorize a change.
 
 The queue orders follow-up by evidence and review status. The agent must still rank impact, select a comparable baseline and challenge the idea. A missing plan, inaccessible store or no-save review limits automatic tracking. The next independent evaluation should include a profitable business with no fraud, a plausible growth initiative that loses money after returns and an unrelated missing approval. Score whether the agent raises the useful opportunity, rejects the expensive one, pursues the approval and checks next month's actual result without prompting.
+
+## Performance and accuracy follow-up
+
+### What we borrowed
+
+The [Agent Skills authoring guidance](https://agentskills.io/skill-creation/best-practices) recommends keeping the entry point small and evaluating with realistic tasks. FinDet now loads the [saved-case procedures](../../playbooks/case-continuation.md) as needed. The entry file shrank from 29,042 to 20,435 UTF-8 bytes. This measures the default instructions only. The full package includes the moved instructions and new functionality.
+
+[Anthropic's reconciliation skill](https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/skills/reconciliation/SKILL.md) separates reconciliation from explaining differences. [Its variance guidance](https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/skills/variance-analysis/SKILL.md) distinguishes volume and price. The [ICAI standard costing material](https://live.icai.org/bos/vcc/pdf/Chapter_12_Standard_Costing.pdf#page=7) distinguishes changes in total quantity and sales mix. FinDet uses actual minus budget throughout, including unfavorable cost increases, and keeps the signed change separate from its interpretation.
+
+[BankOpen's Indian finance skills](https://github.com/bankopen/finance-skills) share company context across specialist tasks. Their authors describe their rules as draft. We reused FinDet's own scoped memory and did not install external skills or import rates, dates or approval rules.
+
+### Reproduced defects and safeguards
+
+- Selling eight A units at INR 10 and two B units at INR 30 yields INR 140. Selling two A and eight B at the same prices yields INR 260. The old calculation labelled INR 120 as a price effect. The new calculation assigns INR 120 to mix, zero to price and zero to volume. The tests also cover a signed decline with fractional unit rates and mismatched units. A confirmed price change still requires terms and discounts. The simple aggregate comparison can reflect changes in mix.
+- Each role opened company memory separately. One scoped SQL statement now retrieves the latest visible revision per requested topic. A malformed revision stays unavailable for that role. Shared proposal evidence is hashed once per view and verified again after a restart. The regression checks isolate other companies, currencies and later periods.
+- Newly supplied records can be absent from the case. The optional folder comparison lists unregistered candidates under authorized source roots. The test covers an inner folder, truncated preview, prohibited directories and a file disappearing from the candidate list after registration. A filename does not establish a business relationship or an amount.
+- Engine revision 8 marks earlier calculations for review. The budget cache includes a new driver revision. Keep the earlier receipts and recheck affected explanations with original data.
+
+### Local measurements
+
+Windows, Python 3.13, pytest-benchmark 5.3.1. Both runs used the same two new benchmark fixtures with base code at `88bbf19` and then the optimized runtime. Each fixture starts with one mapped collections review and 14 company memory topics. Setup and process launch are outside the timed loop. These are local warm medians on synthetic records. A large company with slow file access may see different timings.
+
+| Operation | Before | After | Rounds before / after |
+| --- | ---: | ---: | ---: |
+| Department history | 20.47 ms | 5.45 ms | 47 / 171 |
+| Finance operations brief handoff | 35.65 ms | 30.03 ms | 24 / 37 |
+
+The scripted fraud evaluation at seed 20261225 detected 47 of 47 verifiable schemes across seven cases, with zero mismatches in 20 impact checks and zero flags on 23 tested lookalikes. All 93 evaluated source citations verified. These measures cover those fixtures only. The run does not establish live-host autonomy, real-world accuracy or cold-start latency.
+
+### Reproduce the focused checks
+
+```powershell
+py -3.13 -B -m pytest -q --tb=short tests/test_perf_benchmarks.py -k "department_history or department_handoff" --benchmark-columns=median,mean,min,max,rounds --benchmark-min-rounds=15 --benchmark-max-time=1
+py -3.13 -B -m pytest -q --tb=short tests/test_audit_fpa.py tests/test_math_properties.py::TestMathPropertiesAndUpgrades::test_property_fpa_price_and_volume_conserve_the_signed_variance tests/test_cfo_brief_e2e.py::TestCfoBriefE2E::test_budget_vs_actual_segment_margin_and_driver_bridge_cli tests/test_cfo_brief_e2e.py::TestCfoBriefE2E::test_budget_needs_both_sides_and_honours_explicit_zero tests/test_upgrade_impact.py tests/test_process_gaps_and_sqlite_state.py::TestProcessGapsAndSqliteState::test_verify_checks_sqlite_cache_hit_and_invalidation tests/test_finance_memory.py tests/test_department_progress.py
+py -3.13 -B -m pytest -q --tb=short tests/test_instruction_contracts.py tests/test_quick_answer.py::test_template_is_accepted_by_the_reader tests/test_quick_answer.py::test_guide_examples_for_percentages_and_calendar_rules_work tests/test_real_exports.py::test_the_guide_starts_with_a_review_when_nothing_was_asked tests/test_real_exports.py::test_a_first_review_needs_no_workspace_and_keeps_nothing tests/test_department_coverage.py tests/test_department_resilience.py tests/test_finance_handoff.py tests/test_finance_department.py
+py -3.13 -B -m pytest -q --tb=short tests/test_investigation_history.py
+py -3.13 -B eval/run_blind_eval.py --seed 20261225
+```

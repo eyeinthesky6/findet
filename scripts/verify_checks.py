@@ -1704,6 +1704,7 @@ def _resolve_check_cache_context(
         from checks import CASH_TIMING_REVISION
     policy_rules = {
         "findet_version": FINDET_VERSION,
+        **({"budget_driver_revision": 2} if args.command == "fpa-audit" else {}),
         **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),
         **({"cash_timing_revision": CASH_TIMING_REVISION} if args.command == "cfo-cashflow" else {}),
         **({"profitability_revision": 2} if args.command == "profitability" else {}),

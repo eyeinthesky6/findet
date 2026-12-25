@@ -404,6 +404,9 @@ def _compute_budget_variance(
                 "_source_file": row.get("_source_file", row.get("file", "bva")),
                 "_source_row": row.get("_source_row", row.get("row", idx)),
             }
+            for field in ("sku", "product_id", "item", "unit_of_measure", "uom", "unit"):
+                if field in row:
+                    n_rec[field] = row[field]
             if qty is not None and str(qty).strip():
                 n_rec["qty"] = str(qty)
             norm_list.append(n_rec)
@@ -448,6 +451,7 @@ def _compute_budget_variance(
             "direction": direction,
             "material_outlier": fpa_match is not None,
             **({"fpa_calculation": fpa_match["calculation"]} if fpa_match else {}),
+            **({"drivers": fpa_match["drivers"]} if fpa_match and "drivers" in fpa_match else {}),
             "citations": (fpa_match["citations"] if fpa_match else [
                 make_citation(r, "budget/actual row") for r in [*b_ent.get("rows", [])[:2], *a_ent.get("rows", [])[:2]]
             ]),

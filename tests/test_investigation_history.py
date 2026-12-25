@@ -31,8 +31,20 @@ def test_folder_investigations_are_source_specific(tmp_path: Path, monkeypatch: 
     assert "forensics" in before["no_recorded_check"]
     payments = records / "payments.json"
     _write(payments, [{"payment_id": "P1", "date": "2026-04-02", "amount": "100", "currency": "INR"}])
+    inventory = (*history, "--records", records)
+    nested = records / "later"
+    nested.mkdir()
+    for i in range(6):
+        (nested / f"order{i}.csv").write_text("unread data", encoding="utf-8")
+    assert "unregistered" not in _run(*history)
+    listing = _run(*inventory, "--brief")["unregistered"]
+    assert listing["count"] == 7 and len(listing["candidates"]) == 5
+    assert "payments.json" in _run(*inventory)["unregistered"]["candidates"]
+    assert "error" in _run(*history, "--records", tmp_path, expected=2)
+    assert "error" in _run(*history, "--records", case, expected=2)
     ev = _run("case_manager.py", "add-evidence", "--case-dir", case, "--file", payments,
               "--source-owner", "Finance", "--period", "2026-04", "--independence", "internal_accounting")["evidence_id"]
+    assert "payments.json" not in _run(*inventory)["unregistered"]["candidates"]
     updated = _run(*history)["investigations"]
     assert ev in updated["without_verified_use"] and updated["updates_since_last_check"] == {ev: "registered"}
     out = case / "working" / "payments-check.json"

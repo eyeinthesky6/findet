@@ -257,6 +257,43 @@ def _inspect(case_path: Path, inputs: list[Path]) -> dict[str, Any]:
     return {"files": packets, "blocked": blocked, "next": "Confirm business meaning and map only the records needed for this objective."}
 
 
+def _unregistered(case: Path, manifest: dict[str, Any], folder: Path, brief: bool) -> dict[str, Any]:
+    """Compare names only. A candidate has no established business meaning or evidence status."""
+    from answer_figures import folders_in
+    from discover import _SUPPORTED_SUFFIXES
+    from finmath import configured_workspace
+
+    root = folder.expanduser().absolute()
+    workspace = configured_workspace()
+    if (root.resolve() != root or not root.is_dir() or case.is_relative_to(root) or root.is_relative_to(case)
+            or (workspace and (workspace / "findet-cases").is_relative_to(root))
+            or (workspace and root.is_relative_to(workspace / "findet-cases"))
+            or not any(root.is_relative_to(Path(p)) for p in manifest.get("authorized_roots", []))):
+        raise FinDataError("Choose an authorized records folder for this case, outside private case files.")
+    registered = {Path(row["resolved_path"]) for row in manifest["evidence"]}
+    candidates: list[str] = []
+    blocked: list[str] = []
+    for directory in folders_in(root):
+        try:
+            if directory.resolve() != directory or not directory.is_relative_to(root):
+                raise FinDataError("Check the records folder for a redirected subfolder.")
+            for path in sorted(directory.iterdir()):
+                if path.name.startswith((".", "~$")) or path.suffix.lower() not in _SUPPORTED_SUFFIXES:
+                    continue
+                if path in registered or path.is_dir():
+                    continue
+                name = path.relative_to(root).as_posix()
+                if path.is_symlink() or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+                    blocked.append(name)
+                else:
+                    candidates.append(name)
+        except OSError:
+            blocked.append(directory.relative_to(root).as_posix())
+    return {"candidates": candidates[:5] if brief else candidates, "count": len(candidates),
+            "blocked": blocked[:5] if brief else blocked, "blocked_count": len(blocked),
+            "next": "Confirm entity, period, duplicates and relevant changes before registering or using a source."}
+
+
 def _gaps(workstreams: dict[str, Any]) -> list[dict[str, Any]]:
     gaps = []
     for name, result in workstreams.items():
@@ -634,14 +671,14 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
     return latest, history
 
 
-def _trial_status(memory: FinanceDecisions, key: str) -> dict[str, Any]:
-    topic = "improvement/" + key
-    rows = memory.store.recall(memory.company, memory.scope, topic=topic, limit=1)
-    if not rows:
+def _trial_status(memory: FinanceDecisions, topic: str, row: dict[str, Any] | None,
+                  hashes: dict[Path, str]) -> dict[str, Any]:
+    if row is None:
         return {"topic": topic, "state": "unreviewed"}
-    row = rows[0]
     event = row["event"]
-    status = evidence_status(event)
+    if not isinstance(event, dict):
+        raise FinDataError("Unreadable improvement revision.")
+    status = evidence_status(event, hashes=hashes)
     review = event.get("review_on")
     kind = event["kind"]
     state = {"proposal": "await_decision", "accepted": "check_owner_terms", "outcome": "outcome_recorded",
@@ -667,13 +704,16 @@ def _improvements(case: Path, roles: dict[str, Any], *, brief: bool = False,
     """Company-scoped decision history is independent of successful check receipts."""
     try:
         memory = FinanceDecisions(case, read_only=True)
+        latest = memory.store.latest_topics(memory.company, memory.scope, ["improvement/" + role for role in roles])
     except _MEMORY_ERRORS:
         return {"status": "memory_unavailable", "execution_authorized": False}
     groups: dict[str, list[str]] = {}
     details = {}
+    hashes: dict[Path, str] = {}
     for key in roles:
+        topic = "improvement/" + key
         try:
-            item = _trial_status(memory, key)
+            item = _trial_status(memory, topic, latest.get(topic), hashes)
         except _MEMORY_ERRORS:
             item = {"state": "memory_unavailable", "topic": "improvement/" + key}
         if checks is not None:
@@ -837,7 +877,9 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
     history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
     history.add_argument("--case-dir", type=Path, required=True)
-    history.add_argument("--role", action="append", choices=tuple(ROLES))
+    selection = history.add_mutually_exclusive_group()
+    selection.add_argument("--role", action="append", choices=tuple(ROLES))
+    selection.add_argument("--records", type=Path, help="List unregistered file candidates in an authorized records folder.")
     history.add_argument("--brief", action="store_true")
     run = sub.add_parser("run", help="Run the whole monthly close or a selected role or module.")
     flag = sub.add_parser("flag-defect", help="Hold a broken workstream for repair across the case.")
@@ -877,7 +919,9 @@ def main(argv: list[str] | None = None) -> int:
             result = {"repair_first": [issue]}
         elif args.command == "history":
             case = workspace_output_path(args.case_dir)
-            manifest = read_json(case / "evidence-manifest.json")
+            from finance_handoff import _read
+
+            manifest = _read(case / "evidence-manifest.json", case)
             meta = manifest["case_meta"]
             tracked = bool(meta.get("review_scope") and resolve_case_store_settings(manifest)[0])
             if tracked:
@@ -888,6 +932,8 @@ def main(argv: list[str] | None = None) -> int:
                           "next": "Confirm scope before crediting a monthly department review."}
             if not args.role or not tracked:
                 result["investigations"] = investigations(case, brief=args.brief)
+            if args.records:
+                result["unregistered"] = _unregistered(case, manifest, args.records, args.brief)
         elif args.command == "coverage":
             close = FinanceClose(args.case_dir, args.plan)
             overrides = review_intervals(args.review_every)

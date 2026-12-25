@@ -212,6 +212,16 @@ about it, and in what order.
     "order": 18,
     "engine_revision": 7,
     "detect": "Run discover.py profile on the same folder and compare its totals and to_check list with the earlier answer. Repeat a saved check when its journal entry has a lower engine revision, and tell the owner if a figure changes."
+  },
+  {
+    "date": "2026-12-25",
+    "change": "Budget comparisons now distinguish product mix from price changes when quantities and products match. Inconsistent units and incomplete product mappings leave the cause open.",
+    "affects": "Budget and CFO explanations involving quantities, especially accounts containing multiple products.",
+    "action": "verify",
+    "release": "1.6.1",
+    "order": 19,
+    "engine_revision": 8,
+    "detect": "Recheck earlier price and volume explanations with the original budget, actuals, product identifiers and units. Keep the total variance separate from its possible causes."
   }
 ]
 ```

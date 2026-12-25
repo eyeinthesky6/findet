@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Faster, evidence-based department reviews
+
+On `feat/department-coverage` from `88bbf19` measure the 14-role restart, batch the existing scoped memory reads and verify isolation under bad or stale evidence. Check price and volume explanations against comparable units, tighten receipt handling and load detailed guidance only when needed. Keep company authority and existing case formats intact.
+
 ## Investigation history for ordinary and scoped cases
 
 On `feat/department-coverage` from `f5cf2d4` reuse the case journal, evidence manifest, review events and handoff. Bind native checks to their original inputs, surface missing checks and open investigations on restart, and keep individual work separate from department sign-off. Test changed sources, damaged output, isolation and read-only retrieval. Preserve unverified older records without inventing historical evidence.

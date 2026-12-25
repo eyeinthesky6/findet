@@ -25,7 +25,9 @@ from finmath import (
 
 _DEPRECIATION_RE = re.compile(r"\b(?:depreciation|amortization|amortisation|dep\s+charge)\b", re.IGNORECASE)
 _ACCRUAL_RE = re.compile(r"\b(?:accrual|accrued|provision\s+for\s+expense|unbilled\s+expense)\b", re.IGNORECASE)
-_REVERSAL_RE = re.compile(r"\b(?:revers|rev\s+accrual|reversal)\b", re.IGNORECASE)
+_REVERSAL_RE = re.compile(r"(?<!\bnot )\b(?:revers(?:al|als|e|ed|es|ing)?|rev\s+accrual)\b", re.IGNORECASE)
+# "To be reversed", "not yet reversed" and "auto-reversing" describe an accrual that still needs its reversal.
+_REVERSAL_PLANNED_RE = re.compile(r"\b(?:to\s+be|not\s+yet(?:\s+been)?|not\s+been|will(?:\s+be)?|will\s+auto|auto(?:matically)?|self)[\s-]*(?:auto[\s-]*)?revers", re.IGNORECASE)
 
 
 def _cust_key(row: dict[str, Any]) -> str:
@@ -38,6 +40,10 @@ def _actor_of(row: dict[str, Any]) -> str:
     return normalize_actor(
         row.get("posted_by") or row.get("created_by") or row.get("maker") or row.get("entered_by") or row.get("user") or ""
     )
+
+
+def _journal_account(row: dict[str, Any]) -> str:
+    return str(row.get("account_code") or "").strip().upper() or normalize_name(str(row.get("account_name") or row.get("account") or ""))
 
 
 def _resolve_journal_role(row: dict[str, Any], coa_roles: dict[str, str] | None) -> str:
@@ -186,8 +192,9 @@ def check_ar_close_controls(
 
     # 4. Unreversed Prior-Month Accruals
     if journals:
-        accruals: list[tuple[Any, str, Decimal, dict[str, Any]]] = []
-        reversals: list[tuple[Any, Decimal]] = []
+        accruals: list[tuple[Any, str, Decimal, dict[str, Any], str, int]] = []
+        # Entries without reversal wording carry their account and side, and must be equal and opposite there.
+        reversals: list[tuple[Any, Decimal, str, int]] = []
         for j in journals:
             raw_dt = j.get("date") or j.get("posting_date")
             if not raw_dt:
@@ -201,17 +208,25 @@ def check_ar_close_controls(
             if amt <= Decimal("0"):
                 continue
             jrole = _resolve_journal_role(j, coa_roles)
-            if jrole == "reversal" or (jrole == "" and _REVERSAL_RE.search(txt)):
-                reversals.append((jdt, amt))
-            elif (jrole == "accrual" or (jrole == "" and _ACCRUAL_RE.search(txt))) and jdt.day >= 25:
-                accruals.append((jdt, txt, amt, j))
+            account = _journal_account(j)
+            side = (dr_v > cr_v) - (cr_v > dr_v)
+            month_end_accrual = (jrole == "accrual" or (jrole == "" and _ACCRUAL_RE.search(txt))) and jdt.day >= 25
+            planned = bool(_REVERSAL_PLANNED_RE.search(txt)) or (month_end_accrual and re.search(r"\breversing\b", txt, re.IGNORECASE))
+            if jrole == "reversal" or (jrole == "" and not planned and _REVERSAL_RE.search(txt)):
+                reversals.append((jdt, amt, "", 0))
+            elif month_end_accrual:
+                accruals.append((jdt, txt, amt, j, account, side))
+            elif account and side:
+                reversals.append((jdt, amt, account, side))
 
         if accruals:
-            reversals.sort(key=lambda x: (x[0], x[1]))
+            reversals.sort(key=lambda x: (bool(x[2]), x[0], x[1]))  # Entries that say they are reversals come first.
             used_rev: set[int] = set()
-            for adt, txt, aamt, arow in sorted(accruals, key=lambda x: (x[0], x[2], x[1])):
+            for adt, txt, aamt, arow, account, side in sorted(accruals, key=lambda x: (x[0], x[2], x[1])):
                 matched = False
-                for r_idx, (rdt, ramt) in enumerate(reversals):
+                for r_idx, (rdt, ramt, r_account, r_side) in enumerate(reversals):
+                    if r_account and (r_account != account or r_side != -side or rdt.month == adt.month):
+                        continue
                     if r_idx not in used_rev and 0 < (rdt - adt).days <= 15 and abs(ramt - aamt) <= tolerance:
                         used_rev.add(r_idx)
                         matched = True

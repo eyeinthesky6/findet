@@ -10,7 +10,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from case_manager import CaseError, _check_non_accusatory, _read_jsonl, dir_lock, read_json, record_user_input, resolve_case_store_settings
+from case_manager import (CaseError, _check_non_accusatory, _read_jsonl, company_id_for, dir_lock, read_json, record_user_input,
+                          resolve_case_store_settings, same_company)
 from finance_decisions import FinanceDecisions, evidence_status
 from finance_department import ROLES
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
@@ -269,15 +270,12 @@ def _plain_words(text: str) -> str:
     return " ".join(re.findall(r"\w+", text.casefold().replace("\u2019", "'").replace("'", "")))
 
 
-def _company_id(business: str) -> str:
-    return re.sub(r"[^a-z0-9._-]+", "-", business.lower()).strip("-")
-
-
 def owner_rules(root: Path, business: str, *, name: str = "") -> list[dict[str, Any]]:
     """The owner's saved rules for one company, or every version of one rule. Reading never creates a store."""
-    homes = {(str(root), _company_id(business)): [{"entity_id": _company_id(business)}]}
+    own = company_id_for(business, root)
+    homes = {(str(root), own): [{"entity_id": own}]}
     for row in case_directory(root):
-        if str(row["business"] or "").casefold() == business.casefold() and row["company_id"] and row["store"] is not None:
+        if same_company(str(row["business"] or ""), business) and row["company_id"] and row["store"] is not None:
             homes.setdefault((str(root / row["store"]), row["company_id"]), []).append({k: v for k, v in row["scope"].items() if k != "period"})
     found: dict[str, dict[str, Any]] = {}
     for (folder, company), scopes in homes.items():
@@ -303,6 +301,10 @@ def owner_rules(root: Path, business: str, *, name: str = "") -> list[dict[str, 
     return sorted(latest.values(), key=lambda r: r["name"])
 
 
+# Chinese, Japanese, Thai, Lao, Burmese and Khmer are written without spaces between words.
+_NO_SPACES = re.compile(r"[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+
+
 def rule_problems(rules: Any, said: str) -> list[str]:
     """A rule is saved only in words that the owner used. A suggestion from the agent is not a rule."""
     if not isinstance(rules, dict) or not rules:
@@ -311,10 +313,11 @@ def rule_problems(rules: Any, said: str) -> list[str]:
     for name, words in rules.items():
         if not re.fullmatch(r"[a-z0-9][a-z0-9 _-]{0,39}", str(name).strip().casefold()):
             problems.append(f"Give the rule '{name}' a short name in letters, such as \"cash\".")
-        plain = _plain_words(str(words))
-        if len(plain.split()) < 3 or len(str(words)) > 600:
+        plain, spoken = _plain_words(str(words)), _plain_words(said)
+        unspaced = bool(_NO_SPACES.search(plain))
+        if (len("".join(plain.split())) < 4 if unspaced else len(plain.split()) < 3) or len(str(words)) > 600:
             problems.append(f"Rule '{name}': copy the owner's sentence, up to 600 characters.")
-        elif f" {plain} " not in f" {_plain_words(said)} ":
+        elif "".join(plain.split()) not in "".join(spoken.split()) if unspaced else f" {plain} " not in f" {spoken} ":
             problems.append(f"Rule '{name}': these are not the owner's words. Copy them exactly from \"question\". Your own suggestion cannot be saved as a rule.")
     return problems
 

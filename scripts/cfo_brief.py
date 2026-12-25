@@ -21,7 +21,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from checks.fpa_marketplace import check_fpa_and_marketplace  # noqa: E402
+from checks.fpa_marketplace import check_fpa_and_marketplace, costs_shown_negative  # noqa: E402
 from finmath import (  # noqa: E402
     FINDET_VERSION,
     FinDataError,
@@ -249,7 +249,14 @@ def _pnl_totals(
     *,
     currency: str,
     amount_field_override: str = "",
+    cost_signs: dict[str, int] | None = None,
+    sign_notes: list[str] | None = None,
 ) -> dict[str, Decimal | None]:
+    """Total revenue and costs. Costs written with minus signs come back as positive costs.
+
+    cost_signs receives the sign used for each cost, and sign_notes receives what to confirm.
+    """
+    amounts: dict[str, list[Decimal]] = {key: [] for key in _PNL_COLUMNS}
     totals: dict[str, Decimal] = dict.fromkeys(_PNL_COLUMNS, Decimal("0"))
     seen: set[str] = set()
     incomplete: set[str] = set()
@@ -280,7 +287,18 @@ def _pnl_totals(
             else:
                 seen.add(key)
                 require_amount_currency(value, currency, key)
-                totals[key] += parse_optional_decimal(value, key)
+                amounts[key].append(parse_optional_decimal(value, key))
+                totals[key] += amounts[key][-1]
+    for key, label in (("cogs", "Cost of sales"), ("opex", "Operating expenses")):
+        reversed_sign, mixed = costs_shown_negative(amounts[key])
+        if reversed_sign:
+            totals[key] = -totals[key]
+            if cost_signs is not None:
+                cost_signs[key] = -1
+        if sign_notes is not None and mixed:
+            sign_notes.append(f"{label}: some amounts have plus signs and some minus. Confirm which lines are costs and which are credits.")
+        elif sign_notes is not None and reversed_sign:
+            sign_notes.append(f"{label}: the amounts are negative, so they are deducted as costs. Confirm that they are not credits.")
     return {key: total if key in seen and key not in incomplete else None for key, total in totals.items()}
 
 
@@ -363,6 +381,8 @@ def _compute_budget_variance(
         (budget_rows, b_map, norm_budget_rows, "budget_amount", ("budget_amount", "plan_amount", "amount", "net_amount", "value")),
         (pnl_rows, a_map, norm_actual_rows, "actual_amount", ("actual_amount", "amount", "net_amount", "value")),
     ):
+        signs: dict[str, int] = {}
+        _pnl_totals(src, columns, coa, currency=currency, amount_field_override=amt_field, cost_signs=signs)
         for idx, row in enumerate(src, 1):
             label = str(_mapped_value(row, columns, "account", "account_name", "account", "ledger_name", "ledger", "head", "category") or "").strip()
             raw_amt = _mapped_value(row, columns, amt_field if columns.get(amt_field) else "amount", *aliases)
@@ -370,6 +390,8 @@ def _compute_budget_variance(
             amt = _known_decimal(raw_amt, amt_field)
             norm_lbl = " ".join(label.lower().split())
             role = str(row.get("account_role") or coa.get(norm_lbl) or "unmapped").strip().lower()
+            if amt is not None:
+                amt *= signs.get(role, 1)
             entry = target_map.setdefault(norm_lbl, {"label": label, "role": role, "amt": Decimal("0"), "rows": []})
             if amt is not None:
                 entry["amt"] += amt
@@ -447,6 +469,7 @@ def _compute_segment_breakdown(
     coa: dict[str, str],
     total_revenue: Decimal | None,
     currency: str = "",
+    cost_signs: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Compute segment/business-line margin only when an explicit segment dimension is present."""
     if not rows:
@@ -475,7 +498,7 @@ def _compute_segment_breakdown(
         for key, amount in values:
             if amount is not None:
                 bucket = seg_acc.setdefault(seg, {})
-                bucket[key] = bucket.get(key, Decimal("0")) + amount
+                bucket[key] = bucket.get(key, Decimal("0")) + amount * (cost_signs or {}).get(key, 1)
 
     out: list[dict[str, Any]] = []
     for seg, vals in sorted(seg_acc.items(), key=lambda item: item[1].get("revenue", Decimal("0")), reverse=True):
@@ -645,13 +668,20 @@ def build_cfo_brief(
         limitations.append(f"{len(stale_sources)} registered source file(s) changed or missing since intake; refresh before relying on affected metrics.")
 
     # 1. P&L / Margin facts
-    pnl = _pnl_totals(pnl_rows, eff_col_map, eff_coa, currency=cur)
+    cost_signs: dict[str, int] = {}
+    sign_notes: list[str] = []
+    pnl = _pnl_totals(pnl_rows, eff_col_map, eff_coa, currency=cur, cost_signs=cost_signs, sign_notes=sign_notes)
     rev, cogs, opex = (pnl[key] for key in _PNL_COLUMNS)
     missing_pnl = [key for key, value in pnl.items() if value is None]
     if missing_pnl:
         limitations.append(f"P&L amounts are missing or unmapped for {', '.join(missing_pnl)}.")
     gross_profit = rev - cogs if rev is not None and cogs is not None else None
     operating_profit = gross_profit - opex if gross_profit is not None and opex is not None else None
+    if rev is not None and rev < 0:
+        sign_notes.append("Revenue is negative in total. Confirm whether the export writes income with a minus sign.")
+    if rev is not None and cogs is not None and cogs < 0 and not any(note.startswith("Cost of sales") for note in sign_notes):
+        sign_notes.append("Cost of sales is negative in total. Confirm whether these lines are costs or credits.")
+    limitations.extend(sign_notes)
     gross_margin_pct = _q2((gross_profit / rev) * Decimal("100")) if gross_profit is not None and rev is not None and rev > 0 else None
 
     # 2. Cash & Runway (reusing cfo-cashflow output if supplied, or direct cash balance)
@@ -887,7 +917,8 @@ def build_cfo_brief(
     dpo_days = _q2((ap_total / cogs) * days_dec) if has_ap and cogs is not None and cogs > 0 else None
 
     # 4. Record semantic facts with lineage in SQLite if store provided
-    pnl_trust = "unknown" if missing_pnl else ("stale" if has_stale else "verified")
+    # Profit rests on how the signs were read until that reading is confirmed.
+    pnl_trust = "unknown" if missing_pnl else "stale" if has_stale else "assumption" if sign_notes else "verified"
     ar_trust = ("stale" if has_stale else "verified") if has_ar else "unknown"
     ap_trust = ("stale" if has_stale else "verified") if has_ap else "unknown"
     working_capital_trust = ar_trust if has_ar and has_ap else "unknown"
@@ -903,7 +934,8 @@ def build_cfo_brief(
         ("gross_margin_pct", gross_margin_pct, "(Revenue - COGS) / Revenue * 100"),
     ):
         if value is not None:
-            metrics_to_record.append((key, str(value) if key == "gross_margin_pct" else fmt_report_amount(value, cur), definition, "stale" if has_stale else "verified", pnl_loc))
+            metrics_to_record.append((key, str(value) if key == "gross_margin_pct" else fmt_report_amount(value, cur), definition,
+                                       "stale" if has_stale else "assumption" if sign_notes else "verified", pnl_loc))
     if cash_bal is not None:
         metrics_to_record.append(("cash_balance", fmt_report_amount(cash_bal, cur), "Closing/current cash balance", cash_trust, cash_source))
     if has_ar:
@@ -980,7 +1012,7 @@ def build_cfo_brief(
     )
     if budget_variance:
         limitations.extend(gap["detail"] for gap in budget_variance["coverage"])
-    segment_breakdown = _compute_segment_breakdown(pnl_rows, eff_col_map, eff_coa, rev, cur)
+    segment_breakdown = _compute_segment_breakdown(pnl_rows, eff_col_map, eff_coa, rev, cur, cost_signs)
     driver_bridge = _compute_driver_bridge(
         rev=rev,
         gross_profit=gross_profit,

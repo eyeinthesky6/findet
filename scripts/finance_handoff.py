@@ -76,6 +76,8 @@ def _priority(row: dict[str, Any]) -> tuple[int, float, int]:
 def _freshness(manifest: dict[str, Any], root: Path, cache: dict[Path, str]) -> list[str]:
     alerts = []
     for item in manifest.get("evidence", []):
+        if item.get("superseded_by"):
+            continue  # Its later version is in the same list and is checked instead.
         path = Path(item["resolved_path"])
         try:
             if (not _is_within_roots(path, manifest.get("authorized_roots", [str(root)]))

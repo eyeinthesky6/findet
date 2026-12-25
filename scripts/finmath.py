@@ -31,7 +31,7 @@ from typing import Any
 from security_guard import validate_safe_input_file
 
 FINDET_VERSION = "1.6.1"
-ENGINE_REVISION = 6  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
+ENGINE_REVISION = 7  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
 ENGINE_TAG = f"findet-v{FINDET_VERSION}+r{ENGINE_REVISION}"
 VALID_FINDING_STATUS = (
     "verified_discrepancy",
@@ -61,7 +61,7 @@ _PAN_ENTITY_TYPES: dict[str, str] = {
     "G": "Government",
 }
 _CASH_WORD_RE = re.compile(
-    r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash)\b",
+    r"\b(?:petty\s+cash|cash\s+in\s+hand|cash\s+voucher|imprest|cash(?!\s+(?:discount|and\b|&)))\b",
     re.IGNORECASE,
 )
 # SIX ISO 4217 List One (2026-09-17). Listed currencies with numeric minor units

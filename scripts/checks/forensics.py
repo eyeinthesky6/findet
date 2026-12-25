@@ -13,6 +13,7 @@ import math
 import re
 from typing import Any
 
+from checks.spend_channels import is_petty_cash_row
 from finmath import (
     decimal_median,
     detect_prompt_injection_markers,
@@ -20,7 +21,6 @@ from finmath import (
     first_supplied,
     fmt_report_amount,
     is_credit_or_reversal,
-    is_petty_cash,
     ledger_scope,
     make_check_result,
     make_citation,
@@ -513,7 +513,13 @@ def check_forensic_red_flags(
         pdate = parse_date(row.get("date"), field_name="payment.date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
         vname = str(row.get("vendor_name") or "").strip()
-        if is_petty_cash(vname, row.get("memo")):
+        if is_petty_cash_row(row):
+            lookalikes.append({
+                "kind": "petty_cash_excluded", "payment_id": record_id_of(row), "vendor_name": vname,
+                "amount": fmt_report_amount(amt, cur), "currency": cur,
+                "reason": "Petty cash entry excluded from supplier payment patterns.",
+                "citations": [make_citation(row)],
+            })
             continue
         if amt <= Decimal("0") or is_credit_or_reversal(row, amt):
             continue

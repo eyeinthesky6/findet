@@ -166,6 +166,7 @@ class TestFinancialIntegrityRegressions(unittest.TestCase):
 
     def test_forecast_ignores_post_cutoff_bank_and_invoice_records(self) -> None:
         bank = [
+            {"date": "2025-12-25", "amount": "100", "currency": "INR"},
             {"date": "2026-01-01", "amount": "100", "currency": "INR"},
             {"date": "2026-01-08", "direction": "outflow", "amount": "900", "currency": "INR"},
         ]
@@ -178,7 +179,7 @@ class TestFinancialIntegrityRegressions(unittest.TestCase):
         assert inr["runway_weeks"] == "10.0"
         assert inr["open_ap_upcoming"] == "50.00"
 
-        multi_currency = [*bank[:1], {"date": "2026-01-01", "amount": "9999", "currency": "USD"}]
+        multi_currency = [*bank[:2], {"date": "2026-01-01", "amount": "9999", "currency": "USD"}]
         with self.assertRaisesRegex(FinDataError, "explicit currency"):
             check_cfo_cashflow_forecast(multi_currency, cash_balance=Decimal("1000"), as_of_date="2026-01-01")
         balances = check_cfo_cashflow_forecast(

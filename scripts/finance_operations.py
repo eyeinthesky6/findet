@@ -25,6 +25,8 @@ from case_manager import (
     _read_jsonl,
     append_journal_entry,
     check_safe_private_dir,
+    company_case_names,
+    company_name_key,
     read_json,
     source_schema_fingerprint,
     source_schema_headers,
@@ -79,6 +81,27 @@ def _local(path: Path, root: Path) -> Path:
     if target != path or (target.exists() and target.is_file() and target.stat().st_nlink != 1):
         raise FinDataError("Use a regular path inside the authorized workspace without redirected links.")
     return target
+
+
+def _owner_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """One business per group. The months that quick answers opened for one named business belong together, although they have no company record."""
+    business, folder = str(row.get("business") or ""), PurePosixPath(row["path"])
+    monthly = any(re.fullmatch(re.escape(name) + r"-\d{4}-\d{2}(?:-to-\d{4}-\d{2})?", folder.name) for name in company_case_names(business))
+    if row.get("company_id") or row.get("store") or row.get("scope") or not company_name_key(business) or not monthly:
+        return identity(row)
+    return ("business", company_name_key(business), folder.parent.as_posix())
+
+
+def _open_work(root: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How much is still open for one business, so that an overdue task is seen before the choice is made."""
+    tasks = []
+    for row in rows:
+        try:
+            tasks += [t for t in read_json(_local(root / row["path"] / "tasks.json", root))["tasks"] if t["status"] != "done"]
+        except (CaseError, FinDataError, OSError, ValueError, KeyError, TypeError):
+            return {"open_tasks": "not readable"}
+    due = sorted((t["due_at"] for t in tasks if t.get("due_at")), key=lambda at: datetime.fromisoformat(at).timestamp())
+    return {"open_tasks": len(tasks), **({"next_deadline": due[0]} if due else {})}
 
 
 def _case_manifest(case: Path) -> tuple[dict[str, Any], dict[str, str]]:
@@ -546,20 +569,24 @@ class FinanceOperations:
             if len(selected) != 1:
                 raise FinDataError("Select one indexed case in the correct company.")
             company_id = selected[0]["company_id"]
-            directory = [r for r in directory if identity(r) == identity(selected[0])]
+            directory = [r for r in directory if _owner_key(r) == _owner_key(selected[0])]
             owners = [item for item in owners if identity(item["policy"]) == identity(selected[0])]
         if workflow:
             directory = [r for r in directory if identity(r) == identity(owners[0]["policy"])]
             if not directory:
                 return {"status": "pending_reindex", "workflows": [], "workspace_memory": {"cases": [], "runs": []},
                         "next_step": "Recover the approved case index before resuming."}
-        choices = {identity(r) for r in directory} | {identity(item["policy"]) for item in owners}
+        choices = {_owner_key(r) for r in directory} | {identity(item["policy"]) for item in owners}
         if len(choices) > 1:
-            options = list({identity(r): r for r in reversed(directory)}.values())
+            # The directory is newest first, so each business is offered with its latest period.
+            grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for r in directory:
+                grouped.setdefault(_owner_key(r), []).append(r)
+            options = list(grouped.values())
             return {"status": "select_case", "workflows": [],
                     "workspace_memory": {"status": "select_case", "cases": [
-                        {k: r[k] for k in ("case_id", "company_id", "business", "period", "scope")}
-                        for r in options[offset:offset + 5]], "runs": []},
+                        {**{k: rows[0][k] for k in ("case_id", "company_id", "business", "period", "scope")}, **_open_work(self.root, rows)}
+                        for rows in options[offset:offset + 5]], "runs": []},
                     "next_offset": offset + 5 if offset + 5 < len(options) else None,
                     "next_step": "Confirm the business and scope. Use --case-id or --workflow-id."}
         if topic_offset < 0 or (focus and (workflow or case_id or topic_offset)):

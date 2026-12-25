@@ -16,9 +16,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 import sys
 import threading
+import unicodedata
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
@@ -72,6 +74,13 @@ def stable_hash(payload: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def _search_text(value: Any) -> str | None:
+    """Text for a search that ignores capital letters in every alphabet. SQLite's lower() only knows A to Z."""
+    if value is None:
+        return None
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", str(value)).casefold())
+
+
 def resolve_state_db_path(store_dir: Path | str, *, create_dir: bool = True) -> Path:
     """Resolve the SQLite state path inside the authorized workspace."""
     base = workspace_write_path(Path(store_dir).expanduser())
@@ -98,6 +107,7 @@ class FinDetStateStore:
         location = f"{self.db_path.as_uri()}?mode=ro" if self.read_only else str(self.db_path)
         conn = sqlite3.connect(location, timeout=10.0, uri=self.read_only)
         conn.row_factory = sqlite3.Row
+        conn.create_function("search_text", 1, _search_text, deterministic=True)
         try:
             conn.execute("PRAGMA foreign_keys = ON;")
             if not self.read_only:
@@ -1004,6 +1014,20 @@ class FinDetStateStore:
         # A company saved before its currency was known has none to offer.
         return {**dict(row), "default_currency": "" if row["default_currency"] == "UNSPECIFIED" else row["default_currency"]} if row else {}
 
+    def company_names(self) -> dict[str, str]:
+        with self._connect() as conn:
+            return {row["company_id"]: row["name"] for row in conn.execute("SELECT company_id, name FROM companies")}
+
+    def saved_case(self, case_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT company_id, case_dir, review_scope_json FROM cases WHERE case_id=?", (case_id,)).fetchone()
+        return {"company_id": row["company_id"], "case_dir": row["case_dir"], "scope": json.loads(row["review_scope_json"])} if row else None
+
+    def move_case(self, company_id: str, case_id: str, case_dir: Path) -> None:
+        """Record the new folder of a case after its workspace was moved. Nothing else about the case changes."""
+        with self._connect() as conn:
+            conn.execute("UPDATE cases SET case_dir=? WHERE company_id=? AND case_id=?", (str(case_dir.resolve()), company_id, case_id))
+
     def legacy_finding_keys(self, company_id: str, case_id: str) -> tuple[set[str], set[str]]:
         """Retain existing references only for their original case. New finding IDs are case-local."""
         with self._connect() as conn:
@@ -1127,7 +1151,7 @@ class FinDetStateStore:
                 SELECT resource_key AS key, revision, case_id, recorded_at, retired, details, position,
                        COUNT(*) OVER () AS total
                 FROM ranked WHERE (? OR (position=1 AND retired=0))
-                  AND (?='' OR instr(lower(resource_key || ' ' || details), lower(?))>0)
+                  AND (?='' OR instr(search_text(resource_key || ' ' || details), search_text(?))>0)
                 ORDER BY CASE WHEN ? THEN revision END DESC, recorded_at DESC, resource_key LIMIT ? OFFSET ?
             """, (company, self._resource_scope(case_id, scope), key, key, history, search, search, history, limit, offset))
             return [{**dict(row), "retired": bool(row["retired"]), "details": json.loads(row["details"])}
@@ -1177,7 +1201,7 @@ class FinDetStateStore:
                            ROW_NUMBER() OVER (PARTITION BY topic ORDER BY revision DESC) AS position
                     FROM finance_history
                     WHERE company_id=? AND scope_key=? AND period<=? AND (?='' OR topic=?)
-                      AND (?='' OR instr(lower(topic || ' ' || event_json), lower(?)) > 0))
+                      AND (?='' OR instr(search_text(topic || ' ' || event_json), search_text(?)) > 0))
                 SELECT matched.*, (SELECT c.case_dir FROM cases c WHERE c.company_id=? AND c.case_id=matched.case_id) AS origin
                 FROM matched WHERE ?!='' OR ?!='' OR position=1
                 ORDER BY sequence DESC LIMIT ? OFFSET ?
@@ -1230,8 +1254,8 @@ class FinDetStateStore:
                 FROM records WHERE json_extract(scope, '$.entity_id')=? AND json_extract(scope, '$.currency')=?
                   AND json_extract(scope, '$.jurisdiction')=? AND json_extract(scope, '$.registration_id') IS ?
                   AND json_extract(scope, '$.period')<=?
-                  AND instr(lower(process_name || ' ' || gap_id || ' ' || applicable_control || ' ' ||
-                                  compensating_control || ' ' || sop_notes), lower(?))>0
+                  AND instr(search_text(process_name || ' ' || gap_id || ' ' || applicable_control || ' ' ||
+                                        compensating_control || ' ' || sop_notes), search_text(?))>0
                 ORDER BY period DESC, gap_id LIMIT ? OFFSET ?
             """, (company, scope["entity_id"], scope["currency"], scope["jurisdiction"],
                   scope.get("registration_id"), scope["period"], search, limit, offset))
@@ -1531,7 +1555,7 @@ class FinDetStateStore:
     def record_finance_followup(
         self, *, company_id: str, case_id: str, scope: dict[str, str], decision_id: str,
         approval_ref: str, status: str, note: str, evidence: list[dict[str, Any]],
-        benefit: dict[str, str] | None = None,
+        benefit: dict[str, str] | None = None, approved_at: str = "",
     ) -> dict[str, str]:
         if status not in {"accepted", "rejected", "completed", "reversed"} or not approval_ref or not note:
             raise FinDataError("Supply a recorded user decision and a description of the update.")
@@ -1592,7 +1616,7 @@ class FinDetStateStore:
                        and other["period"] <= scope["period"] for other in (json.loads(row[0]) for row in others)):
                     raise FinDataError("Compare the competing options and record the owner's disposition of the other open options first.")
             latest = conn.execute(
-                """SELECT user_decision, followup_review_json FROM decision_outcomes
+                """SELECT user_decision, recorded_at, followup_review_json FROM decision_outcomes
                    WHERE company_id = ? AND decision_id = ? AND followup_review_json != '{}' ORDER BY rowid DESC LIMIT 1;""",
                 (company_id, decision_id),
             ).fetchone()
@@ -1607,6 +1631,16 @@ class FinDetStateStore:
                     previous_hashes = {e["sha256"] for e in old["evidence"]}
                     if not any(e.get("sha256") and e["sha256"] not in previous_hashes for e in evidence):
                         raise FinDataError("Register the new evidence showing the reversal.")
+                elif previous == "rejected" and status == "accepted":
+                    # An owner may say no and later yes. A yes given before the no must not undo it.
+                    old = json.loads(latest["followup_review_json"])
+                    numbers = [re.fullmatch(r"INP-(\d+)", ref) for ref in (old["approval_ref"], approval_ref)]
+                    if old["case_id"] == case_id and numbers[0] and numbers[1]:
+                        later = int(numbers[1][1]) > int(numbers[0][1])
+                    else:
+                        later = bool(approved_at) and approved_at >= latest["recorded_at"]
+                    if not later:
+                        raise FinDataError("The owner declined this after that approval. Record their later yes as a new approval.")
                 elif previous != "accepted" or status == "accepted":
                     raise FinDataError(f"Cannot move a {previous} decision to {status}.")
             elif status in {"completed", "reversed"}:
@@ -1635,13 +1669,15 @@ class FinDetStateStore:
                 FROM decision_outcomes o JOIN decisions d
                   ON d.company_id=o.company_id AND d.decision_id=o.decision_id
                 WHERE o.company_id=? AND o.user_decision IN ('completed','reversed','rejected')
+                  AND NOT EXISTS (SELECT 1 FROM decision_outcomes n WHERE n.company_id=o.company_id AND n.decision_id=o.decision_id
+                                  AND n.rowid>o.rowid AND n.user_decision='accepted' AND json_extract(n.followup_review_json,'$.period') <= ?)
                   AND json_extract(o.followup_review_json,'$.period') <= ?
                   AND json_extract(d.review_scope_json,'$.entity_id')=?
                   AND json_extract(d.review_scope_json,'$.currency')=?
                   AND json_extract(d.review_scope_json,'$.jurisdiction')=?
                   AND json_extract(d.review_scope_json,'$.registration_id') IS ?
                 ORDER BY o.rowid DESC LIMIT 1
-                """, (company_id, scope["period"], scope["entity_id"], scope["currency"], scope["jurisdiction"],
+                """, (company_id, scope["period"], scope["period"], scope["entity_id"], scope["currency"], scope["jurisdiction"],
                       scope.get("registration_id"))).fetchone()
         if not row:
             return None
@@ -1858,7 +1894,7 @@ class FinDetStateStore:
                 ("stale_sources", """
                     SELECT r.* FROM sources AS r
                     JOIN cases AS c ON c.company_id = r.company_id AND c.case_id = r.case_id
-                    WHERE r.company_id = :company_id AND r.freshness_status != 'fresh' AND r.period IN ('', :period)
+                    WHERE r.company_id = :company_id AND r.freshness_status NOT IN ('fresh', 'stale_superseded') AND r.period IN ('', :period)
                     AND json_extract(c.review_scope_json, '$.entity_id') = :entity
                     AND json_extract(c.review_scope_json, '$.period') = :period
                     AND UPPER(json_extract(c.review_scope_json, '$.currency')) = :currency
@@ -1939,7 +1975,8 @@ class FinDetStateStore:
                 (company_id,),
             ).fetchall()]
             stale_sources = []
-            stale_query = "FROM sources WHERE company_id = ? AND freshness_status != 'fresh'"
+            # A replaced version stays on record. Its later version is the one to keep fresh.
+            stale_query = "FROM sources WHERE company_id = ? AND freshness_status NOT IN ('fresh', 'stale_superseded')"
             if include_source_details:
                 stale_sources = [dict(r) for r in conn.execute(
                     "SELECT source_id, case_id, file_path, freshness_status, last_verified_at " + stale_query, (company_id,),
@@ -2268,7 +2305,7 @@ class FinDetStateStore:
             ).fetchall()]
             stale_sources = [dict(r) for r in conn.execute(
                 "SELECT source_id, case_id, file_path, freshness_status, retrieval_json, access_state, last_error, last_verified_at "
-                "FROM sources WHERE company_id = ? AND freshness_status != 'fresh';",
+                "FROM sources WHERE company_id = ? AND freshness_status NOT IN ('fresh', 'stale_superseded');",
                 (company_id,),
             ).fetchall()]
             issues = [dict(r) for r in conn.execute(

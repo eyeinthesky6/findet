@@ -62,7 +62,7 @@ For an ordinary folder question with figures, use `quick_answer.py` and deliver 
 2. Write a request file in the private workspace with the host's file tool. Name each figure and its source.
 3. Run `quick_answer.py --file "<request.json>"` without `answer` to see figures. Test the main one against another record, such as the bank or ledger. Work through `before_you_answer` and use what matters for this question. Follow the saved `owner_rules`.
 4. Add `answer` and run the same command. It saves the case and runs the full review.
-5. If it is refused, fix all of `fix_all_of_these` and rerun. `check` holds advice for you to judge.
+5. If it is refused, fix all of `fix_all_of_these` and rerun. `check` is for you to judge: open the record it quotes and change the sentence only if it says something else. Do not reword a true sentence to please the checker.
 6. Compare each sentence with `working`. The command cannot judge what a figure means. Then send `owner_text` unchanged and stop. To add or change anything, put it in `answer` and run the command again.
 
 ```json

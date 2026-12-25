@@ -31,6 +31,16 @@ def _acct_key(row: dict[str, Any]) -> str:
     return normalize_name(str(row.get("account_name") or row.get("category") or row.get("sku") or row.get("item") or "UNKNOWN"))
 
 
+def costs_shown_negative(values: list[Decimal]) -> tuple[bool, bool]:
+    """Tell whether a cost column is written with minus signs, and whether its signs are mixed.
+
+    Occasional credits in a column of positive costs keep their usual meaning.
+    """
+    below, above = sum(value < 0 for value in values), sum(value > 0 for value in values)
+    total = sum(values, Decimal("0"))
+    return total < 0 and below > above, total < 0 and above > 0
+
+
 def _settlement_groups(
     rows: list[dict[str, Any]], fields: tuple[str, ...],
 ) -> tuple[dict[str, list[dict[str, Any]]], int]:
@@ -96,6 +106,23 @@ def _check_marketplace_settlements(
         })
         order_groups, settlement_groups = {"": orders}, {"": settlements}
 
+    # Exports write refunds and fees as positive costs or as negative movements. Read each column one way.
+    returns_fields = ("returns", "rto_amount", "refund_amount")
+    fee_fields = ("commission", "platform_fee", "fee")
+    signs: dict[tuple[str, ...], int] = {}
+    signs_mixed = False
+    for label, deduction_fields in (("Refunds", returns_fields), ("Fees", fee_fields)):
+        reversed_sign, mixed = costs_shown_negative(
+            [parse_optional_decimal(first_supplied(row, *deduction_fields), label) for row in orders])
+        signs[deduction_fields] = -1 if reversed_sign else 1
+        signs_mixed = signs_mixed or mixed
+        if reversed_sign or mixed:
+            coverage.append({
+                "kind": "marketplace_deduction_sign_mixed" if mixed else "marketplace_deduction_shown_negative",
+                "detail": (f"{label} have both plus and minus signs. Confirm which ones reduce the payout." if mixed else
+                           f"{label} are written as negative amounts and are deducted from sales. Confirm that they are not credits to you."),
+            })
+
     findings = []
     for batch in sorted(order_groups.keys() & settlement_groups.keys()):
         order_rows = order_groups[batch]
@@ -110,8 +137,8 @@ def _check_marketplace_settlements(
             })
             continue
         gross = sum((parse_optional_decimal(first_supplied(row, *gross_fields), "gmv") for row in order_rows), Decimal("0"))
-        returns = sum((parse_optional_decimal(first_supplied(row, "returns", "rto_amount", "refund_amount"), "returns") for row in order_rows), Decimal("0"))
-        fees = sum((parse_optional_decimal(first_supplied(row, "commission", "platform_fee", "fee"), "fee") for row in order_rows), Decimal("0"))
+        returns = signs[returns_fields] * sum((parse_optional_decimal(first_supplied(row, *returns_fields), "returns") for row in order_rows), Decimal("0"))
+        fees = signs[fee_fields] * sum((parse_optional_decimal(first_supplied(row, *fee_fields), "fee") for row in order_rows), Decimal("0"))
         settled = sum((parse_optional_decimal(first_supplied(row, *settled_fields), "net_settlement") for row in settlement_rows), Decimal("0"))
         expected = gross - returns - fees
         shortfall = expected - settled
@@ -121,7 +148,7 @@ def _check_marketplace_settlements(
         scope = f"Marketplace batch '{batch}'" if batch else "Marketplace uploaded totals"
         findings.append({
             "kind": "marketplace_settlement_leakage" if shortfall > 0 else "marketplace_settlement_overage",
-            "status": "verified_discrepancy" if batch and not unresolved else "unexplained_anomaly",
+            "status": "verified_discrepancy" if batch and not unresolved and not signs_mixed else "unexplained_anomaly",
             "severity": "high",
             "batch_id": batch or None,
             "currency": currency,

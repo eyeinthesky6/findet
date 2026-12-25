@@ -199,6 +199,7 @@ _FOLLOW_UP = {
     "projected_cash_crunch": "Check cleared funds before the first shortfall. Exclude later receipts and confirm a funding option in time.",
     "cash_buffer_breach": "Check which commitments would consume the reserve and what remains available before each due date.",
     "payroll_bank_net_pay_mismatch": "Check the pay run, split transfers, adjustments and reversals for the affected employee.",
+    "repeated_payroll_register_entry": "Compare the repeated rows with the approved pay run and each bank payment before asking for money back.",
     "payroll_gross_to_net_difference": "Compare earnings, deductions and adjustments with the approved payslip.",
     "payroll_bank_unregistered_disbursement": "Check the beneficiary privately against the approved register and any separate settlement before seeking recovery.",
     "payroll_statutory_deduction_challan_mismatch": "Compare deductions with remittance receipts for the same period and head. Keep employee settlement separate.",
@@ -465,7 +466,8 @@ class FinanceClose:
             "currency": currency, "as_of": params["as_of_date"], "checked_cash": params["opening_cash"],
             "minimum": params["min_cash_buffer"],
             "current_gap": fmt_report_amount(max(Decimal("0"), floor - balance), currency),
-            **inputs["currency_summary"][currency]["cash_outlook"],
+            # A history too short to project still leaves the current gap to review.
+            **(inputs["currency_summary"][currency].get("cash_outlook") or {"first_below_start": None}),
         }
 
     def run_module(self, name: str, spec: Module, raw: Any, index: int = 0, *, preview: bool = False,

@@ -15,10 +15,12 @@ import hashlib
 import json
 import re
 import sys
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import nullcontext, suppress
+from functools import wraps
 from decimal import Decimal, DecimalException, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
-from typing import Any
+from typing import Any, ParamSpec
 from zipfile import BadZipFile
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -27,22 +29,25 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from case_manager import (  # noqa: E402
     CaseError,
-    _ACCUSATORY_RE,
     _compute_case_gaps,
     _ensure_case_exists,
     _load_tasks_doc,
     _read_jsonl,
     _validate_finding_payload,
     _verify_evidence_integrity,
+    accusatory_term,
     append_journal_entry,
     case_feedback_history,
     evidence_retrieval_report_lines,
     case_taskboard_rows,
+    case_turn,
     check_safe_private_dir,
     compute_supplier_credit,
     dir_lock,
     largest_active_impact_by_currency,
     latest_supplier_credit_entries,
+    moved_case_file,
+    outside_owner_words,
     payout_assessment_rows,
     payout_evidence_scope,
     read_case_correlations,
@@ -218,6 +223,30 @@ def _add_issue(
     item: dict[str, Any] = {"kind": kind, "detail": detail}
     item.update(extra)
     target.append(item)
+
+
+def _unused_changed_sources(
+    rows: list[dict[str, Any]], manifest: dict[str, Any], figures_doc: dict[str, Any], used_ids: set[str], findings: list[dict[str, Any]],
+    text: str,
+) -> dict[str, str]:
+    """Changed or missing sources that this exact answer and the case's findings do not use, with a note for each. No row is dropped silently."""
+    latest = {str(ev["resolved_path"]): ev for ev in manifest["evidence"]}
+    read = {str(Path(p).resolve()) for f in figures_doc["figures"] for p in (f.get("path"), f.get("currency_path")) if p}
+    used = used_ids | {ev["evidence_id"] for path, ev in latest.items() if path in read}
+    cited = (json.dumps(findings, default=str, ensure_ascii=False) + text).casefold()
+    by_id = {ev["evidence_id"]: ev for ev in manifest["evidence"]}
+    notes = {}
+    for row in rows:
+        if row["integrity"] == "ok" or row["evidence_id"] in used or json.dumps(row["filename"], ensure_ascii=False)[1:-1].casefold() in cited:
+            continue
+        note = ""
+        if row["integrity"] != "superseded":
+            state = "is missing" if row["integrity"] == "missing" else "has changed"
+            note = f"{row['filename']} {state} since it was used for an earlier answer. This answer does not use it. Check it before you rely on it again."
+        elif by_id[row["evidence_id"]]["superseded_by"] in used:
+            note = f"{row['filename']} has a later version, and this answer uses that. Earlier answers from the older version need asking again."
+        notes[row["evidence_id"]] = note
+    return notes
 
 
 def _norm_path_token(raw: str) -> str:
@@ -768,6 +797,20 @@ def _task_rows_match(expected: list[list[str]], actual: list[list[str]]) -> bool
     )
 
 
+_P = ParamSpec("_P")
+
+
+def _one_answer_at_a_time(review: Callable[_P, dict[str, Any]]) -> Callable[_P, dict[str, Any]]:
+    """Two chats may finish answers for the same case. The second waits, so neither sees the other's half-saved work."""
+    @wraps(review)
+    def run(*args: _P.args, **kwargs: _P.kwargs) -> dict[str, Any]:
+        case = Path(str(kwargs.get("case_dir") or args[0])).expanduser().resolve()
+        with case_turn(case) if kwargs.get("finish") and (case / "evidence-manifest.json").is_file() else nullcontext():
+            return review(*args, **kwargs)
+    return run
+
+
+@_one_answer_at_a_time
 def review_case_deliverables(
     *,
     case_dir: Path,
@@ -827,6 +870,7 @@ def review_case_deliverables(
         journal = _read_jsonl(resolved_case_dir / "investigation-log.jsonl")
         user_inputs = _read_jsonl(resolved_case_dir / "user-inputs.jsonl")
     integrity_rows = _verify_evidence_integrity(manifest)
+    case_business = str(manifest.get("case_meta", {}).get("business") or "")
 
     gap_summary = _compute_case_gaps(
         manifest=manifest,
@@ -890,9 +934,9 @@ def review_case_deliverables(
             bank_runs.append((bank_check, keys, bank_outputs))
     current_closes = latest_bank_close_runs(journal)
     bank_runs.extend(("bank-close", ("bank_close_review",), outputs) for outputs in current_closes)
-    current_close_receipts = {(Path(run["out_file"]).resolve(), run["out_sha256"]) for run in current_closes}
+    current_close_receipts = {(moved_case_file(resolved_case_dir, run["out_file"]).resolve(), run["out_sha256"]) for run in current_closes}
     for bank_check, keys, bank_outputs in bank_runs:
-        path = Path(bank_outputs["out_file"]).resolve()
+        path = moved_case_file(resolved_case_dir, bank_outputs["out_file"]).resolve()
         valid = False
         check_name = bank_check.replace("-", "_")
         if path.is_relative_to(resolved_case_dir) and path.is_file():
@@ -905,7 +949,8 @@ def review_case_deliverables(
             _add_issue(errors, f"{check_name}_receipt_invalid", f"Saved bank check file {path.name} differs from the case log. Rerun the bank check.")
         if bank_check == "bank-close" and bank_outputs["bank_close_review"].get("previous_close_verified"):
             previous = bank_outputs["bank_close_review"].get("previous_close_receipt", {})
-            prior = Path(previous.get("path", "")).resolve()
+            prior = Path(previous.get("path", ""))
+            prior = (prior if previous.get("case_dir") else moved_case_file(resolved_case_dir, prior)).resolve()
             prior_valid = False
             with suppress(OSError, ValueError, CaseError):
                 receipts = current_close_receipts
@@ -1090,7 +1135,7 @@ def review_case_deliverables(
         act = str(entry.get("action") or "").strip().lower()
         outputs = entry.get("outputs") or {}
         if isinstance(outputs, dict) and outputs.get("out_file") and outputs.get("out_sha256"):
-            out_p = Path(str(outputs["out_file"])).expanduser()
+            out_p = moved_case_file(resolved_case_dir, outputs["out_file"])
             if (strict_evidence or act == "verify_payout_reassessment") and act.startswith("verify_"):
                 output_hashes[out_p] = outputs["out_sha256"]
             elif act in {"analyze", "analysis", "custom_check", "triage", "map_table", "map"}:
@@ -1393,19 +1438,16 @@ def review_case_deliverables(
             or any(report_text.count(marker) != 1 for marker in (AUDIT_COVERAGE_START, AUDIT_COVERAGE_END))
         ):
             _add_issue(errors, "audit_coverage_drift", "The coverage table differs from the case log. Regenerate the FinDet report.")
-        # Only the exact generated identity field is metadata. Keep every
+        # Only the exact generated lines that repeat the owner's words or the names are left out. Keep every
         # narrative, altered header and additional line subject to review.
-        report_lines = report_text.splitlines()
-        business = manifest.get("case_meta", {}).get("business")
-        if business and len(report_lines) > 3 and report_lines[3] == f"- **Business / Process:** {business}":
-            report_lines[3] = ""
-        acc_hit = _ACCUSATORY_RE.search("\n".join(report_lines))
+        acc_hit = accusatory_term(outside_owner_words(report_text, manifest.get("case_meta", {}), case_id, tasks_doc.get("tasks", []),
+                                                      user_inputs, gap_summary["gaps"]), case_business)
         if acc_hit:
             _add_issue(
                 errors,
                 "accusatory_language",
-                f"Report contains disallowed accusatory phrasing '{acc_hit.group(0)}'.",
-                term=acc_hit.group(0),
+                f"Report contains disallowed accusatory phrasing '{acc_hit}'.",
+                term=acc_hit,
             )
 
         for vf in validated_findings:
@@ -1686,8 +1728,7 @@ def review_case_deliverables(
     comparison_count = 0
     mentions: list[dict[str, Any]] = []
     if resolved_summary is not None and resolved_summary.is_file():
-        acc_sum = _ACCUSATORY_RE.search(summary_text)
-        accusing = acc_sum.group(0) if acc_sum else accusation(summary_text)
+        accusing = accusatory_term(summary_text, case_business) or accusation(summary_text)
         if accusing:
             _add_issue(
                 errors,
@@ -1738,11 +1779,14 @@ def review_case_deliverables(
         # The figures saved for this exact answer. An edited or unlogged copy never supports an amount.
         draft_digest = hashlib.sha256(draft_bytes).hexdigest() if finish else ""
         saved_figures = [doc for doc in working_json_docs if doc.get("check") == ANSWER_FIGURES]
-        if any(doc not in journaled_analysis_docs for doc in saved_figures):
-            _add_issue(errors, "figures_changed", "A saved figures file was edited after it was checked. Run quick_answer.py again.")
+        if edited := [doc for doc in saved_figures if doc not in journaled_analysis_docs]:
+            requests = [doc["request"] if isinstance(doc.get("request"), dict) else {} for doc in edited[:3]]
+            asked = "; ".join(f"'{str(request.get('question') or 'not readable')[:120]}'" for request in requests)
+            _add_issue(errors, "figures_changed", f"A saved figures file was edited after it was checked. Run quick_answer.py again for the question {asked}.")
         # Two questions can have the same answer text. The latest run says which question this one belongs to.
-        asked_last = next((e["owner_question"].get("question") for e in reversed(journal) if e.get("tool") == "quick_answer.py"
-                           and e.get("answer_hash") == draft_digest and isinstance(e.get("owner_question"), dict)), None)
+        saved_run: dict[str, Any] = next((e for e in reversed(journal) if e.get("tool") == "quick_answer.py"
+                                          and e.get("answer_hash") == draft_digest and isinstance(e.get("owner_question"), dict)), {})
+        asked_last = saved_run["owner_question"].get("question") if saved_run else None
         figures_doc = next((doc for doc in saved_figures if doc in journaled_analysis_docs
                             and doc.get("answer_sha256") == draft_digest and doc["request"]["question"] == asked_last), None)
         figures_text = ""
@@ -1768,7 +1812,7 @@ def review_case_deliverables(
             statement_scope = manifest.get("case_meta", {}).get("review_scope") or {}
             try:
                 checked_spans, issues, comparison_count = check_claims(
-                    summary_text, references, registered_sources, mentions, _SCALE_FACTORS,
+                    summary_text, references, {p: source for p, source in registered_sources.items() if p.is_file()}, mentions, _SCALE_FACTORS,
                     manifest.get("case_meta", {}).get("statement_end") or statement_scope.get(
                         "period", manifest.get("case_meta", {}).get("period", "")),
                     statement_scope.get("currency", ""), confirmed_columns(manifest, journal), verified_lines)
@@ -1777,6 +1821,14 @@ def review_case_deliverables(
                 column_drift = True
             for issue in dict.fromkeys(issues):
                 _add_issue(errors, "statement_claim_mismatch", issue)
+
+        # Only the sources behind a quick answer can make it wrong. The rest stay on record and are named as a note.
+        if finish and figures_doc is not None and not (transaction_count or comparison_count or reused_ids):
+            unused = _unused_changed_sources(integrity_rows, manifest, figures_doc, set(saved_run.get("evidence_ids") or []),
+                                             [vf for vf in validated_findings if active_finding(vf)], summary_text)
+            errors = [e for e in errors if e["kind"] != "evidence_integrity" or e.get("evidence_id") not in unused]
+            for note in dict.fromkeys(filter(None, unused.values())):
+                _add_issue(warnings, "unused_source_changed", note, advice=True)
 
         # Month binding: the reviewed month's records are registered, but no calculation used them.
         if finish and (transaction_count or comparison_count):
@@ -2024,7 +2076,7 @@ def review_case_deliverables(
         if re.search(r"(?m)^\s*(?:#{1,6}\s|>{1,3}\s|\x60{3})|\*\*[^*\n]+\*\*|\[[^\]\n]+\]\([^\n]+\)", summary_text):
             _add_issue(errors, "owner_text_format", "Use ordinary sentences and plain source references in the text answer.")
         # A grouped number without a currency must not slip past the monetary checks.
-        for number in re.finditer(rf"(?<![\w/-]){GROUPED_NUMBER}(?![\w/-])(?!,\d)", summary_text):
+        for number in re.finditer(rf"(?<![\w/-]){GROUPED_NUMBER}(?![\w/-])(?!,\d)", figures_text or summary_text):
             if not any(item["span"][0] <= number.start() and item["span"][1] >= number.end()
                        for item in mentions):
                 _add_issue(errors, "ambiguous_owner_number",

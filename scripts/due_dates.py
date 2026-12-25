@@ -43,15 +43,20 @@ def month_number(name: str) -> int:
     return next(number for full, number in _MONTHS.items() if full.startswith(name[:3].casefold()))
 
 
-def dates_in(text: str, *, year: int | None = None) -> list[tuple[int, int, date]]:
-    """Return calendar dates as (start, end, date). A date without a year uses the supplied year."""
+def dates_in(text: str, *, year: int | None = None, order: str = "") -> list[tuple[int, int, date]]:
+    """Return calendar dates as (start, end, date). A date without a year uses the supplied year.
+
+    09/07/2026 is read day first unless the records are known to write the month first. 09/30/2026 can only be month first.
+    """
     found = []
     for m in _DATE_RE.finditer(text):
         try:
             if m["iso"]:
                 value = date.fromisoformat(m["iso"])
             elif m["d3"]:
-                value = date(int(m["y3"]), int(m["m3"]), int(m["d3"]))
+                first, second = int(m["d3"]), int(m["m3"])
+                month_first = second > 12 or order.casefold() == "mdy" and first <= 12
+                value = date(int(m["y3"]), *((first, second) if month_first else (second, first)))
             else:
                 stated = m["y1"] or m["y2"]
                 if not stated and year is None:
@@ -71,7 +76,7 @@ def rule_day_conflicts(text: str, period: str = "") -> list[str]:
     """Report a stated rule day whose adjacent calendar date is a different day or month."""
     base = re.match(r"(\d{4})-(\d{2})(?!.*\d{4}-\d{2}.*\d{4}-\d{2})", period.strip())
     problems = []
-    for sentence in re.split(r"(?<=[.!?;])(?<!\.\w\.)\s+(?=\S)|\n", text):
+    for sentence in re.split(r"(?<=[.!?;])(?<!\.\w\.)(?<!\bSept\.)\s+(?=\S)|\n", text):
         dates = dates_in(sentence, year=int(base[1]) if base else None)
         for rule in _RULE_RE.finditer(sentence):
             after = [d for d in dates if d[0] >= rule.end() and joined(sentence[rule.end():d[0]])]

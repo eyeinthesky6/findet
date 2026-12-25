@@ -25,8 +25,9 @@ import stat
 import sys
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -159,6 +160,79 @@ _ACCUSATORY_RE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+
+
+# 'Forge' in a name or a trade is not an accusation. 'Forging invoices' is.
+_FORGED_RECORD = (r"(?:\w+\W+){0,3}?(?:invoices?|bills?|receipts?|signatures?|documents?|che(?:que|ck)s?|records?|papers?|vouchers?|statements?"
+                  r"|stamps?|approvals?|entr(?:y|ies)|certificates?|books|accounts)\b")
+_FORGE_TRADE = (r"(?:shop|unit|press|works?|business|division|trade|plant|jobs?|orders?|sales|income|revenue|costs?|charges|department|machines?"
+                r"|presses|customers?)\b")
+
+
+def accusatory_term(text: str, business: str = "") -> str:
+    """The first word that accuses someone. The recorded name of the business is a name, not a statement about anyone."""
+    text = text or ""
+    if business.strip() and business != business.lower() and not _ACCUSATORY_RE.fullmatch(business.strip()):
+        text = re.sub(rf"(?<!\w){re.escape(business.strip())}(?!\w)", " ", text)
+    for match in _ACCUSATORY_RE.finditer(text):
+        if match[0].casefold() in {"forge", "forging"}:
+            before, after = text[:match.start()], text[match.end():]
+            record = re.match(r"\W+" + _FORGED_RECORD, after, re.I)
+            named = match[0].istitle() and (re.search(r"\b[A-Z][\w&'.-]*[ ]$", before) or re.match(r"[ ][A-Z]", after))
+            place = match[0].casefold() == "forge" and re.search(r"\b(?:the|a|our|your|its|this|each|per)\s+$", before, re.I)
+            if not record and (named or place or re.match(r"\s+" + _FORGE_TRADE, after, re.I)):
+                continue
+        return match[0]
+    return ""
+
+
+def company_name_key(name: str) -> str:
+    """One spelling for comparing company names: capital letters, spacing and punctuation do not matter. Letters do."""
+    folded = unicodedata.normalize("NFKC", str(name or "")).casefold()
+    return " ".join("".join(" " if unicodedata.category(c)[0] in "PZC" else c for c in folded).split())
+
+
+def same_company(first: str, second: str) -> bool:
+    key = company_name_key(first)
+    return key == company_name_key(second) if key else str(first or "").strip() == str(second or "").strip()
+
+
+def _older_company_slug(name: str) -> str:
+    """The id that earlier versions gave this name. It dropped every letter outside a to z."""
+    return re.sub(r"[^a-z0-9._-]+", "-", str(name).lower()).strip("-")
+
+
+def company_slug(name: str, *, keep: str = "", limit: int = 0) -> str:
+    """A readable id for a company. A short code stands in for anything dropped, so two names do not share an id."""
+    folded = unicodedata.normalize("NFKC", str(name)).casefold()
+    slug = re.sub(rf"[^a-z0-9{re.escape(keep)}]+", "-", folded).strip("-")
+    key = company_name_key(name) or folded
+    if not slug or re.search(r"[^a-z0-9 ]", key) or (limit and len(slug) > limit):
+        short = slug[:limit - 9] if limit else slug
+        slug = f"{short.strip('-') or 'company'}-{hashlib.sha256(key.encode()).hexdigest()[:8]}"
+    return slug
+
+
+def company_case_names(business: str) -> tuple[str, ...]:
+    """The folder names, without the period, that this business can have. The second is from earlier versions."""
+    older = re.sub(r"[^a-z0-9]+", "-", business.casefold()).strip("-")[:40] or "company"
+    return tuple(dict.fromkeys((company_slug(business, limit=40), older)))
+
+
+def company_id_for(business: str, store_dir: str | Path = "") -> str:
+    """The id for a company named only by its business name. The plain id is kept unless it is empty or another company has it."""
+    plain = _older_company_slug(business)
+    if not plain:
+        return company_slug(business, keep="._-")
+    folder = store_dir or configured_workspace()
+    if folder and plain != company_slug(business, keep="._-"):
+        from state_store import FinDetStateStore, resolve_state_db_path
+
+        if resolve_state_db_path(folder, create_dir=False).is_file():
+            holder = FinDetStateStore(folder, read_only=True).company_names().get(plain, "")
+            if holder and not same_company(holder, business):
+                return company_slug(business, keep="._-")
+    return plain
 
 
 class CaseError(ValueError):
@@ -340,11 +414,10 @@ def check_safe_private_dir(target_dir: Path, allow_non_private: bool = False) ->
     return warnings
 
 
-def _check_non_accusatory(text: str, field_name: str) -> None:
-    match = _ACCUSATORY_RE.search(text or "")
-    if match:
+def _check_non_accusatory(text: str, field_name: str, business: str = "") -> None:
+    if term := accusatory_term(text, business):
         raise CaseError(
-            f"Disallowed accusatory phrasing '{match.group(0)}' in {field_name}. "
+            f"Disallowed accusatory phrasing '{term}' in {field_name}. "
             "Describe observable record facts and evidence statuses without accusing individuals. "
             "If the term is part of a business name, keep the exact name in the business field "
             "and attribute the observation to the source record in the narrative."
@@ -582,6 +655,21 @@ def append_journal_entry(case_dir: Path, record: dict[str, Any]) -> None:
             pending.setdefault(case_dir, (manifest, []))[1].append(entry)
 
 
+def moved_case_file(case_dir: Path, recorded: str | Path) -> Path:
+    """Where a file that this case recorded is now. A moved workspace changes only the folders above the case.
+
+    This finds the file and proves nothing about it. Callers compare the recorded checksum before they rely on it."""
+    path, case = Path(recorded).expanduser(), case_dir.resolve()
+    if not path.is_relative_to(case):
+        parts = re.split(r"[\\/]+", str(recorded))
+        for index, part in enumerate(parts):
+            if part in {"working", "reports"} and ".." not in parts[index:]:
+                here = case.joinpath(*parts[index:])
+                if here.is_file() and here.resolve().is_relative_to(case):
+                    return here
+    return path
+
+
 def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
     """Read a saved check result and, for a case, check its recorded output hash."""
     receipt = Path(path).expanduser().resolve()
@@ -592,7 +680,7 @@ def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, 
         journal = _read_jsonl(case / "investigation-log.jsonl")
         latest: dict[str, Any] = next((entry for entry in reversed(journal) if entry.get("action") == f"verify_{check}"), {})
         outputs = latest.get("outputs") or {}
-        if outputs.get("out_file") != str(receipt) or outputs.get("out_sha256") != digest:
+        if not outputs.get("out_file") or moved_case_file(case, outputs["out_file"]).resolve() != receipt or outputs.get("out_sha256") != digest:
             raise FinDataError(f"Use the case's latest saved {check} result, or rerun {check}.")
         inputs = set(latest.get("inputs") or [])
         manifest = _read_json(case / "evidence-manifest.json")
@@ -605,7 +693,19 @@ def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, 
     return doc, {"path": str(receipt), "sha256": digest}
 
 
-def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
+def _first_input_if_unused(case_dir: Path) -> dict[str, Any] | None:
+    """The owner's first question in a case whose opening was cut short. None when the folder already holds work."""
+    for name, key in (("hypotheses.json", "hypotheses"), ("findings.json", "findings"), ("tasks.json", "tasks")):
+        if (case_dir / name).exists() and _read_json(case_dir / name).get(key):
+            return None
+    if (case_dir / "feedback.jsonl").exists() or any(
+            path.is_file() for name in ("working", "reports") for path in (case_dir / name).rglob("*")):
+        return None
+    inputs = _read_jsonl(case_dir / "user-inputs.jsonl")
+    return None if len(inputs) > 1 else inputs[0] if inputs else {}
+
+
+def cmd_init(args: argparse.Namespace, *, finish_interrupted: bool = False) -> dict[str, Any]:
     case_id = _validate_case_id(args.case_id)
     if getattr(args, "department_month", False):
         if not all(str(v or "").strip() for v in (args.scope_json, args.store_dir, args.company_id)):
@@ -642,7 +742,7 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
     store_dir_resolved = str(Path(store_dir_raw).expanduser().resolve()) if store_dir_raw else ""
     company_id_raw = str(getattr(args, "company_id", "") or "").strip()
     if store_dir_resolved and not company_id_raw:
-        company_id_raw = re.sub(r"[^a-z0-9._-]+", "-", str(args.business or case_id).lower()).strip("-") or case_id
+        company_id_raw = company_id_for(args.business, store_dir_resolved) if args.business else _older_company_slug(case_id) or case_id
     with dir_lock(case_dir):
         manifest_path = case_dir / "evidence-manifest.json"
         journal_path = case_dir / "investigation-log.jsonl"
@@ -652,7 +752,17 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
             )
         if journal_path.exists():
             journal = _read_jsonl(journal_path)
-            if len(journal) != 1 or journal[0].get("action") != "init" or journal[0].get("init_request_sha256") != request_hash:
+            opened = len(journal) == 1 and journal[0].get("action") == "init" and journal[0].get("case_id") == case_id
+            if opened and finish_interrupted and journal[0].get("init_request_sha256") != request_hash:
+                # A stop between the journal and the manifest leaves an empty case. Another question for it may finish opening it.
+                first = _first_input_if_unused(case_dir)
+                opened = first is not None and (not first or (same_company(first.get("business", ""), args.business)
+                                                              and first.get("period") == args.period))
+                if opened and first:
+                    meta.update(concern=first["text"], objective=first.get("objective") or first["text"])
+            elif opened:
+                opened = journal[0].get("init_request_sha256") == request_hash
+            if not opened:
                 raise CaseError("Case directory already contains an investigation or a different setup. Use the original init arguments or a new directory.")
             now = journal[0]["timestamp"]
         else:
@@ -694,10 +804,10 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
                 "id": "INP-001",
                 "kind": "concern",
                 "source": "user",
-                "text": args.concern,
+                "text": meta["concern"],
                 "period": args.period,
                 "business": args.business,
-                "objective": args.objective,
+                "objective": meta["objective"],
             }, ensure_ascii=False) + "\n",
         )
 
@@ -729,6 +839,60 @@ def cmd_init(args: argparse.Namespace) -> dict[str, Any]:
         init_result["company_id"] = company_id_raw
     init_result["workspace_memory"] = record_workspace_memory(case_dir, manifest_payload)
     return init_result
+
+
+@contextmanager
+def case_turn(case_dir: Path, timeout_sec: float = 60.0) -> Iterator[None]:
+    """Let one chat finish its saved answer before another changes the same case."""
+    with _dir_lock(workspace_write_path(case_dir), timeout_sec):
+        yield
+
+
+def company_case(root: Path, business: str, period: str, *, question: str, records: Path, case_dir: str | Path = "") -> Path:
+    """The case for one company and period, opened if it is new. Two chats that start together share it."""
+    shared = workspace_write_path(root / "findet-cases", within=root)
+    shared.mkdir(parents=True, exist_ok=True)
+    # Windows can report a folder under another name while it is being created, so the paths are also read in turn.
+    with case_turn(shared):
+        return _open_company_case(root, business, period, question, records, case_dir)
+
+
+def _open_company_case(root: Path, business: str, period: str, question: str, records: Path, case_dir: str | Path) -> Path:
+    if case_dir:
+        folders = [workspace_write_path(case_dir, within=root)]
+    else:
+        ending = "-" + period.replace(" ", "-")
+        folders = [workspace_write_path(root / "findet-cases" / _validate_case_id(name + ending), within=root)
+                   for name in company_case_names(business)]
+
+    def holder(case: Path) -> str | None:
+        manifest = case / "evidence-manifest.json"
+        return str(_read_json(manifest)["case_meta"]["business"]) if manifest.exists() else None
+
+    for case in folders[1:]:
+        # A folder named by an earlier version is used only for the business that it was opened for.
+        if holder(folders[0]) is None and (owner := holder(case)) is not None and same_company(owner, business):
+            return case
+    case = folders[0]
+    if holder(case) is None:
+        cmd_init(build_parser().parse_args([
+            "init", "--case-dir", str(case), "--case-id", case.name, "--title", "Owner questions", "--period", period,
+            "--business", business, "--concern", question, "--objective", question, "--authorized-root", str(records)]),
+            finish_interrupted=True)
+    if not same_company(owner := holder(case) or "", business):
+        raise CaseError(f"The case {case.name} belongs to {owner}. Use that name, or a \"case_dir\" for this business.")
+    return case
+
+
+def _only_grew(path: Path, recorded: dict[str, Any]) -> bool:
+    """Whether a text table still starts with every byte that was registered and only gained whole rows after it."""
+    size = int(recorded.get("size_bytes") or 0)
+    if path.suffix.lower() not in {".csv", ".tsv", ".txt"} or not 0 < size < path.stat().st_size:
+        return False
+    with path.open("rb") as handle:
+        start = handle.read(size)
+        following = handle.read(1)
+    return hashlib.sha256(start).hexdigest() == recorded["sha256"] and (start[-1:] in b"\r\n" or following in b"\r\n")
 
 
 def _load_evidence_retrieval(path: Path, case_dir: Path) -> dict[str, str]:
@@ -774,6 +938,10 @@ def _load_evidence_retrieval(path: Path, case_dir: Path) -> dict[str, str]:
 
 
 def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = False) -> dict[str, Any]:
+    """Register a source. A changed file is refused unless it is given as a corrected version, or it only gained rows."""
+    corrected, earlier_id = bool(getattr(args, "corrected_version", False)), str(getattr(args, "supersedes_evidence", "") or "").strip()
+    if (corrected or earlier_id) and not (args.description or "").strip():
+        raise CaseError("Say what was corrected, and who confirmed it, in --description.")
     case_dir = Path(args.case_dir).expanduser()
     _ensure_case_exists(case_dir)
     target = Path(args.file).expanduser()
@@ -809,14 +977,36 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
         evidence_list: list[dict[str, Any]] = manifest.get("evidence", [])
         norm_resolved = os.path.normcase(str(resolved))
         existing = next(
-            (e for e in evidence_list if os.path.normcase(str(e.get("resolved_path") or "")) == norm_resolved),
+            (e for e in reversed(evidence_list) if os.path.normcase(str(e.get("resolved_path") or "")) == norm_resolved),
             None,
         )
+        replaced: dict[str, Any] | None = None
+        grew = False
         if existing is not None:
             if existing["sha256"] != sha256:
-                raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
-            if preserve_existing:
-                return existing
+                if existing.get("role") or existing.get("retrieval"):
+                    raise CaseError("Registered evidence has changed. Register the new version at a separate path and preserve the original.")
+                grew = _only_grew(resolved, existing)
+                if not (corrected or (preserve_existing and grew)):
+                    raise CaseError(
+                        f"Registered evidence has changed. {resolved.name} is not the version registered on {str(existing['registered_at'])[:10]}. "
+                        "If it is an original record, ask the owner whether it was corrected on purpose. If it was, or if it is a working table "
+                        "that you corrected, register it with case_manager.py add-evidence --corrected-version, or save it at a separate path and "
+                        "use that file. Otherwise restore the original.")
+                replaced, existing = existing, None
+                if preserve_existing:
+                    # The same record with more rows keeps what was already confirmed about its source.
+                    args = argparse.Namespace(**{**vars(args), "source_owner": replaced["source_owner"], "independence": replaced["independence"]})
+            elif preserve_existing:
+                return dict(existing)
+        if earlier_id:
+            replaced = next((e for e in evidence_list if e["evidence_id"] == earlier_id), None)
+            if replaced is None or os.path.normcase(str(replaced["resolved_path"])) == norm_resolved:
+                raise CaseError("--supersedes-evidence takes the ID of an earlier version saved in another file. For the same file use --corrected-version.")
+            if replaced.get("role") or replaced.get("retrieval"):
+                raise CaseError(f"Keep {earlier_id} as it is. Register the new export with its own role or retrieval record.")
+            if (existing or {}).get("superseded_by") or replaced.get("superseded_by", (existing or {}).get("evidence_id")) != (existing or {}).get("evidence_id"):
+                raise CaseError(f"{earlier_id} or this file already has a later version. Use the latest one.")
         role = getattr(args, "role", "") or (existing or {}).get("role", "")
         saved_credit_scope = (existing or {}).get("credit_scope")
         credit_scope = getattr(args, "credit_scope", None) or saved_credit_scope
@@ -865,7 +1055,7 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
                 seq_num += 1
             ev_id = f"EV-{seq_num:03d}"
 
-        coverage_gaps = args.coverage_gaps or (existing or {}).get("coverage_gaps", "")
+        coverage_gaps = args.coverage_gaps or (existing or replaced or {}).get("coverage_gaps", "")
         if retrieval and retrieval["coverage"] != "complete":
             gap = f"Retrieval coverage {retrieval['coverage']}: {retrieval['coverage_detail']}"
             if gap not in coverage_gaps:
@@ -891,7 +1081,7 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
         }
         if role:
             entry["role"] = role
-        task_ids = set((existing or {}).get("task_ids", []))
+        task_ids = set((existing or replaced or {}).get("task_ids", []))
         if task_id:
             task_ids.add(task_id)
         if task_ids:
@@ -904,6 +1094,12 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
             entry["retrieval"] = retrieval
         if schema_fp:
             entry["schema_fingerprint"] = schema_fp
+        for link in ("supersedes_evidence", "superseded_by"):
+            if (existing or {}).get(link):
+                entry[link] = (existing or {})[link]
+        if replaced is not None:
+            # The earlier entry keeps its checksum, so anything that relied on it still shows as out of date.
+            entry["supersedes_evidence"], replaced["superseded_by"] = replaced["evidence_id"], ev_id
         authorized_root = new_root or (existing or {}).get("authorized_root")
         if authorized_root:
             entry["authorized_root"] = authorized_root
@@ -929,6 +1125,8 @@ def cmd_add_evidence(args: argparse.Namespace, *, preserve_existing: bool = Fals
                 **({"authorized_root": authorized_root} if authorized_root else {}),
                 **({"task_id": task_id} if task_id else {}),
                 **({"retrieval": retrieval} if retrieval else {}),
+                **({"supersedes_evidence": replaced["evidence_id"], "superseded_sha256": replaced["sha256"],
+                    "change": "rows_added" if grew else "corrected_version", "reason": args.description} if replaced else {}),
                 "summary": f"Registered read-only evidence {ev_id} ({resolved.name}, rows={row_count}).",
             },
         )
@@ -2303,6 +2501,45 @@ def project_tasks(case: Path, *, store: Any = None, company: str = "") -> None:
         store.sync_taskboard(company, case_id, updates, directory=case)
 
 
+def outside_owner_words(text: str, meta: dict[str, Any], case_id: str, tasks: list[dict[str, Any]], user_inputs: list[dict[str, Any]],
+                        gaps: list[dict[str, Any]]) -> str:
+    """A generated report without the lines that only repeat the owner's recorded words or the case's own name.
+
+    Only those exact generated lines are left out. The same words anywhere else in the report are still checked."""
+    said = {str(row.get("text") or "") for row in user_inputs if row.get("source") == "user"}
+    business = str(meta.get("business") or "")
+    lines = [f"- **Business / Process:** {business}"] if business else []
+    if case_id.startswith(company_case_names(business)):
+        text = text.replace(f"# FinDet Report — {meta.get('title', case_id)} (`{case_id}`)\n", f"# FinDet Report — {meta.get('title', '')}\n", 1)
+    lines += [f"- **{label}:** {meta[key]}" for label, key in (("Stated concern", "concern"), ("Objective", "objective")) if meta.get(key) in said]
+    lines += [f"- `{row.get('id', 'INP')}` (`{row.get('kind', 'note')}`): {row.get('text', '')}" for row in user_inputs if row.get("source") == "user"]
+    for line in filter(None, lines):
+        text = text.replace(f"\n{line}\n", "\n\n", 1)
+    for task in tasks:
+        if quotes_request(task["title"], str(task.get("request_ref") or ""), user_inputs):
+            cell = task["title"].replace("|", r"\|").replace("\r", "").replace("\n", " ")
+            text = text.replace(f"\n| {task['id']} | {task['status']} | {cell} | ", f"\n| {task['id']} | {task['status']} | | ", 1)
+            for gap in gaps:
+                if gap["id"] == task["id"]:
+                    text = text.replace(gap["detail"], gap["detail"].replace(task["title"], ""), 1)
+    return text
+
+
+def quotes_request(title: str, request_ref: str, user_inputs: list[dict[str, Any]]) -> bool:
+    """Whether a task title is the opening of the owner's own recorded words, and so states nothing on FinDet's behalf."""
+    said = next((str(row.get("text") or "") for row in user_inputs
+                 if row.get("id") == request_ref and row.get("source") == "user"), "")
+    return bool(title) and (said == title or (len(title) >= 150 and said.startswith(title)))
+
+
+def _require_store_in_workspace(manifest: dict[str, Any]) -> None:
+    """Refuse before the case is written, not after, when the company store cannot be updated with it."""
+    saved, root = manifest.get("store_dir"), configured_workspace()
+    if saved and root and not Path(saved).expanduser().resolve().is_relative_to(root):
+        raise CaseError(f"Nothing was changed. This case still points to a company store outside the workspace: {saved}. "
+                        "If the workspace was moved, run workspace_memory.py reindex and try again.")
+
+
 def upsert_task_record(
     case_dir: Path,
     *,
@@ -2329,10 +2566,14 @@ def upsert_task_record(
     clean_blocker = str(blocker or "").strip()
     if not tid or not clean_title:
         raise CaseError("Task requires non-empty id and title.")
-    _check_non_accusatory(clean_title, "task title")
-    _check_non_accusatory(clean_blocker, "task blocker")
+    manifest = _read_json(case_dir / "evidence-manifest.json")
+    _require_store_in_workspace(manifest)
+    business = str((manifest.get("case_meta") or {}).get("business") or "")
+    if not quotes_request(clean_title, str(request_ref or "").strip(), _read_jsonl(case_dir / "user-inputs.jsonl")):
+        _check_non_accusatory(clean_title, "task title", business)
+    _check_non_accusatory(clean_blocker, "task blocker", business)
     if outcome:
-        _check_non_accusatory(outcome, "task outcome")
+        _check_non_accusatory(outcome, "task outcome", business)
 
     with dir_lock(case_dir):
         manifest = _read_json(case_dir / "evidence-manifest.json")
@@ -2665,6 +2906,8 @@ def _verify_evidence_integrity(manifest: dict[str, Any]) -> list[dict[str, Any]]
         else:
             live_hash = sha256_file(path)
             integrity = "ok" if live_hash == ev["sha256"] else "modified_since_intake"
+        if integrity != "ok" and ev.get("superseded_by"):
+            integrity = "superseded"
         results.append(
             {
                 "evidence_id": ev["evidence_id"],
@@ -3595,6 +3838,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="Company, supplier and currency certified by the scoped offset or bank export.")
     p_ev.add_argument("--supersedes-credit-evidence", action="append", metavar="EVIDENCE_ID",
                       help="Replace a same-role supplier credit snapshot after a verified source correction.")
+    version = p_ev.add_mutually_exclusive_group()
+    version.add_argument("--corrected-version", action="store_true",
+                         help="The registered file was corrected in place. Keeps the earlier version in the history. Say what changed in --description.")
+    version.add_argument("--supersedes-evidence", default="", metavar="EVIDENCE_ID",
+                         help="This file is the corrected copy of an earlier one. Say what changed in --description.")
     p_ev.add_argument("--task-id", default="", help="Associate the evidence registration with an existing case task.")
     p_ev.add_argument("--retrieval-json-file", default="", help="Local JSON record of how the scoped evidence was retrieved.")
 
@@ -3762,15 +4010,49 @@ def resolve_case_store_settings(
     """Resolve SQLite state store directory and company_id from explicit flags or case manifest."""
     resolved_store = str(store_dir or manifest.get("store_dir") or "").strip()
     case_meta = manifest.get("case_meta") or {}
-    fallback_slug = re.sub(
-        r"[^a-z0-9._-]+",
-        "-",
-        str(case_meta.get("business") or manifest.get("business") or manifest.get("case_id") or "").lower(),
-    ).strip("-")
-    resolved_company = str(
-        company_id or manifest.get("company_id") or fallback_slug or manifest.get("case_id") or ""
-    ).strip()
+    resolved_company = str(company_id or manifest.get("company_id") or "").strip()
+    if not resolved_company:
+        business = str(case_meta.get("business") or manifest.get("business") or "").strip()
+        case_id = str(manifest.get("case_id") or "")
+        resolved_company = company_id_for(business, resolved_store) if business else _older_company_slug(case_id) or case_id
     return resolved_store, resolved_company
+
+
+def rebind_company_store(case_dir: Path, root: Path) -> str:
+    """After a workspace was moved, point its case at the same company store in the new place.
+
+    Returns "" when nothing had to change, "rebound", or "missing". A store is used only if it already holds this exact case."""
+    from state_store import FinDetStateStore, resolve_state_db_path
+
+    manifest = _read_json(case_dir / "evidence-manifest.json")
+    saved = str(manifest.get("store_dir") or "")
+    if not saved or Path(saved).expanduser().resolve().is_relative_to(root):
+        return ""
+    company, case_id = str(manifest.get("company_id") or ""), str(manifest["case_id"])
+    parts, place = re.split(r"[\\/]+", saved), case_dir.resolve().relative_to(root).parts
+    found: dict[Path, None] = {}
+    for start in range(1, len(parts) + 1):
+        if ".." in parts[start:]:
+            continue
+        folder = root.joinpath(*parts[start:]).resolve()
+        with suppress(FinDataError, OSError, sqlite3.Error, ValueError):
+            if not folder.is_relative_to(root) or not resolve_state_db_path(folder, create_dir=False).is_file():
+                continue
+            held = FinDetStateStore(folder, read_only=True).saved_case(case_id)
+            if (held and held["company_id"] == company and held["scope"] == ((manifest.get("case_meta") or {}).get("review_scope") or {})
+                    and tuple(re.split(r"[\\/]+", held["case_dir"])[-len(place):] if place else ()) == place):
+                found[folder] = None
+    if len(found) != 1:
+        return "missing"
+    folder = next(iter(found))
+    FinDetStateStore(folder).move_case(company, case_id, case_dir)
+    with dir_lock(case_dir):
+        manifest = {**_read_json(case_dir / "evidence-manifest.json"), "store_dir": str(folder)}
+        _atomic_write_json(case_dir / "evidence-manifest.json", manifest)
+        _append_jsonl(case_dir / "investigation-log.jsonl", {
+            "action": "rebind_company_store", "store_dir": str(folder), "previous_store_dir": saved,
+            "summary": "The workspace was moved. The case uses the same company store in its new place."})
+    return "rebound"
 
 
 def resolve_prior_finance_case(current: str | Path, previous: str | Path, receipt: Path) -> Path:

@@ -202,6 +202,16 @@ about it, and in what order.
     "order": 17,
     "engine_revision": 6,
     "detect": "Run self_update.py status to see the installed version and the update choice. A plugin does not have that command, so look in Claude's plugin list. Run maker_feedback.py status to see the sharing choice. Then work through the entries above for any case with an older engine revision."
+  },
+  {
+    "date": "2026-12-25",
+    "change": "FinDet reads raw accounting and bank files better: group lines in a trial balance, day books that write the date once for each voucher, statement footers, amounts with a comma for decimals, short and month-first dates, credit notes in a tax register, and tax calendars with one row for each month. Cash forecasts, invoice matching, material planning, payroll, planning, controller and CFO checks also handle more record layouts: negative costs, stock in several warehouses, one delivery billed twice, an employee listed twice, open credit notes and bank direction labels. A corrected file can now replace an earlier version without losing its history.",
+    "affects": "Totals taken from a trial balance with group lines or a day book, tax worked out from a register that holds credit notes, working copies made by discover.py normalize, and earlier results of the checks named above.",
+    "action": "verify",
+    "release": "1.6.1",
+    "order": 18,
+    "engine_revision": 7,
+    "detect": "Run discover.py profile on the same folder and compare its totals and to_check list with the earlier answer. Repeat a saved check when its journal entry has a lower engine revision, and tell the owner if a figure changes."
   }
 ]
 ```

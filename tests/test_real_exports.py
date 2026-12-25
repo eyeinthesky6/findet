@@ -4,6 +4,8 @@ import json
 import os
 import sys
 import zipfile
+from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape
@@ -62,7 +64,7 @@ def test_a_titled_workbook_is_read_from_its_real_heading(tmp_path: Path) -> None
     assert headers == ("Date", "Invoice No", "Customer", "Amount")
     assert [r["Date"] for r in rows[:3]] == ["2026-08-01", "2026-08-02", "2026-08-03"]
     assert [r["_source_row"] for r in rows] == [5, 6, 7, 8]
-    assert figures.layout(path) == (4, ("Example Traders Ltd", "Sales from 1 Aug 2026"))
+    assert (figures.layout(path).heading_row, figures.layout(path).titles) == (4, ("Example Traders Ltd", "Sales from 1 Aug 2026"))
     result = ask(tmp_path, {"from": "Sales.xlsx", "sum": "Amount"})
     assert result["figures"] == {"Sales": "400"} and "row 8" in result["check"][0]
     assert ask(tmp_path, {"from": "Sales.xlsx", "row": 6, "column": "Amount"})["figures"] == {"Sales": "250.50"}
@@ -331,3 +333,29 @@ def test_an_overall_answer_must_give_the_cash_facts(tmp_path: Path) -> None:
     request["answer"] = request["answer"].replace(" It was overdrawn at its lowest balance of {Lowest balance}.", "")
     assert not quick_answer.run_unsaved(request)["passed"]
     assert quick_answer.run_unsaved({**request, "differences": {"bank.csv below zero": "The owner has an agreed overdraft."}})["passed"]
+
+
+def test_a_bill_paid_twice_is_seen_when_the_bank_numbers_every_payment() -> None:
+    headers = ["Date", "Narration", "Ref", "Withdrawal", "Deposit", "Balance"]
+
+    def told(*lines: tuple[int, str, str, str]) -> list[str]:
+        rows = [{"_source_row": n, "Date": f"2026-08-{day:02d}", "Narration": what, "Ref": ref, "Withdrawal": out, "Deposit": "", "Balance": "9000"}
+                for n, (day, what, ref, out) in enumerate(lines, 2)]
+        return [f.text for _, f in record_leads.paid_twice([("bank.csv", headers, rows, {n: date(2026, 8, line[0]) for n, line in enumerate(lines, 2)})])]
+
+    found = told((5, "Pine Steel PS-41", "N501", "2360"), (6, "Rent", "N502", "900"), (21, "Pine Steel PS-41", "N567", "2360"))
+    assert len(found) == 1 and "in rows 2, 4" in found[0]
+    # Either order of the usual British headings is understood.
+    for usual in (["Date", "Paid out", "Paid in", "Balance"], ["Date", "Paid in", "Paid out", "Balance"]):
+        lines = [{"_source_row": 2, "Date": "2026-08-01", "Paid out": "", "Paid in": "50", "Balance": "150"},
+                 {"_source_row": 3, "Date": "2026-08-02", "Paid out": "30", "Paid in": "", "Balance": "120"}]
+        read = record_leads.statement(usual, lines, {2: date(2026, 8, 1), 3: date(2026, 8, 2)})
+        assert read and [(e.out, e.into) for e in read.accounts[0]] == [(Decimal(0), Decimal(50)), (Decimal(30), Decimal(0))]
+    # A different bill, a purchase without a bill number, cash from a machine and a later month are separate payments.
+    assert not told((5, "Pine Steel PS-41", "N501", "2360"), (21, "Pine Steel PS-42", "N567", "2360"))
+    assert not told((5, "Fuel", "N501", "2000"), (12, "Fuel", "N567", "2000"))
+    assert not told((5, "ATM WDL 4471", "N501", "5000"), (12, "ATM WDL 4471", "N567", "5000"))
+    assert not told((1, "Pine Steel PS-41", "N501", "2360"), (30, "Pine Steel PS-41", "N567", "2360"))
+    # A reference typed by the owner that repeats still counts as part of the details.
+    assert told((5, "Pine", "PS-41", "2360"), (9, "Oak", "OK-7", "90"), (15, "Pine", "PS-41", "2360"))
+    assert not told((5, "Pine 9", "PS-41", "2360"), (9, "Oak", "OK-7", "90"), (15, "Pine 9", "PS-42", "2360"), (16, "Ash", "OK-7", "80"))

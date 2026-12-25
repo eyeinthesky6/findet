@@ -20,6 +20,7 @@ import sys
 # All XML parsing goes through _safe_parse_xml() which rejects DOCTYPE/ENTITY first
 import xml.etree.ElementTree as ET  # nosec B405
 import zipfile
+from collections import Counter
 from datetime import date, datetime, timedelta
 from decimal import Context, Decimal, DecimalException
 from html.parser import HTMLParser
@@ -152,6 +153,118 @@ def find_heading_row(non_empty: list[tuple[Any, list[str]]]) -> int:
             return idx if len(names) == len(filled) else 0
         return 0
     return 0
+
+
+def join_two_line_heading(rows: list[tuple[Any, list[str]]]) -> list[tuple[Any, list[str]]]:
+    """Join a heading written on two lines, such as 'Closing Balance' above 'Debit' and 'Credit', into one.
+
+    The second line must be all words, name a column of numbers that the first leaves blank or repeats, and leave blank a
+    column that the first names. A title above an ordinary heading does not fit that, and neither does a row of data.
+    """
+    def cell(row: list[str], i: int) -> str:
+        return row[i].strip() if i < len(row) else ""
+
+    for idx in range(min(20, len(rows) - 2)):
+        top, sub, below = rows[idx][1], rows[idx + 1][1], [r for _, r in rows[idx + 2:idx + 32]]
+        width = max(len(top), len(sub))
+        first, second = [cell(top, i) for i in range(width)], [cell(sub, i) for i in range(width)]
+        if sum(map(bool, first)) < 2 or sum(map(bool, second)) < 2 or not all(re.search(r"[^\W\d_]", c) for c in first if c) or any(
+                re.search(r"\d", c) or not re.search(r"[^\W\d_]", c) or len(c) > 30 for c in second if c):
+            continue
+        numeric = [i for i in range(width) if (held := [c for r in below if (c := cell(r, i))]) and sum(1 for c in held if _PURE_NUM_SEP_RE.match(c)) * 2 > len(held)]
+        if not any(second[i] and (not first[i] or first.count(first[i]) > 1) for i in numeric) or not any(
+                first[i] and not second[i] and any(cell(r, i) for r in below) for i in range(width)):
+            continue
+        over, names = "", []
+        for upper, lower in zip(first, second):
+            if upper:
+                over = upper if lower else ""
+            names.append(f"{over} {lower}".strip() if lower else upper)
+        named = [n.casefold() for n in names if n]
+        if len(set(named)) == len(named):
+            return [*rows[:idx], (rows[idx + 1][0], names), *rows[idx + 2:]]
+    return rows
+
+
+def _split_by_semicolon(text: str) -> bool:
+    """True when most lines hold the same number of semicolons and the first of them holds no comma. Title lines may differ."""
+    lines = [ln for ln in text.splitlines() if ln.strip()][:40]
+    usual, _ = max(Counter(n for ln in lines if (n := ln.count(";"))).items(), key=lambda item: (item[1], item[0]), default=(0, 0))
+    if not usual:
+        return False
+    start = next(i for i, ln in enumerate(lines) if ln.count(";") == usual)
+    table = lines[start:]
+    return "," not in lines[start] and sum(1 for ln in table if ln.count(";") == usual) >= max(2, len(table) * 7 / 10)
+
+
+_COMMA_AMOUNT = re.compile(
+    r"(?P<sign>[+-]?)\s*(?P<open>\(?)\s*(?P<mark>[^\w\s()+.,'-]|[A-Za-z]{2,3}\.?)?\s*(?P<minus>-?)\s*"
+    r"(?P<whole>\d{1,3}(?:[. '\u2019]\d{3})+|\d+)(?:,(?P<part>\d{1,2}))?\s*(?P<after>[^\w\s()+.,'-]|[A-Za-z]{2,3}\.?)?\s*(?P<close>\)?)(?P<end>-?)")
+_POINT_AMOUNT = re.compile(r"\d\.\d{1,2}(?!\d)|\d,\d{3}(?!\d)")
+_THREE_DECIMALS = re.compile(r"\b(?:KWD|BHD|OMR|JOD|TND|IQD|LYD)\b")
+_CODE_HEADING = re.compile(r"\b(?:account|code|no|nr|number|id|ref\w*|konto|date|datum)\b", re.I)
+
+
+def decimal_comma_columns(headers: list[str], rows: list[list[str]], *, semicolon: bool) -> dict[int, str]:
+    """Columns whose amounts use a comma for decimals, by position. One cell such as 1.250,00 proves it and 1,250.00 disproves it.
+
+    Where a semicolon separates the columns, or another column proves the style, 1.200 is twelve hundred.
+    """
+    proven, points = {}, {}
+    for i, header in enumerate(headers):
+        cells = [c for r in rows if i < len(r) and (c := r[i].strip()) and re.search(r"\d", c)]
+        found = [m for c in cells if (m := _COMMA_AMOUNT.fullmatch(c))]
+        if not cells or not header or len(found) * 10 < len(cells) * 9 or _CODE_HEADING.search(header.replace("_", " ")) or any(_POINT_AMOUNT.search(c) for c in cells):
+            continue
+        if any(m["part"] and (semicolon or len(m["part"]) == 2) for m in found):
+            proven[i] = header
+        elif any("." in m["whole"] for m in found):
+            points[i] = header
+    if proven or semicolon and not _THREE_DECIMALS.search(" ".join(headers)):
+        proven |= points
+    return dict(sorted(proven.items()))
+
+
+def mixed_amount_styles(headers: list[str], rows: list[list[str]], commas: dict[int, str]) -> str:
+    """Say which columns hold amounts such as 12,50 beside others that do not fit that style, so that none is read as the wrong size."""
+    unclear = []
+    for i, header in enumerate(headers):
+        cells = [c.strip() for r in rows if i < len(r) and (c := r[i])]
+        odd = [c for c in cells if (m := _COMMA_AMOUNT.fullmatch(c)) and m["part"] and len(m["part"]) < 3]
+        if header and i not in commas and odd and len(odd) * 10 > len(cells):
+            unclear.append(f"{header} (such as {' and '.join(dict.fromkeys(odd[:2]))})")
+    return f"Amounts are written in more than one style in {', '.join(unclear)}. Check the original before using them." if unclear else ""
+
+
+def point_decimal(cell: str) -> str:
+    """Write 1.250,00 as 1250.00. Anything that is not such an amount stays as it is."""
+    m = _COMMA_AMOUNT.fullmatch(cell.strip())
+    if not m:
+        return cell
+    after = m["after"] or ""
+    side = f" {after}" if re.fullmatch(r"(?:dr|cr)\.?", after, re.I) else ""
+    mark = m["mark"] or ("" if side else after)
+    amount = re.sub(r"\D", "", m["whole"]) + (f".{m['part']}" if m["part"] else "")
+    return f"{m['sign'] or m['minus']}{m['open']}{mark}{' ' if len(mark) > 1 else ''}{amount}{m['close']}{m['end']}{side}"
+
+
+def _as_shown(rows: list[tuple[Any, list[str]]], skip: int, commas: dict[int, str]) -> tuple[list[tuple[Any, list[str]]], str | None]:
+    """Give every column that holds something its own name, and write amounts with a point for decimals. Also returns what to tell the reader."""
+    if skip >= len(rows):
+        return rows, None
+    number, heading = rows[skip]
+    width = max(len(r) for _, r in rows[skip:])
+    names: list[str] = []
+    for i in range(width):
+        name = heading[i].strip() if i < len(heading) else ""
+        if not name and any(i < len(r) and r[i].strip() for _, r in rows[skip + 1:]):
+            name = f"Column {i + 1}"
+        copies = sum(1 for n in names if name and re.fullmatch(rf"{re.escape(name)}(?: \(\d+\))?", n, re.I))
+        names.append(f"{name} ({copies + 1})" if copies else name)
+    body = [(rn, [point_decimal(c) if i in commas else c for i, c in enumerate(r)]) for rn, r in rows[skip + 1:]]
+    example = next((c for _, r in rows[skip + 1:] for i, c in enumerate(r) if i in commas and point_decimal(c) != c), "")
+    notice = f"{', '.join(commas.values())} read with a comma for decimals: {example} is {point_decimal(example)}." if example else None
+    return [*rows[:skip], (number, names), *body], notice
 
 
 def _local_tag(tag: str) -> str:
@@ -940,59 +1053,22 @@ def _read_raw_table(
     if detected_fmt in {"csv", "tsv"}:
         delim = "\t" if detected_fmt == "tsv" else ","
         text, encoding_detected = read_text_auto(path)
-        # Conservative semicolon-delimited CSV detection: header has >= 2 semicolons and
-        # zero commas, and at least 3 data rows split consistently to the same column count.
-        if detected_fmt == "csv" and delim == ",":
-            lines = [ln for ln in text.splitlines() if ln.strip()]
-            if lines:
-                hdr_line = lines[0]
-                hdr_semis = hdr_line.count(";")
-                hdr_commas = hdr_line.count(",")
-                if hdr_semis >= 2 and hdr_commas == 0:
-                    expected_cols = hdr_semis + 1
-                    consistent = sum(
-                        1 for ln in lines[1:min(10, len(lines))]
-                        if ln.count(";") + 1 == expected_cols
-                    )
-                    if consistent >= min(3, len(lines) - 1):
-                        delim = ";"
-                        # Scan data rows for cells that look like European-format
-                        # comma-decimals (e.g. "12,50", "1,234").  "1,234" is
-                        # ambiguous — it could be 1234 (thousands) or 1.234
-                        # (European decimal) — and must be flagged rather than
-                        # silently parsed as either value.
-                        import re as _re
-                        _COMMA_DEC_RE = _re.compile(
-                            r"^-?[0-9]{1,3}(?:\.[0-9]{3})*,[0-9]{2}$"  # e.g. 1.234,56 / 12,50
-                            r"|^-?[0-9]{1,3},[0-9]{2,3}$"  # e.g. 1,23 / 1,234 (ambiguous)
-                        )
-                        ambiguous_examples: list[str] = []
-                        for ln in lines[1:min(50, len(lines))]:
-                            for cell in ln.split(";"):
-                                cell = cell.strip().strip('"')
-                                if cell and _COMMA_DEC_RE.match(cell) and len(ambiguous_examples) < 3:
-                                    ambiguous_examples.append(cell)
-                        if ambiguous_examples:
-                            conversion_notice = (
-                                "Semicolon-delimited CSV detected. "
-                                f"Possible comma-decimal (European format) values found: "
-                                f"{ambiguous_examples}. "
-                                "Values like '1,234' are ambiguous (1234 or 1.234?) and cannot be "
-                                "parsed safely without knowing the decimal convention. "
-                                "Use --columns-json to supply a decimal_separator mapping before "
-                                "treating these amounts as verified figures."
-                            )
-                        else:
-                            conversion_notice = (
-                                "Semicolon-delimited CSV detected and read as a multi-column table. "
-                                "Note: comma-decimal amounts (e.g. 1.234,56) are not supported and "
-                                "will be flagged as unconverted cells if present."
-                            )
+        if detected_fmt == "csv" and _split_by_semicolon(text):
+            delim = ";"
         all_rows = read_csv_rows(text, delimiter=delim)
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in all_rows if any(clean_text_cell(c) for c in r)]
         suggested_skip = _suggest_header_skip_rows(non_empty)
         if skip_rows is None:
+            non_empty = join_two_line_heading(non_empty)
             skip_rows = find_heading_row(non_empty)
+        commas = decimal_comma_columns(non_empty[skip_rows][1], [r for _, r in non_empty[skip_rows + 1:]], semicolon=delim == ";") if skip_rows < len(non_empty) else {}
+        mixed = mixed_amount_styles(non_empty[skip_rows][1], [r for _, r in non_empty[skip_rows + 1:]], commas) if skip_rows < len(non_empty) else ""
+        if as_shown:
+            non_empty, conversion_notice = _as_shown(non_empty, skip_rows, commas)
+        elif delim == ";":
+            conversion_notice = "Semicolon-delimited CSV detected and read as a multi-column table." + (
+                f" {', '.join(commas.values())} uses a comma for decimals. Run discover.py normalize with --money-cols on this file first, and map the working copy it writes." if commas else "")
+        conversion_notice = " ".join(filter(None, (conversion_notice, mixed))) or None
         above = [(rn, " | ".join(c for c in r if c)) for rn, r in non_empty[:skip_rows]]
         heading_row = non_empty[skip_rows][0] if skip_rows < len(non_empty) else 1
         raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]
@@ -1102,7 +1178,12 @@ def _read_raw_table(
         non_empty = [(rn, [clean_text_cell(c) for c in r]) for rn, r in raw_non_empty]
         suggested_skip = _suggest_header_skip_rows(non_empty)
         if skip_rows is None:
+            non_empty = join_two_line_heading(non_empty)
             skip_rows = find_heading_row(non_empty)
+        if as_shown and skip_rows < len(non_empty):
+            commas = decimal_comma_columns(non_empty[skip_rows][1], [r for _, r in non_empty[skip_rows + 1:]], semicolon=False)
+            non_empty, read_as = _as_shown(non_empty, skip_rows, commas)
+            conversion_notice = " ".join(n for n in (conversion_notice, read_as) if n) or None
         above = [(rn, " | ".join(c for c in r if c)) for rn, r in non_empty[:skip_rows]]
         heading_row = non_empty[skip_rows][0] if skip_rows < len(non_empty) else 1
         raw_preview = [{"source_row": rn, "values": r} for rn, r in non_empty[:preview_rows]]

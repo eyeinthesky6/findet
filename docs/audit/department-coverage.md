@@ -28,6 +28,20 @@ Public documentation and repository metadata were reviewed on 25 December 2026. 
 
 The [Anthropic authoring guide](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices) recommends loading detail when needed. The [role questions](../../references/role-questions.json) now supply one distinct `pattern_test` for every role through the catalog and saved review. The test is an instruction to investigate. It is not an assertion that a detector ran.
 
+## Reuse industry knowledge on demand
+
+Use the [Agent Skills progressive disclosure pattern](https://agentskills.io/specification#progressive-disclosure). Keep one skill and inspect a short list before loading a [process review](../../playbooks/process-reviews.md). The JSON format is specific to FinDet. Existing SKILL.md repositories can inform new tests, but cannot run inside this loader.
+
+| Public resource reviewed | Suitable use | Boundary |
+| --- | --- | --- |
+| [Anthropic finance](https://github.com/anthropics/knowledge-work-plugins/tree/main/finance) · Apache-2.0 repository | Close and reconciliation review questions | Keep FinDet case evidence and review gates. |
+| [Stripe agent skills](https://github.com/stripe/ai) · MIT repository | Integration vocabulary and [meter-event behaviour](https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api) | Never assume every invoice is priced linearly or grant write access. |
+| [ERPNext skills](https://github.com/venetanji/erpnext-skills) | Find manufacturing documents and terminology. Verify against [work billed from timesheets](https://docs.frappe.io/erpnext/sales-invoice-from-timesheet) and [stock entries](https://docs.frappe.io/erpnext/stock-entry). | No redistribution rights assumed. Keep process loss separate from recoverable scrap. |
+| [OpenAccountants](https://github.com/openaccountants/openaccountants) · AGPL-3.0 repository and [India GST reference](https://github.com/openaccountants/openaccountants/blob/main/skills/india/india-gst.md) | India-specific research leads | Verify current official rules. No code or text bundled. |
+| [Razorpay reconciliation API](https://razorpay.com/docs/api/settlements/fetch-recon/) | Payment and refund records, fees, settlement references and bank linkage | An API description cannot verify a merchant's settlement. Confirm definitions and units with actual records. |
+
+The four original packs reuse these sources as references. For a separate extension, [download the FASTag example](../pack-operations-fastag.json) into a private workspace and follow the [inspection and selection steps](../../playbooks/process-reviews.md#when-a-material-gap-remains). The example uses [NPCI's chargeback evidence guidance](https://www.npci.org.in/uploads/NETC_OC_005_FY_25_26_New_chargeback_reason_codes_in_NRCS_and_guidelines_for_handling_chargebacks_f5b100df97.pdf) as a lead for checking a possible second payment. It does not decide entitlement to a chargeback or submit one. A synthetic test checks separation from the installed package and evidence gaps. No remote package is installed. The [process tests](../../tests/test_process_packs.py) exercise multiple lines of business, an incomplete export, a copy installation, changed external content and existing commercial checks. Historical test results elsewhere in this audit refer to their original builds.
+
 ## What to test in each role
 
 | Role | Lead worth pursuing | Evidence that could change the answer |

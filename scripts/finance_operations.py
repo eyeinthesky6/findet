@@ -33,7 +33,7 @@ from case_manager import (
     task_continuation,
 )
 from checks import CASH_TIMING_REVISION
-from finance_close import TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
+from finance_close import EXPLICIT_MODULES, TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
 from finance_department import OBJECTIVES, ROLES, department, department_history, inquiry_fields, question_arguments, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
@@ -122,7 +122,7 @@ def _selected(roles: list[str], modules: list[str]) -> set[str]:
     workstreams = {module for role in roles for module in ROLES[role].workstreams}
     if roles and set(modules) - workstreams:
         raise FinDataError("Choose workstreams belonging to the approved roles.")
-    return set(modules) or workstreams or set(WORKSTREAMS)
+    return set(modules) or (workstreams or set(WORKSTREAMS)) - EXPLICIT_MODULES.keys()
 
 
 def _review_intervals(values: list[str]) -> dict[str, int]:
@@ -194,10 +194,13 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
             or any(not isinstance(role, str) or role not in ROLES for role in roles)
             or any(not isinstance(module, str) or module not in WORKSTREAMS for module in modules)):
         raise FinDataError("Choose roles and workstreams from the FinDet catalog.")
+    original_modules = modules
     if objectives:
         if not isinstance(objectives, list) or any(not isinstance(k, str) or k not in OBJECTIVES for k in objectives):
             raise FinDataError("Use recognized finance objectives.")
         modules = selected_checks(objectives, modules)
+    if set(modules).intersection(EXPLICIT_MODULES) - set(original_modules):
+        raise FinDataError("Explicitly approve each additional commercial check.")
     _selected(roles, modules)
     if any(TAX_COUNTRIES.get(m, scope["jurisdiction"]) != scope["jurisdiction"] for m in modules):
         raise FinDataError("Choose tax checks belonging to the approved jurisdiction.")

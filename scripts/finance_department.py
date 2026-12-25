@@ -16,7 +16,7 @@ from case_manager import CaseError, _read_jsonl, append_journal_entry, read_json
 import finance_review
 from discover import inspect_sources
 from jurisdictions import SUPPORTED_JURISDICTIONS
-from finance_close import ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
+from finance_close import EXPLICIT_MODULES, ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
 from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, workspace_output_path
 
 
@@ -65,7 +65,7 @@ ROLES = {
                   "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
     "commercial": Role("Commercial finance and contract performance",
                        "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
-                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement"),
+                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", *EXPLICIT_MODULES),
                        ("finance-department.md", "vendor-payments.md", "revenue-receivables.md", "from-finding-to-action.md"),
                        ("case_manager.py reassess-supplier-credit", "finance_tasks.py brief", "finance_decisions.py propose",
                         "finance_decisions.py record", "state_store.py value-summary"),
@@ -304,8 +304,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     role_ids = list(dict.fromkeys(roles)) if roles else [key for key, role in ROLES.items() if not selected or any(
         name in role.workstreams for name in selected
     )]
-    chosen = selected or [name for name in role_workstreams if name not in TAX_COUNTRIES
-                          or name in close.modules or TAX_COUNTRIES[name] == close.scope["jurisdiction"]]
+    chosen = selected or [name for name in role_workstreams if name in close.modules or (
+        name not in EXPLICIT_MODULES and TAX_COUNTRIES.get(name, close.scope["jurisdiction"]) == close.scope["jurisdiction"])]
     if roles and not chosen:
         raise FinDataError("No matching workstream for these roles in this jurisdiction.")
     questions = {key: OBJECTIVES[key] for key in objectives or []}

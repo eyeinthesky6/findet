@@ -64,6 +64,8 @@ When a check crashes or its output fails verification, start with `repair_first`
 
 ## Check coverage and investigate gaps
 
+Identify how the company earns, delivers, pays and settles. Check [process reviews](process-reviews.md) for each material activity. Carry applicable questions to the responsible teams, including Commercial Finance for delivery billing and marketplace settlements. Keep public research separate from private evidence.
+
 On a broad review, use `finance_department.py catalog --brief` to account for every role. Use the company's actual cycle, risk limits and open decisions. A narrow request stays with the relevant roles. Leave scheduled work within its approved scope.
 
 1. **Start with the records.** For each applicable role use `catalog --role <role>` and test its `review_guidance.pattern_test` against this business. Adapt the test and seek contrary evidence. Distinguish missing records, an irrelevant activity and an untested risk. Continue independent checks while blocked.

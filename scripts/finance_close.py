@@ -67,7 +67,13 @@ MODULES = {
 }
 TAX_COUNTRIES = {"purchase_gst": "IN", "sales_gst": "IN", "tds": "IN",
                  "uk_statutory": "UK", "uae_statutory": "AE", "us_statutory": "US"}
+# New checks must be selected explicitly in recurring approvals.
+EXPLICIT_MODULES = {
+    "marketplace": Module("fpa-audit", ("orders", "settlements")),
+    "delivery_billing": Module("discrepancies", ("invoice_lines", "goods_receipts"), ("invoices", "rate_cards", "po_lines")),
+}
 ON_DEMAND = {
+    **EXPLICIT_MODULES,
     "uk_statutory": Module("uk-audit", (), ("vat_books", "vat_return", "payroll_register", "rti_remittances",
                                            "dormant_entities", "revenue", "tax_summary"), min_one_input=True),
     "uae_statutory": Module("uae-audit", (), ("vat_books", "vat_return", "tax_summary", "payroll_register",
@@ -93,6 +99,8 @@ _REPEATED_WORKSTREAMS = {"bank_to_books", "purchase_gst", "sales_gst", "tds"}
 
 # Counts come from the check receipts. Never treat the number of rows as proof of settlement.
 _REVIEW_COUNTS = {
+    "marketplace": {"marketplace_orders_rows": "order rows", "marketplace_settlements_rows": "settlement rows"},
+    "delivery_billing": {"invoice_lines": "invoice lines", "goods_receipts": "delivery rows"},
     **{name: {field: field.replace("_", " ") + " rows" for field in ON_DEMAND[name].optional}
        for name in TAX_COUNTRIES if name in ON_DEMAND},
     "bank_to_books": {"matched_postings": "matched postings", "outstanding_timing_items": "timing items"},
@@ -567,6 +575,8 @@ class FinanceClose:
             if not isinstance(value, str) or not value or value.startswith("--"):
                 raise FinDataError(f"Supply a string value for {key}.")
             flags.append(f"--{key.replace('_', '-')}={value}")
+        if name == "delivery_billing":
+            flags.extend(("--flag-underpricing", "--flag-underbilled-delivery"))
         if spec.use_month_end:
             flags.extend(("--as-of-date", self.ending.isoformat()))
         if name == "cash" and "positive_means" not in options:

@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## On-demand business process reviews
+
+Continue on `feat/department-coverage` from `6e2925c`. Extend the existing business-flow hypothesis planner with reviewed data packs, local mappings and evidence gaps. Route two existing checks through the monthly close, retain approval scope, test multiple activities and damaged packs in the installed skill. Keep source discovery with the host. Defer running external code and publishing private changes.
+
 ## Cross-country review and recovery
 
 On `feat/department-coverage` above `8489945`, scoped monthly work now shares the close and history across jurisdictions. The [approved host tick](../playbooks/recurring-finance-operations.md) supports company intervals. The [handover](../playbooks/finance-department.md#report-a-defect-and-hand-over-work) isolates broken checks and requires a verified repair. See the [coverage audit](audit/department-coverage.md) for the comparison, test evidence and limits. Next, measure independent use of the new workflow on an unfamiliar business and verify the target host schedule with explicit authorization.

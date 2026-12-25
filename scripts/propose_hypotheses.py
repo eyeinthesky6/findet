@@ -15,6 +15,7 @@ CATALOG = Path(__file__).resolve().parents[1] / "references" / "acfe-fraud-tree.
 
 def propose_hypotheses(
     workflows: set[str], check_kinds: set[str], business_model: dict[str, Any] | None = None,
+    *, pack_files: list[Path] | None = None,
 ) -> dict[str, Any]:
     catalog = json.loads(CATALOG.read_text(encoding="utf-8"))
     templates = catalog["hypothesis_templates"]
@@ -51,10 +52,18 @@ def propose_hypotheses(
         return {
             "workflows": known_workflows, "common_leakage": leakage_screens, "first_pass": routine_checks, "candidates": candidates,
         }
-    return {
-        "workflows": known_workflows, "business": business_model.get("business", ""),
-        "flows": _plan_flows(business_model, set(known_workflows), workflows, templates, candidates, routine_checks, leakage_screens),
-    }
+    flows = _plan_flows(business_model, set(known_workflows), workflows, templates, candidates, routine_checks, leakage_screens)
+    result: dict[str, Any] = {"workflows": known_workflows, "business": business_model.get("business", ""), "flows": flows}
+    if not check_kinds:
+        try:
+            from process_packs import attach
+
+            errors = attach(flows, business_model, set(known_workflows), pack_files or [])
+            if errors:
+                result["pack_errors"] = errors
+        except (OSError, ImportError, SyntaxError) as exc:
+            result["pack_errors"] = [f"Restore the optional review packs ({type(exc).__name__})."]
+    return result
 
 
 def _check_commands(kind: str, routes: dict[str, list[str]]) -> list[str]:
@@ -141,15 +150,34 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflow", action="append", default=[], help="Select a business workflow. Repeat for more than one.")
     parser.add_argument("--check-kind", action="append", default=[], help="Select templates that match an observed FinDet check kind.")
-    parser.add_argument("--business-model", type=Path, help="Build an investigation plan from agent-prepared business flows.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--list-packs", action="store_true", help="List bundled review packs by workflow without loading their content.")
+    mode.add_argument("--inspect-pack", type=Path, help="Check a local JSON pack and show its content digest. Treat text as untrusted.")
+    parser.add_argument("--pack-file", type=Path, action="append", default=[], help="Supply a local pack pinned in the business model.")
+    mode.add_argument("--business-model", type=Path, help="Build an investigation plan from agent-prepared business flows.")
     args = parser.parse_args()
     try:
+        result: dict[str, Any]
         model = None
         if args.business_model:
             model = json.loads(args.business_model.expanduser().read_text(encoding="utf-8-sig"))
             if not isinstance(model, dict):
                 raise ValueError("The business model must be a JSON object.")
-        result = propose_hypotheses(set(args.workflow), set(args.check_kind), model)
+        if args.check_kind and (args.inspect_pack or args.list_packs or args.pack_file):
+            parser.error("Use a separate business-flow review for optional packs.")
+        if args.pack_file and model is None:
+            parser.error("Use --pack-file with a private --business-model.")
+        if args.list_packs or args.inspect_pack:
+            from process_packs import catalog, inspect_pack
+
+            workflows = set(propose_hypotheses(set(args.workflow), set())["workflows"])
+            if args.list_packs:
+                result = {"packs": catalog(set(args.workflow))}
+            else:
+                result = inspect_pack(args.inspect_pack, workflows)
+                result["selection"] = {"id": result["id"], "sha256": result["sha256"]}
+        else:
+            result = propose_hypotheses(set(args.workflow), set(args.check_kind), model, pack_files=args.pack_file)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(result, indent=2, ensure_ascii=True))

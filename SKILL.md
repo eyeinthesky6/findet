@@ -52,7 +52,7 @@ On resume read `handoff.department_history` from `finance_operations.py next --b
 
 On a broad review or authorized refresh, [check all roles](playbooks/finance-department.md#check-coverage-and-investigate-gaps). Run due checks supported by the records. For a mapped monthly case use `finance_department.py coverage --case-dir <case> --plan <plan.json>` then add `--run-due`. Else use the same role questions and applicable local checks. Keep a narrow question narrow. Status and previews stay read-only.
 
-Always screen broad reviews for suspicious transactions, fraud risks and leakage, even when balances agree. Trace exceptions to originals and independent evidence. Test ordinary explanations. For material gaps, [research missing patterns](playbooks/connected-evidence-and-public-research.md#keep-the-pattern-catalog-useful) within permission and test them locally. Give the owner the strongest supported findings, remaining blind spots and one practical next step.
+Always screen broad reviews for suspicious transactions, fraud risks and leakage, even when balances agree. Trace exceptions to originals and independent evidence. Test ordinary explanations. Match each activity to [optional process reviews](playbooks/process-reviews.md). For material gaps, [research missing patterns](playbooks/connected-evidence-and-public-research.md#keep-the-pattern-catalog-useful) within permission and test them locally. Give the owner the strongest supported findings, remaining blind spots and one practical next step.
 
 ## Answer an ordinary question
 

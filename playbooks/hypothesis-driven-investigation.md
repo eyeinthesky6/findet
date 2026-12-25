@@ -12,6 +12,8 @@ python "<SKILL_DIR>/scripts/propose_hypotheses.py" --check-kind unmatched_paymen
 
 With no filters, the command lists the full [scenario catalog](../references/acfe-fraud-tree.json). It covers sourcing and award, supplier billing and spend, disbursements, payroll, reimbursements, sales and collections, operating use, tax and approval overrides. Each candidate includes a first test and a legitimate explanation. When the supplied records support a native check, use the available route. An empty command list means use a documented manual or external check. The catalog is a starting point. Add a company-specific hypothesis whenever the workflow or evidence suggests one.
 
+Use [optional process reviews](process-reviews.md) to extend a business flow. Check the suggested packs, private mappings, missing records and ordinary explanations before using a specialized test.
+
 ### Screen for common leakage first
 
 Use each flow's `common_leakage` list before broad forensic searches. It covers common ways money leaves or fails to come back, including overbilling, undelivered work, duplicate claims or payments, changed beneficiaries, self-approval, unsupported receipts, inflated pay, uncollected takings or credits, unused spend and unauthorized asset use. Use the `first_pass` comparisons to test ordinary explanations for the signals you find. Run deeper hypotheses on material residual differences, repeated breakdowns, contradictory evidence or credible tips. Start time-sensitive checks as soon as the evidence supports them.

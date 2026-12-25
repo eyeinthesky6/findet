@@ -60,12 +60,15 @@ def audit(workspace: Path, records: Path, company: str, step: int, response: str
         source_match = all(f in registered and last["hashes"].get(f) == originals[f] for files in roles.values() for f in files)
         kept = [k for k, item in last.get("preserved", {}).items() if item.get("evidence")
                 and set(item["evidence"]) <= valid.keys() and intact(case, item["file"], item["sha256"])]
-        result.update(review_period=last["period"], roles=sorted(roles), challenges_verified=verified, exchanges=len(exchanges),
+        full = next((r for r in reversed(reviews) if r["scope"] == "full"), None)
+        result.update(review_period=last["period"], scope=last["scope"], full_status=full["status"] if full else "absent",
+                      roles=sorted(roles), challenges_verified=verified, exchanges=len(exchanges),
                       checked_text_in_reply=bool(match and " ".join((case / match["owner_file"]).read_text(encoding="utf-8").split()) in " ".join(response.split())),
                       outcomes={k: v.get("actual", "unverified") for k, v in work.get("outcomes", {}).items()},
                       deliverables=kept, status=last["status"], source_match=source_match, saved_answer=bool(match),
                       passed=bool(not changed and last["status"] == "complete" and match and verified and source_match
                                   and cfo.get("recommendation") and (step == 1 or kept)))
+    result["checked_full_reply"] = bool(result["passed"] and result["checked_text_in_reply"] and result.get("scope") == "full")
     return result
 
 

@@ -111,11 +111,16 @@ def test_no_shortcuts(request_data: Row, problem: str) -> None:
 
 
 @pytest.mark.parametrize("span", ["2026-08", "2026-07 to 2026-08"])
-def test_measure_only_later_evidence_and_keep_unknowns_open(request_data: Row, tmp_path: Path, span: str) -> None:
+@pytest.mark.parametrize("missing_index", [False, True])
+def test_measure_only_later_evidence_and_keep_unknowns_open(
+    request_data: Row, tmp_path: Path, span: str, missing_index: bool,
+) -> None:
     first = quick_answer.run({**request_data, "review": work()})
     assert first["passed"], first
     ref = first["review"]["key"]
     root = tmp_path / "workspace"
+    if missing_index:
+        (root / ".findet-memory" / "index.sqlite3").rename(tmp_path / "july-index.sqlite3")
     records = Path(request_data["records"])
     august = records / "payroll_2026-08.csv"
     august.write_text("Date,Emp_Code,Gross_Pay\n2026-08-01,E07,30000\n2026-08-01,E08,25000\n")

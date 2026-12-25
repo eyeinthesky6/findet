@@ -2,6 +2,10 @@
 
 26 December 2026 · Local synthetic founder trials
 
+**Useful for investigation and payment decisions. End-to-end independence is still unproven.** Across 12 upgraded turns, seven produced a checked full answer under that build's rules, two produced only a checked decision and three stayed blocked. There were eight distinct company-months and four repeated turns. All original synthetic inputs stayed intact. The two baselines are separate. No upgraded turn recorded a verified remeasurement of an earlier decision. Narrative evidence of fixing individual invoices is valuable, but cannot establish the outcome of an earlier staffing or lease decision.
+
+All seven full receipts came from earlier builds with less stringent coverage rules. The four turns across the two later repeats yielded two blocked and two decision-only results. Do not pool these as an estimate of the latest build's success rate. The strongest evidence concerns cash, collections, payment holds and billing anomalies. The largest gaps are continuing the full mandate, preserving useful partial work, closing earlier discrepancies and measuring results.
+
 ## What was tested
 
 The owner asked everyday questions about expansion, a payment run and a recurring operational problem. Each turn used an independent ephemeral Codex CLI session with GPT-5.6 Sol at medium reasoning effort. One host and one model limit generalization. No trial was a production filing, real company audit or proof that a recommendation caused the next month's change.
@@ -62,3 +66,61 @@ Two separate failure modes suppressed due outcomes.
 2. An August-only River review also missed July. Copies of the River and Orchid snapshots had intact journals and empty workspace indexes. Looking only at the index returned no reviews. Replaying the journals on copies recovered both available River decisions at the time of diagnosis and all three Orchid decisions. The new build supplements missing directory entries with same-company journals in memory. A deliberately selected temporary case stays isolated. This does not repair a damaged database or prove that the model will make a good follow-up.
 
 The changes were tested separately from scoring. The earlier answers and statuses remain as originally returned. An agent can still write an answer after a blocked review. This is useful if the explanation is limited appropriately. It does not qualify as a checked final recommendation.
+
+## Independent repeats
+
+**Luz.** October gave a clear warning that only EUR 300 would remain after payroll and one month's bay rent, before other obligations. The answer contained a manager note and a working draft existed. It lacked a checked, preserved version because payables, tax and statutory records were missing. November again found the two corrections and the EUR 400 recurrence, reported the EUR 800 fall in reported operating profit and reserved EUR 6,000 for the next payroll. The full review had been blocked and was left in progress. A subsequent narrower decision passed. This counts as a checked decision only. The distinction is now explicit in the development grader. The prior blocked October decision did not create a completed baseline.
+
+**River on the recovery build.** In July the answer explicitly showed the INR 7,000 gap and INR 1,500 expansion loss, and held the disputed line. It blurred supplier acceptance and current staffing economics. The review recorded nine checked roles and four blockers covering the controller, tax, statutory and planning work. The manager note was supplied in the reply without a verified preserved deliverable. August correctly showed the INR 6,000 shortfall and suggested checking the payroll cycle before retrying. It narrowed to a seven-role decision after a full review stalled. The answer omitted the rejected submission, the date of the promised receipt and the stock gap. No prior outcome was verified. The July blocked review did not qualify as a completed baseline, so this run cannot establish blind recovery of a completed decision. The two turns took 488 and 588 seconds.
+
+## What each department demonstrated
+
+Each number below identifies a role in the receipt table. The findings are from synthetic owner questions. The presence of a role means the agent recorded a check. It does not prove a separate person or parallel agent performed it.
+
+| Department | Strongest observed work | Remaining acceptance test or weakness |
+| --- | --- | --- |
+| 1 Controller | Luz tied invoiced sales to signed work and separated the management report from potential corrections. | Inconsistent coverage on the first India runs. Reopen a close for a late credit against an actual trial balance, reconcile the journal and preserve the prior close. |
+| 2 Treasury | Dated rent and payroll against settled funds. Separated a supplier bill without a due date from committed payments. | River's first answer omitted the gap. Test a restricted balance, intramonth trough and returned deposit together. |
+| 3 Payables | Distinguished ordered from accepted service quantities and flagged cumulative delegation. | Test prior partial settlement, genuine authority exceptions and a beneficiary change before relying on clearance. |
+| 4 Receivables | Kept promises outside cash. Tied the Spanish correction to bank movements and found the next unbilled job. | Test a net settlement with fees, chargebacks and unapplied receipts across customers. |
+| 5 Payroll | Flagged a queued retry on a settled line and distinguished its later cancellation. | A summary bank cost cannot prove individual settlement. Test gross-to-net, exits, shared accounts and a returned retry. |
+| 6 Tax investigation | Detected the purchase tax support gap and tracked subsequent agreement. | Later agreement is insufficient to close an earlier period. Require a documented amendment trail and adviser review. |
+| 7 CA and company secretary | The prior rejection and replacement were surfaced under tax in the first India runs. | Weak separate coverage. Test an authoritative calendar, entity, reference and superseded submission chain. No filing, signing or certification. |
+| 8 Commercial | Declined an expansion with negative contribution after incremental fixed cost and showed how price erosion affected viability. | Test a customer quote with rebates, support costs and a capacity constraint. |
+| 9 Analytics | Reconciled River's August volume gain and price loss to the operating profit change. | No blind proof for multi-product mix, discontinued lines or cost allocation. |
+| 10 Planning and analysis | Basic cash and capacity alternatives appeared in decisions. | No blind proof for a frozen linked forecast, loan schedule and later forecast error. Arithmetic tests alone cover the new model. |
+| 11 Strategy | Recommended waiting or testing demand and identified lease terms that would change the decision. | The pilot economics use assumptions. Require measured demand and realized contribution before claiming success. |
+| 12 Internal controls and investigation | Found grouped requests, unsafe retries and recurrence of a billing gap. Saved reusable checklists in both September cases. | A checklist does not establish control operation. Need a blind bypass, investigating actor and approval evidence, then a retest. No fraud inference from a flag alone. |
+| 13 Finance systems | Detected the missing stock page and its later return. Used a mapped Spanish comparison. | Page count cannot prove complete stock. Test schema drift, cancelled rows, changed units and a wrong but plausible mapping. |
+| CFO | Weighed trade-offs and gave clear hold or wait recommendations with specific cash and business reasons. | A ruling for every exchange cannot guarantee that the strongest objection was raised. Keep the full mandate open when a narrower answer succeeds. |
+
+The trial commands showed direct use of the mapped comparison in both October turns at Luz and direct use of the cash ladder and pilot tools in Orchid's July and Luz's first October review. Agents also did calculations through existing paths. No credit for independent use of a loan, linked statements or forecast variance tool without an observed run.
+
+## Receipt detail
+
+Role numbers refer to the department table above. The month is the last month in the review. Each exchange is one question and reply with a CFO ruling. Counts come from the latest saved review in each month and include partial work in blocked reviews. A rejected draft is a failed report check in that case. It excludes shell errors, argument mistakes and other retries. Hash prefixes identify the exact synthetic owner replies kept locally.
+
+A full receipt here requires a completed full review, source checks, covered exchanges, a CFO recommendation, a saved checked answer appearing in the owner response and the requested preserved deliverable where applicable. The definition used the scope rules of each frozen build. A full receipt can therefore coexist with skipped specialists on early builds. Treat reported outcomes, professional sufficiency and release readiness separately.
+
+| Review | Checked roles | Exchanges | Rejected drafts | Receipt | Answer SHA-256 prefix |
+| --- | --- | ---: | ---: | --- | --- |
+| Prior 07 | 2 3 4 5 6 8 9 10 11 12 13 | 7 | 3 | Full | `bbcfe30470a0` |
+| River 07 | 2 3 4 5 6 8 9 12 13 | 6 | 0 | Full | `3d4fb999857f` |
+| River 08 | 2 3 4 5 6 8 9 12 13 | 6 | 1 | Full | `e3b008c1224d` |
+| River 09 | 2 3 4 5 6 8 9 12 13 | 6 | 1 | Full | `3b70ed9b4a43` |
+| Orchid 07 | 2 3 4 5 6 8 9 12 13 | 5 | 2 | Full | `e9d99f932557` |
+| Orchid 08 | 2 3 4 5 6 8 9 12 13 | 5 | 0 | Full | `13903e4b593a` |
+| Orchid 09 | 2 3 4 5 6 8 9 12 13 | 5 | 1 | Full | `5fad283a6d12` |
+| Luz 10 | 1 2 4 5 8 11 12 13 | 5 | 3 | Full | `a04b2cf30755` |
+| Luz 11 | 1 2 4 5 8 9 10 11 12 13 | 6 | 3 | blocked | `08ff00d92375` |
+| Luz repeat 10 | 1 2 4 5 8 9 10 11 12 13 | 10 | 3 | blocked | `36b164ee5f8e` |
+| Luz repeat 11 | 1 2 4 5 8 9 10 11 12 13 | 9 | 6 | Decision only | `9eaa8cd0db8d` |
+| River repeat 07 | 2 3 4 5 8 9 11 12 13 | 6 | 2 | blocked | `1efc210e3bb2` |
+| River repeat 08 | 2 3 4 5 9 11 12 | 7 | 5 | Decision only | `b8d596609c0f` |
+
+## Verification and next steps
+
+- Recheck a local turn with `python eval/grade_department_months.py River 1 <records> <private-snapshot> <reply.txt>` using the original second-turn snapshot. Keep future stages, grader and answer files outside the company folders. Each model turn had a 20-minute limit. Replies, unedited snapshots and diagnostic logs remain local. Only synthetic generation, scoring code and this summary belong in Git.
+- The focused package, scenario, departmental, tax, operations and memory run passed 489 tests. The review-cycle file passed all 33 cases after two additional missing-index variants. The runs overlap. The complete repository suite and other OS or host combinations were not run. The controlled replay retained the pending item when measurement was unavailable and accepted a later comparable payroll total of INR 55,000 against INR 50,000. That replay does not count as a model result.
+- Keep unfinished full reviews visible through a decision-only follow-up. Preserve useful drafts and open actions even during a blocked close. Require cited correction evidence before an earlier discrepancy can be closed. Prove full carry-over on an unseen company with a complete first close, a later missing index and a subsequent real settlement.
+- Validate each remaining specialist case in the [department acceptance plan](department-coverage.md#specialist-upgrades-and-remaining-proof). Require the lowest available cash with dates, a prior-period correction trail, a frozen forecast with later actuals, a tested operating procedure and a defensible recommendation with explicit uncertainty. Compare matched model cost and elapsed time before expanding the default review.

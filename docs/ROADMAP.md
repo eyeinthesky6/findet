@@ -11,6 +11,12 @@ the new package and an unaided agent on synthetic records. Keep trials outside
 the installation, stage only the current month and preserve actual failures.
 Keep filing disabled. Retain existing checks until replacement parity is proven.
 
+Tested through `664d689` on this branch. See the [blind results and per-role gaps](audit/2026-12-26-department-trials.md)
+and [tool comparison](OSS-EVALUATION-RESULTS.md#finished-accounts-and-departmental-tools-26-december-2026).
+Next keep a blocked full review and its drafts visible when a narrower answer succeeds.
+Test correction evidence, actual outcomes and forecast errors on a fresh company.
+Keep DuckDB and financial maths optional pending evidence of a default-install advantage.
+
 ## Tax evidence and future filing boundary
 
 On `feat/complete-finance-review` from `4a909d3`, keep tax and compliance records available

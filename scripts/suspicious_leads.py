@@ -311,7 +311,9 @@ def no_approval(tables: list[Table]) -> list[Lead] | None:
         if blank:
             listed = "; ".join(f"{described(r)} without {' and '.join(columns)}" for r, columns in list(blank.values())[:4])
             total = sum((abs(number(r.get(amount)) or Decimal(0)) for r, _ in blank.values()), Decimal(0)) if amount else Decimal(1)
-            found.append(Lead("controls", total, f"{t.name}: approval or confirmation is blank for {listed}. The others have it. Ask for the approval."))
+            # Money may be on its way to the wrong account, so this one belongs to the people who pay.
+            role = "payables" if re.search(r"\bbank\b.*\bchang|\bchang\w*\b.*\bbank\b", f"{t.subject} {' '.join(map(words, t.headers))}", re.I) else "controls"
+            found.append(Lead(role, total, f"{t.name}: approval or confirmation is blank for {listed}. The others have it. Ask for the approval."))
         if maker and checks:
             own = [r for r in t.rows if _text(r, maker) and _text(r, maker).casefold() == _text(r, checks[0]).casefold()]
             if own and len(own) * 10 <= len(t.rows) and len(t.rows) >= 10:

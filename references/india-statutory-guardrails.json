@@ -4,6 +4,9 @@
   "last_verified": "2026-11-23",
   "jurisdiction": "India",
   "disclaimer": "Deterministic screening reference only — verify current Finance Act amendments, GST notifications, and client-specific eligibility with a Chartered Accountant.",
+  "helplines": [
+    {"number": "1930", "for": "Payments just lost to online fraud", "source": "https://cybercrime.gov.in", "last_checked": "2026-12-25"}
+  ],
   "identifiers": {
     "gstin": {
       "length": 15,

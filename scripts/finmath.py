@@ -31,7 +31,7 @@ from typing import Any
 from security_guard import validate_safe_input_file
 
 FINDET_VERSION = "1.6.1"
-ENGINE_REVISION = 9  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
+ENGINE_REVISION = 10  # integer; bump when a new upgrade-impact entry changes algorithm behaviour
 ENGINE_TAG = f"findet-v{FINDET_VERSION}+r{ENGINE_REVISION}"
 VALID_FINDING_STATUS = (
     "verified_discrepancy",

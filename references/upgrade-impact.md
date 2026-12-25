@@ -232,6 +232,16 @@ about it, and in what order.
     "order": 20,
     "engine_revision": 9,
     "detect": "Repeat affected checks against the original records and dates. Compare matched parties, amounts, rule dates and cash timing with the prior handoff. Tell the owner which findings appeared or disappeared. A finding that disappears from the latest run stays open until evidence resolves it."
+  },
+  {
+    "date": "2026-12-25",
+    "change": "Reviews distinguish a single selected document from a period total, verify dates quoted from letters and flag totals that appear to omit the same costs across several columns.",
+    "affects": "Earlier folder reviews, budget comparisons and answers covering several months.",
+    "action": "verify",
+    "release": "1.6.1",
+    "order": 21,
+    "engine_revision": 10,
+    "detect": "Repeat the folder review. Check the rows behind a suspected omission before changing a budget. Check the period behind each total and confirm ambiguous dates against their source."
   }
 ]
 ```

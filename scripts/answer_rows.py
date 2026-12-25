@@ -6,15 +6,18 @@ compares numbers or headings in the records. None of them guesses what a busines
 from __future__ import annotations
 
 import re
-from collections import Counter
-from collections.abc import Sequence
+from collections import Counter, OrderedDict
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
+from copy import copy, deepcopy
 from decimal import Decimal
-from functools import lru_cache
-from typing import Any, NamedTuple
+from functools import lru_cache, wraps
+from typing import Any, NamedTuple, TypeVar
 
 from finmath import FinDataError, currency_minor_unit, parse_decimal
 
 Row = dict[str, Any]
+T = TypeVar("T")
 _BARE_TOTAL = re.compile(r"(?:grand\s+|sub.?\s*|net\s+)?totals?\s*:?", re.I)
 _TOTAL_WORD = re.compile(r"^(?:grand\s+|sub.?\s*|net\s+)?totals?\b|\btotals?\s*(?:\([^)]*\))?\s*:?$|^sum\b", re.I)
 _KEY = re.compile(r"(?:^|_|\b)(?:id|no|ref|code|voucher|year|phone|trn|tin|ein|pan|gstin|hsn|sac)\.?(?:$|_|\b)|(?:^|_|\b)account\s*$|\ba/c\b|\b(?:mobile|ifsc|iban)\b", re.I)
@@ -70,6 +73,29 @@ def _text(row: Row, header: str) -> str:
     return str(row.get(header) if row.get(header) is not None else "").strip()
 
 
+_ScanCache = OrderedDict[tuple[str, int, tuple[str, ...]], tuple[Any, Any]]
+table_scans: ContextVar[_ScanCache | None] = ContextVar("table_scans", default=None)
+
+
+def _scan_once(scan: Callable[[Sequence[str], Sequence[Row]], T]) -> Callable[[Sequence[str], Sequence[Row]], T]:
+    """Remember the result for a loaded table, which is a tuple that nobody changes. A list of chosen rows is scanned each time."""
+    @wraps(scan)
+    def once(headers: Sequence[str], rows: Sequence[Row]) -> T:
+        scanned = table_scans.get()
+        if scanned is None or not isinstance(rows, tuple):
+            return scan(headers, rows)
+        key = (scan.__name__, id(rows), tuple(headers))
+        if key not in scanned:
+            # Holding the rows keeps their id from being used for another table.
+            scanned[key] = (rows, scan(headers, rows))
+            if len(scanned) > 128:
+                scanned.popitem(last=False)
+        found: T = scanned[key][1]
+        return deepcopy(found) if isinstance(found, TotalLines) else copy(found)
+    return once
+
+
+@_scan_once
 def amount_columns(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
     result = []
     for header in headers:
@@ -85,6 +111,7 @@ class TotalLines(NamedTuple):
     possible: list[int]
 
 
+@_scan_once
 def total_lines(headers: Sequence[str], rows: Sequence[Row]) -> TotalLines:
     """Find lines that repeat the rows above them.
 
@@ -251,6 +278,7 @@ def is_books(headers: Sequence[str]) -> bool:
     return bool(re.search(r"\bdebit|\bdr\b", text, re.I) and re.search(r"\bcredit|\bcr\b", text, re.I) and (re.search(r"\baccount|\bledger\b", text, re.I) or _lists_particulars(headers)))
 
 
+@_scan_once
 def accounts(headers: Sequence[str], rows: Sequence[Row]) -> list[tuple[str, str, Decimal, int]]:
     """Every account of a trial balance as (code, name, debit less credit, row). Empty for any other table."""
     columns = ledger_columns(headers)
@@ -283,6 +311,7 @@ def _stems(text: str) -> set[str]:
     return {s for w in re.findall(r"[a-z]{3,}", text.casefold().replace("_", " ")) if (s := w.rstrip("s")[:5]) not in _PLAIN and w not in _PLAIN}
 
 
+@_scan_once
 def one_way(headers: Sequence[str], rows: Sequence[Row]) -> bool:
     """False when rows go both ways, such as deposits received and returned, so that a plain total is not a balance."""
     words = [h for h in headers if h not in amount_columns(headers, rows)]

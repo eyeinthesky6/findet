@@ -25,6 +25,7 @@ import tax_position as tax
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
+from jurisdictions import normalize_jurisdiction
 from review_report import review_case_deliverables
 from security_guard import validate_safe_input_file
 from state_store import stable_hash
@@ -87,6 +88,16 @@ def _read(path: Path) -> Row:
     return request
 
 
+def _country(given: str) -> str:
+    """The two-letter code of a country given by its code or by a name that FinDet knows."""
+    if len(given) == 2:
+        return given.upper()
+    try:
+        return normalize_jurisdiction(given).replace("UK", "GB")
+    except ValueError:
+        return ""
+
+
 def _setup_problems(request: Row) -> list[str]:
     found = [f"Add \"{key}\"." for key in ("question", "business", "period", "records") if not str(request.get(key) or "").strip()]
     if unknown := sorted(set(request) - _KEYS):
@@ -101,6 +112,8 @@ def _setup_problems(request: Row) -> list[str]:
         found.append("Set \"currency\" to its three-letter code, or \"not stated\" when the records do not show one.")
     if request.get("records") and not Path(str(request["records"])).expanduser().is_dir():
         found.append(f"The records folder {request['records']} does not exist.")
+    if (country := str(request.get("country") or "").strip()) and not re.fullmatch(r"[A-Za-z]{2}", country) and not _country(country):
+        found.append("Write \"country\" as its two-letter code, such as IN, AE, GB or US.")
     if request.get("departments") is not None:
         try:
             department_reviews.check_names(request["departments"])
@@ -199,7 +212,7 @@ def run(request: Row) -> Row:
     spoken = list(dict.fromkeys(r["rule"] for r in rules))
     asked = {"question": question, "rules": spoken, "records": str(records), "figures": request["figures"],
              "date_order": str(request.get("date_order") or ""), "currency_from": str(request.get("currency_from") or ""),
-             "country": str(request.get("country") or "").strip().upper(), "differences": request.get("differences") or {}}
+             "country": _country(str(request.get("country") or "").strip()), "differences": request.get("differences") or {}}
     position = tax.position(records, str(request["period"]), currency=currency, country=asked["country"], order=asked["date_order"]) if tax.asks_tax(question) else None
     if position:
         # The tax figures are ready to use by name. A name the request already uses keeps its own meaning.

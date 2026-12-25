@@ -11,10 +11,11 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
+from itertools import combinations
 from pathlib import Path
 from typing import NamedTuple
 
-from answer_rows import Row, accounts, amount_columns, ledger_columns, number, runs_on, words
+from answer_rows import _TOTAL_WORD, Row, accounts, amount_columns, ledger_columns, number, runs_on, words
 
 _DOCUMENT = re.compile(r"\b(?:invoice|inv|bill|voucher|vch|receipt|order|po|grn|cn|dn|credit note|debit note|challan|cheque|document|doc)\b|^num$", re.I)
 _NOT_A_NUMBER = re.compile(r"date|amount|value|total|qty|quantity|type|status|count|rate|\bby\b|name", re.I)
@@ -448,6 +449,32 @@ def unequal_sides(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
         return []
     gap = sum((balance for _, _, balance, _ in accounts(headers, rows)), Decimal(0))
     return [f"Total {columns[2]} and total {columns[3]} differ by {abs(gap):,f}."] if gap else []
+
+
+def short_totals(headers: Sequence[str], rows: Sequence[Row]) -> list[str]:
+    """A total line that leaves out some of the rows above it. The same rows have to explain the gap in every column."""
+    amounts, above, leads = amount_columns(headers, rows), [], []
+    names = [h for h in headers if h not in amounts]
+    for row in rows:
+        label = next((t for h in names[:8] if (t := _text(row, h)) and _TOTAL_WORD.search(t)), "")
+        if not label:
+            above.append(row)
+            continue
+        said = {h: v for h in amounts if (v := number(row.get(h)))}
+        if not 4 <= len(above) <= 40 or len(said) < 2:
+            above = []
+            continue
+        gaps = {h: sum((number(r.get(h)) or Decimal(0) for r in above), Decimal(0)) - v for h, v in said.items()}
+        if all(gaps.values()):
+            missed = next((some for size in (1, 2, 3) for some in combinations(above, size)
+                           if all(sum((number(r.get(h)) or Decimal(0) for r in some), Decimal(0)) == gap for h, gap in gaps.items())), ())
+            if missed:
+                last = list(gaps)[-1]
+                parts = " and ".join(next((t for h in names if (t := _text(r, h))), f"row {r['_source_row']}") for r in missed)
+                leads.append(f"'{label}' in row {row['_source_row']} may be short of the listed lines. Check whether it leaves out {parts}. In {last} it is {abs(gaps[last]):,f} too {'low' if gaps[last] > 0 else 'high'}, "
+                             "compared with the lines above. Confirm which costs belong in this total before using it.")
+        above = []
+    return leads
 
 
 _SPENT = re.compile(r"\b(?:actuals?|spent|spend|spending|used|expenditure|cost to date)\b", re.I)

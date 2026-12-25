@@ -382,7 +382,8 @@ def test_export_money_near_or_past_the_limit_is_a_lead() -> None:
     (near,), _ = abroad("2027-06-01")
     assert near["receive_by"] == "2027-07-05" and near["days_left"] == 34
     (past,), _ = abroad("2027-08-01")
-    assert past["days_left"] < 0 and past["source"].startswith("https://www.rbi.org.in")
+    assert past["days_left"] < 0
+    assert past["source"] == "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13277"
     (goods,), _ = abroad("2027-08-01", shipment_date="2026-10-31")
     assert goods["receive_by"] == "2027-07-31"
     (older,), _ = abroad("2026-12-25", invoice_date="2026-02-01")

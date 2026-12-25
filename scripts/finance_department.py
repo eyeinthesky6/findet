@@ -110,6 +110,11 @@ ROLES = {
 }
 
 
+WORKPAPERS = {
+    "treasury": "ladder", "payables": "approvals", "receivables": "compare", "payroll": "timeline",
+    "controller": "compare", "tax": "compare", "ca-cs": "timeline", "commercial": "pilot", "analytics": "bridge",
+    "planning": "ladder", "strategy": "pilot", "controls": "approvals", "finance-systems": "compare", "cfo": "ladder",
+}
 SPECIALIST_FIELDS = ("workpaper", "hold_if", "peer_check")
 ACTION_FIELDS = (*SPECIALIST_FIELDS, "owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
 
@@ -240,7 +245,11 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
             detail["review_guidance"] = {field: guidance[key][field] for field in (
                 "investigate", "pattern_test", "challenge", "follow_up", *ACTION_FIELDS)}
             detail["playbooks"] = ["playbooks/" + name for name in role.playbooks]
-            detail["native_tools"] = role.tools
+            detail["native_tools"] = (*role.tools, "department_analysis.py " + WORKPAPERS[key])
+            if key in {"planning", "treasury"}:
+                detail["native_tools"] += ("department_analysis.py loan",)
+            if key in {"planning", "analytics", "cfo"}:
+                detail["native_tools"] += ("department_analysis.py variance",)
             detail["example_hypothesis"] = ideas.get(key)
             detail["inputs"] = {name: {"required": WORKSTREAMS[name].required, "optional": WORKSTREAMS[name].optional,
                                       **({"one_of": WORKSTREAMS[name].one_of} if WORKSTREAMS[name].one_of else {}),

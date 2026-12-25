@@ -35,6 +35,7 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
+finance = ["numpy-financial>=1.0.0"]
 docs = ["xlrd>=2.0.2", "pdfplumber>=0.11.11", "python-calamine>=0.10.0", "pillow>=13.0.0"]
 scale = ["duckdb>=2.0.1", "rapidfuzz>=3.14.7"]
 

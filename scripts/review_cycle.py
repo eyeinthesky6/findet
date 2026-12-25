@@ -92,7 +92,9 @@ def handoff(root: Path, business: str, *, stale_period: str = "") -> Row:
         if stale_period == item["period"] and item["status"] == "complete":
             item.update(status="recheck_sources", remaining=["Check the changed source before relying on this decision."])
     return {"reviews": [{**{k: item[k] for k in ("key", "period", "question", "status", "remaining", "blocked")},
-                         "scope": item["scope"], "roles": list(item["work"]["roles"]),
+                         "scope": item["scope"], "roles": [k for k, r in item["work"]["roles"].items()
+                                                          if r.get("status", "checked") == "checked"],
+                         "not_assessed": _gaps(item["work"]["roles"]),
                          "checked_answer": item.get("answer_hash") if item["status"] == "complete" else None,
                          "follow_up": {name: row for field in ("roles", "leads") for name, row in item["work"][field].items()
                                        if name in item["blocked"]}}
@@ -195,6 +197,8 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
     if mode == "full":
         required.update(mapped)
         required.update(item["for"] for item in leads.values())
+        if missing_roles := set(ROLES) - required - {"cfo"}:
+            remaining.append("Review or explain why these roles do not apply in review.roles: " + ", ".join(sorted(missing_roles)))
     else:
         leads = {k: v for k, v in leads.items() if v["for"] in roles}
     checked: dict[str, set[str]] = {}
@@ -208,7 +212,7 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
             continue
         if status in ("blocked", "deferred") and words(row, "reason") and row.get("owner") and dated(row, period):
             blocked[name] = row["reason"]
-        elif status == "excluded" and words(row, "reason") and files:
+        elif status == "excluded" and words(row, "reason") and (files or not mapped.get(name)):
             accounted.update(files)
         elif status == "checked" and files and words(row, "finding"):
             checked[name] = set(files)
@@ -275,16 +279,13 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
         strategy.update(value=baseline["result"], kind=baseline["kind"], definition=definition(baseline, known, request))
     # An earlier draft of this same answer cannot discharge its own follow-up on retry.
     others = {k: row for k, row in latest.items() if k != key and row["period"][-7:] <= period[-7:]}
-    due = {k: v for k, v in pending(others).items() if v["period"][-7:] < period[:7] and v["due"][:7] <= period[-7:]}
+    due = {k: v for k, v in pending(others).items() if v["period"][-7:] < period[-7:] and v["due"][:7] <= period[-7:]}
     for ref, earlier in due.items():
         outcome = dict(work["outcomes"].get(ref, {}))
         actual = known.get(str(outcome.get("figure", "")))
         if (actual and currency == earlier["currency"] and currency not in ("NOT STATED", "UNKNOWN") and words(outcome, "assessment")
                 and definition(actual, known, request) == earlier.get("definition")
-                and any(f in hashes and latest[ref]["hashes"].get(f) != hashes[f]
-                        for leaf in figures._leaves(actual, known)
-                        if any(period[:7] <= m <= period[-7:] for m in figures._own_months(leaf))
-                        for f in _sources(leaf, records))):
+                and _remeasured(actual, known, records, hashes, latest[ref], earlier, period)):
             work["outcomes"][ref] = outcome
             outcome.update(definition=earlier["definition"], actual=actual["result"], baseline=earlier["value"], metric=earlier["metric"])
         elif words(outcome, "missing"):
@@ -311,14 +312,32 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
             "reopened": bool(previous and not unchanged), "status": "in_progress" if remaining else "blocked" if blocked else "ready"}
 
 
+def _remeasured(actual: Row, known: dict[str, Row], records: Path, hashes: dict[str, str],
+                original: Row, earlier: Row, period: str) -> bool:
+    """An overlapping review still owes a follow-up. Never substitute old rows for later evidence."""
+    months: set[str] = set()
+    for leaf in figures._leaves(actual, known):
+        covered = figures._own_months(leaf)
+        if not covered or not any(f in hashes and original["hashes"].get(f) != hashes[f] for f in _sources(leaf, records)):
+            return False
+        months.update(covered)
+    return bool(months and min(months) > earlier["period"][-7:]
+                and min(months) >= max(period[:7], earlier["due"][:7]) and max(months) <= period[-7:])
+
+
 def _sources(item: Row, records: Path) -> list[str]:
     return [p.relative_to(records).as_posix() for key in ("path", "document")
             if item.get(key) and (p := figures.real_file(Path(item[key]))).is_relative_to(records)]
 
 
+def _gaps(roles: Row) -> list[str]:
+    return [k for k in ROLES if k != "cfo" and (k not in roles or roles[k].get("status", "checked") != "checked")]
+
+
 def describe(entry: Row) -> Row:
     result = {k: entry[k] for k in ("key", "scope", "status", "remaining", "blocked", "reopened", "conflicts")}
-    result["not_assessed"] = [n for n in ROLES if n != "cfo" and n not in entry["work"]["roles"]]
+    result["not_assessed"] = _gaps(entry["work"]["roles"])
+    result["excluded"] = {k: r.get("reason") for k, r in entry["work"]["roles"].items() if r.get("status") == "excluded"}
     result["complete"] = entry["status"] == "complete"
     if result["complete"]:
         result.update(preserved=entry.get("preserved", {}), recommendation=entry["work"]["cfo"]["recommendation"], follow_up=entry["work"]["strategy"],
@@ -327,6 +346,7 @@ def describe(entry: Row) -> Row:
         roles = catalog([])["roles"]
         active = set(entry["work"]["roles"]) | {"cfo"}
         if entry["scope"] == "full":
+            active.update(set(ROLES) - set(entry["work"]["roles"]))
             active.update(entry["mapped"])
         result["role_checks"] = {k: {f: role["review_guidance"][f] for f in SPECIALIST_FIELDS}
                                  for k, role in catalog(sorted(active))["roles"].items()}

@@ -181,6 +181,15 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Pa
     listing = _run(str(script), "catalog")["roles"]
     roles = _run(str(script), "catalog", *[s for key in listing for s in ("--role", key)])["roles"]
     assert roles.keys() == listing.keys()
+    assert not (installed / "eval").exists()
+    assert (installed / "references" / "department-analysis.md").exists()
+    assert all(any(s.startswith("department_analysis.py ") for s in role["native_tools"]) for role in roles.values())
+    decision = tmp_path / "pilot.json"
+    decision.write_text(json.dumps({"scope": {"entity": "Test", "period": "2026-07", "unit": "INR", "basis": "quote"},
+                                    "price": 50, "variable_cost": 30, "fixed_cost": 111, "capacity": 5,
+                                    "demand": 12, "basis": "assumption"}))
+    pilot = _run(str(script.with_name("department_analysis.py")), "pilot", "--plan", decision)
+    assert pilot["break_even_units"] == 6 and not pilot["covers_fixed_cost"] and not pilot["execution_authorized"]
     for field in ("workpaper", "hold_if", "peer_check"):
         assert len({r["review_guidance"][field] for r in roles.values()}) == len(roles)
     baseline = tmp_path / "plan.json"

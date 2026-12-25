@@ -38,7 +38,12 @@ def request_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Row:
 
 
 def work() -> Row:
+    exclusions = {"controller": "No company accounts supplied", "payables": "No supplier documents",
+                  "receivables": "No customer register", "tax": "No tax statement", "ca-cs": "No filing records",
+                  "commercial": "No pricing records", "analytics": "No comparative periods", "planning": "No operating plan",
+                  "strategy": "No proposed investment", "controls": "No approval population", "finance-systems": "No system log"}
     return {"roles": {
+        **{key: {"status": "excluded", "reason": why} for key, why in exclusions.items()},
         "payroll": {"finding": "Gross pay agrees with the employee list.", "files": ["payroll_register.csv", "company.csv"]},
         "treasury": {"finding": "Only rent and fuel appear.", "files": ["bank.csv"]}},
         "challenges": [{"from": "treasury", "to": "payroll", "file": "bank.csv", "reply_file": "payroll_register.csv",
@@ -105,7 +110,8 @@ def test_no_shortcuts(request_data: Row, problem: str) -> None:
         assert result["review"]["status"] == "blocked"
 
 
-def test_measure_only_later_evidence_and_keep_unknowns_open(request_data: Row, tmp_path: Path) -> None:
+@pytest.mark.parametrize("span", ["2026-08", "2026-07 to 2026-08"])
+def test_measure_only_later_evidence_and_keep_unknowns_open(request_data: Row, tmp_path: Path, span: str) -> None:
     first = quick_answer.run({**request_data, "review": work()})
     assert first["passed"], first
     ref = first["review"]["key"]
@@ -113,7 +119,7 @@ def test_measure_only_later_evidence_and_keep_unknowns_open(request_data: Row, t
     records = Path(request_data["records"])
     august = records / "payroll_2026-08.csv"
     august.write_text("Date,Emp_Code,Gross_Pay\n2026-08-01,E07,30000\n2026-08-01,E08,25000\n")
-    request_data.update(period="2026-08", answer=request_data["answer"].replace("July", "August"),
+    request_data.update(period=span, answer=request_data["answer"].replace("July", "August"),
                         figures=[{"label": "Gross pay", "from": august.name, "sum": "Gross_Pay"},
                                  {"label": "Total later", "calc": "{Gross pay}"}])
     review = work()
@@ -297,3 +303,31 @@ def test_other_amount_cannot_discharge_payroll_review(request_data: Row, tmp_pat
                                "answer": request_data["answer"].replace("July", "August")})
     assert not result["passed"] and "same measure" in str(result["review"]["remaining"])
     assert ref in review_cycle.handoff(tmp_path / "workspace", "Asha Traders")["verify_outcomes"]
+
+
+def test_broad_review_requires_a_disposition_for_unrouted_roles(request_data: Row) -> None:
+    data = work()
+    data["roles"].pop("strategy")
+    failed = quick_answer.run_unsaved({**request_data, "review": data})
+    assert not failed["passed"] and "strategy" in str(failed["review"]["remaining"])
+    assert "strategy" in failed["review"]["role_checks"]
+    complete = quick_answer.run_unsaved({**request_data, "review": work()})
+    assert complete["passed"] and "strategy" in complete["review"]["excluded"]
+    assert "strategy" in complete["review"]["not_assessed"] and "strategy" not in complete["departments"]["reviewed"]
+    data["roles"] = {k: data["roles"][k] for k in ("payroll", "treasury")}
+    data["scope"] = "decision"
+    assert quick_answer.run_unsaved({**request_data, "question": "Can we make payroll?", "review": data})["passed"]
+
+
+def test_earlier_rows_do_not_count_as_later_evidence(request_data: Row) -> None:
+    prior = quick_answer.run({**request_data, "review": work()})["review"]["key"]
+    wrong = Path(request_data["records"]) / "updated.csv"
+    wrong.write_text("Date,Emp_Code,Gross_Pay\n2026-07-30,E07,30000\n2026-08-01,E08,25000\n")
+    data = work()
+    data["roles"]["payroll"]["files"].append(wrong.name)
+    data["strategy"]["due"] = "2026-09-01"
+    data["outcomes"] = {prior: {"figure": "Gross pay", "assessment": "Mixed periods included"}}
+    result = quick_answer.run({**request_data, "period": "2026-07 to 2026-08",
+                               "figures": [{"label": "Gross pay", "from": wrong.name, "sum": "Gross_Pay"}],
+                               "review": data})
+    assert not result["passed"] and prior in result["review"]["outcomes_due"]

@@ -118,6 +118,48 @@ def _sales_schedule(baseline: dict[str, Any], months: int, drivers: dict[str, De
     return rows
 
 
+def _opening(baseline: dict[str, Any], months: int, cash: Decimal) -> dict[str, Decimal]:
+    spec = baseline["statements"]
+    fields = {"receivables", "payables", "fixed_assets", "debt", "equity"}
+    flows = {"pay_down_ap", "principal", "interest", "depreciation", "draws"}
+    if not isinstance(spec, dict) or set(spec) != fields | flows | {"basis"} or not isinstance(spec["basis"], str) or not spec["basis"].strip():
+        raise FinDataError("Supply the opening balances, cash schedules and evidence for the linked statements.")
+    state = {k: _dec(spec[k], k) for k in fields}
+    if any(state[k] < 0 for k in fields - {"equity"}):
+        raise FinDataError("Use nonnegative opening balances except for equity and cash.")
+    if cash + state["receivables"] + state["fixed_assets"] != state["payables"] + state["debt"] + state["equity"]:
+        raise FinDataError("Opening balance sheet does not reconcile. Do not plug the difference into equity.")
+    for key in flows:
+        if not isinstance(spec[key], list) or len(spec[key]) != months or any(_dec(v, key) < 0 for v in spec[key]):
+            raise FinDataError(f"Supply {months} nonnegative entries for {key}.")
+    if sum(_dec(v, "prior_receipts") for v in baseline["prior_receipts"]) > state["receivables"]:
+        raise FinDataError("Prior collections exceed opening receivables.")
+    return state
+
+
+def _roll(state: dict[str, Decimal], spec: dict[str, Any], month: int, cash: Decimal, profit: Decimal,
+          revenue: Decimal, collected: Decimal, capex: Decimal, defer: Decimal) -> tuple[Decimal, Decimal, dict[str, str]]:
+    ap, principal, interest, dep, draws = (_dec(spec[k][month], k) for k in
+                                           ("pay_down_ap", "principal", "interest", "depreciation", "draws"))
+    state["receivables"] += revenue - collected
+    state["payables"] += defer - ap
+    state["debt"] += draws - principal
+    state["fixed_assets"] += capex - dep
+    if any(v < 0 for k, v in state.items() if k != "equity"):
+        raise FinDataError("A schedule exceeds the outstanding balance. Check repayments, collections and depreciation.")
+    profit -= dep + interest
+    state["equity"] += profit
+    operating = profit + dep + collected - revenue + defer - ap
+    financing = draws - principal
+    cash += operating - capex + financing
+    assets = cash + state["receivables"] + state["fixed_assets"]
+    if assets != state["debt"] + state["payables"] + state["equity"]:
+        raise FinDataError("Projected balance sheet does not reconcile.")
+    fields = {**state, "operating_cash_flow": operating, "investing_cash_flow": -capex, "financing_cash_flow": financing,
+              "assets": assets, "interest": interest, "depreciation": dep, "balance_difference": Decimal(0)}
+    return profit, cash, {k: _money(v) for k, v in fields.items()}
+
+
 def project(
     baseline: dict[str, Any], months: int, drivers: dict[str, Decimal]
 ) -> tuple[list[dict[str, str]], list[Decimal], list[Decimal]]:
@@ -146,6 +188,7 @@ def project(
     rows: list[dict[str, str]] = []
     exact_profits: list[Decimal] = []
     exact_cash_ends: list[Decimal] = []
+    state = _opening(baseline, months, cash) if "statements" in baseline else {}
     uncollected = Decimal(0)
     for m in range(1, months + 1):
         one_off = drivers.get("one_off_cost", Decimal("0")) if m == 1 else Decimal("0")
@@ -162,7 +205,14 @@ def project(
             details = {"period": current["period"], "cash_collected": _money(collect),
                        "prior_receipts": _money(current["prior"]), "uncollected_new_sales": _money(uncollected)}
         profit = revenue - direct - opex - one_off
-        cash = cash + profit + collect + defer_relief - defer_catchup - capex - (revenue if schedule else Decimal(0))
+        if state:
+            if defer_relief > direct + opex + one_off:
+                raise FinDataError("Deferral exceeds this month's modeled costs.")
+            profit, cash, linked = _roll(state, baseline["statements"], m - 1, cash, profit, revenue, collect, capex,
+                                         defer_relief - defer_catchup)
+            details.update(linked)
+        else:
+            cash = cash + profit + collect + defer_relief - defer_catchup - capex - (revenue if schedule else Decimal(0))
         exact_profits.append(profit)
         exact_cash_ends.append(cash)
         rows.append({
@@ -180,9 +230,9 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
         raise FinDataError("Baseline must include a three-letter currency code (for example INR).")
     scheduled = "sales_plan" in baseline
     required = ("opening_cash", "monthly_operating_expenses") if scheduled else _BASELINE_FIELDS
-    if scheduled and baseline.keys() - {"currency", *required, "start_month", "prior_receipts", "sales_plan"}:
-        raise FinDataError("Use only sales_plan, start_month, prior_receipts, opening_cash, currency and monthly_operating_expenses.")
-    if not scheduled and baseline.keys() & {"start_month", "prior_receipts"}:
+    if scheduled and baseline.keys() - {"currency", *required, "start_month", "prior_receipts", "sales_plan", "statements"}:
+        raise FinDataError("Use only sales_plan, optional statements, start_month, prior_receipts, opening_cash, currency and monthly_operating_expenses.")
+    if not scheduled and baseline.keys() & {"start_month", "prior_receipts", "statements"}:
         raise FinDataError("A scheduled baseline needs sales_plan.")
     for field in required:
         if field not in baseline:
@@ -272,6 +322,10 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
             "New sales collect in full after the stated lag plus scenario delay. Prior receipts follow their own schedule.",
             "Operating expenses are paid monthly. AP deferral moves cash outflow from month one to month two.",
         ]
+    if "statements" in baseline:
+        assumptions[-2] = ("Simplified linked statements before tax. Interest is paid monthly. Capital spending adds assets. "
+                           "Debt, prior payables and depreciation follow supplied schedules. No inventory, dividends or equity issues. "
+                           "Negative cash represents an unfunded requirement. Balances reconcile before display rounding.")
     if revenue0_check == Decimal("0"):
         assumptions.insert(0,
             "Pre-revenue baseline (monthly_revenue = 0): direct costs cannot be scaled "

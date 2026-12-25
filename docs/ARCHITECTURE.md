@@ -2,6 +2,8 @@
 
 ## Capability map
 
+For [finished reports and mapped evidence](../references/department-analysis.md), use [department_analysis.py](../scripts/department_analysis.py) and the repository's `tests/test_department_analysis.py`. Confirm the business interpretation before using any calculation. The same skill supports an optional restricted DuckDB comparison and an optional numpy-financial loan schedule. The [scenario model](../scripts/scenario_plan.py) can link explicitly supplied opening balances, cash, investment, debt and earnings.
+
 Start with the [owner decision guide](../playbooks/owner-decisions.md). [Department checks](../scripts/finance_department.py) accept an agent-defined question or [optional examples](../references/owner-questions.json). [Workspace memory](../scripts/workspace_memory.py) indexes the question from the journal and [the company handoff](../scripts/finance_handoff.py) brings it together with task state, evidence, drafts and decision outcomes. [Dated options](../scripts/finance_options.py) check incremental contribution and cash timing. A host can supply an authorized workspace and wake the approved [recurring operation](../scripts/finance_operations.py).
 
 The owner sets the goal and grants access. Their agent uses [one FinDet skill](../SKILL.md) to choose the finance questions, run checks against authorized records and explain what to do next. FinDet keeps the evidence, decisions and follow-up in a private workspace. The active host supplies its own connections and scheduling where available.

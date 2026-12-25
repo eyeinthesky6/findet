@@ -1,5 +1,16 @@
 # Execution plan and gates
 
+## Department proof and mapped investigations
+
+Continue `feat/complete-finance-review` from `a2f3ec1`. Reuse original file readers,
+the existing case and control checks, scenario engine, restricted DuckDB runner
+and copied skill. Test finished accounts before rebuilding, expose unread rows
+and challenge competing mappings. Add reusable department calculations with
+source references, liquidity and model checks. Compare the frozen prior skill,
+the new package and an unaided agent on synthetic records. Keep trials outside
+the installation, stage only the current month and preserve actual failures.
+Keep filing disabled. Retain existing checks until replacement parity is proven.
+
 ## Tax evidence and future filing boundary
 
 On `feat/complete-finance-review` from `4a909d3`, keep tax and compliance records available

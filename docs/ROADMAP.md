@@ -32,7 +32,7 @@ The [three-month Saffron exercise](audit/2026-12-25-saffron.md) on `feat/departm
 
 ## Owner outcomes and repeatability
 
-The [Business Bench founder trial](audit/2026-12-17_business-bench.md) on `codex/finance-simulator-plan` tested FinDet `fa3e980`. Codex played the founder across three invoice deliveries and a read-only return. Repeat on an unseen seed with private storage from the start, explicit date sources and measured retries. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
+The [first Business Bench trial](audit/2026-12-17_business-bench.md), [Hermes follow-up](audit/2026-12-17_hermes-business-bench.md) and [Friday repeat](audit/2026-12-25_hermes-continuation.md) tested FinDet `fa3e980`. The repeat is recorded on `codex/hermes-trial-verification`. On the next candidate, use fresh records and check whether every material exception survives a restart, both handoff versions can be recovered and the review covers the exact advice delivered. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
 
 Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
 

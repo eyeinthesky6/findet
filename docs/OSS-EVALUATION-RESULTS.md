@@ -11,7 +11,7 @@ Three fresh sessions using integrated build `8a9cecf` independently found the si
 
 ## Business Bench · 17 December 2026
 
-Keep the simulator for development only. In the [first founder trial](audit/2026-12-17_business-bench.md), FinDet matched the reference on all 202 document decisions and preserved earlier work. Three weekend checklist dates used inbox arrival instead of the reference invoice date. The trial also exposed a workspace setup failure and six internal review retries. Repeat on a fresh seed before drawing broader conclusions.
+Keep the simulator for development only. The [first founder trial](audit/2026-12-17_business-bench.md) matched all 202 document decisions on seed 17. Three weekend checklist dates differed. In the [Hermes trial](audit/2026-12-17_hermes-business-bench.md) on seed 43, the first answer identified three of seven holds. The close stayed open for good reasons and the margin arithmetic checked out, but figures reached the owner after failed internal reviews. The [25 December verification](audit/2026-12-25_hermes-continuation.md) separates the Friday handoff and restart from those initial findings. This variation makes the simulator useful for catching missed work. Neither trial demonstrates that an owner’s action changed the outcome.
 
 ## Finance team coordination and approvals
 

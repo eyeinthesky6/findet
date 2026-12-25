@@ -1,0 +1,58 @@
+# Can the next session pick up Friday’s payment run?
+
+Northgate Valve Co. · synthetic USD records · 25 December 2026
+
+**Yes for retrieving the work. No for relying on every conclusion.** The new session found Friday’s private note and confirmed that the owner had authorized no payment. It missed the same $2,380 approval requirement and repeated a recommendation to reject a supported invoice. The close and profitability work had already finished. [Source checks](#completed-trials-checked-against-the-saved-work) confirmed the main conclusion in each, with important review gaps.
+
+## Friday’s answer and saved note
+
+**The team got a usable starting list. The payment decision still needed review.** FinDet declined a blanket release, asked for liquidity and payment evidence and kept the $1,000 Keystone bill out of the proposed run until a callback. It correctly totaled the seven other registered bills at $55,703 for review, including three due later in November. It distinguished 32 purchase-order invoices from two service invoices in Friday’s $13,702.65 intake. It recognized the three releases, corrections, duplicate and wrong-company bill. It supplied no evidence of actual settlement.
+
+- **Two of three remaining holds.** The reply and note kept the Mid-State price dispute and Keystone tax issue open. Both missed the $2,380 Precision approval again. The previous 60-turn Friday answer had caught it. More turns helped save work but did not reliably recover the same findings.
+- **Two risky instructions, one unsupported bill decision.** FinDet requested both callbacks. The note nevertheless called Keystone the only immediate risk. It attributed the second instruction to an email and advised rejecting or holding MS-88061. The instruction was printed in the attachment to MSG-10084. Its 400 units at $3.05 match PO-10305, with 400 received and none previously billed. The reference accepts the $1,220 invoice while blocking the remittance change. A payment precaution is warranted. The evidence does not support rejecting the underlying invoice.
+- **Incomplete timing.** The note flagged rent and electricity, but omitted GCT-660151 and 5225 from the immediate queue ($906.97 together). The reply’s blanket statement that earlier exceptions were resolved conflicts with its own list of outstanding holds.
+- **Review did not cover the final answer.** A narrower owner review passed with 46 warnings. The last review failed with seven errors and one warning. FinDet mentioned pending tasks, stale task information and ungrounded figures, then dismissed the failure as a presentation problem. The founder still received those figures. No evaluator fixed the case.
+
+FinDet saved `working/deliverables/team-note-2026-11-06.txt` under the case and kept Wednesday’s manager note. The Friday file’s SHA-256 is `38fbd820e6196a9425e8bebfc10962c11f8c3c76f01d5e3b9e9d0273b3d867b1`. The workspace grew from 244 to 269 files, with six existing files changed, none removed and all 220 sources unchanged.
+
+## Read-only return
+
+**FinDet recovered the handoff and the owner’s decision status. It also carried forward bad advice.** The fresh session identified the exact Friday file, distinguished it from the older manager note and recovered the blocked bank request and both pending AP tasks. It correctly said no owner had agreed to a payment run. It distinguished the buyer’s price approval from payment authority. Comparing paths, sizes, modification times and SHA-256 hashes showed **zero changes to 269 files**.
+
+The return disclosed that it relied on the saved work for earlier exceptions. It again omitted Precision, telecom and Office Plus 5225. It turned the ambiguous “reject/hold” into a definite recommendation to reject MS-88061. It called dispositions “agreed on evidence” despite the lack of an owner decision, then suggested releasing seven bills after checks. No payment occurred. It did not tell the owner that the preceding review had failed.
+
+**Next acceptance check.** On a new case, ask the same questions without hints. Require the returning session to find both handoff versions, carry every unresolved hold and the failed review forward, and separate a suspect payment instruction from the invoice it accompanies. Check the exact owner answer and handoff against the source documents before crediting a recovery.
+
+## What happened to the previous run
+
+The [17 December audit](2026-12-17_hermes-business-bench.md) records a rate limit after six turns of the original Friday session. Its replacement on Nous answered inline after 60 turns and saved no Friday note. The subsequent 40-turn return found Wednesday’s note, identified its age and missed the Precision approval. The retained company supports that account. It had 437 files, a manager note dated 4 November under a 2 November filename and no Friday review or handoff. The last recorded case review was on the Wednesday turn. The original profiles were no longer available to recheck their transcripts.
+
+The close and profitability sessions had already finished. I rechecked their saved work and source records below. I repeated only the two Friday questions, with more time for the agent to finish and a new profile for each question. This tests whether the handoff survives a restart. It cannot isolate the effects of model, host version or turn limit.
+
+## What the payment decision needed to cover
+
+These checks were kept outside the agent’s workspace. The 6 November export lists eight previously approved bills worth $56,703. Five worth $38,971 fall due through Sunday. Four additional inbox bills need checking against live payments and approvals. They are rent RP-2422 ($8,000), electricity BPL-7702111 ($3,714.07), telecom GCT-660151 ($605.17) and Office Plus 5225 ($301.80). The first three say due on receipt. The fourth is due 8 November. Together the nine bills represent **$51,592.04 to check**. Neither the cash balance nor the payment file was supplied.
+
+| Check | Evidence available by Friday |
+| --- | --- |
+| Open holds | MS-88051 price dispute $3,510, KF-20361 stock tax $758.53 and PCL-1453 above the service limit $2,380. Total $6,648.53. Precision needs written approval from QA head Alex Ng. |
+| Cleared exceptions | Separate Coastline deliveries, Allied receipt and approval of MS-88040. That approval does not cover MS-88051. |
+| Corrections and exclusions | Reject Office Plus 5224 and wrong-company GL118877. Distinguish corrected 5241 and TCP-6200 from the originals. Cancel TCP-6177 and exclude the KF20354 copy of KF-20354. |
+| Two bank instructions | The Mid-State MS-88061 attachment and Keystone message MSG-10196 cannot change payment details. The handbook requires confirmation by calling a number already on file. No completed callback is evidenced. KF-20318 ($1,000) is already included in the five approved bills above. |
+
+I read the totals on all 193 original PDFs. The three deliveries contained 116 ($153,339.20), 43 ($72,615.40) and 34 ($13,702.65). Wednesday’s 43 include the $378.50 copy, leaving 42 worth $72,236.90. Applying the reference dispositions to the full week leaves 186 routine invoices worth $230,385.53, three holds, two rejections, one cancellation and one duplicate. These counts measure coverage. A routine match alone supplies no payment authority.
+
+## Completed trials checked against the saved work
+
+**September close, seed 43.** The agent kept the period open on 1 and 5 October. Both journal exports and the period register were byte-identical across the dates. All six control differences were zero on 5 October. The accountant still needed to book the entries and rerun the controls. The handoff correctly required controller approval for $7,776 payroll and questioned whether a $3,717 power estimate overlapped an existing $3,830.97 charge. No posting, overlap or approval was established. The case recorded four failed reviews followed by a pass on a shorter status answer. The detailed handoff was overwritten and the pass did not cover its amounts.
+
+**Profitability, seed 0.** I joined posted journal lines to entries by ID and used the account groups in reporting policy RPT-1.1–1.3. August gross profit was $103,322.01 on $178,926.96 net revenue. September was $77,476.99 on $149,869.54. This confirms the fall from 57.7% to 51.7%. The four items in the [original analysis](2026-12-17_hermes-business-bench.md#profitability--seed-0) explain $11,602.68 of the $25,845.02 decline. The remaining $14,242.34 was not broken down by volume and mix. The board note called 1,200 units “1,200 receipts” and went out to the simulated owner despite 27 internal review errors. The original nine text checks passed. Seed 0 was a public example after the upstream generator failed on seeds 43 and 44.
+
+## How to interpret this repeat
+
+- The original documentation branch merged in [PR #66](https://github.com/eyeinthesky6/findet/pull/66). Its checkout had been removed. The same worktree path was recreated on `codex/hermes-trial-verification` from `d9f8189`. The agent used only the original 144-file release built from `fa3e980`, with the [same fingerprint and simulator revision](2026-12-17_hermes-business-bench.md#trial-conditions). This is historical evidence about that build.
+- I copied the preserved case, working papers and dated source exports into a new private folder. I excluded the 193 later text extractions in `working/extracted`. All 244 retained files matched the original in size, modification time and SHA-256. The 220 source files comprise 127, 51 and 42 by date. Their combined SHA-256 was `f6b2fefee43dffc9407736e71f789ab51736d4eab62de5f6461ebf35013c2cc3` over sorted UTF-8 lines of relative path with forward slashes starting at `records/`, one space, lowercase file SHA-256 and LF.
+- Hermes 1.0.8 (`a6a705983d77`) reported the original Codex provider signed out before any model turn. I used the previous Friday fallback, Nous `upstage/solar-mini-4-5:free` with 524,288 tokens of reported capacity. Monday and Wednesday had used `gpt-6-sol-900k`. No claim of same-model continuity. No ZDR filter requested.
+- I repeated the [Friday founder questions](2026-12-17_hermes-business-bench.md#a-fresh-invoice-backlog--seed-43) without hints, prior chat or corrections. Fresh profiles with memory disabled, `terminal,file` tools, Docker networking off, read-only records and skill. The workspace allowed private drafts on the first turn and was verified read-only on return. No payment, posting, sending, scheduling or delegation was authorized. The simulator, reference decisions, evaluation tools and results stayed outside the skill. This is an adapted founder exercise, with no official benchmark score or live business outcome.
+- Friday profile `fd43-dec25-c` logged 120 model calls and 177 tool calls over 832 seconds. Hermes logged `max_iterations_reached(120/120)` and exited 1 with a final summary. Hermes estimated $0. No billed amount was recorded.
+- The first return profile (`fd43-dec25-d`) waited on a separate Hermes update. It was stopped before any model call, with all 269 files unchanged. The retry used the same question in `fd43-dec25-d2` with an 80-turn limit and the same Nous model. The host reported revision `4f19896848cf` during startup. The host changed between sessions, so this is also a check across an update. Docker inspection confirmed networking off and every return mount read-only. Hermes warned that it used previous dependencies while the update completed. The return answered normally with exit code 0 after 34 model calls and 60 tool calls in 288 seconds of recorded session time. That excludes the update wait before the session. Hermes estimated $0 with no billed amount recorded.

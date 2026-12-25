@@ -1517,6 +1517,13 @@ class FinDetStateStore:
             )
         return {"decision_id": decision_id, "title": title, "confidence_tier": tier, "authority_level": auth}
 
+    def supersede_unanswered_decision(self, company_id: str, decision_id: str) -> None:
+        """Take a finding's own review item off the open list when a later run left the finding out. An item the owner answered is not touched."""
+        with self._connect() as conn:
+            conn.execute("""UPDATE decisions SET status='superseded' WHERE company_id=? AND decision_id=? AND status='open' AND followup_owner=''
+                            AND NOT EXISTS (SELECT 1 FROM decision_outcomes o WHERE o.company_id=decisions.company_id AND o.decision_id=decisions.decision_id)""",
+                         (company_id, decision_id))
+
     def propose_finance_followup(
         self, *, company_id: str, case_id: str, scope: dict[str, str], key: str, title: str,
         action: str, owner: str, due: str, citations: list[dict[str, Any]], confidence: str, carry_open: bool,

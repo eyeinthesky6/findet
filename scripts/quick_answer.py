@@ -20,6 +20,7 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+import department_reviews
 import tax_position as tax
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
@@ -29,7 +30,7 @@ from security_guard import validate_safe_input_file
 from state_store import stable_hash
 
 Row = dict[str, Any]
-_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember", "country", "differences"}
+_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember", "country", "differences", "departments"}
 EXAMPLE: Row = {
     "question": "What did July's payroll cost us, and what is still to pay?",
     "business": "Example Traders", "period": "2026-07", "currency": "INR",
@@ -92,13 +93,19 @@ def _setup_problems(request: Row) -> list[str]:
         found.append(f"Unknown field {', '.join(unknown)}. Use: {', '.join(sorted(_KEYS))}.")
     if request.get("period") and not figures.months_in(str(request["period"])):
         found.append("Write \"period\" as YYYY-MM, or \"YYYY-MM to YYYY-MM\".")
-    if not isinstance(request.get("figures"), list) or not request["figures"]:
+    # For a sales tax question the figures can come from the records alone.
+    if not isinstance(request.get("figures"), list) or not request["figures"] and not tax.asks_tax(str(request.get("question") or "")):
         found.append("Add \"figures\": a list with at least one figure. See --template.")
     if str(request.get("currency") or "").strip().casefold() not in {"not stated", "unknown"} and not re.fullmatch(
             r"[A-Za-z]{3}", str(request.get("currency") or "").strip()):
         found.append("Set \"currency\" to its three-letter code, or \"not stated\" when the records do not show one.")
     if request.get("records") and not Path(str(request["records"])).expanduser().is_dir():
         found.append(f"The records folder {request['records']} does not exist.")
+    if request.get("departments") is not None:
+        try:
+            department_reviews.check_names(request["departments"])
+        except FinDataError as exc:
+            found.append(str(exc))
     return found
 
 
@@ -138,6 +145,33 @@ def _register(case: Path, used: list[Path]) -> list[Row]:
             "--description", "Original record used for an owner answer"])
         saved.append(cases.cmd_add_evidence(args, preserve_existing=True))
     return saved
+
+
+_NO_CURRENCY = re.compile(r"(?P<file>.+?) shows no currency\. (?P<currency>\w{3}) is taken from (?P<source>.+) in the same (?:folder|records)\.")
+
+
+def _grouped_notes(found: list[Row]) -> list[str]:
+    """Each note once, with the figures it holds for. Files without a currency share one note."""
+    about: dict[str, list[str]] = {}
+    unmarked: dict[str, tuple[list[str], list[str]]] = {}
+    for f in found:
+        for note in f["notes"]:
+            if m := _NO_CURRENCY.fullmatch(note):
+                files, sources = unmarked.setdefault(m["currency"], ([], []))
+                files.append(m["file"])
+                sources.append(m["source"])
+            about.setdefault(note, []).append(str(f.get("split") or f["label"]))
+
+    def few(names: list[str], most: int = 3) -> str:
+        names = list(dict.fromkeys(names))
+        return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+    notes = []
+    for currency, (files, sources) in unmarked.items():
+        if len(set(files)) > 1:
+            notes.append(f"{few(files)} show no currency. {currency} is taken from {few(sources)} in the same records.")
+    several = {note for note in about if (m := _NO_CURRENCY.fullmatch(note)) and len(set(unmarked[m["currency"]][0])) > 1}
+    return [*notes, *(f"{few(labels)}: {note}" for note, labels in about.items() if note not in several)]
 
 
 def _fix_list(errors: list[Row]) -> list[Row]:
@@ -190,8 +224,7 @@ def run(request: Row) -> Row:
     problems += [{"kind": "not_the_owners_words", "detail": p} for p in rule_faults]
     known = {f["label"]: f for f in found}
     shown = {label: figures.shown(f, currency) for label, f in known.items()}
-    # A note that holds for every row of a list is given once.
-    notes = list(dict.fromkeys(f"{f.get('split') or f['label']}: {note}" for f in found for note in f["notes"]))
+    notes = _grouped_notes(found)
     notes += [f"{f['label']}: rows are dated {f['row_months'][0]} to {f['row_months'][-1]}." for f in found
               if len(f.get("row_months") or []) > 1 and not f["open_list"]]
     about_rules: Row = {"owner_rules": [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in rules]} if rules else {}
@@ -202,7 +235,7 @@ def run(request: Row) -> Row:
     if position:
         about_rules["tax_check"] = [*position.facts, *(f"{detail} This ready figure is left out." for detail in failed.values())]
     elif tax.asks_tax(question):
-        about_rules["tax_check"] = ["No table in this folder labels each row as a sale or a purchase with its tax, so the tax was not worked out. Say what is missing."]
+        about_rules["tax_check"] = ["No register, sales list, purchase list or day book in this folder shows tax for this period, so the tax was not worked out. Say what is missing."]
     needs = [*(figures.overall_needs(records) if asks_overall(question) else []), *(position.needs if position else [])]
     answer = str(request.get("answer") or "")
     if not answer.strip() or _is_placeholder(answer):
@@ -236,7 +269,7 @@ def run(request: Row) -> Row:
         about_rules.pop("owner_rules", None)
         if kept := [r for r in rules if r["name"] not in {s["name"] for s in saved_rules}]:
             about_rules["owner_rules"] = [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in kept]
-    used_paths = {figures.real_file(Path(p)) for f in found for p in (f.get("path"), f.get("currency_path")) if p}
+    used_paths = {figures.real_file(Path(p)) for f in found for p in (f.get("path"), f.get("currency_path"), f.get("document")) if p}
     sources = _register(case, sorted({*used_paths, *figures.quoted_sources(text, records, {str(p) for p in used_paths})}))
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
@@ -266,6 +299,8 @@ def run(request: Row) -> Row:
         asked_before = cases.record_user_input(case, kind="request", text=asked["question"], request_key="answer-" + key)
         cases.upsert_task_record(case, task_id="answer-" + key, title=asked["question"][:180], status="done",
                                  request_ref=asked_before["id"], handling="agent", outcome=text[:1000])
+    if request.get("departments"):
+        about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, used_paths)
     return {**about_rules, "passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
 

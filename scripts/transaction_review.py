@@ -96,7 +96,7 @@ def _case(args: argparse.Namespace, root: Path, result: dict[str, Any]) -> tuple
     source_records: list[dict[str, Any]] = []
     for index, path in enumerate([src, *args.also] if src else []):
         original = str(path.resolve())
-        item = next((ev for ev in manifest["evidence"] if ev["resolved_path"] == original), None)
+        item = next((ev for ev in manifest["evidence"] if ev["resolved_path"] == original and not ev.get("superseded_by")), None)
         source_period = args.source_period[index] if args.source_period else period
         if item and args.source_period and item["period"] != source_period:
             raise FinDataError("The confirmed period differs from the registered source. Check the case and period.")
@@ -174,7 +174,8 @@ def save(args: argparse.Namespace, query: dict[str, Any], result: dict[str, Any]
     source = sources[0] if sources else None
     manifest = cases.read_json(case / "evidence-manifest.json")
     evidence = [e["evidence_id"] for e in (sources or manifest["evidence"])]
-    if not evidence or any(row["integrity"] != "ok" for row in cases._verify_evidence_integrity(manifest)):
+    settled = cases.settled_versions(manifest, cases._read_jsonl(case / "investigation-log.jsonl")) - set(evidence) if sources else set()
+    if not evidence or any(row["integrity"] != "ok" and row["evidence_id"] not in settled for row in cases._verify_evidence_integrity(manifest)):
         raise FinDataError("Register current originals before reviewing or drafting.")
     lead = ["Proposed next step · Owner agreement has not been established here.", args.action]
     if args.impact:

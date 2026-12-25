@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Any
@@ -37,6 +38,25 @@ def _index_by_key(rows: list[dict[str, Any]] | None, *keys: str) -> dict[str, li
                 idx[val].append(row)
                 break
     return idx
+
+
+def _month(record: dict[str, Any]) -> str:
+    """The record's month as YYYY-MM, or an empty string when its period is written another way."""
+    period = str(record.get("period") or "").strip()
+    return period if re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", period) else ""
+
+
+def _in_time_for(record: dict[str, Any], payment: dict[str, Any]) -> bool:
+    """A bill, order, receipt or approval from the payment's month or an earlier one can support that payment."""
+    if not (record.get("period") and payment.get("period")) or record["period"] == payment["period"]:
+        return True
+    earlier, paid = _month(record), _month(payment)
+    return bool(earlier and paid and earlier < paid)
+
+
+def _nearest_month(records: list[dict[str, Any]], payment: dict[str, Any]) -> list[dict[str, Any]]:
+    """Prefer this month's records when a reference number is used again in another month."""
+    return [r for r in records if r.get("period") == payment.get("period")] or records
 
 
 def check_process_gaps(
@@ -143,13 +163,17 @@ def check_process_gaps(
             counterparty = str(first_supplied(record, "supplier_id", "vendor_id") or "").strip()
             if party and counterparty and party != counterparty:
                 return False
-            return all(not (record.get(field) and payment.get(field)) or record[field] == payment[field]
-                       for field in ("entity_id", "jurisdiction", "registration_id", "period", "payment_id"))
+            return _in_time_for(record, payment) and all(
+                not (record.get(field) and payment.get(field)) or record[field] == payment[field]
+                for field in ("entity_id", "jurisdiction", "registration_id", "payment_id"))
 
-        linked_invs = [r for r in inv_by_id.get(inv_ref, []) if compatible(r)] if inv_ref else []
+        def supporting(records: list[dict[str, Any]], payment: dict[str, Any] = row) -> list[dict[str, Any]]:
+            return _nearest_month([r for r in records if compatible(r)], payment)
+
+        linked_invs = supporting(inv_by_id.get(inv_ref, [])) if inv_ref else []
         if not po_ref and linked_invs:
             po_ref = str(first_supplied(linked_invs[0], "po_id", "po_number") or "")
-        linked_pos = [r for r in po_by_id.get(po_ref, []) if compatible(r)] if po_ref else []
+        linked_pos = supporting(po_by_id.get(po_ref, [])) if po_ref else []
         linked_rcpts = (rcpt_by_po.get(po_ref, []) if po_ref else []) or (rcpt_by_po.get(inv_ref, []) if inv_ref else [])
         linked_apprs = exact_approvals.get(pay_id, []) or (
             (appr_by_ref.get(inv_ref, []) if inv_ref else [])
@@ -158,7 +182,7 @@ def check_process_gaps(
         )
 
         linked_rcpts = [r for r in linked_rcpts if compatible(r)]
-        linked_apprs = [r for r in linked_apprs if compatible(r)]
+        linked_apprs = supporting(linked_apprs)
 
         # Record observed process variant string
         steps_present = [
@@ -240,7 +264,7 @@ def check_process_gaps(
         # 2. Approval evidence describes the applicable policy and the supplied log's coverage.
         policy_rows = policy_by_payment.get(pay_id, []) if payments and pay_id else []
         policy = policy_rows[0] if len(policy_rows) == 1 else {}
-        if not compatible(policy) or not policy.get("_source_file") or not policy.get("_source_row"):
+        if not compatible(policy) or (policy.get("period") and row.get("period") and policy["period"] != row["period"]) or not policy.get("_source_file") or not policy.get("_source_row"):
             policy = {}
         approval_required = policy.get("policy_status") == "pre_payment_required"
         approval_complete = has_appr_table and str(policy.get("approval_records_complete")).lower() == "true"

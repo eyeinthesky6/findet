@@ -41,7 +41,7 @@ from finmath import (  # noqa: E402
     require_single_currency,
     workspace_output_path,
 )
-from checks.bank_register import register_movements  # noqa: E402
+from checks.bank_register import credit_line_text, register_movements  # noqa: E402
 from checks.finance_ops import cash_outlook  # noqa: E402
 from finance_decisions import cash_review_key  # noqa: E402
 from state_store import FinDetStateStore, stable_hash  # noqa: E402
@@ -218,6 +218,21 @@ def _checked_bank_actual(
     if amount is None or document["coverage_limitations"] or not scope.get("verified_statements"):
         raise FinDataError("A checked closing balance in the selected currency requires complete bank statement controls.")
     return amount, as_of, (scope.get("bank_accounts_by_currency") or {}).get(currency, [])
+
+
+def _credit_lines(document: dict[str, Any], currency: str) -> list[dict[str, Any]]:
+    """Overdraft and cash credit accounts at the closing date. Their limits are borrowing room and never count as cash."""
+    return [line for line in document["cash_register_review"].get("credit_lines") or [] if line["currency"] == currency]
+
+
+def _overdrawn_note(document: dict[str, Any] | None, currency: str, cash: Decimal) -> str:
+    """A balance below zero may be a loan account that was listed as an ordinary bank account."""
+    accounts = [row["account_id"] for row in (document or {}).get("cash_register_review", {}).get("overdrawn_bank_accounts") or []
+                if row["currency"] == currency]
+    if not accounts and (document is not None or cash >= 0):
+        return ""
+    name = ", ".join(accounts) or "this account"
+    return f" If {name} is an overdraft or cash credit account, list it as overdraft with its limit. Money borrowed within a limit is not a cash shortfall."
 
 
 def _compare_forecast_to_bank(
@@ -701,6 +716,7 @@ def build_cfo_brief(
     forecast_for_snapshot: dict[str, Any] | None = None
     actual_date = ""
     bank_accounts: list[str] = []
+    credit_lines: list[dict[str, Any]] = []
     bank_receipt: dict[str, str] | None = None
     for document, label in ((bank_register[0] if bank_register else None, "Bank register"), (cashflow_json, "Cash forecast")):
         if not document:
@@ -715,6 +731,7 @@ def build_cfo_brief(
         if cash_bal is not None and checked_cash != cash_bal:
             limitations.append("Supplied cash differs from the checked bank closing balance. The brief uses the checked balance.")
         cash_bal = checked_cash
+        credit_lines = _credit_lines(bank_register[0], cur)
         bank_receipt = bank_register[1]
         cash_source = f"{bank_receipt['path']}#cash_register_review.bank_closing_by_currency.{cur}"
     if cashflow_json:
@@ -1031,13 +1048,17 @@ def build_cfo_brief(
     actions: list[dict[str, Any]] = []
     floor = buf if buf is not None else Decimal("0")
     current_gap = cash_bal is not None and cash_bal < floor
+    unused = sum((Decimal(line["unused_limit"]) for line in credit_lines if line["unused_limit"] is not None), Decimal(0))
+    borrowing_room = (f" Apart from cash, {cur} {fmt_report_amount(unused, cur)} of overdraft limit is unused. "
+                      "Confirm with the bank that it can be drawn before relying on it.") if unused > 0 else ""
     if cash_bal is not None and current_gap:
         actions.append({
             "priority": 1,
             "title": "Check the opening cash shortfall" if cash_source == "cash_forecast" else "Check the current cash shortfall",
             "impact": fmt_report_amount(floor - cash_bal, cur),
             "confidence": cash_trust,
-            "action": f"The balance is below {cur} {fmt_report_amount(floor, cur)}. Confirm available cash and the next payments due.",
+            "action": f"The balance is below {cur} {fmt_report_amount(floor, cur)}. Confirm available cash and the next payments due."
+                      + _overdrawn_note(bank_register[0] if bank_register else None, cur, cash_bal) + borrowing_room,
         })
     if trough_cash is not None and trough_cash < floor and (cash_bal is None or not current_gap or trough_cash < cash_bal):
         first = summ.get("first_below_week")
@@ -1053,7 +1074,7 @@ def build_cfo_brief(
             "impact": fmt_report_amount(floor - trough_cash, cur),
             "confidence": "stale" if has_stale else "forecast",
             "action": f"{timing_check} The total gap is largest in week {trough_week or '?'} "
-                      f"when projected cash reaches {cur} {fmt_report_amount(trough_cash, cur)}.",
+                      f"when projected cash reaches {cur} {fmt_report_amount(trough_cash, cur)}.{borrowing_room}",
         })
     if actions and bank_accounts:
         review_key = cash_review_key(bank_accounts)
@@ -1062,6 +1083,15 @@ def build_cfo_brief(
             for action in actions:
                 action["decision_id"] = review["decision_id"]
             open_decisions.remove(review)
+    for line in credit_lines:
+        if line["over_limit"] is not None and Decimal(line["over_limit"]) > 0:
+            actions.append({
+                "priority": 1,
+                "title": f"Check {line['account_id']}, which is above its overdraft limit",
+                "impact": line["over_limit"],
+                "confidence": cash_trust,
+                "action": f"{credit_line_text(line)}. Confirm the current limit with the bank and what it will charge or refuse.",
+            })
     if has_ar and ar_age_known and ar_overdue > 0:
         actions.append({
             "priority": 2,
@@ -1151,6 +1181,7 @@ def build_cfo_brief(
         "gross_margin_pct": str(gross_margin_pct) if gross_margin_pct is not None else None,
         "operating_profit": fmt_report_amount(operating_profit, cur) if operating_profit is not None else None,
         "cash_balance": fmt_report_amount(cash_bal, cur) if cash_bal is not None else None,
+        "credit_lines": credit_lines,
         "min_cash_buffer": fmt_report_amount(buf, cur) if buf is not None else None,
         "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
         "ar_total": fmt_report_amount(ar_total, cur) if has_ar else None,
@@ -1260,6 +1291,8 @@ def _render_brief(
         cash_label = {"verified": "Checked bank balance", "derived": "Forecast opening cash",
                       "stale": "Last recorded cash (stale)"}.get(kpis["trust"]["cash"], "Supplied cash (unverified)")
         lines.append(f"- {cash_label}: **{cur} {fmt_report_amount(Decimal(kpis['cash_balance']), cur)}**{runway_part}")
+    for line in kpis["credit_lines"]:
+        lines.append(f"- Overdraft, not counted as cash: {credit_line_text(line)}.")
     if kpis["ar_total"] is not None:
         overdue = kpis["ar_overdue"]
         ageing = f"{fmt_report_amount(Decimal(overdue), cur)} overdue" if overdue is not None else "overdue amount unknown"

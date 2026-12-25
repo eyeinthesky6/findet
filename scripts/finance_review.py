@@ -40,6 +40,51 @@ def investigation(result: Row, manifest: Row, ids: list[str], selected: list[str
     return rows
 
 
+_STATUS_WORDS = {"waiting_for_evidence": "is waiting for records", "needs_review": "needs a review", "error": "could not run",
+                 "checked": "was checked"}
+
+
+def _words(name: Any) -> str:
+    return str(name).replace("_", " ")
+
+
+def _check_in_words(detail: Row) -> str:
+    """One check of a department run: its name, its state and what to do next."""
+    name = {"cfo_brief": "The owner's brief"}.get(detail["workstream"], _words(detail["workstream"]).capitalize())
+    actions, coverage = detail.get("actions") or [], detail.get("coverage") or []
+    wanted = detail.get("missing") or detail.get("any_of")
+    if actions:
+        step = str(actions[0].get("title") or "")
+    elif wanted:
+        joined = ", " if detail.get("missing") else " or "
+        step = f"Get {joined.join(_words(field) for field in wanted)}"
+    else:
+        step = str(detail.get("next_check") or detail.get("reason") or detail.get("next_input")
+                   or (coverage[0].get("detail") if coverage else "") or "")
+    found = f", {detail['findings']} flagged" if detail.get("findings") else ""
+    return f"{name} {_STATUS_WORDS.get(detail.get('status', ''), 'needs a review')}{found}. {step}".strip()
+
+
+def in_words(detail: Any) -> str:
+    """Say a saved lead the way a person would, with its amounts kept."""
+    if isinstance(detail, dict):
+        if detail.get("workstream"):
+            return _check_in_words(detail)
+        if "signal" in detail:
+            return in_words(detail["signal"])
+        if "group" in detail:
+            return f"{detail['group']} has records in only one of the periods compared"
+        return ". ".join(f"{_words(key).capitalize()}: {in_words(value)}" for key, value in detail.items()
+                         if value not in (None, "", [], {}))
+    if isinstance(detail, (list, tuple)):
+        return ", ".join(in_words(item) for item in detail)
+    return "yes" if detail is True else "no" if detail is False else str(detail)
+
+
+def _shorten(text: str, limit: int = 165) -> str:
+    return text if len(text) <= limit else text[:limit - 3].rsplit(" ", 1)[0] + "..."
+
+
 def events(case: Path) -> list[Row]:
     return [e for row in cases._read_jsonl(_local(case, case / "investigation-log.jsonl"))
             for e in row.get("review_events", [])]
@@ -117,7 +162,7 @@ def overview(case: Path, manifest: Row, stream: list[Row], *, stale: bool = Fals
     if pending:
         result["unselected_differences"] = sum(r["kind"] == "difference" and not r.get("selected") for r in pending)
         result["attention"] = [{**{k: r[k] for k in ("id", "kind", "status", "selected") if k in r},
-                                **({} if stale or r["status"] == "recheck" else {"lead": str(r["detail"])[:165]})}
+                                **({} if stale or r["status"] == "recheck" else {"lead": _shorten(in_words(r["detail"]))})}
                                for r in pending[:2]]
     if stale:
         result["recheck_sources"] = True
@@ -226,7 +271,8 @@ def run(args: argparse.Namespace) -> Row:
         end = args.offset + 8
         return {"summary": overview(case, manifest, stream, stale=stale), "historical_only": stale,
                 "judgment": opinion if not stale else {}, "next_offset": end if len(rows) > end else None,
-                "items": [locate(case, r, manifest) if r["type"] == "work" else r for r in rows[args.offset:end]]}
+                "items": [locate(case, r, manifest) if r["type"] == "work"
+                          else {**r, "in_words": in_words(r["detail"])} if isinstance(r.get("detail"), dict) else r for r in rows[args.offset:end]]}
     if args.command == "keep":
         if args.task and not any(t["id"] == args.task for t in cases.read_json(_local(case, case / "tasks.json"))["tasks"]):
             raise FinDataError("Choose a task from this case.")

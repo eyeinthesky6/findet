@@ -167,6 +167,7 @@ def check_vendor_beneficiaries(
     # Approved bank account change history per vendor_id, plus full chronological bank-change log for ping-pong detection
     approved_changes: dict[str, list[dict[str, Any]]] = defaultdict(list)
     all_bank_changes: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    all_bank_changes_judged = True
     if vendor_changes is not None:
         for ch_idx, row in enumerate(vendor_changes):
             field = str(row.get("field") or "").strip().lower()
@@ -207,6 +208,14 @@ def check_vendor_beneficiaries(
             all_bank_changes[eff_ch_vid].append(ch_item)
             if approval_date is not None:
                 approved_changes[vid].append(ch_item)
+        logged = [item["row"] for items in all_bank_changes.values() for item in items]
+        if logged and not any("approved_by" in row for row in logged):
+            all_bank_changes_judged = False
+            coverage.append({
+                "kind": "bank_change_approver_column_missing", "count": len(logged),
+                "detail": "The bank change list has no approver column, so it does not show which changes were approved. Payments were compared with the supplier list only.",
+                "citations": [make_citation(row) for row in logged[:5]],
+            })
         for vid in approved_changes:
             approved_changes[vid].sort(key=lambda c: (c["effective_date"], c["idx"]))
         for eff_ch_vid in all_bank_changes:
@@ -356,7 +365,22 @@ def check_vendor_beneficiaries(
             )
             continue
 
-        if not master_banks or ben in master_banks:
+        # The supplier list may already hold the new account, so an unapproved change is judged on the log and not on that list.
+        logged_changes = all_bank_changes.get(effective_vid, []) if all_bank_changes_judged else []
+        agreed = [ch for ch in changes if ch["effective_date"] <= pdate]
+        agreed_account = agreed[-1]["new_val"] if agreed else logged_changes[0]["old_val"] if logged_changes else ""
+        unapproved = next((ch for ch in reversed(logged_changes) if ch["new_val"] == ben
+                           and (ch["effective_date"] is None or ch["change_date"] <= pdate < ch["effective_date"])), None)
+        if ben == agreed_account and (not master_banks or master_banks & {ch["new_val"] for ch in logged_changes}):
+            if master_banks and ben not in master_banks:
+                lookalikes.append({
+                    "kind": "account_before_unapproved_change", "vendor_id": v_entry["vendor_id"] or effective_vid,
+                    "vendor_name": v_entry["vendor_name"], "payment_id": record_id_of(row), "beneficiary_account": raw_ben,
+                    "reason": "Paid to the account in use before a change that has no approval on record.",
+                    "citations": [make_citation(row), make_citation(logged_changes[0]["row"])],
+                })
+            continue
+        if unapproved is None and (not master_banks or ben in master_banks):
             continue
 
         mismatch_groups[(effective_vid, cur, ben)].append(
@@ -366,6 +390,7 @@ def check_vendor_beneficiaries(
                 "date": pdate,
                 "raw_ben": raw_ben,
                 "vendor_entry": v_entry,
+                "change": unapproved,
             }
         )
 
@@ -373,6 +398,8 @@ def check_vendor_beneficiaries(
     for (vid, cur, _ben), items in sorted(mismatch_groups.items()):
         v_entry = items[0]["vendor_entry"]
         total_amt = sum((i["amount"] for i in items), Decimal("0"))
+        change = next((i["change"] for i in items if i["change"]), None)
+        sent = f"{len(items)} payment(s) totaling {cur} {fmt_report_amount(total_amt, cur)} sent to {items[0]['raw_ben']} "
         finding_seq += 1
         findings.append(
             {
@@ -386,11 +413,13 @@ def check_vendor_beneficiaries(
                 "master_bank_account": v_entry["raw_bank_account"],
                 "payment_beneficiary_account": items[0]["raw_ben"],
                 "excess_amount": fmt_report_amount(total_amt, cur),
-                "calculation": (
-                    f"{len(items)} payment(s) totaling {cur} {fmt_report_amount(total_amt, cur)} sent to {items[0]['raw_ben']} "
-                    f"instead of vendor master {v_entry['raw_bank_account']} with no approved change record."
+                "calculation": sent + (
+                    f"after a bank change logged on {change['change_date'].isoformat()} from {change['raw_old'] or 'an account not shown'}, "
+                    "with no approval on record at the time of payment. Call the supplier on a known number to confirm the account."
+                    if change else f"instead of vendor master {v_entry['raw_bank_account']} with no approved change record."
                 ),
                 "citations": [make_citation(v_entry["row"], "vendor master bank")]
+                + ([make_citation(change["row"], "bank change with no approval at the time of payment")] if change else [])
                 + [make_citation(i["row"], f"paid to {i['raw_ben']}") for i in items],
                 "alternative_explanations": [
                     "Authorized bank update or factoring/trade-receivables/intermediary assignment missing from the exported change log.",

@@ -47,6 +47,53 @@ def _unreferenced_duplicate(group: list[dict[str, Any]], sequence: int) -> dict[
     }
 
 
+def _document_number(ref: str) -> tuple[str, int, tuple[int, int] | None] | None:
+    """Split a bill number into its letters, its running number and the year it names. 'SPP/26-27/0375' is SPP, 375, 26-27."""
+    text = str(ref or "").upper()
+    letters = "".join(re.findall(r"[A-Z]+", text))
+    numbers = re.findall(r"\d+", text)
+    year = None
+    for i in range(len(numbers)):
+        pair = numbers[i:i + 2]
+        if len(numbers) > 2 and len(pair) == 2 and len(pair[0]) in {2, 4} and len(pair[1]) in {2, 4} and int(pair[0][-2:]) >= 15:
+            start, end = int(pair[0][-2:]), int(pair[1][-2:])
+            if end == start + 1 and all(len(part) == 2 or part.startswith("20") for part in pair):
+                year = (start, end)
+                del numbers[i:i + 2]
+                break
+        if len(numbers) > 1 and len(numbers[i]) == 4:
+            start, end = int(numbers[i][:2]), int(numbers[i][2:])
+            single = 2015 <= int(numbers[i]) <= 2099
+            if single or start >= 15 and end == start + 1 and len(numbers) == 2:
+                year = (end, end) if single else (start, end)
+                del numbers[i]
+                break
+    return (letters, int(numbers[0]), year) if len(numbers) == 1 else None
+
+
+def compare_document_numbers(ref_a: str, ref_b: str) -> str:
+    """'same' or 'different' when two references read as one number series written in two styles, or blank when that is unclear."""
+    a, b = _document_number(ref_a), _document_number(ref_b)
+    if a is None or b is None or normalize_id(ref_a) == normalize_id(ref_b):
+        return ""
+    if a[0] != b[0] and (a[0] and b[0] or min(a[1], b[1]) < 100):
+        return ""
+    if a[2] and b[2] and a[2] != b[2]:
+        (start_a, end_a), (start_b, end_b) = a[2], b[2]
+        both_fiscal = start_a != end_a and start_b != end_b
+        if both_fiscal or end_a < start_b or end_b < start_a:
+            return "different"
+    return "same" if a[1] == b[1] else "different"
+
+
+def _two_number_styles(ref_a: str, ref_b: str) -> bool:
+    """The year or the zeros in front are written in one reference and not in the other."""
+    def shape(ref: str) -> str:
+        return re.sub(r"[A-Z]+", "A", re.sub(r"\d+", "9", re.sub(r"[^A-Z0-9]+", "-", str(ref).upper())))
+
+    return shape(ref_a) != shape(ref_b)
+
+
 def _are_strictly_sequential_ids(inv_a: str, inv_b: str) -> bool:
     """Return True when two IDs share the same prefix and differ only by sequential integer tail (e.g. INV-001 vs INV-002)."""
     ma = _SEQ_TAIL_RE.match(inv_a.strip())
@@ -106,7 +153,7 @@ def check_duplicates(
         dt = parse_date(row.get("date"), field_name="date", fmt=date_format)
         cur = resolve_currency(row, default_currency)
         vkey = vendor_key(row)
-        inv_no = str(row.get("invoice_no") or row.get("invoice_ref") or "").strip()
+        inv_no = str(row.get("invoice_no") or row.get("invoice_number") or row.get("invoice_ref") or "").strip()
         memo = str(row.get("memo") or "").strip()
         rtype = str(row.get("record_type") or "").strip()
         vname = str(row.get("vendor_name") or "").strip()
@@ -329,6 +376,52 @@ def check_duplicates(
             }
         )
 
+    # One bill entered under two number styles. The number itself agrees, so a wider window is safe.
+    same_bill: dict[tuple[str, str, Decimal], list[int]] = defaultdict(list)
+    for idx, item in enumerate(active):
+        if idx not in consumed and item["norm_inv"]:
+            same_bill[(item["vendor_key"], item["currency"], item["amount"])].append(idx)
+    for idxs in same_bill.values():
+        waiting = sorted(idxs, key=lambda i: (active[i]["date"], active[i]["id"]))
+        while waiting:
+            first_idx = waiting.pop(0)
+            a = active[first_idx]
+            group = [first_idx] + [
+                i for i in waiting
+                if (active[i]["date"] - a["date"]).days <= max(date_window_days, 90)
+                and compare_document_numbers(a["invoice_no"], active[i]["invoice_no"]) == "same"
+                and not (a["po_id"] and active[i]["po_id"] and a["po_id"] != active[i]["po_id"])
+            ]
+            if len(group) < 2:
+                continue
+            waiting = [i for i in waiting if i not in group]
+            consumed.update(group)
+            finding_seq += 1
+            excess_amt = a["amount"] * (len(group) - 1)
+            refs = " and ".join(active[i]["invoice_no"] for i in group)
+            findings.append({
+                "id": f"DUP-{finding_seq:03d}",
+                "kind": "near_duplicate_invoice_variant",
+                "status": "corroborated_suspicion",
+                "evidence_confidence": "high",
+                "vendor_key": a["vendor_key"],
+                "vendor_name": a["vendor_name"],
+                "currency": a["currency"],
+                "record_ids": [active[i]["id"] for i in group],
+                "invoice_numbers": [active[i]["invoice_no"] for i in group],
+                "excess_amount": fmt_report_amount(excess_amt, a["currency"]),
+                "match_signals": ["same supplier, amount and running number in two number styles"],
+                "calculation": (
+                    f"{refs} look like one bill number written in different styles. The supplier and the amount of {a['currency']} "
+                    f"{fmt_report_amount(a['amount'], a['currency'])} are the same, so {fmt_report_amount(excess_amt, a['currency'])} may be entered twice. "
+                    "Compare the original bills and the bank payments."
+                ),
+                "citations": [make_citation(active[i]["row"], f"inv={active[i]['invoice_no']} date={active[i]['date'].isoformat()}") for i in group],
+                "alternative_explanations": [
+                    "The supplier changed its number style or restarted its numbers, or an order number was typed where the bill number belongs.",
+                ],
+            })
+
     # 2. Near-duplicate invoice variant detection within date window.
     remaining = [i for i in range(len(active)) if i not in consumed]
     by_vc: dict[tuple[str, str], list[int]] = defaultdict(list)
@@ -358,6 +451,8 @@ def check_duplicates(
                 sim = id_similarity(a["invoice_no"], b["invoice_no"])
                 norm_equal = bool(a["norm_inv"] and a["norm_inv"] == b["norm_inv"])
                 sequential_diff_dates = day_gap > 0 and _are_strictly_sequential_ids(a["invoice_no"], b["invoice_no"])
+                if _two_number_styles(a["invoice_no"], b["invoice_no"]) and compare_document_numbers(a["invoice_no"], b["invoice_no"]) == "different":
+                    continue  # Two running numbers are two bills, however each one is written.
                 close_same_amt = (
                     day_gap <= 7
                     and a["amount"] == b["amount"]

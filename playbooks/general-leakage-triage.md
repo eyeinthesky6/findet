@@ -1,5 +1,7 @@
 # General leakage triage (broad or unspecified concern)
 
+**Contents:** [Trigger](#trigger) · [Start with one export](#start-with-one-export) · [Incomplete-evidence discipline](#incomplete-evidence-discipline) · [Stopping rule](#stopping-rule)
+
 ## Trigger
 The user reports unexplained margin erosion, cash shortfall, or broad concern ("something feels off") without yet pointing to vendor payments, revenue, or a single process.
 

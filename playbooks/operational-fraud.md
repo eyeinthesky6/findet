@@ -1,4 +1,29 @@
-# Investigate tenders, register movements, and disputed supply
+# Investigate suspected fraud, deliveries, tenders and repairs
+
+The everyday patterns, such as double payments, fake suppliers, staff paid after leaving and split orders, are tested by `discover.py profile`. Settle those first with [suspicious payments](../references/department-reviews.md#suspicious-payments). This guide covers what to do when a finding is serious, and cases that need independent proof of what really happened.
+
+**Contents:** [When it looks serious](#when-it-looks-serious) · [Review a commitment or payout before its deadline](#review-a-commitment-or-payout-before-its-deadline) · [Paid assets, usage and business continuity](#paid-assets-usage-and-business-continuity) · [Tender and award history](#tender-and-award-history) · [Sales, tenders, returns, and voids](#sales-tenders-returns-and-voids) · [Input tax credit and evidence of receipt](#input-tax-credit-and-evidence-of-receipt) · [Related-party funding and approvals](#related-party-funding-and-approvals) · [Published Indian cases behind the tests](#published-indian-cases-behind-the-tests)
+
+## When it looks serious
+
+**Money may just have gone to the wrong account.** Minutes matter, so do this before any analysis:
+
+1. The owner calls the bank's fraud line now, on the number printed on the card or the bank's own site, and asks for a recall and a hold at the receiving bank. Have the amount, time, reference and receiving account ready.
+2. Stop every queued payment to that account and to any other account changed lately.
+3. Report it through the country's official channel. Find the current one on the police or central bank site. For India see [report cyber fraud](../references/india-statutory-guardrails.md#report-cyber-fraud).
+4. Call the real supplier on a number the company had before the change. Do not reply to the message that asked for the change.
+5. Keep the emails with their full headers, chats, call times and logs. Change the passwords of the mailbox and the bank login, and check for forwarding rules nobody set up.
+
+**Someone inside may be involved.**
+
+1. Do not confront the person or ask them for the records. Get copies straight from the bank, the supplier, the payroll provider or the system.
+2. Keep originals and note who found what, and when. Do not search private phones or accounts.
+3. Tell one trusted person who has no part in it, such as a co-founder, the outside accountant or a lawyer.
+4. Hold only the payment in question. Quietly take over the approval step instead of cutting all access at once, unless money is still leaving.
+5. Finish checking the ordinary explanations. Then have two people talk to the person, with open questions and without accusing. Take legal advice before any deduction, dismissal or police report.
+6. Check the insurance policy. Many set a short time limit for reporting a loss.
+
+Afterwards close the gap that let it happen, and check the same pattern in earlier months.
 
 Use independent records to test whether a documented transaction matches what happened. Keep original exports read-only, map working copies with source row information, and use the same identifiers across systems. Document the full period, locations, buyers, and lots in scope before interpreting a missing row.
 

@@ -737,6 +737,31 @@ def test_us_discovery_requests_one_critical_file_when_no_shape_is_available(tmp_
     assert result["critical_question"] == "Please provide one authorized US business export (bank/card activity, invoices/bills, or general ledger)."
 
 
+def test_us_discovery_routes_two_independent_payroll_exports(tmp_path: Path) -> None:
+    payroll, deposits = tmp_path / "payroll.csv", tmp_path / "deposits.csv"
+    payroll.write_text("Employer,Quarter,Federal Withholding\nA,2026-Q1,400\n", encoding="utf-8")
+    deposits.write_text("Employer,Quarter,Deposit Date,Tax Type,Amount\nA,2026-Q1,2026-04-15,Form 941,400\n", encoding="utf-8")
+    plan = _check(tmp_path, "us-discover", extra=("--default-currency", "USD", "--focus", "payroll",
+                                                   "--input", str(payroll), "--input", str(deposits)))
+    assert plan["critical_question"] is None
+    assert plan["next_check"]["routes"] == [{"command": "us-audit", "input_flags": ["--payroll-register", "--form-941-payments"]}]
+    assert plan["evidence_inventory"]["form_941_deposits"]["sources"] == [{"file": "deposits.csv", "row": "2"}]
+
+
+def test_us_discovery_protects_hard_linked_sources(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    original, alias = tmp_path / "checking.csv", tmp_path / "copy.csv"
+    text = "Date,Amount,Description\n2026-01-03,10,Hosting\n"
+    original.write_text(text, encoding="utf-8")
+    os.link(original, alias)
+    args = ("--input", str(original), "--input", str(alias))
+    plan = _check(tmp_path, "us-discover", extra=args)
+    assert plan["evidence_inventory"]["bank_activity"]["row_count"] == 1
+    refused = _invoke(tmp_path, "us-discover", extra=(*args, "--out", str(alias)))
+    assert refused.returncode == 2 and "Output is also an input file" in refused.stderr
+    assert original.read_text(encoding="utf-8") == alias.read_text(encoding="utf-8") == text
+
+
 def test_us_first_pass_routes_and_checks_one_bank_export(tmp_path: Path) -> None:
     export = tmp_path / "bank.csv"
     export.write_text("Post Date,Description,Money Out,Money In\n01/03/2026,Tools,42.00,\n01/04/2026,Customer,,100.00\n", encoding="utf-8")

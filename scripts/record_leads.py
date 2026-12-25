@@ -147,6 +147,7 @@ class Statement(NamedTuple):
     amounts: tuple[str, ...]  # Every column that holds an amount, a balance or the side of one.
     accounts: list[list[Entry]]  # The oldest entry first. One list for each account in the file.
     way: int  # 1 when money in raises the balance, -1 when it lowers it, as on a loan or card.
+    sure: bool = True  # False when a balance marked Dr can be money held or money owed, and the file does not say which.
 
 
 _SIDE = re.compile(r"(?:dr|cr|debit|credit|d|c|withdrawal|deposit)\.?", re.I)
@@ -228,6 +229,9 @@ def statement(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]
         return None  # Nothing shows that these amounts move this balance.
     if faults * 3 > len(rows):
         way = 1
+    heading = " ".join(words(h) for h in headers)
+    bank = re.search(r"withdraw|deposit|\bvalue d|\bcheque\b|\bchq\b|\biban\b|\butr\b|paid (?:in|out)", heading, re.I)
+    sure = not marked or way == -1 and not faults or bool(bank) and not re.search(r"\bvch\b|voucher|\bledger\b", heading, re.I)
     if marked and way == -1 and not faults:
         # In the company's own cash book Dr means money it holds.
         accounts = [[e._replace(balance=None if e.balance is None else -e.balance) for e in part] for part in accounts]
@@ -235,7 +239,7 @@ def statement(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]
     if amount and not side and way == -1:
         # A card statement writes what was spent as a positive amount. Its balance is what is owed.
         accounts = [[e._replace(out=e.into, into=e.out) for e in part] for part in accounts]
-    return Statement(balance, tuple(h for h in (balance, paid, received, amount, *sides) if h), accounts, way)
+    return Statement(balance, tuple(h for h in (balance, paid, received, amount, *sides) if h), accounts, way, sure)
 
 
 _LINE_NUMBER = re.compile(r"(?:s|sr|sl|serial|line|row)\.?\s*(?:no|num|number)?\.?|#|no\.?", re.I)
@@ -306,7 +310,8 @@ def below_zero(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date
     """A statement that is usually in credit and went below zero."""
     found = statement(headers, rows, days)
     facts = []
-    for part in found.accounts if found and found.way == 1 else []:
+    # In the company's own cash book money in is a debit. On a card or loan a balance below zero is no concern.
+    for part in found.accounts if found and found.sure and (found.way == 1 or len(found.amounts) == 3 and re.search(r"debit|receipt", " ".join(found.amounts), re.I)) else []:
         lines = [(e.balance, e.row) for e in part if e.balance is not None]
         under = [line for line in lines if line[0] < 0]
         if found and under and len(under) * 2 <= len(lines):
@@ -341,7 +346,7 @@ def next_payments(files: Sequence[tuple[str, Sequence[str], Sequence[Row], dict[
 def next_payment_short(headers: Sequence[str], rows: Sequence[Row], days: dict[int, date]) -> list[CashFact]:
     """Monthly payments, such as pay and rent, that come round within two weeks and are more than the closing balance."""
     found = statement(headers, rows, days)
-    if not found or found.way != 1:
+    if not found or found.way != 1 or not found.sure:
         return []
     facts = []
     columns, _ = _payment_details(headers, rows, found.amounts)

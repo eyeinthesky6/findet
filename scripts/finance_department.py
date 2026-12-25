@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
+import shlex
 import sqlite3
 import sys
 from uuid import uuid4
@@ -20,7 +22,10 @@ from discover import inspect_sources
 from investigation_history import investigations
 from finance_decisions import FinanceDecisions, evidence_status
 from jurisdictions import SUPPORTED_JURISDICTIONS
-from finance_close import EXPLICIT_MODULES, ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
+from finance_close import (
+    EXPLICIT_MODULES, ON_DEMAND, RUN_WHEN_SUPPLIED, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check,
+    authorized_case_file, open_repairs,
+)
 from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, workspace_output_path
 
 
@@ -48,12 +53,13 @@ ROLES = {
                      ("verify_checks.py bank-activity", "verify_checks.py bank-patterns", "verify_checks.py cross-border-transfers",
                       "verify_checks.py bank-review", "verify_checks.py spend-summary")),
     "payables": Role("Accounts payable and spend", "Verify obligations, approvals, vendors and payments.",
-                     ("supplier_payments", "supplier_controls", "duplicate_payments", "vendor_controls", "procurement", "expense_channels"),
+                     ("supplier_payments", "supplier_controls", "duplicate_payments", "vendor_controls", "procurement", "expense_channels",
+                      "discrepancies", "completeness"),
                      ("vendor-payments.md", "expense-heads-and-cost-projects.md"),
                      ("verify_checks.py completeness", "verify_checks.py discrepancies", "verify_checks.py invoice-forensics",
                       "case_manager.py reassess-payout", "case_manager.py reassess-supplier-credit")),
     "receivables": Role("Billing, credit and collections", "Trace sales to invoices, allocations and bank receipts.",
-                        ("collections", "customer_controls", "working_capital"), ("revenue-receivables.md",), ("verify_checks.py register",)),
+                        ("collections", "customer_controls", "working_capital", "register"), ("revenue-receivables.md",), ("verify_checks.py register",)),
     "payroll": Role("Payroll review", "Check approved payroll and final settlements against bank outflows.",
                     ("payroll",), ("controller-audit.md",)),
     "tax": Role("Tax and compliance", "Reconcile scoped statutory records and prepare the review queue.",
@@ -69,7 +75,8 @@ ROLES = {
                   "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
     "commercial": Role("Commercial finance and contract performance",
                        "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
-                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", "delivery_billing", "marketplace"),
+                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", "delivery_billing", "marketplace",
+                        "discrepancies"),
                        ("finance-department.md", "vendor-payments.md", "revenue-receivables.md", "from-finding-to-action.md"),
                        ("case_manager.py reassess-supplier-credit", "finance_tasks.py brief", "finance_decisions.py propose",
                         "finance_decisions.py record", "state_store.py value-summary"),
@@ -88,7 +95,8 @@ ROLES = {
                      ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
                      ("finance_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
     "controls": Role("Internal controls and investigation", "Investigate suspicious transactions, fraud risks, leakage and control gaps. Test ordinary explanations and track remediation.",
-                     ("supplier_controls", "procurement", "forensics", "bank_patterns", "operational_controls", "asset_continuity"),
+                     ("supplier_controls", "procurement", "forensics", "bank_patterns", "operational_controls", "asset_continuity",
+                      "register", "discrepancies", "completeness"),
                      ("process-discovery.md", "hypothesis-driven-investigation.md", "operational-fraud.md",
                       "connected-evidence-and-public-research.md"),
                      ("verify_checks.py forensics", "verify_checks.py custom-rules", "verify_checks.py check-delta", "propose_hypotheses.py", "money_map.py",
@@ -233,6 +241,7 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
             detail["native_tools"] = role.tools
             detail["example_hypothesis"] = ideas.get(key)
             detail["inputs"] = {name: {"required": WORKSTREAMS[name].required, "optional": WORKSTREAMS[name].optional,
+                                      **({"one_of": WORKSTREAMS[name].one_of} if WORKSTREAMS[name].one_of else {}),
                                       "options": WORKSTREAMS[name].options, "one_input_required": WORKSTREAMS[name].min_one_input}
                                 for name in role.workstreams}
         result[key] = detail
@@ -331,8 +340,9 @@ def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, 
                 lead["source"] = item["receipt"]["path"]
                 if item["receipt"].get("sha256"):
                     lead["source_sha256"] = item["receipt"]["sha256"]
-                if (item.get("answer") and (result.get("report") or {}).get("status") == "reviewed"
-                        and result["report"]["review"].get("passed") is True):
+                report = result.get("report") or {}
+                if item.get("answer") and (report.get("status") == "reviewed_in_part"
+                                           or report.get("status") == "reviewed" and report["review"].get("passed") is True):
                     lead["checked_summary"] = item["answer"]
             if item.get("dependency"):
                 lead["dependency"] = item["dependency"]
@@ -353,16 +363,116 @@ def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, 
             "report_status": (result.get("report") or {}).get("status", "unavailable")}
 
 
+_PARTY = frozenset({"vendor_id", "supplier_id", "vendor_name", "supplier_name"})
+_ACCOUNT = frozenset({"bank_account", "bank_account_no", "beneficiary_account", "account_number", "iban"})
+
+
+def _record_kind(headings: set[str]) -> str:
+    """Tell a mapped payment list, supplier list or bank change log by FinDet's own field names."""
+    if not headings & _PARTY:
+        return ""
+    if headings & {"new_value", "new_bank_account"} and headings & {"old_value", "old_bank_account"}:
+        return "vendor_changes"
+    if {"payment_id", "date"} <= headings and headings & {"amount", "paid_amount"}:
+        return "payments"
+    return "vendors" if headings & _ACCOUNT and not headings & {"amount", "paid_amount", "invoice_id", "invoice_no"} else ""
+
+
+def _mapped_records(close: FinanceClose) -> dict[str, list[Path]]:
+    """Payment and supplier files that the plan already names, or that were mapped into the case's working folder."""
+    found: dict[str, list[Path]] = {}
+    for name, config in close.modules.items():
+        for item in config if isinstance(config, list) else [config]:
+            inputs = item.get("inputs") if isinstance(item, dict) else None
+            for field, raw in (inputs if isinstance(inputs, dict) else {}).items():
+                kind = "payments" if name == "duplicate_payments" and field == "input" else field
+                if kind not in {"payments", "vendors", "vendor_changes"} or not isinstance(raw, str):
+                    continue
+                try:
+                    path = authorized_case_file(close.case, close.roots, raw)
+                except (FinDataError, OSError):
+                    continue
+                if path not in found.setdefault(kind, []):
+                    found[kind].append(path)
+    named = set(found)
+    for path in sorted(close.working.glob("*.csv")):
+        try:
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                headings = {heading.strip().casefold() for heading in next(csv.reader(stream), [])}
+        except (OSError, UnicodeDecodeError, csv.Error):
+            continue
+        if (kind := _record_kind(headings)) and kind not in named:
+            found.setdefault(kind, []).append(path)
+    return found
+
+
+def _command(*args: str | Path) -> str:
+    here = Path(__file__).resolve().parent
+    script, *rest = args
+    return shlex.join(["python", (here / script).as_posix(), *(arg.as_posix() if isinstance(arg, Path) else arg for arg in rest)])
+
+
+def _ran_on_all_months(close: FinanceClose, spec: str, files: list[Path]) -> bool:
+    """Whether the case already holds this unscoped check of the same files as they are now."""
+    log = close.case / "investigation-log.jsonl"
+    changed = max(path.stat().st_mtime for path in files)
+    for line in log.read_text(encoding="utf-8").splitlines() if log.is_file() else []:
+        entry = json.loads(line) if f"verify_checks.py {spec}" in line else {}
+        if (entry.get("tool") == f"verify_checks.py {spec}" and "review_scope" not in (entry.get("parameters") or {})
+                and {str(path) for path in files} <= set(entry.get("inputs") or [])
+                and datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).timestamp() + 1 > changed):
+            return True
+    return False
+
+
+def run_next(close: FinanceClose, plan: Path | None, names: set[str], ran: set[str]) -> list[dict[str, Any]]:
+    """Checks outside this run whose records are already here, each with the command that runs it."""
+    records = _mapped_records(close)
+    steps: list[dict[str, Any]] = []
+    for name in (name for name in ON_DEMAND if name in names - ran):
+        if name in close.modules and plan is not None:
+            if "not_applicable" not in close.modules[name]:
+                command = _command("finance_department.py", "run", "--case-dir", close.case, "--plan", close._input(plan), "--module", name)
+                steps.append({"check": name, "why": "The plan already has its records.", "command": command})
+            continue
+        needed, optional, fields = {
+            "duplicate_payments": ("payments", (), {"payments": "input"}),
+            "vendor_controls": ("vendors", ("payments", "vendor_changes"), {}),
+            "forensics": ("payments", ("vendors",), {}),
+        }.get(name, ("", (), {}))
+        if not records.get(needed):
+            continue
+        if len(records[needed]) > 1:
+            steps.append({"check": name, "why": f"The case holds more than one {needed} file. Choose one and add it to the plan.",
+                          "choose_from": [path.name for path in records[needed]]})
+            continue
+        chosen = {kind: records[kind][0] for kind in (needed, *optional) if len(records.get(kind, [])) == 1}
+        spec = WORKSTREAMS[name]
+        if _ran_on_all_months(close, spec.command, list(chosen.values())):
+            continue
+        flags = [part for kind, path in chosen.items() for part in ("--" + fields.get(kind, kind).replace("_", "-"), path)]
+        steps.append({"check": name, "why": f"The case already has {', '.join(path.name for path in chosen.values())}. This reads every month in the file.",
+                      "command": _command("verify_checks.py", spec.command, "--case-dir", close.case, *flags, "--default-currency",
+                                          close.scope["currency"], "--out", close.working / f"{name.replace('_', '-')}-all-months.json")})
+    return steps
+
+
+def _gave_result(result: dict[str, Any]) -> bool:
+    """A check gave a result when at least one of its accounts or registrations was compared."""
+    return any(item["status"] in {"checked", "needs_review"} for item in result.get("accounts", [result]))
+
+
 def department(close: FinanceClose, roles: list[str], selected: list[str], *, preview: bool,
                objectives: list[str] | None = None, inquiry: dict[str, str] | None = None,
-               review_days: dict[str, int] | None = None) -> dict[str, Any]:
+               review_days: dict[str, int] | None = None, plan: Path | None = None) -> dict[str, Any]:
     selected = selected_checks(objectives or [], selected)
     role_workstreams = {name for key in roles for name in ROLES[key].workstreams}
     role_ids = list(dict.fromkeys(roles)) if roles else [key for key, role in ROLES.items() if not selected or any(
         name in role.workstreams for name in selected
     )]
     chosen = selected or [name for name in role_workstreams if name in close.modules or (
-        name not in EXPLICIT_MODULES and TAX_COUNTRIES.get(name, close.scope["jurisdiction"]) == close.scope["jurisdiction"])]
+        name not in EXPLICIT_MODULES and name not in RUN_WHEN_SUPPLIED
+        and TAX_COUNTRIES.get(name, close.scope["jurisdiction"]) == close.scope["jurisdiction"])]
     if roles and not chosen:
         raise FinDataError("No matching workstream for these roles in this jurisdiction.")
     questions = {key: OBJECTIVES[key] for key in objectives or []}
@@ -435,6 +545,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
     }
     result["roles"] = role_details
     result["workstreams"] = workstreams
+    if steps := run_next(close, plan, {name for key in role_ids for name in ROLES[key].workstreams}, set(workstreams)):
+        result["run_next"] = steps
     for key, role in role_details.items():
         if ROLES[key].review_limit:
             role["review_limit"] = ROLES[key].review_limit
@@ -508,6 +620,9 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                          "review_events": leads, "defects": defects, "verified_repair": verified,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
+                                         "roles_run": [key for key in role_ids if any(
+                                             name in workstreams and _gave_result(workstreams[name]) for name in ROLES[key].workstreams)],
+                                         "check_status": {name: item["status"] for name, item in workstreams.items()},
                                          "status": result["status"],
                                          "summary": f"Ran {len(workstreams)} finance workstreams. "
                                                     f"{len(result['attention'])} need attention.",
@@ -535,6 +650,10 @@ def _receipt_index(result: dict[str, Any]) -> dict[str, Any]:
         "attention_by_workstream": attention,
         "repair_first": result.get("repair_first", []),
         **({"verified_repair": result["verified_repair"]} if result.get("verified_repair") else {}),
+
+
+        **({"run_next": result["run_next"]} if "run_next" in result else {}),
+        **({"withheld": report["withheld"]} if report.get("withheld") else {}),
         "options_to_compare": len(result["needs_cfo_review"]),
         **({"cfo_review": result["cfo_review"]} if "cfo_review" in result else {}),
         "task_error_count": len(result["task_errors"]),
@@ -960,7 +1079,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.run_key and args.command == "run" and (close.directory / "department.json").exists():
                 raise FinDataError("This workflow revision has a saved receipt. Resume it through finance operations.")
             result = department(close, args.role, args.module, preview=args.command == "plan", objectives=args.objective,
-                                inquiry=inquiry_fields(vars(args)))
+                                inquiry=inquiry_fields(vars(args)), plan=args.plan)
             if args.command == "run" and args.brief:
                 result = _receipt_index(result)
         print(json.dumps(result, ensure_ascii=True))

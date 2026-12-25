@@ -1,8 +1,12 @@
 # Execution plan and gates
 
+## Department review coverage and restart
+
+The integrated checks use the existing case journal, review gate and department history. A completed monthly check records activity. A folder review compares the company's checked sources again on restart. See the [integration and replay notes](audit/2026-12-25-department-reviews.md) for what was recovered, how to verify it and what still needs an independent trial.
+
 ## Faster, evidence-based department reviews
 
-On `feat/department-coverage` from `88bbf19` measure the 14-role restart, batch the existing scoped memory reads and verify isolation under bad or stale evidence. Check price and volume explanations against comparable units, tighten receipt handling and load detailed guidance only when needed. Keep company authority and existing case formats intact.
+The [first integration](https://github.com/eyeinthesky6/findet/pull/91) landed at `aa56637`. Continue to measure the 14-role restart, batch the existing scoped memory reads and verify isolation under bad or stale evidence. Check price and volume explanations against comparable units, tighten receipt handling and load detailed guidance only when needed. Keep company authority and existing case formats intact.
 
 ## Investigation history for ordinary and scoped cases
 

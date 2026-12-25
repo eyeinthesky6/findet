@@ -17,6 +17,7 @@ import json
 import posixpath
 import re
 import sys
+import unicodedata
 # All XML parsing goes through _safe_parse_xml() which rejects DOCTYPE/ENTITY first
 import xml.etree.ElementTree as ET  # nosec B405
 import zipfile
@@ -199,8 +200,9 @@ def _split_by_semicolon(text: str) -> bool:
 
 _COMMA_AMOUNT = re.compile(
     r"(?P<sign>[+-]?)\s*(?P<open>\(?)\s*(?P<mark>[^\w\s()+.,'-]|[A-Za-z]{2,3}\.?)?\s*(?P<minus>-?)\s*"
-    r"(?P<whole>\d{1,3}(?:[. '\u2019]\d{3})+|\d+)(?:,(?P<part>\d{1,2}))?\s*(?P<after>[^\w\s()+.,'-]|[A-Za-z]{2,3}\.?)?\s*(?P<close>\)?)(?P<end>-?)")
-_POINT_AMOUNT = re.compile(r"\d\.\d{1,2}(?!\d)|\d,\d{3}(?!\d)")
+    r"(?P<whole>\d{1,3}(?:[. '\u2019]\d{3})+|\d+)(?:,(?P<part>\d{1,3}))?\s*(?P<after>[^\w\s()+.,'-]|[A-Za-z]{2,3}\.?)?\s*(?P<close>\)?)(?P<end>-?)")
+_POINT_AMOUNT = re.compile(r"\d\.\d{1,2}(?!\d)|\d,\d{3}[.,]\d|(?<!\d)0\.\d")
+_POINT_NUMBER = re.compile(r"[^\w.,]*(?:[A-Za-z]{2,3}\s?)?-?(?:\d{1,3}(?:,\d{2,3})+|\d+)\.\d{1,2}\D{0,5}|0\.\d+")
 _THREE_DECIMALS = re.compile(r"\b(?:KWD|BHD|OMR|JOD|TND|IQD|LYD)\b")
 _CODE_HEADING = re.compile(r"\b(?:account|code|no|nr|number|id|ref\w*|konto|date|datum)\b", re.I)
 
@@ -208,20 +210,32 @@ _CODE_HEADING = re.compile(r"\b(?:account|code|no|nr|number|id|ref\w*|konto|date
 def decimal_comma_columns(headers: list[str], rows: list[list[str]], *, semicolon: bool) -> dict[int, str]:
     """Columns whose amounts use a comma for decimals, by position. One cell such as 1.250,00 proves it and 1,250.00 disproves it.
 
-    Where a semicolon separates the columns, or another column proves the style, 1.200 is twelve hundred.
+    Where a semicolon separates the columns, or another column proves the style, 1.200 is twelve hundred. An amount such as
+    12.50 anywhere in the table shows that a point is used for decimals.
     """
-    proven, points = {}, {}
+    proven, points, thirds = {}, {}, {}
+    pointed = False
     for i, header in enumerate(headers):
         cells = [c for r in rows if i < len(r) and (c := r[i].strip()) and re.search(r"\d", c)]
         found = [m for c in cells if (m := _COMMA_AMOUNT.fullmatch(c))]
-        if not cells or not header or len(found) * 10 < len(cells) * 9 or _CODE_HEADING.search(header.replace("_", " ")) or any(_POINT_AMOUNT.search(c) for c in cells):
+        if not cells or not header or _CODE_HEADING.search(header.replace("_", " ")):
             continue
-        if any(m["part"] and (semicolon or len(m["part"]) == 2) for m in found):
+        pointed = pointed or sum(1 for c in cells if _POINT_NUMBER.fullmatch(c)) * 2 > len(cells)
+        if len(found) * 10 < len(cells) * 9 or any(_POINT_AMOUNT.search(c) for c in cells):
+            continue
+        parts = {len(m["part"]) for m in found if m["part"]}
+        if parts and 3 not in parts and (semicolon or 2 in parts):
             proven[i] = header
-        elif any("." in m["whole"] for m in found):
+        elif parts == {3}:
+            thirds[i] = header  # 1,250 is twelve hundred and fifty, or one and a quarter.
+        elif not parts and any("." in m["whole"] for m in found):
             points[i] = header
+    if pointed:
+        return dict(sorted(proven.items()))
     if proven or semicolon and not _THREE_DECIMALS.search(" ".join(headers)):
         proven |= points
+    if any(i not in points for i in proven):
+        proven |= thirds
     return dict(sorted(proven.items()))
 
 
@@ -230,8 +244,8 @@ def mixed_amount_styles(headers: list[str], rows: list[list[str]], commas: dict[
     unclear = []
     for i, header in enumerate(headers):
         cells = [c.strip() for r in rows if i < len(r) and (c := r[i])]
-        odd = [c for c in cells if (m := _COMMA_AMOUNT.fullmatch(c)) and m["part"] and len(m["part"]) < 3]
-        if header and i not in commas and odd and len(odd) * 10 > len(cells):
+        odd = [c for c in cells if (m := _COMMA_AMOUNT.fullmatch(c)) and m["part"] and (len(m["part"]) < 3 or commas)]
+        if header and i not in commas and odd and len(odd) * 10 > len(cells) and not _CODE_HEADING.search(header.replace("_", " ")):
             unclear.append(f"{header} (such as {' and '.join(dict.fromkeys(odd[:2]))})")
     return f"Amounts are written in more than one style in {', '.join(unclear)}. Check the original before using them." if unclear else ""
 
@@ -1236,6 +1250,7 @@ def _read_raw_table(
         "format": detected_fmt,
         "detected_format": detected_fmt,
         "conversion_notice": conversion_notice,
+        "semicolon": detected_fmt == "csv" and delim == ";",
         "security_warnings": security_warnings,
         "encoding_detected": encoding_detected,
         "sheets": sheets,
@@ -1288,6 +1303,111 @@ _DR_CR_SYNONYMS = {"dr cr", "dr or cr", "drcr", "cr dr", "polarity"}
 _AMOUNT_SYNONYMS = {"amount", "transaction amount", "gross amt", "gross amount", "net amount", "invoice value", "po value", "receipt value", "total amount", "value"}
 
 
+# Every word of a heading must come from one group's words, so 'Employee PF No' or 'Net Pay YTD' is left for a person to confirm.
+_PERSON_WORDS = frozenset(["employee", "employees", "emp", "staff", "worker", "workman", "personnel", "payroll", "empleado", "trabajador", "employe", "salarie", "mitarbeiter"])
+_ID_WORDS = frozenset(["id", "no", "nr", "num", "number", "code", "numero", "codigo", "nummer"])
+_NAME_WORDS = frozenset(["name", "full", "nombre", "nom"])
+_PAY_WORDS = frozenset(["pay", "salary", "salaries", "wage", "wages", "remuneration", "earnings", "earning", "salario", "sueldo", "salaire", "gehalt", "lohn"])
+_PAYABLE_WORDS = frozenset(["payable", "paid", "payment"])
+_NET_WORDS = frozenset(["net", "neto", "netto"])
+_GROSS_WORDS = frozenset(["gross", "bruto", "brutto", "brut"])
+_BANK_WORDS = frozenset(["bank", "bancaria", "bancaire", "banque", "banco"])
+_ACCOUNT_WORDS = frozenset(["account", "acct", "acc", "ac", "cuenta", "compte", "konto"])
+_PAYEE_WORDS = frozenset(["beneficiary", "payee", "recipient", "creditor"])
+_LEAVE_WORDS = frozenset(["exit", "leaving", "termination", "relieving", "relieved", "separation", "left", "salida", "sortie"])
+_APPROVE_WORDS = frozenset(["approved", "authorised", "authorized", "sanctioned", "approval", "authorisation", "authorization"])
+_DATE_WORDS = frozenset(["date", "dt", "day", "fecha"])
+_FILLER_WORDS = frozenset(["of", "the", "de", "del", "la", "du", "a", "s", "for", "monthly", "month", "this", "amount", "amt", "total"])
+_WHOLE_HEADINGS = {
+    "personalnummer": "employee_id", "matricule": "employee_id", "nettolohn": "net_pay", "nettogehalt": "net_pay",
+    "bruttolohn": "gross_pay", "bruttogehalt": "gross_pay", "take home": "net_pay", "take home pay": "net_pay",
+    "take home salary": "net_pay", "salary in hand": "net_pay", "lwd": "exit_date", "last day": "exit_date",
+    "last working day": "exit_date", "last working date": "exit_date", "last day of work": "exit_date",
+    "last day worked": "exit_date", "employment end date": "exit_date", "austrittsdatum": "exit_date",
+    "approver": "approved_by", "approver name": "approved_by", "name of approver": "approved_by", "signed off by": "approved_by",
+    "iban": "bank_account", "iban number": "bank_account", "iban no": "bank_account", "kontonummer": "bank_account",
+}
+
+
+def _heading_words(header: str) -> str:
+    plain = unicodedata.normalize("NFKD", re.sub(r"\([^)]*\)", " ", clean_text_cell(header)))
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return re.sub(r"\ba c\b", "ac", _norm_hdr(re.sub(r"([a-z])([A-Z])", r"\1 \2", plain)))
+
+
+def _people_field(header: str, *, payments: bool, people: bool, holders: bool) -> str:
+    """The payroll, bank or approval field that a heading names in plain words, or nothing when it is unclear."""
+    text = _heading_words(header)
+    if text in _WHOLE_HEADINGS:
+        field = _WHOLE_HEADINGS[text]
+        return "beneficiary_account" if field == "bank_account" and payments else field
+    words = set(text.split())
+    said = words - _FILLER_WORDS
+
+    def only(*groups: frozenset[str]) -> bool:
+        return all(said & group for group in groups) and said <= frozenset().union(*groups)
+
+    if only(_PERSON_WORDS, _ID_WORDS):
+        return "employee_id"
+    if only(_PERSON_WORDS, _NAME_WORDS) or said and said <= _PERSON_WORDS - {"payroll"}:
+        return "employee_name"
+    if only(_NET_WORDS, _PAY_WORDS) or only(_NET_WORDS, _PAY_WORDS, _PAYABLE_WORDS) or people and only(_NET_WORDS, _PAYABLE_WORDS):
+        return "net_pay"
+    if only(_GROSS_WORDS, _PAY_WORDS) or people and (only(_GROSS_WORDS, _PAYABLE_WORDS) or text == "total earnings"):
+        return "gross_pay"
+    if only(_LEAVE_WORDS, _DATE_WORDS) or people and "on" in said and only(_LEAVE_WORDS, frozenset({"on"})):
+        return "exit_date"
+    if "by" in words and only(_APPROVE_WORDS, frozenset({"by", "name"})):
+        return "approved_by"
+    if said <= _BANK_WORDS | _ACCOUNT_WORDS | _ID_WORDS | _PAYEE_WORDS | _PERSON_WORDS | {"salary", "vendor", "supplier"} and said & _ACCOUNT_WORDS and "code" not in said:
+        if said & _PAYEE_WORDS:
+            return "beneficiary_account" if payments else "bank_account"
+        if said & _BANK_WORDS or "salary" in said or holders and said & _ID_WORDS:
+            return "bank_account"
+    return ""
+
+
+def _people_columns(headers: list[str], *, payments: bool, holders: bool) -> dict[str, str]:
+    """`holders` says each row is a supplier or a person, so a plain account number is their bank account."""
+    found: dict[str, str] = {}
+    for people in (False, True):
+        if people and not found.keys() & {"employee_id", "employee_name", "net_pay", "gross_pay"}:
+            break
+        for header in headers:
+            if header not in found.values() and (field := _people_field(header, payments=payments, people=people, holders=people or holders)):
+                found.setdefault(field, header)
+    if "employee_id" in found and "employee_name" not in found:
+        name = next((h for h in headers if (said := set(_heading_words(h).split())) and said <= _NAME_WORDS), "")
+        found.update({"employee_name": name} if name else {})
+    return found
+
+
+def missing_columns(
+    path: str, rows: list[dict[str, Any]], fields: list[tuple[tuple[str, ...], str]],
+) -> dict[str, Any] | None:
+    """Say which fields a check needs and no row holds, with the headings seen and the command that maps them."""
+    absent = [(names, use) for names, use in fields
+              if not any(str(row.get(name) if row.get(name) is not None else "").strip() for row in rows for name in names)]
+    if not rows or not absent:
+        return None
+    headers = list(dict.fromkeys(
+        str(key) for row in rows for key in row if not str(key).startswith("_") and key not in {"source_file", "source_row"}))
+    suggested, amounts = _suggest_column_mapping(headers, rows[:20])
+    likely = {names[0]: heading for names, _ in absent for name in names
+              if (heading := suggested.get(name) or (amounts.get("amount_col") if name == "amount" else ""))
+              and heading not in names}
+    empty = sorted({name for names, _ in absent for name in names if name in headers})
+    command = f'python "{Path(__file__).resolve()}" inspect --input "{path}"'
+    needs = "; ".join(f"{names[0]} (needed for {use})" for names, use in absent)
+    detail = (f"{Path(path).name}: no usable column was found for {needs}. That part was not checked, so no finding here does not mean it is clear. "
+              f"Headings seen: {', '.join(headers) or 'none'}. "
+              + (f"These columns are there but blank in every row: {', '.join(empty)}. " if empty else "")
+              + (f"Likely matches to confirm: {', '.join(f'{name} = {heading}' for name, heading in likely.items())}. " if likely else "")
+              + f"Run {command} and then its map command with --columns-json, and use the mapped file.")
+    return {"kind": "columns_not_recognised", "file": Path(path).name, "missing_columns": [names[0] for names, _ in absent],
+            "headers_seen": headers, "likely_columns": likely, "map_command": command, "detail": detail}
+
+
 def _suggest_column_mapping(
     headers: list[str],
     records: list[dict[str, Any]] | None = None,
@@ -1305,6 +1425,13 @@ def _suggest_column_mapping(
                 col_map[canonical] = orig
                 used_sources.add(orig)
                 break
+
+    moves_money = any(nh in _DEBIT_SYNONYMS | _CREDIT_SYNONYMS | _AMOUNT_SYNONYMS for _, nh in norm_pairs)
+    people_columns = _people_columns([h for h, _ in norm_pairs if h not in used_sources], payments="date" in col_map and moves_money,
+                                     holders="vendor_name" in col_map and not moves_money)
+    for canonical, orig in people_columns.items():
+        col_map[canonical] = orig
+        used_sources.add(orig)
 
     if "vendor_name" not in col_map:
         for orig, nh in norm_pairs:

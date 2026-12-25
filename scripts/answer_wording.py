@@ -107,6 +107,7 @@ class MonthRef(NamedTuple):
     months: frozenset[str]
     is_range: bool
     is_date: bool
+    year_said: bool = True
 
 
 def _index(month: str) -> int:
@@ -131,14 +132,14 @@ def month_refs(sentence: str, period: list[str]) -> list[MonthRef]:
             options = [f"{y:04d}-{number:02d}" for y in years]
             month = next((o for o in options if o in period),
                          min(options, key=lambda o: abs(_index(o) - _index(period[-1])) if period else 0))
-        single.append(MonthRef(m.start(), m.end(), frozenset({month}), False, bool(m["isoday"] or m["d1"] or m["d2"])))
+        single.append(MonthRef(m.start(), m.end(), frozenset({month}), False, bool(m["isoday"] or m["d1"] or m["d2"]), bool(m["iso"] or m["year"])))
     if period:
         for m in re.finditer(r"\bthe\s+(?:month\s+before|previous\s+month|prior\s+month)\b", sentence, re.I):
             single.append(MonthRef(m.start(), m.end(), frozenset({_month(_index(period[0]) - 1)}), False, False))
         for i, ref in enumerate(single):
             first, last = min(map(_index, ref.months)), _index(period[-1])
             if not ref.is_date and first < last and re.search(r"\bsince\s+(?:the\s+start\s+of\s+)?$", sentence[:ref.start], re.I):
-                single[i] = MonthRef(ref.start, ref.end, frozenset(_month(n) for n in range(first, last + 1)), True, False)
+                single[i] = MonthRef(ref.start, ref.end, frozenset(_month(n) for n in range(first, last + 1)), True, False, ref.year_said)
         single.sort(key=lambda r: r.start)
     joined: list[MonthRef] = []
     for ref in single:
@@ -150,13 +151,39 @@ def month_refs(sentence: str, period: list[str]) -> list[MonthRef]:
                     between and re.fullmatch(r"\s+and\s+", gap)):
                 first, last = min(map(_index, left.months)), max(map(_index, ref.months))
                 if first <= last < first + 60:
-                    joined[-1] = MonthRef(left.start, ref.end, frozenset(_month(i) for i in range(first, last + 1)), True, False)
+                    joined[-1] = MonthRef(left.start, ref.end, frozenset(_month(i) for i in range(first, last + 1)), True, False, left.year_said or ref.year_said)
                     continue
             if re.fullmatch(r"\s*(?:,|,?\s*(?:and|or|&))\s*", gap) and left.is_date == ref.is_date:
-                joined[-1] = MonthRef(left.start, ref.end, left.months | ref.months, left.is_range, ref.is_date)
+                joined[-1] = MonthRef(left.start, ref.end, left.months | ref.months, left.is_range, ref.is_date, left.year_said or ref.year_said)
                 continue
         joined.append(ref)
     return joined
+
+
+def fit_years(refs: list[MonthRef], own: set[str], period: list[str]) -> list[MonthRef]:
+    """Read 'December' as the December the rows are from, when the sentence gives no year and the reviewed period has no December."""
+    def fitted(ref: MonthRef) -> MonthRef:
+        if ref.year_said or ref.months & (own | set(period)):
+            return ref
+        moved = (frozenset(_month(_index(m) + 12 * years) for m in ref.months) for years in (-1, 1, -2, 2))
+        return ref._replace(months=next((months for months in moved if months & own), ref.months))
+
+    return [fitted(ref) for ref in refs]
+
+
+# 'The July cheque' names a paper. The money may have moved in another month.
+_DATED_THING = re.compile(
+    r"(?:['\u2019]s)?\s+(?:\w+\s+)?(?:cheques?|checks?|bills?|invoices?|orders?|statements?|returns?|challans?|vouchers?|receipts?|payments?|instal+ments?|shipments?|deliver(?:y|ies)|dues)\b", re.I)
+
+
+def month_is_sure(sentence: str, start: int, end: int, ref: MonthRef) -> bool:
+    """True when the words tie the month to this amount, and not to another item of the sentence or to a paper named after a month."""
+    if re.search(r"\b(?:in|for|during|throughout)\s+(?:the\s+month\s+of\s+|all\s+of\s+|late\s+|early\s+)?$", sentence[:ref.start], re.I):
+        return True
+    if _DATED_THING.match(sentence[ref.end:]):
+        return False
+    between = sentence[ref.end:start] if ref.end <= start else sentence[end:ref.start]
+    return not _BOUNDARY.search(between) or not re.search(r"\d", between)
 
 
 def attached_months(sentence: str, start: int, end: int, refs: list[MonthRef]) -> MonthRef | None:
@@ -454,7 +481,8 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
             rivals = [s for s in sources if s.day != day and s.is_calendar] if any(s.is_calendar for s in same) else []
             rival = max(rivals, key=lambda s: _score(about, kinds, s), default=None)
             if rival and _score(about, kinds, rival) > best:
-                problems.append({"kind": "due_date_for_something_else", "raw": raw, "detail":
+                # Two dates of one tax, such as the return and the payment. Which one is meant is for the agent to judge.
+                problems.append({"kind": "date_beside_other_words" if fits and not any(s.before for s in same) else "due_date_for_something_else", "raw": raw, "detail":
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. The record that fits this sentence, '{rival.text[:80]}', gives "
                                  f"{rival.day.day} {calendar.month_name[rival.day.month]} {rival.day.year}, not {shown}."})
             elif not best or not fits and any(about & topics(s.text) for s in sources):
@@ -647,6 +675,14 @@ def names_mentioned(text: str, names: Iterable[str]) -> list[str]:
         if m := re.search(rf"(?<!\w)(?:{'|'.join(forms)})(?!\w)", text):
             found.append((m.start(), name))
     return [name for _, name in sorted(found)]
+
+
+def lists_names(text: str, names: list[str]) -> bool:
+    """'Oak, Elm and Ash are owed X, Y and Z': the names stand together, so code cannot tell which amount is whose."""
+    if len(names) < 2:
+        return False
+    first = [re.escape(n) + "|" + r"\s+".join(map(re.escape, n.split()[:2])) + "|" + re.escape(n.split()[0]) for n in names]
+    return bool(re.search(rf"(?:{'|'.join(first)})\s*(?:,\s*(?:and\s+)?|and\s+|&\s*)(?:{'|'.join(first)})(?!\w)", text))
 
 
 def other_label(before: str, own: str, others: Iterable[str]) -> str:

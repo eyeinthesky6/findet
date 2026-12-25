@@ -51,7 +51,9 @@ def active_finding(finding: dict[str, Any]) -> bool:
         or (kind == "bank_payments_missing" and finding.get("payroll_evidence"))
         or (kind in {"profitability_pool_unallocated", "profitability_allocation_unconfirmed"} and finding.get("allocation_evidence"))
     )
-    return finding.get("feedback_outcome") != "dismissed" and not finding.get("resolution") and not answered
+    # A finding that the owner has reviewed, or that carries a decision, stays open even when a later run no longer reports it.
+    superseded = finding.get("not_reported_since") and not finding.get("feedback_outcome") and not finding.get("decision")
+    return finding.get("feedback_outcome") != "dismissed" and not finding.get("resolution") and not answered and not superseded
 
 
 def decision_reference(record: dict[str, Any]) -> dict[str, str]:

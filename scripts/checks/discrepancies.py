@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 from finmath import (
+    decimal_median,
     detect_prompt_injection_markers,
     first_supplied,
     fmt_decimal,
@@ -18,6 +19,7 @@ from finmath import (
     parse_date,
     parse_decimal,
     parse_optional_decimal,
+    quantize_money,
     resolve_currency,
     vendor_key,
 )
@@ -100,6 +102,84 @@ def _select_rate_card(rc_list: list[dict[str, Any]], ref_date: date | None) -> d
     if len(distinct_terms) == 1:
         return rc_list[0]
     return None
+
+
+_MIN_EARLIER_PURCHASES = 4
+_PRICE_RISE_LIMIT = Decimal("1.10")
+
+
+def _price_keeps_moving(prices: list[Decimal]) -> bool:
+    """True for goods whose price changes from one purchase to the next, such as fresh produce, metal or fuel."""
+    moves = sum(1 for before, after in zip(prices, prices[1:]) if abs(after - before) * 100 > before)
+    return moves * 3 > len(prices) - 1
+
+
+def _unit_price_rises(lines: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Compare each bill's unit price with the middle price this supplier charged earlier for the same item and unit."""
+    purchases: dict[tuple[str, str, str, str], list[dict[str, Any]]] = defaultdict(list)
+    for line in lines:
+        row = line["row"]
+        item = line["item_norm"] or normalize_id(first_supplied(row, "item_name", "description", "item") or "")
+        if item and line["vendor_key"] != "UNKNOWN" and line["date"] and line["qty"] > 0 and line["unit_price"] > 0:
+            unit = str(first_supplied(row, "unit", "uom", "unit_of_measure") or "").strip().casefold()
+            purchases[(line["vendor_key"], item, unit, line["currency"])].append(line)
+
+    findings, lookalikes, compared = [], [], 0
+    for (vkey, _, unit, cur), group in sorted(purchases.items()):
+        ordered = sorted(group, key=lambda line: (line["date"], line["inv_norm"]))
+        raised = []
+        moving = False
+        for line in ordered:
+            earlier = [other for other in ordered if other["date"] < line["date"]]
+            if len({other["inv_norm"] or other["date"] for other in earlier}) < _MIN_EARLIER_PURCHASES:
+                continue
+            compared += 1
+            usual = decimal_median(other["unit_price"] for other in earlier)
+            if line["unit_price"] <= usual * _PRICE_RISE_LIMIT:
+                continue
+            if _price_keeps_moving([other["unit_price"] for other in earlier]):
+                moving = True
+                continue
+            raised.append((line, usual, earlier))
+        if moving and not raised:
+            lookalikes.append({
+                "kind": "price_changes_with_each_purchase", "vendor_key": vkey, "item_code": ordered[0]["item_raw"] or ordered[0]["item_norm"],
+                "reason": "This item's price has moved in most purchases, so one higher price is not unusual. Compare it with the market price for that day.",
+                "citations": [make_citation(line["row"], f"unit price {fmt_report_amount(line['unit_price'], cur)}") for line in ordered[-5:]],
+            })
+        if not raised:
+            continue
+        first, usual, earlier = raised[0]
+        row = first["row"]
+        name = str(first_supplied(row, "item_name", "description", "item_code", "item") or "").strip()
+        per_unit = f" per {unit}" if unit else ""
+        extra = sum((line["qty"] * (line["unit_price"] - before) for line, before, _ in raised), Decimal("0"))
+        findings.append({
+            "kind": "unit_price_rise",
+            "status": "unexplained_anomaly",
+            "evidence_confidence": "medium",
+            "invoice_id": first["inv_id"],
+            "item_code": first["item_raw"],
+            "vendor_key": vkey,
+            "vendor_name": str(row.get("vendor_name") or "").strip(),
+            "currency": cur,
+            "usual_unit_price": fmt_report_amount(usual, cur),
+            "new_unit_price": fmt_report_amount(first["unit_price"], cur),
+            "excess_amount": fmt_report_amount(extra, cur),
+            "calculation": (
+                f"{name} cost {cur} {fmt_report_amount(first['unit_price'], cur)}{per_unit} on {first['date'].isoformat()}. "
+                f"The middle price of {len(earlier)} earlier purchases from the same supplier was {fmt_report_amount(usual, cur)}, "
+                f"so this is {quantize_money(first['unit_price'] / usual * 100 - 100)}% higher. "
+                f"Across {len(raised)} bill line(s) above the usual price the difference is {cur} {fmt_report_amount(extra, cur)}. "
+                "Check whether someone agreed the new price."
+            ),
+            "citations": [make_citation(line["row"], f"unit price {fmt_report_amount(line['unit_price'], cur)}") for line, _, _ in raised]
+            + [make_citation(line["row"], f"earlier unit price {fmt_report_amount(line['unit_price'], cur)}") for line in earlier],
+            "alternative_explanations": [
+                "An agreed price revision, a smaller order without the bulk price, a better grade, or freight now included in the price.",
+            ],
+        })
+    return findings, lookalikes, compared
 
 
 def check_amount_qty_rate(
@@ -221,6 +301,7 @@ def check_amount_qty_rate(
     derived_unit_price_count = 0
 
     unresolved_po_rates = 0
+    without_agreed_rate: list[dict[str, Any]] = []
     for row in invoice_lines:
         inv_id = str(row.get("invoice_id") or row.get("invoice_no") or "").strip()
         inv_norm = normalize_id(inv_id)
@@ -351,6 +432,8 @@ def check_amount_qty_rate(
             if ref_entry is not None:
                 ref_source = "contract rate card"
 
+        if ref_entry is None and not po_list:
+            without_agreed_rate.append(parsed_line)
         if ref_entry is not None and ref_entry["currency"] != cur:
             finding_seq += 1
             findings.append(
@@ -438,6 +521,12 @@ def check_amount_qty_rate(
                             ],
                         }
                     )
+
+    price_rises, price_lookalikes, prices_compared = _unit_price_rises(without_agreed_rate)
+    lookalikes.extend(price_lookalikes)
+    for rise in price_rises:
+        finding_seq += 1
+        findings.append({"id": f"DSC-{finding_seq:03d}", **rise})
 
     # 2. Invoice header footing check
     if invoices is not None:
@@ -794,7 +883,8 @@ def check_amount_qty_rate(
         coverage.append(
             {
                 "kind": "no_rate_baseline_supplied",
-                "detail": "No PO lines or rate cards supplied; unit-rate overbilling could not be verified.",
+                "detail": "No PO lines or rate cards supplied; unit-rate overbilling could not be verified. "
+                          f"{prices_compared} line(s) had at least {_MIN_EARLIER_PURCHASES} earlier purchases of the same item from the same supplier and were compared with the usual price instead.",
             }
         )
     if derived_unit_price_count > 0:
@@ -825,6 +915,7 @@ def check_amount_qty_rate(
             "goods_receipts": len(goods_receipts) if goods_receipts is not None else None,
             "rate_cards": len(rate_cards) if rate_cards is not None else None,
             "rate_discounts_observed": discounts_observed,
+            "lines_compared_with_earlier_prices": prices_compared,
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

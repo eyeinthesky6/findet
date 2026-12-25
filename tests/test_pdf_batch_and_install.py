@@ -65,6 +65,8 @@ def test_paired_inquiry_prompts_load_current_skill_sections() -> None:
     assert len(recheck) == 20
     assert "check the prior handoff" in base[0][2]
     assert "Test the premise" in recheck[0][2]
+    assert "Read the latest question, earlier decisions" in base[0][2]
+    assert "Test the ordinary explanation" in recheck[0][2]
 
 
 def test_split_multiline_table_row_splits_stacked_service_rows_only() -> None:

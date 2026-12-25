@@ -34,7 +34,9 @@ from finmath import FinDataError, atomic_write_text, clean_text_cell, configured
 from map_table import _read_calamine_rows, _read_scanned_pdf_ocr_trial  # noqa: E402
 from pdf_access import (  # noqa: E402
     add_pdf_password_options,
+    bank_accounts_in,
     detect_pdf_signal_flags,
+    differing_bank_accounts,
     detect_untrusted_instruction_text,
     extract_digital_pdf_content,
     infer_path_date_hint,
@@ -387,7 +389,17 @@ def _collect_batch_pdfs(raw_inputs: list[str], *, recursive: bool, max_files: in
     return found
 
 
-_CHECKPOINT_VERSION = 1
+_CHECKPOINT_VERSION = 2
+
+
+_BILL_RE = re.compile(r"\b(?:invoice|bill|remit)", re.IGNORECASE)
+_STATEMENT_RE = re.compile(r"\b(?:bank|account)\s+statement\b|\bstatement\s+of\s+account\b", re.IGNORECASE)
+
+
+def _bill_bank_details(lines: list[str], text: str) -> dict[str, Any]:
+    """Who a bill is from and the accounts it prints. A bank statement prints the company's own accounts, so it is left out."""
+    accounts = bank_accounts_in(text) if _BILL_RE.search(text) and not _STATEMENT_RE.search(text) else set()
+    return {"bill_from": normalize_invoice_record(lines, [])["supplier_name"], "bank_accounts": sorted(accounts)} if accounts else {}
 
 
 def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
@@ -588,6 +600,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "table_row_count": len(tables_out),
             "first_line": lines[0][:160] if lines else "",
             "signal_flags": detect_pdf_signal_flags(full_text),
+            **_bill_bank_details(lines, full_text),
             "security_warnings": list(extracted["security_warnings"]),
         }
         if not effective_index_only:
@@ -611,6 +624,15 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 })
         _record(doc_rec, file_lines)
 
+    other_accounts = differing_bank_accounts([
+        (str(doc["resolved_path"]), str(doc["bill_from"]),
+         "\n".join(f"{'IBAN' if number[0].isalpha() else 'Account'} {number}" for number in doc["bank_accounts"]))
+        for doc in documents if doc.get("bank_accounts")
+    ])
+    for doc in documents:
+        if str(doc.get("resolved_path")) in other_accounts and "bank_account_differs" not in doc["signal_flags"]:
+            doc["signal_flags"] = [*doc["signal_flags"], "bank_account_differs"]
+
     summary: dict[str, Any] = {
         "files_total": len(pdfs),
         "files_selected": len(selected_pdfs),
@@ -625,6 +647,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "checkpoint_skipped_count": checkpoint_skipped,
         "checkpoint_file": "" if getattr(args, "no_checkpoint", False) else str(checkpoint_path),
         "engines": sorted(engines),
+        "bills_with_another_bank_account": sorted(Path(name).name for name in other_accounts),
     }
     if since_iso or until_iso:
         summary["window"] = {

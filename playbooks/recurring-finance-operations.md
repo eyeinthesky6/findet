@@ -2,6 +2,8 @@
 
 Use [the entry point](../SKILL.md#choose-the-starting-point) to distinguish a read-only status request from a continuation. Resume the authorized case using the company or workflow filter. Review recent receipts and open decisions before choosing the next step.
 
+**Contents:** [Set up ongoing work once](#set-up-ongoing-work-once) · [Check what the host actually ran](#check-what-the-host-actually-ran) · [Feed the work from approved sources](#feed-the-work-from-approved-sources) · [Run the next decision through to its outcome](#run-the-next-decision-through-to-its-outcome)
+
 ## Set up ongoing work once
 
 Use `finance_operations.py next --brief --resume` for an authorized continuation. It checks the open tasks against the company register and repairs missing or stale task records within the selected scope. Plain `next` reports differences without writing. The company case files remain authoritative. Unresolved differences need investigation before relying on the register.

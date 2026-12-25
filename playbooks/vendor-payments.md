@@ -1,5 +1,7 @@
 # Vendor payments and invoice legitimacy
 
+**Contents:** [Trigger](#trigger) · [Hypotheses](#hypotheses) · [Evidence ladder](#evidence-ladder) · [Before the first payment to a new supplier](#before-the-first-payment-to-a-new-supplier) · [Review the payment run and the posted bank activity](#review-the-payment-run-and-the-posted-bank-activity) · [Guardrails](#guardrails) · [Reassess a specific payout when new evidence arrives](#reassess-a-specific-payout-when-new-evidence-arrives) · [Follow a supplier credit through to settlement](#follow-a-supplier-credit-through-to-settlement) · [Checkpoint](#checkpoint)
+
 ## Trigger
 Suspected inflated, repeated, fictitious or unauthorized vendor payments, or unexplained cost growth.
 
@@ -13,6 +15,17 @@ Suspected inflated, repeated, fictitious or unauthorized vendor payments, or une
 
 ## Evidence ladder
 Start with authorized invoices, payment exports, vendor master and contracts/POs. Seek independent operational proof (goods receipt, trip logs, delivery confirmations, asset usage, customer records) where possible. Bank records prove movement, not legitimacy. If only partial records exist, explicitly separate detectable anomalies from unverifiable claims.
+
+## Before the first payment to a new supplier
+
+Do this again when a supplier changes its bank account.
+
+1. Who in the company asked for this supplier, and what will it supply? Someone other than the person who will approve the bills should confirm it.
+2. Does the legal name match the bill, the tax registration and the account holder's name? Look the number up in the official register where there is one.
+3. Does the address, phone, email or account match a member of staff or another supplier?
+4. Call a number found independently of the bill or email, and confirm the account. Note who called, when and whom they spoke to. A reply to the same email proves nothing.
+5. Is there an order, a contract or a quote, and proof that the goods or work arrived?
+6. A small first payment, confirmed by the supplier, limits the loss if something is wrong.
 
 ## Review the payment run and the posted bank activity
 

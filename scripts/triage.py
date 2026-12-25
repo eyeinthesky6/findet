@@ -220,7 +220,7 @@ def _infer_check_family(check_name: str, kind: str) -> str:
         return "payroll"
     if "gst_outward" in k or "einvoice_irn" in k or "gst_rcm_3b" in k or "tds_short" in k or "tds_late" in k or "tds_26as" in k:
         return "tax_crossfile"
-    if "customer_receipt_lapping" in k or "ar_credit_memo" in k or "missing_depreciation" in k or "unreversed_prior_month_accrual" in k:
+    if k == "ar_credit_note_without_approver" or "customer_receipt_lapping" in k or "ar_credit_memo" in k or "missing_depreciation" in k or "unreversed_prior_month_accrual" in k:
         return "ar_close"
     if "bva_" in k or "deferred_revenue" in k or "marketplace_settlement" in k:
         return "fpa_audit"
@@ -322,7 +322,7 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "cross_vendor_duplicate_invoice":
         return f"Cross-vendor identical invoice reference ({', '.join(raw.get('vendor_ids', []))})"
     if kind == "beneficiary_account_mismatch":
-        return f"Unlisted beneficiary account for {raw.get('vendor_name') or raw.get('vendor_id')}"
+        return f"Payment to an account that was not approved for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "self_approved_bank_change_payout":
         return f"Bank-change SoD conflict on payout to {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "payment_before_agreed_due_date":
@@ -423,10 +423,10 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         vlabel = ", ".join(raw.get("vendor_names") or []) or (raw.get("vendor_ids") or ["?"])[0]
         return f"Vendor '{vlabel}' shares Indian PAN ({raw.get('shared_pan', '?')}) with employee record(s)"
     if kind == "vendor_impersonation_lookalike":
-        return f"Lookalike / potential BEC vendor impersonation: {' vs '.join(raw.get('vendor_names', []))}"
+        return f"Two supplier names that look almost the same: {' vs '.join(raw.get('vendor_names', []))}"
     if kind == "ghost_employee_shared_identifier":
         return (
-            f"Potential ghost employee: records {', '.join(raw.get('employee_ids', []))} "
+            f"Employee records share an identifier: {', '.join(raw.get('employee_ids', []))} "
             f"share {', '.join(raw.get('shared_fields', []))}"
         )
     if kind == "round_sum_high_value_anomalies":
@@ -486,11 +486,11 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
     if kind == "vendor_bank_account_ping_pong":
         return f"Temporary bank account ping-pong cycle for {raw.get('vendor_name') or raw.get('vendor_id')}"
     if kind == "structured_cash_splitting_smurfing":
-        return f"Structured cash splitting near Sec 40A(3) daily limit for {raw.get('vendor_name') or raw.get('vendor_key')}"
+        return f"Several cash payments just under the Sec 40A(3) daily limit for {raw.get('vendor_name') or raw.get('vendor_key')}"
     if kind == "sec_269st_cash_receipt_limit_exceeded":
         return f"Cash receipt exceeding Sec 269ST limit (Rs 2 Lakhs) from {raw.get('customer_name') or raw.get('payer_name') or raw.get('vendor_name') or 'customer'}"
     if kind == "pass_through_layering_siphoning":
-        return f"Rapid pass-through fund drain via {raw.get('outflow_vendor_name') or raw.get('vendor_name') or 'counterparty'}"
+        return f"Money received and paid on within days to {raw.get('outflow_vendor_name') or raw.get('vendor_name') or 'counterparty'}"
     if kind == "circular_fund_flow_ring":
         parties = raw.get("ring_parties") or []
         ring_label = " -> ".join(str(p) for p in parties[:3]) if parties else (raw.get("vendor_name") or raw.get("id", fid))
@@ -505,7 +505,7 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         kinds_cnt = len(raw.get("distinct_check_kinds") or [])
         return f"Multi-signal convergence ({kinds_cnt} checks) on {raw.get('vendor_name') or raw.get('display_name') or raw.get('entity_key')}"
     if kind == "repeat_actor_control_bypass":
-        return f"Repeated control-bypass pattern by actor '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
+        return f"Controls not followed on several records by '{raw.get('actor')}' ({raw.get('bypass_event_count', 0)} events)"
     if raw.get("repeated_file"):
         rows = f"{raw.get('repeated_rows')} repeated rows"
         if changed := raw.get("rows_that_differ"):
@@ -623,6 +623,10 @@ def _build_title(raw: dict[str, Any], fid: str) -> str:
         return f"Same actor approved and released payment ({raw.get('id', fid)})"
     if kind == "process_gap_post_payment_approval":
         return f"Approval recorded after payment date ({raw.get('id', fid)})"
+    if kind == "ar_credit_note_without_approver":
+        return "Credit note with no approver on record"
+    if kind.startswith(("payroll_pf_", "payroll_esi_")):
+        return f"{'Provident fund' if kind.startswith('payroll_pf_') else 'ESI'} difference on the payroll register ({raw.get('id', fid)})"
     if kind == "collections_invoice_overallocated":
         return "Receipt allocations exceed the available invoice balance"
     if kind == "collections_receipt_overallocated":
@@ -1060,8 +1064,8 @@ def _compute_detective_correlations(
                 "pattern_tier": PATTERN_TIER_NEGLIGENCE,
                 "citations": actor_cits,
                 "summary": (
-                    f"Actor '{disp_actor}' appears across {len(events)} control-bypass events on {len(sorted_recs)} "
-                    f"distinct record(s) ({', '.join(sorted_kinds)}), indicating a recurring control-override pattern."
+                    f"Actor '{disp_actor}' appears on {len(events)} records where a control was not followed, on {len(sorted_recs)} "
+                    f"distinct record(s) ({', '.join(sorted_kinds)}), so the same control may need attention."
                 ),
                 "alternative_explanations": [
                     "Understaffed finance team or temporary leave cover where one supervisor held combined maker/checker rights.",
@@ -1462,7 +1466,7 @@ def main(argv: list[str] | None = None) -> int:
                 profits = [path for path, check in zip(args.input, loaded) if check.get("check") == "profitability"]
                 payrolls = [path for path, check in zip(args.input, loaded) if check.get("check") == "payroll"]
                 processes = [path for path, check in zip(args.input, loaded) if check.get("check") == "process_gaps"]
-                remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"],
+                remapped = save_triage_findings(case_dir, triaged["findings"], cleared_reviews=triaged["cleared_reviews"], check_files=args.input,
                                                 process_path=processes[0] if len(processes) == 1 and any(
                                                     check.get("approval_corrections") for check in loaded) else None,
                                                 payroll_path=payrolls[0] if len(payrolls) == 1 else None,

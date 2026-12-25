@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import ast
 import calendar
+import email
+import email.policy
 import html
 import json
 import re
@@ -58,8 +60,11 @@ from answer_wording import (
     claimed_span,
     direction_problems,
     due_date_problems,
+    fit_years,
     explains_no_profit,
     label_words,
+    lists_names,
+    month_is_sure,
     month_refs,
     month_words,
     names_mentioned,
@@ -93,9 +98,9 @@ KINDS = ("amount", "count", "percent", "date")
 Row = dict[str, Any]
 # The date is in the records, but the words beside it match no record. No record contradicts it, so the agent is told and decides.
 # What a sentence means is for the agent to judge. These point at the place to look and refuse nothing.
-_ADVICE = frozenset({"date_beside_other_words", "written_in_records", "shown_elsewhere", "assumption_said_nearby"})
+_ADVICE = frozenset({"date_beside_other_words", "month_beside_other_words", "name_beside_other_words", "written_in_records", "shown_elsewhere", "assumption_said_nearby"})
 _KEYS = {"label", "from", "sheet", "sum", "count", "column", "row", "where", "by", "calc", "assume", "why", "rule",
-         "value", "kind", "decimals", "date_order", "gap", "months", "unit", "keep_rows"}
+         "value", "kind", "decimals", "date_order", "gap", "months", "unit", "keep_rows", "quote", "page", "line"}
 # Unpaid leave in a payroll register is not an open list of bills.
 _OPEN_LIST = re.compile(r"outstanding|overdue|settled|unpaid(?!\s+leave)|\bage?ing\b", re.I)
 _OPEN_FILE = re.compile(r"\bopen\b|outstanding|\bage?ing\b|unpaid|\b(?:receivable|payable|due)s?\b", re.I)
@@ -266,8 +271,8 @@ def date_order(values: list[str]) -> str:
     found = [m for v in values if (m := _NUMERIC_DATE.fullmatch(v))]
     pairs = [(int(m[1]), int(m[3])) for m in found]
     short = [m for m in found if len(m[4]) == 2]
-    if len({m[1] for m in short}) == 1 and len({m[4] for m in short}) > 2 and int(short[0][1]) > 12:
-        return ""  # 26/08/05 and 26/08/19 put the year first.
+    if short and all(15 <= int(m[1]) <= 40 for m in short) and len({m[1] for m in short}) <= 3 and any(not 15 <= int(m[4]) <= 40 for m in short):
+        return ""  # 25/12/05 and 26/01/19 put the year first.
     day_first, month_first = any(a > 12 for a, _ in pairs), any(b > 12 for _, b in pairs)
     return "" if day_first == month_first else ("dmy" if day_first else "mdy")
 
@@ -620,6 +625,8 @@ def _find(source: str, root: Path, sheet: str = "") -> Path:
     sheet = sheet or named
     if not path.is_relative_to(root.resolve()) or not path.is_file():
         inside = list(dict.fromkeys(real_file(p) for p in all_tables(root)))
+        if path.suffix.lower() not in _TABLE_FILES:
+            inside += [p for d in folders_in(root) for p in listing(d) if p.suffix.lower() == path.suffix.lower() and p.is_file() and not p.is_symlink()]
         # Only a bare file name is looked up elsewhere. A path that is wrong must not turn into another month's file.
         same = [p for p in inside if p.name.casefold() == path.name.casefold()] if not re.search(r"[\\/]", source) else []
         if len(same) != 1:
@@ -735,10 +742,139 @@ def _wanted_columns(item: Row) -> list[str]:
     return [str(c) for c in [*(named or []), item.get("column"), item.get("by"), *(where if isinstance(where, dict) else {})] if c]
 
 
+_PICTURES = frozenset({".jpg", ".jpeg", ".png", ".webp", ".heic", ".tif", ".tiff", ".bmp", ".gif"})
+_LETTERS = frozenset({".docx", ".eml", ".txt", ".md"})
+_LINE_REF = re.compile(r"p(\d+)(?:-l(\d+))?", re.I)
+_COUNTED = r"(?:days?|weeks?|months?|years?|hours?|hrs?|times|people|staff|persons?|members|kgs?|kilos?|tonnes?|tons?|litres?|liters?|units?|pcs|pieces|nos|bags|boxes|cartons|packs|shares|km|miles)\b"
+
+
+def is_document(item: Row, path: Path) -> bool:
+    """A PDF, a picture or a letter is quoted. Only a table is read by its columns."""
+    kind = real_file(path).suffix.lower()
+    return kind == ".pdf" or kind in _PICTURES or kind in _LETTERS and any(k in item for k in ("quote", "page", "line"))
+
+
+@lru_cache(maxsize=256)
+def _document_lines(path: str, digest: str) -> tuple[tuple[int, int, str], ...]:
+    """(page, line, text) of a letter or PDF. A picture, a scan or a PDF without a reader gives nothing. Page 0 means the file has no pages."""
+    kind = Path(path).suffix.lower()
+    if kind == ".pdf":
+        if not pdf_access.pdf_reader_status()["digital_pdf_ready"]:
+            return ()
+        return tuple((int(p), int(n), str(line)) for p, n, line in pdf_access.extract_digital_pdf_content(Path(path), include_tables=False)["line_rows"])
+    if kind in {".txt", ".md"}:
+        lines: list[str] = read_text_auto(Path(path))[0].splitlines()
+    elif kind == ".eml":
+        letter = email.message_from_bytes(Path(path).read_bytes(), policy=email.policy.default)
+        body = letter.get_body(preferencelist=("plain", "html"))
+        text = body.get_content() if body else ""
+        text = html.unescape(re.sub(r"<[^>]*>", " ", text)) if body and body.get_content_subtype() == "html" else text
+        lines = [f"{name}: {letter[name]}" for name in ("From", "Date", "Subject") if letter[name]] + text.splitlines()
+    elif kind == ".docx":
+        lines = list(_letter_text(path, digest))
+    else:
+        return ()
+    return tuple((0, n, line) for n, line in enumerate(lines, 1) if line.strip())
+
+
+def _quote_pattern(quote: str) -> re.Pattern[str]:
+    """The quoted words with any spacing and any kind of dash or quotation mark. '48,000' is not found inside '1,48,000'."""
+    alike = {**dict.fromkeys("'\u2018\u2019", "['\u2018\u2019]"), **dict.fromkeys('"\u201c\u201d', '["\u201c\u201d]'), **dict.fromkeys("-\u2013\u2014", "[-\u2013\u2014]")}
+    letters = [alike.get(c, re.escape(c)) for c in quote if not c.isspace()]
+    first, last = quote.strip()[0], quote.strip()[-1]
+    return re.compile((r"(?<!\d)(?<!\d[.,])" if first.isdigit() else r"(?<!\w)" if first.isalpha() else "") + r"\s*".join(letters)
+                      + (r"(?!\d|[.,]\d)" if last.isdigit() else r"(?!\w)" if last.isalpha() else ""), re.I)
+
+
+def _find_quote(lines: tuple[tuple[int, int, str], ...], quote: str, page: int, line: int) -> tuple[int, int] | None:
+    """The page and line where the quoted words start."""
+    inside = [x for x in lines if not page or x[0] in (0, page)]
+    starts, text = [], ""
+    for p, n, words_there in inside:
+        starts.append((len(text), p, n))
+        text += words_there + "\n"
+    found = [next((p, n) for at, p, n in reversed(starts) if at <= m.start()) for m in _quote_pattern(quote).finditer(text)]
+    # The same words can stand in several places. A line that was named has to be the one, or the start of it.
+    return next((place for place in found if place[1] == line), found[0] if found and not line else None)
+
+
+def _from_document(item: Row, path: Path, currency: str, order: str, year: int | None) -> Row:
+    """One figure from words that the agent read in a PDF, a letter or a picture."""
+    if wrong := sorted({"sum", "count", "column", "by", "where"} & set(item)):
+        raise FinDataError(f"{path.name} is a document, not a table, so \"{wrong[0]}\" cannot be used. Give \"quote\" with the words you read and \"value\" with the number in them, "
+                           "or turn its table into a CSV file with map_table.py first.")
+    page, line = (int(item[k]) if str(item.get(k) or "").isdigit() else 0 for k in ("page", "line"))
+    if ref := _LINE_REF.fullmatch(str(item.get("row") or "")):
+        page, line = int(ref[1]), int(ref[2] or 0)
+    elif "row" in item:
+        line = int(item["row"]) if str(item["row"]).isdigit() else line
+    lines = _document_lines(str(path), _sha(path))
+    quote = " ".join(str(item.get("quote") or "").split())
+    if not quote:
+        quote = next((" ".join(text.split()) for p, n, text in lines if line and n == line and p in (0, page or 1)), "")
+        if not quote:
+            raise FinDataError(f"add \"quote\" with the exact words you read in {path.name}, and \"page\" if it has pages.")
+    if len(quote) > 500:
+        raise FinDataError("quote only the words around the figure, up to 500 characters.")
+    entry: Row = {"label": item["label"], "document": str(path), "file": path.name, "quote": quote, "row_text": quote[:400], "row_count": 1, "names": [],
+                  "measure": "", "taken": "quote", "missing_rows": [], "notes": []}
+    if lines:
+        place = _find_quote(lines, quote, page, line)
+        if place is None:
+            near = {t.casefold() for t in re.findall(r"\w{3,}", quote)}
+            best = max(lines, key=lambda x: len(near & {t.casefold() for t in re.findall(r"\w{3,}", x[2])}))
+            where = f"page {page} of " if page and lines[0][0] else f"line {line} of " if line else ""
+            raise FinDataError(f"{where}{path.name} does not hold the words '{quote[:80]}'. The closest line is '{best[2].strip()[:120]}'. Copy the words as they are written.")
+        page, line = place
+    else:
+        entry["by_eye"] = True
+        entry["notes"].append(f"{path.name} holds no text that a program can check, so this was read by eye. Look at it once more before you rely on the number.")
+    entry.update(rows=[line] if line else [], place=", ".join(filter(None, (f"page {page}" if page else "", f"line {line}" if line else ""))))
+    return {**entry, **_quoted_value(item, quote, path.name, currency, order, year)}
+
+
+def _quoted_value(item: Row, quote: str, source: str, currency: str, order: str, year: int | None) -> Row:
+    """The number or date that the quoted words give, and what kind of number it is."""
+    stated = str(item.get("value") if item.get("value") is not None else "").strip()
+    if item.get("kind") == "date":
+        days = {d for _, _, d in dates_in(quote, year=year, order=order)}
+        said = {d for _, _, d in dates_in(stated, year=year, order=order)} or ({d} if (d := cell_date(stated, order)) else set())
+        if not stated and len(days) == 1 or len(said) == 1 and said <= days:
+            return {"value": next(iter(said or days)), "kind": "date"}
+        raise FinDataError(f"the quoted words give {', '.join(str(d) for d in sorted(days)) or 'no date'}. Add \"value\" with the date written there.")
+    found = [(m, v) for m in re.finditer(r"(?<![\d.,])(?<!\w-)\d[\d,]*(?:\.\d+)?", quote) if (v := number(m[0].rstrip(","))) is not None]
+    wanted = number(stated) if stated else None
+    if wanted is None and (stated or len({v for _, v in found}) != 1):
+        raise FinDataError("add \"value\" with the number that the quoted words give.")
+    here = [m for m, v in found if v == (abs(wanted) if wanted is not None else v)]
+    if not here:
+        raise FinDataError(f"the quoted words '{quote[:80]}' do not give {stated}.")
+    m = here[0]
+    value = wanted if wanted is not None else number(m[0].rstrip(","))
+    before, after = quote[max(0, m.start() - 8):m.start()], quote[m.end():]
+    mark = re.search(rf"(?:{_CELL_MARK.pattern})\.?\s*$", before, re.I) or re.match(rf"\s*(?:{_CELL_MARK.pattern})", after[:8], re.I)
+    if mark and (codes := _codes(_CELL_MARK.search(mark[0]))) and (currency == UNSTATED or currency not in codes):  # type: ignore[arg-type]
+        raise FinDataError(f"{source} gives {m[0]} in {_code_name(codes)}, not {'an unstated currency' if currency == UNSTATED else currency}.")
+    kind = str(item.get("kind") or ("percent" if re.match(r"\s*(?:%|per\s?cent)", after, re.I) else "amount" if mark or re.search(r",\d|\.\d\d$", m[0])
+                                    else "count" if re.match(rf"\s*[-(]?\s*{_COUNTED}", after, re.I) else ""))
+    if not kind:
+        raise FinDataError(f"say what {m[0]} is: add \"kind\": \"amount\" for money, \"count\" or \"percent\".")
+    scale, stated_unit = heading_unit(re.split(r"[^\w\s]", after)[0][:12]) if kind == "amount" else "", str(item.get("unit") or "")
+    exact = Fraction(value)  # type: ignore[arg-type]
+    if scale and not stated_unit:
+        raise FinDataError(f"the quoted words give {m[0]} {after.split()[0]}. Add \"unit\": \"{scale}\" so that it is converted.")
+    if stated_unit and stated_unit.casefold() != "whole":
+        exact *= Fraction(unit_factor(stated_unit, "" if currency == UNSTATED else currency))
+    return {"value": exact, "kind": kind}
+
+
 def _from_file(item: Row, root: Path, order: str, months: list[str], currency: str = UNSTATED, named: Path | None = None) -> list[Row]:
     # A rule such as 'Day 20 of the following month' gives the date for the month the figure names, or else for the reviewed month.
     month = next(reversed(months_in(str(item.get("months") or "")) or months), "")
     path = _find(str(item["from"]), root, str(item.get("sheet") or ""))
+    if is_document(item, path):
+        return [_from_document(item, path, currency, order, int(month[:4]) if month else None)]
+    item = _counted(item)
     headers, rows = table(path)
     where = item.get("where")
     if isinstance(where, dict) and "row" in where and "row" not in item and not any(_plain(h) == "row" for h in headers):
@@ -864,12 +1000,36 @@ def _from_file(item: Row, root: Path, order: str, months: list[str], currency: s
                 entry.update(declared=sorted(headed), by_column=True)
         if money and entry["kind"] == "amount" and entry["taken"] in ("sum", "cell") and entry["measure"]:
             _convert_unit(item, entry, currency)
+        if item.get("_inferred") and entry["kind"] == "amount":
+            entry["kind"] = "count"
         if "by" in item:
             entry["split"] = str(item["label"])
         result.append(entry)
     if "by" in item:
         result.sort(key=lambda e: -abs(e["value"]) if isinstance(e["value"], Fraction) else 0)
     return result
+
+
+_QUANTITY = re.compile(r"\b(?:qty|quantity|quantities|(?:units|packs|pieces|boxes|bags|items|pairs)\s+(?:sold|made|bought|received|issued|ordered|shipped|billed|returned|used))\b", re.I)
+_MEASURED = re.compile(r"\b(?:hours?|hrs?|days?|kgs?|kilograms?|kilos?|grams?|gms|litres?|liters?|ltrs?|units|pcs|pieces|nos|tonnes?|tons?|quintals?|km|kilometres?|miles|sq\s?ft|kwh|headcount)\b", re.I)
+_MONEY_WORDS = re.compile(
+    r"\b(?:amount|amt|value|price|rate|cost|costs|pay|paid(?!\s+days\b)|wages?|fees?|charges?|sales|revenue|balance|total\s+due|turnover|per|minor|currency|allowance|bonus|salary|tax|mrp|profit|margin)\b|/", re.I)
+
+
+def is_quantity(heading: str) -> bool:
+    """'Qty', 'Hours' and 'Kg made' count things. '31-60 days' in a list of old bills, 'Rate per kg' and 'Sales 5 kg' are money."""
+    name = words(heading)
+    if _HEADING_MARK.search(heading.replace("_", " ")) or _MONEY_WORDS.search(name):
+        return False
+    return bool(_QUANTITY.search(name) or _MEASURED.search(name) and not re.search(r"\d", name))
+
+
+def _counted(item: Row) -> Row:
+    """A figure from a column of quantities is a count, unless the request says what it is."""
+    columns = item["sum"] if isinstance(item.get("sum"), list) else [item.get("sum") or item.get("column")]
+    if item.get("kind") or item.get("unit") or not columns or not all(c and is_quantity(str(c)) for c in columns):
+        return item
+    return {**item, "kind": "count", "_inferred": True}
 
 
 def _convert_unit(item: Row, entry: Row, currency: str) -> None:
@@ -910,8 +1070,8 @@ def _cell(item: Row, group: list[Row], headers: tuple[str, ...], source: str, or
             return {"value": day, "kind": "date"}
         if re.fullmatch(r".*\d.*?\s*(?:dr|cr)\.?", raw, re.I) and (read := record_leads.statement(headers, rows, {})) and read.balance == _column(item["column"], headers, source):
             held = next((e.balance for part in read.accounts for e in part if e.row == row["_source_row"]), None)
-            if held is not None:
-                return {"value": Fraction(held), "kind": "amount", "note": f"'{raw}' read as {'overdrawn' if held < 0 else 'money held'}, from how the balance moves."}
+            if held is not None and read.sure:
+                return {"value": Fraction(held), "bank": True, "kind": "amount", "note": f"'{raw}' read as {'overdrawn' if held < 0 else 'money held'}, from how the balance moves."}
         if stated is None and (rule := RULE_DAY.search(raw)):
             if month and (day := rule_date(rule, month)):
                 late_march = f" For tax deducted in March the recorded rule is {due_dates(month, 'IN')['due_dates'][0]['say']}. Check which applies." if (
@@ -954,6 +1114,29 @@ def _name_column(headers: tuple[str, ...], rows: tuple[Row, ...]) -> str:
             if filled and sum(1 for v in filled if re.search(r"[A-Za-z]{3}", v) and not re.search(r"\d", v)) * 2 > len(filled):
                 return header
     return ""
+
+
+_PERCENT = re.compile(r"\s*(-?\d+(?:\.\d+)?)\s*(?:%|per\s?cent)\s*", re.I)
+
+
+def _rates_in(tree: ast.Expression) -> dict[Fraction, set[Fraction]]:
+    """Percentages written into the arithmetic, with the numbers that write them: 5/105 takes 5% out of an amount that includes it, and 5/100 is 5%."""
+    over: set[Fraction] = set()
+    under: set[Fraction] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Mult, ast.Div)):
+            for side, held in ((node.left, over), (node.right, under if isinstance(node.op, ast.Div) else over)):
+                if isinstance(side, ast.Constant) and isinstance(side.value, (int, float)):
+                    held.add(Fraction(str(side.value)))
+    rates = {n: {n, 100 + n} for n in over if 0 < n < 100 and 100 + n in under}
+    rates |= {n: {n} for n in over if 0 < n < 100 and 100 in under and n not in _CALENDAR_NUMBERS and n not in rates}
+    return rates | {n - 100: {n} for n in under if 100 < n < 200 and 100 in over and n - 100 not in rates}
+
+
+def _rate_notes(rates: dict[Fraction, set[Fraction]], known: frozenset[Fraction], done: dict[str, Row]) -> list[str]:
+    said = known | {Fraction(f["exact"]) for f in done.values() if f["kind"] == "percent"}
+    return [f"The {_number_text(round_fraction(n, 4).normalize())}% written into the arithmetic has no source here. Check it against the bill or the tax rule."
+            for n in sorted(rates) if n not in said]
 
 
 def _outcome_kind(tree: ast.AST, money: dict[str, bool]) -> str:
@@ -1041,7 +1224,8 @@ def _arithmetic(node: ast.AST, names: dict[str, Fraction], known: frozenset[Frac
         left, right = _arithmetic(node.left, names, known), _arithmetic(node.right, names, known)
         if isinstance(node.op, (ast.Add, ast.Sub)):
             for side, value in ((node.left, left), (node.right, right)):
-                if value != 1 and not any(isinstance(n, ast.Name) for n in ast.walk(side)):
+                # '100 + growth' and '1 - share' turn a rate into a multiplier.
+                if value not in (1, 100) and not any(isinstance(n, ast.Name) for n in ast.walk(side)):
                     raise FinDataError("Add or subtract figures only. Give the plain number its own figure with a source.")
             return left + right if isinstance(node.op, ast.Add) else left - right
         if isinstance(node.op, ast.Mult):
@@ -1060,6 +1244,14 @@ def _rounded(value: Fraction, kind: str, item: Row, currency: str) -> Decimal:
     if value.denominator == 1:
         return Decimal(value.numerator)
     return round_fraction(value, 1 if kind == "percent" else 2)
+
+
+def _about(value: Decimal) -> Decimal:
+    """An estimate to four figures and never to cents: 402,418.65 is about 402,400. Below 100 the cents still matter."""
+    if abs(value) < 100:
+        return value
+    step = Decimal(10) ** max(0, value.adjusted() - 3)
+    return Decimal(round_fraction(Fraction(value) / Fraction(step), 0)) * step
 
 
 def _number_text(value: Decimal, currency: str = "") -> str:
@@ -1106,8 +1298,8 @@ def _reads(entry: Row, value: Fraction) -> str:
         return "loss"
     if entry.get("calc"):
         return ""
-    if _CASH.search(f"{text} {entry.get('file', '')}".replace("_", " ")):
-        return "overdrawn" if _BALANCE.search(text) else ""
+    if entry.get("bank") or _CASH.search(f"{text} {entry.get('file', '')}".replace("_", " ")):
+        return "overdrawn" if entry.get("bank") or _BALANCE.search(text) else ""
     return "credit" if _BALANCE.search(text) else ""
 
 
@@ -1135,6 +1327,9 @@ def working(entry: Row, by_label: dict[str, Row], currency: str) -> str:
         text = str(entry["calc"])
         inputs = "; ".join(f"{name} = {shown(by_label[name], currency)}" for name in entry["uses"] if name in by_label)
         return f"{text}, where {inputs}"
+    if entry.get("document"):
+        place = f", {entry['place']}" if entry.get("place") else ""
+        return f"{entry['file']}{place}: '{entry['quote']}'{' (read by eye)' if entry.get('by_eye') else ''}"
     if not entry.get("path"):
         return "your assumption" if entry.get("assumed") else "the owner's question" if entry.get("from_owner") else "recorded due-date rule"
     rows = entry["rows"]
@@ -1217,6 +1412,9 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
             return problem(entry["label"], "this name is used twice. Give each figure its own name.")
         value = entry.pop("value")
         entry.update(kind=kind, result=value.isoformat() if kind == "date" else str(_rounded(value, kind, item, currency)))
+        if kind == "amount" and entry.get("assumed") and entry.get("calc") and "decimals" not in item and (rounded := _about(Decimal(entry["result"]))) != Decimal(entry["result"]):
+            entry["rounded"] = entry["result"]
+            entry["result"] = format(rounded, "f")
         if kind in ("percent", "count") and value and not Decimal(entry["result"]):
             more = next((n for n in range(1, 5) if round_fraction(value, n)), 0)
             return problem(entry["label"], "is not zero but would be shown as 0" + ("%" if kind == "percent" else "") + ". "
@@ -1252,12 +1450,18 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
             problem(label, f"unknown field {', '.join(unknown)}. Use: {', '.join(sorted(_KEYS))}.")
             continue
         item = {**item, "label": label}
+        if (share := _PERCENT.fullmatch(str(item.get("value")))) and item.get("kind") in (None, "percent"):
+            item |= {"value": share[1], "kind": "percent"}
         if "calc" in item:
             waiting.append(item)
             continue
         try:
             if "assume" in item:
-                value = number(item["assume"])
+                share = _PERCENT.fullmatch(str(item["assume"]))
+                if share and item.get("kind") not in (None, "percent"):
+                    raise FinDataError(f"{item['assume']} is a percentage. Set \"kind\" to \"percent\", or give the number without the % sign.")
+                item = {**item, "kind": "percent"} if share else item
+                value = number(share[1] if share else item["assume"])
                 if value is None or not str(item.get("why") or "").strip():
                     raise FinDataError("give \"assume\" a number and \"why\" a reason.")
                 if item.get("kind") not in ("amount", "count", "percent"):
@@ -1313,7 +1517,8 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
                 sources = [done[n] for n in names.values()]
                 tree = ast.parse(text.strip(), mode="eval")
                 known_numbers = _known_numbers(item, tree, [leaf for s in sources for leaf in _leaves(s, done)], months, spoken)
-                outcome, calc = _arithmetic(tree, values, known_numbers), re.sub(r"[{}]", "", str(item["calc"]))
+                rates = _rates_in(tree)
+                outcome, calc = _arithmetic(tree, values, known_numbers | {n for used in rates.values() for n in used}), re.sub(r"[{}]", "", str(item["calc"]))
                 wanted = str(item.get("kind") or _outcome_kind(tree, {f"f{i}": done[names[p]]["kind"] == "amount" for i, p in enumerate(parts)}))
                 percents = {f"f{i}": done[names[p]]["kind"] == "percent" for i, p in enumerate(parts)}
                 if wanted == "percent":
@@ -1326,7 +1531,7 @@ def calculate(items: list[Row], root: Path, *, currency: str, period: str, quest
                 elif any(percents.values()) and _percent_degree(tree, percents) == 1:
                     raise FinDataError("this result is a percentage. Divide by 100 to get an amount, or set \"kind\" to \"percent\".")
                 above, below = _ratio(tree, {f"f{i}": names[p] for i, p in enumerate(parts)})
-                keep(item, {"label": item["label"], "value": outcome, "kind": wanted, "uses": sorted(set(names.values())), "notes": [],
+                keep(item, {"label": item["label"], "value": outcome, "kind": wanted, "uses": sorted(set(names.values())), "notes": _rate_notes(rates, known_numbers, done),
                             "calc": calc, "above": above, "below": below, "why": str(item.get("why") or ""),
                             "minus": _difference(tree, {f"f{i}": names[p] for i, p in enumerate(parts)}), "assumed": any(s.get("assumed") for s in sources),
                             "from_owner": any(s.get("from_owner") for s in sources)})
@@ -1377,6 +1582,8 @@ def _own_months(leaf: Row) -> set[str]:
 
 
 def evidence_period(path: Path) -> str:
+    if real_file(path).suffix.lower() not in _TABLE_FILES:
+        return "Not dated"
     months = sorted({m for p in with_sheets(real_file(path)) for m in source_months(p)})
     return months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}" if months else "Not dated"
 
@@ -1464,8 +1671,8 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
                    alone: bool = False) -> str:
     """Compare the months behind a figure with the month or period the sentence gives it."""
     months = months_in(period)
-    refs = month_refs(sentence, months)
     leaves = _leaves(entry, by_label)
+    refs = fit_years(month_refs(sentence, months), {m for leaf in leaves for m in _own_months(leaf)}, months)
     outside = [_out_of_period(leaf, periods, months) for leaf in leaves]
     beside = attached_months(sentence, *span, refs)
     if wrong := set().union(*outside):
@@ -1501,6 +1708,18 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
     return ""
 
 
+def _month_unsure(entry: Row, by_label: dict[str, Row], periods: dict[str, str], period: str, sentence: str, span: tuple[int, int]) -> bool:
+    """True when the month beside an amount may belong to another item of the sentence. An amount from a month the sentence never names is not one."""
+    months, leaves = months_in(period), _leaves(entry, by_label)
+    own = {m for leaf in leaves for m in _own_months(leaf)}
+    refs = [r for r in fit_years(month_refs(sentence, months), own, months) if not r.is_date]
+    beside = attached_months(sentence, *span, refs)
+    if beside is None or month_is_sure(sentence, *span, beside):
+        return False
+    named = bool(own) and own <= {m for r in refs for m in r.months}
+    return named or not any(_out_of_period(leaf, periods, months) for leaf in leaves)
+
+
 def _measures(entry: Row, by_label: dict[str, Row]) -> set[tuple[str, str, str]]:
     return {(leaf.get("file", ""), leaf.get("measure", ""), leaf.get("chosen_by", "")) for leaf in _leaves(entry, by_label)}
 
@@ -1526,6 +1745,10 @@ def _name_problem(f: Row, by_label: dict[str, Row], sentence: str, start: int, e
         # A person named earlier may still be the subject. An account named earlier is only the previous item in a list.
         named = names_mentioned(f"{before} {after}", known) or ([] if ledger_columns(headers) else names_mentioned(sentence[:start], known)[-1:])
         if named and f["names"][0] not in named:
+            everyone = names_mentioned(sentence, known)
+            if f["names"][0] in everyone and lists_names(sentence, everyone):
+                return {"kind": "name_beside_other_words", "detail": f"row {f['rows'][0]} of {f['file']} belongs to {f['names'][0]}. "
+                        "The sentence names several parties. Check that the amounts stand in the same order as the names."}
             return {"kind": "wrong_row", "detail": f"row {f['rows'][0]} of {f['file']} belongs to {f['names'][0]}, not {named[0]}. Choose the right row with \"where\"."}
     return None
 
@@ -1556,7 +1779,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     if [{k: f.get(k) for k in ("label", "kind", "result")} for f in figures] != [
             {k: f.get(k) for k in ("label", "kind", "result")} for f in doc["figures"]]:
         issues.append({"kind": "figures_changed", "detail": "The saved figures differ from the original rows. Run the same command again."})
-    if unknown := sorted({Path(p).name for f in figures for p in (f.get("path"), f.get("currency_path")) if p and str(real_file(Path(p))) not in registered}):
+    if unknown := sorted({Path(p).name for f in figures for p in (f.get("path"), f.get("currency_path"), f.get("document")) if p and str(real_file(Path(p))) not in registered}):
         issues.append({"kind": "figures_changed", "detail": f"{', '.join(unknown)} is not registered in this case. Run quick_answer.py again."})
     by_label = {f["label"]: f for f in figures}
     periods = {path: str(ev.get("period") or "") for path, ev in registered.items()}
@@ -1606,7 +1829,8 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
         name = same[0]["label"]
         months_wrong = [_month_problem(f, by_label, periods, doc["period"], sentence, at, not beside) for f in same]
         if all(months_wrong) and not any(_document_named(f, by_label, sentence, at, months) for f in same):
-            issues.append({"kind": "wrong_month", "raw": raw, "detail": f"'{raw}' ({name}) {months_wrong[0]}"})
+            unsure = any(_month_unsure(f, by_label, periods, doc["period"], sentence, at) for f in same)
+            issues.append({"kind": "month_beside_other_words" if unsure else "wrong_month", "raw": raw, "detail": f"'{raw}' ({name}) {months_wrong[0]}"})
         if all(f.get("assumed") for f in same) and not _ASSUMED.search(sentence):
             here = next(i for i, (begin, _) in enumerate(parts) if begin == offset)
             nearby = any(_ASSUMED.search(s) for _, s in parts[max(here - 1, 0):here + 2])
@@ -1632,7 +1856,8 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     told = [leaf for u in used for f in u["same"] for leaf in _leaves(f, by_label)]
     for offset, sentence in parts:
         inside = [m for m in mentions if offset <= m["span"][0] < offset + len(sentence)]
-        local = [{**m, "span": (m["span"][0] - offset, m["span"][1] - offset)} for m in inside]
+        off = {u["span"]: max((abs(Decimal(f["result"]) - Decimal(f["rounded"])) for f in u["same"] if f.get("rounded")), default=Decimal(0)) for u in used}
+        local = [{**m, "span": (m["span"][0] - offset, m["span"][1] - offset), "tolerance": (m.get("tolerance") or Decimal(0)) + off.get(m["span"], Decimal(0))} for m in inside]
         issues.extend({"kind": "sum_in_words", "detail": problem} for problem in sum_problems(sentence, local))
         items = [{"figure": leaf, "start": u["span"][0] - offset, "end": u["span"][1] - offset} for u in used
                  if offset <= u["span"][0] < offset + len(sentence) for f in u["same"] for leaf in _leaves(f, by_label)]
@@ -1703,6 +1928,8 @@ def _bill_date_problems(sentence: str, used: list[Row], offset: int, figures: li
         dated = [f for f in near["same"] if f.get("due_days") and not f.get("calc") and not _is_calendar(f["file"], ())]
         if len(dated) != len(near["same"]) or day.isoformat() in calendars or any(day.isoformat() in f["due_days"] for f in dated):
             continue
+        if all(f["row_count"] > 1 for f in dated):
+            continue  # A total of many bills has no one due date.
         given = ", ".join(shown({"kind": "date", "result": d}, "") for d in dated[0]["due_days"][:3])
         issues.append({"kind": "due_date_for_something_else", "raw": sentence[start:end], "detail":
                        f"'{sentence[start:end]}' is not the due date of '{near['raw']}' ({dated[0]['label']}). Row {', '.join(map(str, dated[0]['rows'][:4]))} of "
@@ -1893,10 +2120,7 @@ def _letter_text(path: str, digest: str) -> tuple[str, ...]:
                 return ()
             body = z.read(info).decode("utf-8", "replace")
         return tuple(html.unescape("".join(re.findall(r"<w:t(?:\s[^>]*)?>([^<]*)</w:t>|<w:tab/>", part))) for part in body.split("</w:p>"))
-    if not pdf_access.pdf_reader_status()["digital_pdf_ready"]:
-        return ()
-    found = pdf_access.extract_digital_pdf_content(Path(path), include_tables=False)
-    return tuple(str(line) for _, _, line in found["line_rows"])
+    return tuple(line for _, _, line in _document_lines(path, digest))
 
 
 def _written_lines(root: Path) -> Iterator[tuple[str, str]]:
@@ -2193,10 +2417,10 @@ def _due_sources(figures: list[Row], manifest: Row, month: str) -> list[DueSourc
     found = []
     for f in figures:
         if f["kind"] == "date":
-            text = f"{f.get('row_text', '')} {f.get('file', '')}" if f.get("path") else f.get("row_text", "")
-            calendar_entry = not f.get("path") or _is_calendar(f["file"], ())
+            text = f"{f.get('row_text', '')} {f.get('file', '')}" if f.get("path") or f.get("document") else f.get("row_text", "")
+            calendar_entry = not f.get("path") and not f.get("document") or _is_calendar(f["file"], ())
             found.append(DueSource(date.fromisoformat(f["result"]), text, f["label"], calendar_entry,
-                                   calendar_entry or bool(_DUE_COLUMN.search(f["measure"].replace("_", " "))) or "Worked out from" in " ".join(f["notes"]),
+                                   calendar_entry or bool(_DUE_COLUMN.search((f["measure"] or f.get("quote", "")).replace("_", " "))) or "Worked out from" in " ".join(f["notes"]),
                                    bool(month and f.get("rule_month", month) < month)))
     for path in (t for ev in manifest.get("evidence", []) for t in with_sheets(Path(ev["resolved_path"]))):
         try:
@@ -2321,6 +2545,12 @@ def _mask_list_marks(text: str) -> str:
     return text
 
 
+def _number_forms(code: str) -> set[str]:
+    """How people say a document number: 'SPP/26-27/0375' is bill 375. The year in the middle is not its number."""
+    ends = re.search(r"\d+$", code)
+    return {code, *((ends[0], ends[0].lstrip("0")) if ends else ())}
+
+
 def _mask_plain_numbers(text: str, paths: list[Path]) -> str:
     """Blank out 'invoice 1001' when a registered record has that number in a document column."""
     text = _mask_list_marks(_mask_account_codes(text, paths))
@@ -2331,7 +2561,8 @@ def _mask_plain_numbers(text: str, paths: list[Path]) -> str:
     for path in _registered_tables(paths):
         with suppress(OSError, ValueError, KeyError, TypeError):
             headers, rows = table(path)
-            known |= {str(r.get(h) or "").strip() for h in headers if _NUMBER_COLUMN.search(h.replace("_", " ")) for r in rows}
+            known |= {n for h in headers if _NUMBER_COLUMN.search(h.replace("_", " ")) for r in rows for n in _number_forms(str(r.get(h) or "").strip())}
+    known |= {n for p in paths for n in _number_forms(p.stem)}
     for m in found:
         for n in re.finditer(r"\d+", m[1]):
             if n[0] in known:

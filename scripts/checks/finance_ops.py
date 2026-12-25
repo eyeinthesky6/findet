@@ -2,19 +2,19 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from functools import lru_cache
-from pathlib import Path
 from typing import Any
 
 from checks import CASH_TIMING_REVISION as CASH_TIMING_REVISION
 from checks.expense_heads import NON_EXPENSE_KINDS, expense_entry_kind, summarize_expense_heads
+from checks.india_tds import load_india_rules, section_name
 from checks.spend_channels import is_petty_cash_row
+from checks.statutory_caro import msme_payment_limit, msme_registered_late
 from finmath import (
     FinDataError,
     decimal_median,
@@ -50,7 +50,6 @@ _MONEY_OUT_LABELS = frozenset({
     "payment", "paid", "money paid", "payment made", "ap payment", "supplier payment", "vendor payment", "card payment", "card purchase",
     "bill payment", "standing order", "disbursement", "withdrawal", "cash withdrawal", "expense", "payroll", "tax",
 })
-_INDIA_RULES = Path(__file__).resolve().parents[2] / "references" / "india-statutory-guardrails.json"
 
 _OPEN_AP_TOKENS = frozenset(
     {"AP", "PAYABLE", "PAYABLES", "BILL", "VENDOR", "SUPPLIER", "VENDOR_BILL", "PURCHASE", "PURCHASE_INVOICE", "OUTFLOW", "CREDITORS", "CREDITOR"}
@@ -70,9 +69,13 @@ _MSME_INDICATOR_KEYS = (
 
 
 @lru_cache(maxsize=1)
+def _india_rules() -> dict[str, Any]:
+    return load_india_rules()
+
+
 def _india_cash_limits() -> tuple[Decimal, Decimal, Decimal]:
     """Daily cash payment, goods-transport payment and cash receipt limits from the dated India rules file."""
-    rules = json.loads(_INDIA_RULES.read_text(encoding="utf-8"))["income_tax_provisions"]
+    rules = _india_rules()["income_tax_provisions"]
     return (Decimal(rules["sec_40a_3"]["general_daily_cash_limit_inr"]), Decimal(rules["sec_40a_3"]["gta_goods_carriage_sec_40a_3a_limit_inr"]),
             Decimal(rules["sec_269st"]["daily_cash_receipt_limit_inr"]))
 
@@ -139,21 +142,6 @@ _GTA_TRANSPORT_RE = re.compile(
     r"\b(?:gta|goods\s+transport\s+agency|goods\s+carriage|plying\s+carriage|lorry|trucking|transporter)\b",
     re.IGNORECASE,
 )
-_EXCLUDED_MSME_43BH_CATEGORIES = {
-    "medium",
-    "medium_enterprise",
-    "large",
-    "large_enterprise",
-    "trader",
-    "wholesale",
-    "retail",
-    "non_msme",
-    "not_applicable",
-    "none",
-    "n/a",
-    "excluded",
-}
-
 
 def check_finance_ops_summary(
     transactions: list[dict[str, Any]],
@@ -412,6 +400,7 @@ def check_finance_ops_summary(
                         "vendor_name": vname,
                         "currency": cur,
                         "date": dt.isoformat(),
+                        **({"section_on_date": section_name("40A(3A)" if is_gta_group else "40A(3)", dt, _india_rules())} if indian_rules and cur == "INR" else {}),
                         "excess_amount": fmt_report_amount(day_sum, cur),
                         "calculation": (
                             f"{len(items)} cash disbursement(s) to {vname} on {dt.isoformat()} total "
@@ -514,6 +503,7 @@ def check_finance_ops_summary(
                         "evidence_confidence": "high",
                         "customer_key": ckey,
                         "customer_name": cname,
+                        **({"section_on_date": section_name("269ST", dt, _india_rules())} if statutory else {}),
                         "currency": cur,
                         "date": dt.isoformat(),
                         "excess_amount": fmt_report_amount(day_sum, cur),
@@ -543,7 +533,9 @@ def check_finance_ops_summary(
     ageing_summary_by_side: dict[str, dict[str, dict[str, str]]] = {}
     banker_dp_ineligible_ar: dict[str, str] = {}
     parsed_open: list[dict[str, Any]] = []
+    msme_terms_unknown: list[dict[str, Any]] = []
     if open_invoices:
+        msme_rule = _india_rules()["income_tax_provisions"]["sec_43b_h_msme"]
         max_seen_dt: date | None = None
         has_udyam_column = any(
             review_jurisdiction_match(r, "IN", declared=jurisdiction) == "included"
@@ -630,11 +622,28 @@ def check_finance_ops_summary(
             if item["is_credit"] or item["amount"] <= Decimal("0"):
                 continue
             is_overdue_alert = (overdue > overdue_alert_days) if ageing_basis == "invoice_date" else (overdue >= overdue_alert_days)
+            pay_by = None
+            if indian_rules and ageing_basis == "invoice_date" and item["side"] == "AP" and item["msme_cat"].removesuffix("_enterprise") in msme_rule["applicable_enterprises"]:
+                registered = msme_registered_late(item["row"], item["inv_date"], date_format)
+                if registered and is_overdue_alert:
+                    lookalikes.append({
+                        "kind": "msme_43bh_registered_after_invoice", "record_id": item["id"], "party": item["party"], "currency": item["currency"],
+                        "amount": fmt_report_amount(item["amount"], item["currency"]),
+                        "reason": f"The supplier registered on {registered.isoformat()}, after this invoice. The late-payment rule needs registration first.",
+                        "citations": [make_citation(item["row"], f"registered {registered.isoformat()}")],
+                    })
+                    continue
+                if not registered:
+                    pay_by = msme_payment_limit(item["row"], item["inv_date"], msme_rule, date_format)
+                    if pay_by.known:
+                        is_overdue_alert = ref_date > pay_by.latest
+                    elif ref_date > pay_by.earliest:
+                        msme_terms_unknown.append(item)
             if is_overdue_alert:
                 if (
                     indian_rules and ageing_basis == "invoice_date"
                     and item["side"] == "AP"
-                    and item["msme_cat"] in _EXCLUDED_MSME_43BH_CATEGORIES
+                    and item["msme_cat"] in msme_rule["excluded_categories"]
                 ):
                     lookalikes.append(
                         {
@@ -700,7 +709,21 @@ def check_finance_ops_summary(
                 if indian_rules and item["udyam_no"] not in {"", "N/A", "NA", "NONE", "NIL", "-"}:
                     ops_finding["udyam_no"] = item["udyam_no"]
                     ops_finding["udyam_valid"] = is_valid_indian_udyam(item["udyam_no"])
+                if pay_by:
+                    ops_finding["pay_by_date"] = pay_by.latest.isoformat()
+                    ops_finding["section_on_date"] = section_name("43B(h)", ref_date, _india_rules())
+                    ops_finding["calculation"] += f" The last day to pay was {pay_by.latest.isoformat()}, from the {pay_by.counted_from} and {pay_by.terms}."
+                    if not pay_by.known:
+                        ops_finding["pay_by_date_without_agreement"] = pay_by.earliest.isoformat()
+                        ops_finding["calculation"] += f" With no written agreement it was {pay_by.earliest.isoformat()}."
                 findings.append(ops_finding)
+        if msme_terms_unknown:
+            coverage.append({
+                "kind": "msme_written_terms_unknown", "count": len(msme_terms_unknown),
+                "detail": f"{len(msme_terms_unknown)} invoice(s) from micro or small suppliers are past {msme_rule['credit_period_days_without_written_agreement']} days with no record of written terms. "
+                          f"Payment is late already if there is no written agreement, or after {msme_rule['max_credit_period_days_with_written_agreement']} days at most if there is one. Say which applies.",
+                "citations": [make_citation(item["row"]) for item in msme_terms_unknown[:6]],
+            })
         ageing_summary = {cur: {b: fmt_report_amount(v, cur) for b, v in bmap.items()} for cur, bmap in sorted(buckets.items())}
         ageing_summary_by_side = {
             cur: {side_k: {b: fmt_report_amount(v, cur) for b, v in bmap.items()} for side_k, bmap in sorted(smap.items())}
@@ -1161,18 +1184,22 @@ def _net_open_credits(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]]
     bills = [dict(item) for item in items if not item["is_credit"] and item["amount"] > 0]
     used = Decimal("0")
     left_over: list[dict[str, Any]] = []
+    owed_by: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for bill in sorted(bills, key=lambda bill: bill["due_date"]):
+        if party := _open_party(bill["row"]):
+            owed_by[bill["side"], party].append(bill)
     for credit in items:
         remaining = abs(credit["amount"])
         if not credit["is_credit"] or not remaining or credit["side"] == "UNKNOWN":
             continue
         party = _open_party(credit["row"])
         reference = normalize_id(first_supplied(credit["row"], "invoice_ref", "against_invoice", "original_invoice_no") or "")
-        matches = [bill for bill in bills if party and bill["side"] == credit["side"] and _open_party(bill["row"]) == party]
-        matches.sort(key=lambda bill: (
-            not reference or reference not in {normalize_id(bill["row"].get(key) or "") for key in ("invoice_id", "invoice_no")},
-            bill["due_date"],
-        ))
+        matches = owed_by[credit["side"], party] = [bill for bill in owed_by.get((credit["side"], party), []) if bill["amount"]]
+        if reference:
+            matches = sorted(matches, key=lambda bill: reference not in {normalize_id(bill["row"].get(key) or "") for key in ("invoice_id", "invoice_no")})
         for bill in matches:
+            if not remaining:
+                break
             taken = min(remaining, bill["amount"])
             bill["amount"] -= taken
             remaining -= taken
@@ -1296,6 +1323,60 @@ def _withhold_balances(schedule: list[dict[str, Any]], scenarios: dict[str, dict
         scenario.update(dict.fromkeys(scenario))
 
 
+_MIN_PAID_INVOICES = 3
+
+
+def _party_keys(row: dict[str, Any]) -> list[str]:
+    """Every way a row names its customer, so an ID in one file and a name in another still meet."""
+    code = first_supplied(row, "customer_id", "party_id")
+    name = normalize_name(str(first_supplied(row, "customer_name", "party_name") or ""))
+    return [key for key in (f"ID:{str(code).strip().upper()}" if code is not None else "", name) if key]
+
+
+def _usual_days_late(paid: list[dict[str, Any]], cutoff: date, date_format: str) -> tuple[dict[str, tuple[int, int]], int]:
+    """Median days late for each customer with enough paid invoices, with the sample size, and the rows left out.
+
+    Early payers count as on time, so the forecast never brings cash forward.
+    """
+    seen: dict[str, list[Decimal]] = defaultdict(list)
+    left_out = 0
+    for row in paid:
+        due_raw, paid_raw = first_supplied(row, "due_date"), first_supplied(row, "payment_date", "paid_date", "receipt_date")
+        keys = _party_keys(row)
+        if due_raw is None or paid_raw is None or not keys:
+            left_out += 1
+            continue
+        paid_on = parse_date(paid_raw, "payment_date", fmt=date_format)
+        if paid_on > cutoff:
+            left_out += 1
+            continue
+        for key in keys:
+            seen[key].append(Decimal((paid_on - parse_date(due_raw, "due_date", fmt=date_format)).days))
+    usual = {key: (max(0, int(decimal_median(days).to_integral_value(rounding=ROUND_CEILING))), len(days))
+             for key, days in seen.items() if len(days) >= _MIN_PAID_INVOICES}
+    return usual, left_out
+
+
+def _with_usual_timing(items: list[dict[str, Any]], usual: dict[str, tuple[int, int]], ref_date: date) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Move each upcoming customer invoice by that customer's usual delay. Returns the items, the samples used and the invoices with no sample."""
+    moved: list[dict[str, Any]] = []
+    samples: dict[str, dict[str, Any]] = {}
+    without = 0
+    for item in items:
+        if item["side"] != "AR" or item["due_date"] < ref_date:
+            moved.append(item)
+            continue
+        found = next((usual[key] for key in _party_keys(item["row"]) if key in usual), None)
+        if found is None:
+            without += 1
+            moved.append(item)
+            continue
+        days, count = found
+        samples[item["party"]] = {"customer": item["party"], "usual_days_late": days, "paid_invoices_used": count}
+        moved.append({**item, "collection_date": max(item["collection_date"], item["due_date"] + timedelta(days=days))})
+    return moved, sorted(samples.values(), key=lambda row: str(row["customer"])), without
+
+
 def cash_outlook(weeks: list[dict[str, Any]], floor: Decimal, currency: str) -> dict[str, Any]:
     """Compare dated closes when known, retaining weekly-only/legacy forecasts."""
     if not weeks or any(w.get("closing_cash") in (None, "") or w.get("week") is None for w in weeks):
@@ -1322,6 +1403,7 @@ def check_cfo_cashflow_forecast(
     transactions: list[dict[str, Any]],
     *,
     open_invoices: list[dict[str, Any]] | None = None,
+    paid_invoices: list[dict[str, Any]] | None = None,
     cash_balance: Decimal | str | None = None,
     cash_balance_date: str | None = None,
     as_of_date: str | None = None,
@@ -1331,10 +1413,14 @@ def check_cfo_cashflow_forecast(
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
-    """Build historical burn/runway metrics and a deterministic 13-week rolling CFO cash flow schedule."""
+    """Build historical burn/runway metrics and a deterministic 13-week rolling CFO cash flow schedule.
+
+    paid_invoices is optional: customer invoices with due_date and payment_date. It adds the scenario
+    usual_payment_timing. The main schedule always uses due dates.
+    """
     if horizon_weeks < 1:
         raise ValueError("horizon_weeks must be >= 1")
-    all_rows = list(transactions) + list(open_invoices or [])
+    all_rows = list(transactions) + list(open_invoices or []) + list(paid_invoices or [])
     entities = {ledger_scope(row)[0] for row in all_rows} - {""}
     if len(entities) > 1:
         raise FinDataError("Use one entity's cash history and open items per forecast. Select the entity with --scope-json.")
@@ -1519,6 +1605,11 @@ def check_cfo_cashflow_forecast(
     historical_summary: dict[str, dict[str, Any]] = {}
     rolling_schedules: dict[str, list[dict[str, Any]]] = {}
     stress_scenarios: dict[str, dict[str, Any]] = {}
+    timing_samples: dict[str, dict[str, Any]] = {}
+    usual_days, unread_paid = _usual_days_late(paid_invoices or [], ref_date, date_format)
+    if unread_paid:
+        coverage.append({"kind": "paid_invoices_left_out", "count": unread_paid,
+                         "detail": f"{unread_paid} paid invoice(s) lack a customer, due date or payment date, or were paid after the forecast date. They are not used for usual payment timing."})
 
     for cur in currencies:
         cur_txns = [t for t in parsed_txns if t["currency"] == cur]
@@ -1705,6 +1796,24 @@ def check_cfo_cashflow_forecast(
             },
         }
 
+        if paid_invoices and use_open_schedule:
+            timed_open, samples, without_history = _with_usual_timing(cur_open, usual_days, ref_date)
+            timing_samples[cur] = {"customers": samples, "open_invoices_without_enough_history": without_history, "paid_invoices_needed": _MIN_PAID_INVOICES}
+            if without_history:
+                coverage.append({"kind": "usual_payment_timing_partial", "currency": cur, "count": without_history,
+                                 "detail": f"{without_history} open invoice(s) belong to customers with fewer than {_MIN_PAID_INVOICES} paid invoices. They keep their due dates in the usual-timing case."})
+            if samples:
+                u_min, u_min_wk, u_first_neg, _, _ = _simulate_cashflow_schedule(
+                    currency=cur, start_cash=start_cash, ref_date=ref_date, horizon_weeks=horizon_weeks, use_open_schedule=True,
+                    cur_open=timed_open, weekly_in=weekly_in, weekly_out=weekly_out, cur_txns=cur_txns,
+                )
+                stress_scenarios[cur]["usual_payment_timing"] = {
+                    "trough_week": u_min_wk["week"] if u_min_wk else 1,
+                    "trough_closing_cash": fmt_report_amount(u_min, cur),
+                    "first_negative_week": u_first_neg["week"] if u_first_neg else None,
+                    "breaches_zero": u_first_neg is not None,
+                }
+
         if not has_balance_basis:
             coverage.append({
                 "kind": "opening_cash_balance_missing", "currency": cur,
@@ -1844,6 +1953,7 @@ def check_cfo_cashflow_forecast(
             "currency_summary": historical_summary,
             "rolling_13_week_forecast": rolling_schedules,
             "stress_scenarios": stress_scenarios,
+            **({"usual_payment_timing": timing_samples} if paid_invoices else {}),
         },
         findings=findings,
         lookalikes_filtered=lookalikes,

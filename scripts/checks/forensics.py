@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 import calendar
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
@@ -245,6 +245,25 @@ def _is_automated_debit(row: dict[str, Any]) -> bool:
         for k in ("payment_method", "channel", "memo", "description", "record_type")
     )
     return any(marker in haystack for marker in _AUTO_DEBIT_MARKERS) or bool(_AUTO_DEBIT_RAIL_TOKEN_RE.search(haystack))
+
+
+def _shared_identifiers(row: dict[str, Any]) -> set[tuple[str, str]]:
+    """Details on a payment, receipt or supplier record that show two names to be one party or closely connected."""
+    found = {("group", normalize_name(row.get(field))) for field in ("group_name", "parent_company", "related_party_of")}
+    for field in ("tax_id", "pan", "gstin", "supplier_gstin", "customer_gstin", "vat_number", "company_number"):
+        number = normalize_account(row.get(field) or "")
+        if len(number) >= 6 and any(ch.isdigit() for ch in number):
+            found |= {("tax number", number), ("tax number", extract_indian_pan(number))}
+    found |= {("phone number", normalize_phone(row.get(field))) for field in ("phone", "mobile")}
+    found |= {("email", normalize_email(row.get("email"))), ("address", normalize_address(row.get("address")))}
+    return {(what, value) for what, value in found if value}
+
+
+def _names_the_other_side(out_tx: dict[str, Any], in_tx: dict[str, Any]) -> bool:
+    """One record's narration names the party on the other record."""
+    narration = " ".join(str(in_tx["row"].get(field) or "") for field in ("memo", "description", "narration", "reference"))
+    return any(len(name) >= 5 and f" {name} " in f" {normalize_name(text)} "
+               for name, text in ((out_tx["norm_name"], narration), (in_tx["norm_party"], out_tx["memo"])))
 
 
 def _is_reversal_inflow(row: dict[str, Any], amt: Decimal) -> bool:
@@ -899,7 +918,7 @@ def check_forensic_red_flags(
                                 "currency": p["currency"],
                                 "reason": (
                                     f"Full & Final (F&F) / gratuity / exit settlement paid {days_after}d after "
-                                    f"exit_date ({exit_dt.isoformat()}); delayed F&F is non-fraudulent unless "
+                                    f"exit_date ({exit_dt.isoformat()}); a late final settlement is ordinary unless "
                                     f"contradicted by HR records (agent may verify)."
                                 ),
                                 "citations": [make_citation(erow, "exit_date"), make_citation(p["row"], f"F&F settlement +{days_after}d")],
@@ -952,7 +971,7 @@ def check_forensic_red_flags(
         coverage.append(
             {
                 "kind": "employees_missing",
-                "detail": "No employee master provided; ghost-employee shared-identifier check skipped.",
+                "detail": "No employee master provided. Employee records that share an identifier were not checked.",
             }
         )
 
@@ -1278,8 +1297,18 @@ def check_forensic_red_flags(
         matched_inflow_ids: set[int] = set()
         matched_outflow_ids: set[int] = set()
         candidate_rt_pairs: list[
-            tuple[int, Decimal, int, date, str, date, str, int, int, dict[str, Any], dict[str, Any], str, str]
+            tuple[int, Decimal, int, date, str, date, str, int, int, dict[str, Any], dict[str, Any], str, str, str]
         ] = []
+        out_amounts = Counter((tx["currency"], tx["amount"]) for tx in parsed_payments)
+        in_amounts = Counter((tx["currency"], tx["amount"]) for tx in parsed_inflows)
+
+        def identifiers(row: dict[str, Any], vendor: dict[str, Any] | None) -> set[tuple[str, str]]:
+            return _shared_identifiers(row) | (_shared_identifiers(vendor["row"]) if vendor else set())
+
+        for tx in parsed_inflows:
+            tx["identifiers"] = identifiers(tx["row"], vendor_by_norm.get(tx["norm_party"]))
+        for tx in parsed_payments:
+            tx["identifiers"] = identifiers(tx["row"], vendor_by_key.get(tx["vendor_key"]) or vendor_by_norm.get(tx["norm_name"]))
 
         for idx_out, out_tx in enumerate(parsed_payments):
             if not passes_transfer_floor(out_tx["amount"], out_tx["currency"]):
@@ -1309,16 +1338,21 @@ def check_forensic_red_flags(
                     )
                     or (out_tx["bank_account"] and in_bank and out_tx["bank_account"] == in_bank)
                 )
-                if same_party:
+                shared = sorted({what for what, _ in out_tx["identifiers"] & in_tx["identifiers"]})
+                if same_party or shared:
                     rt_status = "corroborated_suspicion"
                     rt_conf = "high" if diff_ratio == Decimal("0") else "medium"
+                    basis = "The payee and the payer are the same party." if same_party else f"The payee and the payer share the same {' and '.join(shared)}."
                 else:
-                    if day_diff > 7 or diff_ratio > Decimal("0.01"):
+                    # Ordinary receipts and supplier bills often match on date and amount, so a pair of unrelated names needs a link between them.
+                    once = out_amounts[out_tx["currency"], out_tx["amount"]] == in_amounts[in_tx["currency"], in_tx["amount"]] == 1
+                    if day_diff > 7 or diff_ratio or not once or not _names_the_other_side(out_tx, in_tx):
                         continue
                     rt_status = "unexplained_anomaly"
                     rt_conf = "low"
+                    basis = "The names differ, but one entry names the other party and no other entry has this amount."
                 candidate_rt_pairs.append((
-                    0 if same_party else 1,
+                    0 if same_party else 1 if shared else 2,
                     diff_ratio,
                     day_diff,
                     out_tx["date"],
@@ -1331,6 +1365,7 @@ def check_forensic_red_flags(
                     in_tx,
                     rt_status,
                     rt_conf,
+                    basis,
                 ))
 
         candidate_rt_pairs.sort(key=lambda x: (x[0], x[1], x[2], x[3], x[4], x[5], x[6]))
@@ -1349,6 +1384,7 @@ def check_forensic_red_flags(
             in_tx,
             rt_status,
             rt_conf,
+            basis,
         ) in candidate_rt_pairs:
             if idx_out in matched_outflow_ids or idx_in in matched_inflow_ids:
                 continue
@@ -1358,6 +1394,7 @@ def check_forensic_red_flags(
                 "kind": "potential_round_trip_flow",
                 "status": rt_status,
                 "evidence_confidence": rt_conf,
+                "pair_basis": basis,
                 "vendor_name": out_tx["vendor_name"],
                 "inflow_party": in_tx["party"],
                 "currency": out_tx["currency"],
@@ -1365,7 +1402,7 @@ def check_forensic_red_flags(
                 "calculation": (
                     f"Outflow {out_tx['currency']} {fmt_report_amount(out_tx['amount'], out_tx['currency'])} ({out_tx['date'].isoformat()}) "
                     f"to '{out_tx['vendor_name']}' followed {day_diff}d later by matching inflow "
-                    f"{in_tx['currency']} {fmt_report_amount(in_tx['amount'], in_tx['currency'])} ({in_tx['date'].isoformat()})."
+                    f"{in_tx['currency']} {fmt_report_amount(in_tx['amount'], in_tx['currency'])} ({in_tx['date'].isoformat()}). {basis}"
                 ),
                 "citations": [
                     make_citation(out_tx["row"], "outflow leg"),
@@ -1385,7 +1422,12 @@ def check_forensic_red_flags(
             rf["id"] = f"FRD-{finding_seq:03d}"
             findings.append(rf)
 
-        # 5b. High-velocity pass-through layering / rapid siphoning (inflow drained 85%-101% within 0-3 days to another party)
+        # 5b. Money received and 85%-101% of it paid on to another party within 0-3 days
+        passed_on: list[dict[str, Any]] = []
+        passed_dates: dict[str, set[date]] = defaultdict(set)
+        payee_dates: dict[str, set[date]] = defaultdict(set)
+        for tx in parsed_payments:
+            payee_dates[tx["vendor_key"]].add(tx["date"])
         indexed_payments = sorted(enumerate(parsed_payments), key=lambda kv: (kv[1]["date"], kv[1]["amount"], kv[1]["id"]))
         claimed_outflow_idxs: set[int] = set()
         for idx_in, in_tx in enumerate(parsed_inflows):
@@ -1489,10 +1531,9 @@ def check_forensic_red_flags(
                 ratio_pct = ((out_total / in_amt) * Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
                 out_ids = [item[1]["id"] for item in chosen_items]
                 out_dates = [item[1]["date"].isoformat() for item in chosen_items]
-                finding_seq += 1
-                findings.append(
+                passed_dates[dest_vkey].update(item[1]["date"] for item in chosen_items)
+                passed_on.append(
                     {
-                        "id": f"FRD-{finding_seq:03d}",
                         "kind": "pass_through_layering_siphoning",
                         "status": "corroborated_suspicion",
                         "evidence_confidence": "high",
@@ -1514,9 +1555,9 @@ def check_forensic_red_flags(
                         "excess_amount": fmt_report_amount(out_total, in_tx['currency']),
                         "calculation": (
                             f"Inflow {in_tx['id']} of {in_tx['currency']} {fmt_report_amount(in_amt, in_tx['currency'])} on {in_tx['date'].isoformat()} "
-                            f"from '{in_tx['party'] or 'unspecified payer'}' was drained {ratio_pct}% "
-                            f"({in_tx['currency']} {fmt_report_amount(out_total, in_tx['currency'])}) within {max_lag}d via {len(chosen_items)} outflow(s) "
-                            f"to unrelated counterparty '{dest_vname or dest_vkey}'."
+                            f"from '{in_tx['party'] or 'unspecified payer'}' was followed within {max_lag} day(s) by {len(chosen_items)} payment(s) "
+                            f"of {in_tx['currency']} {fmt_report_amount(out_total, in_tx['currency'])}, {ratio_pct}% of it, "
+                            f"to a different party, '{dest_vname or dest_vkey}'. Check what the payment was for."
                         ),
                         "citations": [make_citation(in_tx["row"], f"inflow={fmt_report_amount(in_amt, in_tx['currency'])}")]
                         + [make_citation(item[1]["row"], f"outflow={fmt_report_amount(item[1]['amount'], in_tx['currency'])}") for item in chosen_items],
@@ -1530,6 +1571,19 @@ def check_forensic_red_flags(
                         ],
                     }
                 )
+        for lead in passed_on:
+            key = lead["vendor_key"]
+            # Most payments to a regular supplier have no matching receipt, so the odd match is only timing.
+            if len(payee_dates[key]) >= 4 and len(passed_dates[key]) * 2 < len(payee_dates[key]):
+                lookalikes.append({
+                    "kind": "regular_supplier_paid_after_receipt", "vendor_name": lead["vendor_name"], "record_ids": lead["record_ids"],
+                    "amount": lead["excess_amount"], "currency": lead["currency"],
+                    "reason": f"Paid on {len(payee_dates[key])} dates, and {len(passed_dates[key])} of them followed a receipt of a similar amount.",
+                    "citations": lead["citations"],
+                })
+                continue
+            finding_seq += 1
+            findings.append({"id": f"FRD-{finding_seq:03d}", **lead})
     else:
         coverage.append(
             {

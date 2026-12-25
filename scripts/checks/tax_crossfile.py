@@ -8,7 +8,19 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from checks.india_tds import load_tds_rate_sections, tds_screen_rates
+from checks.india_tds import (
+    TdsScreenRates,
+    has_words,
+    load_india_rules,
+    load_tds_rate_sections,
+    no_pan_rate,
+    rate_table_section,
+    rule_on,
+    section_name,
+    tds_nature_text,
+    tds_screen_rates,
+)
+from due_dates import deposit_due_date
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
@@ -79,14 +91,6 @@ def _compare_outward_totals(
             })
 
 
-def _tds_due_date(deduction_date: date) -> date:
-    if deduction_date.month == 3:
-        return date(deduction_date.year, 4, 30)
-    if deduction_date.month == 12:
-        return date(deduction_date.year + 1, 1, 7)
-    return date(deduction_date.year, deduction_date.month + 1, 7)
-
-
 def _tds_rate_date(row: dict[str, Any], date_format: str) -> date | None:
     events = [
         parse_date(raw, field, fmt=date_format)
@@ -99,6 +103,109 @@ def _tds_rate_date(row: dict[str, Any], date_format: str) -> date | None:
     return parse_date(raw, "deduction_date", fmt=date_format) if raw is not None else None
 
 
+_NO_PAN_WORDS = frozenset({"", "NA", "N/A", "NIL", "NONE", "-", "PANNOTAVBL", "PANAPPLIED", "PANINVALID", "NOTAVAILABLE", "NOT AVAILABLE"})
+
+
+def _pct(rate: Decimal) -> str:
+    return f"{format((rate * 100).normalize(), 'f')}%"
+
+
+def _rate_table_row(rules: dict[str, Any], section: str) -> dict[str, Any]:
+    rows = (rules.get("tds_rates") or {}).get("sections") or []
+    return next((row for row in rows if row.get("section") == section), {})
+
+
+def _threshold_words(entry: dict[str, Any], currency: str) -> str:
+    limits = [f"{name.replace('_', ' ')} {currency} {value}" for name, value in (entry.get("thresholds_inr") or {}).items() if Decimal(value) > 0]
+    return f"The payment may be under the limit where tax starts ({', '.join(limits)})." if limits else "The payment may be under the limit where tax starts."
+
+
+def _tds_alternatives(entry: dict[str, Any], rules: dict[str, Any], currency: str) -> list[str]:
+    notes = [f"{_threshold_words(entry, currency)} A lower-deduction certificate may also apply."]
+    if ((rules.get("tds_rates") or {}).get("general_rules") or {}).get("gst_excluded_when_shown_separately"):
+        notes.append("The amount may include GST. Tax is worked out before GST when the invoice shows GST separately.")
+    return notes
+
+
+def _tds_rate_question(
+    row: dict[str, Any], section: str, applied: str, entry: dict[str, Any], rates: TdsScreenRates,
+    base: Decimal, deducted: Decimal, tolerance: Decimal, currency: str,
+) -> dict[str, Any] | None:
+    """Ask about the nature of the work when one section has two rates and the lower one was used."""
+    if rates.higher is None or has_words(tds_nature_text(row), entry.get("lower_rate_words")):
+        return None
+    at_higher = quantize_money(base * rates.higher, currency)
+    difference = at_higher - deducted
+    if difference <= tolerance:
+        return None
+    return {
+        "kind": "tds_rate_nature_question", "status": "unexplained_anomaly", "severity": "medium",
+        "tds_section": section, "section_on_date": applied, "currency": currency,
+        "excess_amount": fmt_report_amount(difference, currency), "question": entry["higher_rate_question"],
+        "calculation": (
+            f"Tax of {fmt_report_amount(deducted, currency)} was deducted on {fmt_report_amount(base, currency)} under {applied}. "
+            f"At {_pct(rates.higher)} it would be {fmt_report_amount(at_higher, currency)}, a difference of {fmt_report_amount(difference, currency)}. "
+            f"{entry['higher_rate_question']}"
+        ),
+        "alternative_explanations": [f"The lower {_pct(rates.standard)} rate is right for some payments in this section."],
+        "recommended_corroboration": ["Read the invoice or contract for the kind of work or item paid for."],
+        "citations": [make_citation(row, f"tax deducted {fmt_report_amount(deducted, currency)}")],
+    }
+
+
+def _no_pan_lead(
+    row: dict[str, Any], section: str, applied: str, rate: Decimal, base: Decimal, deducted: Decimal, tolerance: Decimal, currency: str,
+) -> dict[str, Any] | None:
+    expected = quantize_money(base * rate, currency)
+    difference = expected - deducted
+    if difference <= tolerance:
+        return None
+    return {
+        "kind": "tds_no_pan_rate_shortfall", "status": "unexplained_anomaly", "severity": "medium",
+        "tds_section": section, "section_on_date": applied, "currency": currency,
+        "excess_amount": fmt_report_amount(difference, currency),
+        "calculation": (
+            f"The PAN is blank and tax of {fmt_report_amount(deducted, currency)} was deducted on {fmt_report_amount(base, currency)}. "
+            f"Without a PAN the rate is {_pct(rate)}, or {fmt_report_amount(expected, currency)}. The difference is {fmt_report_amount(difference, currency)}."
+        ),
+        "alternative_explanations": ["The supplier may have given a PAN that was not carried into this file.",
+                                     "A supplier outside India may qualify for relief without a PAN."],
+        "recommended_corroboration": ["Look for the PAN in the supplier record or on the invoice before correcting the deduction."],
+        "citations": [make_citation(row, "PAN blank")],
+    }
+
+
+def _missing_irn_rows(sales: list[dict[str, Any]], lookalikes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Sales to businesses, and exports, that carry no e-invoice number."""
+    rows = []
+    for row in sales:
+        buyer_gstin = str(row.get("buyer_gstin") or row.get("customer_gstin") or row.get("gstin") or "").strip()
+        supply = str(row.get("supply_type") or "").strip().upper()
+        irn = str(row.get("irn") or row.get("e_invoice_irn") or "").strip()
+        if irn or not (buyer_gstin or supply in {"B2B", "EXP", "EXPORT", "SEZ"}):
+            continue
+        if supply in {"B2C", "EXEMPT", "NIL"}:
+            lookalikes.append({"kind": "gst_einvoice_irn_gap", "reason": "B2C/exempt supply does not require IRN.", "citations": [make_citation(row)]})
+        else:
+            rows.append(row)
+    return rows
+
+
+def _einvoice_question(rows: list[dict[str, Any]], with_number: int, limit: Decimal | None, currency: str) -> dict[str, Any]:
+    """One question about turnover. It stands in for a finding on each invoice until the rule is known to apply."""
+    over = f" above {currency} {fmt_report_amount(limit, currency)}" if limit is not None else " above the e-invoice limit"
+    other = f" {with_number} other invoice(s) do carry one, so the rule may already apply." if with_number else ""
+    return {
+        "kind": "gst_einvoice_irn_gap", "status": "unexplained_anomaly", "severity": "low", "applicability": "unknown",
+        "currency": currency, "excess_amount": None, "invoices_without_number": len(rows),
+        "question": f"Has the business's yearly turnover, across all its GST numbers, ever been{over}?",
+        "calculation": f"{len(rows)} invoice(s) to businesses have no e-invoice number (IRN).{other} The rule applies only when yearly turnover has been{over}.",
+        "alternative_explanations": ["A business below the turnover limit, or in an exempt trade, does not need e-invoice numbers."],
+        "recommended_corroboration": ["Check the highest yearly turnover in the GST annual returns since 2017-18."],
+        "citations": [make_citation(row, "no e-invoice number") for row in rows[:6]],
+    }
+
+
 def check_tax_crossfile_reconciliation(
     *,
     sales_register: list[dict[str, Any]] | None = None,
@@ -107,12 +214,16 @@ def check_tax_crossfile_reconciliation(
     books_tds: list[dict[str, Any]] | None = None,
     portal_26as_rows: list[dict[str, Any]] | None = None,
     tds_challans: list[dict[str, Any]] | None = None,
-    einvoice_applicable: bool = True,
+    einvoice_applicable: bool | None = None,
+    highest_yearly_turnover: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
-    """Cross-reconcile outward GST (GSTR-1/3B/Sales) and direct-tax TDS (Books/26AS/Challans)."""
+    """Cross-reconcile outward GST (GSTR-1/3B/Sales) and direct-tax TDS (Books/26AS/Challans).
+
+    Leave einvoice_applicable as None when nobody has confirmed it. The check then asks one question instead of raising each invoice.
+    """
     if not any((sales_register, gstr1_rows, gstr3b_rows, books_tds, portal_26as_rows, tds_challans)):
         raise FinDataError("Supply at least one input for tax-crossfile check.")
 
@@ -144,26 +255,38 @@ def check_tax_crossfile_reconciliation(
         _compare_outward_totals(gstr1_rows, gstr3b_rows, "GSTR-1", "GSTR-3B", "outward tax", _tax_val, currency, tolerance, findings, coverage)
 
     # 2. E-invoice IRN gap on B2B / Export sales invoices
-    if sales_register and einvoice_applicable:
-        for row in sales_register:
-            buyer_gstin = str(row.get("buyer_gstin") or row.get("customer_gstin") or row.get("gstin") or "").strip()
-            stype = str(row.get("supply_type") or "").strip().upper()
-            irn = str(row.get("irn") or row.get("e_invoice_irn") or "").strip()
-            if (buyer_gstin or stype in {"B2B", "EXP", "EXPORT", "SEZ"}) and not irn:
-                if stype in {"B2C", "EXEMPT", "NIL"}:
-                    lookalikes.append({"kind": "gst_einvoice_irn_gap", "reason": "B2C/exempt supply does not require IRN.", "citations": [make_citation(row)]})
-                else:
-                    amt = _taxable_val(row)
-                    findings.append({
-                        "kind": "gst_einvoice_irn_gap",
-                        "status": "unexplained_anomaly",
-                        "severity": "high",
-                        "currency": currency,
-                        "excess_amount": fmt_report_amount(amt, currency),
-                        "calculation": f"B2B/Export invoice '{row.get('invoice_id') or row.get('invoice_no') or ''}' ({fmt_report_amount(amt, currency)}) has no e-Invoice IRN.",
-                        "innocent_alternatives": ["Entity below mandatory e-invoice AATO threshold (₹5 Cr) or exempt category (GTA/banking)."],
-                        "citations": [make_citation(row, "missing IRN")],
-                    })
+    rules = load_india_rules()
+    if sales_register and einvoice_applicable is not False:
+        limits = ((rules.get("cgst_provisions") or {}).get("e_invoice") or {}).get("turnover_limits") or []
+        sale_dates = [parse_date(row["date"], "date", fmt=date_format) for row in sales_register if row.get("date")]
+        limit_row = rule_on(limits, max(sale_dates)) if sale_dates else (limits[-1] if limits else None)
+        limit = Decimal(limit_row["highest_yearly_turnover_above_inr"]) if limit_row else None
+        if einvoice_applicable is None and highest_yearly_turnover is not None and limit is not None:
+            einvoice_applicable = highest_yearly_turnover > limit
+        without = _missing_irn_rows(sales_register, lookalikes) if einvoice_applicable is not False else []
+        if without and einvoice_applicable and not any("irn" in row or "e_invoice_irn" in row for row in sales_register):
+            coverage.append({
+                "kind": "einvoice_number_column_missing", "count": len(without),
+                "detail": f"The sales file has no e-invoice number (IRN) column, so {len(without)} invoice(s) that need one were not checked. "
+                          "Export the sales register with the IRN, or check them on the e-invoice portal.",
+                "citations": [make_citation(row) for row in without[:5]],
+            })
+        elif without and einvoice_applicable is None:
+            with_number = sum(bool(str(row.get("irn") or row.get("e_invoice_irn") or "").strip()) for row in sales_register)
+            findings.append(_einvoice_question(without, with_number, limit, currency))
+        else:
+            for row in without:
+                amt = _taxable_val(row)
+                findings.append({
+                    "kind": "gst_einvoice_irn_gap",
+                    "status": "unexplained_anomaly",
+                    "severity": "high",
+                    "currency": currency,
+                    "excess_amount": fmt_report_amount(amt, currency),
+                    "calculation": f"B2B/Export invoice '{row.get('invoice_id') or row.get('invoice_no') or ''}' ({fmt_report_amount(amt, currency)}) has no e-Invoice IRN.",
+                    "innocent_alternatives": ["The invoice may be older than the rule, or in an exempt trade such as goods transport or banking."],
+                    "citations": [make_citation(row, "missing IRN")],
+                })
 
     # 3. GSTR-3B RCM Table 3.1(d) tax paid vs Table 4(A)(2)/(3) ITC claimed
     for row in (gstr3b_rows or []):
@@ -185,6 +308,8 @@ def check_tax_crossfile_reconciliation(
     # 4. Books TDS short deduction by section & PAN
     tds_rate_sections = load_tds_rate_sections() if books_tds else {}
     unavailable_tds_sections: set[str] = set()
+    nature_needed: list[dict[str, Any]] = []
+    no_pan_column: list[dict[str, Any]] = []
     for row in (books_tds or []):
         sec = str(row.get("tds_section") or row.get("section") or "").strip().upper()
         if not sec:
@@ -198,7 +323,11 @@ def check_tax_crossfile_reconciliation(
         except FinDataError:
             unavailable_tds_sections.add(sec)
             continue
-        rates = tds_screen_rates(tds_rate_sections, sec, rate_date)
+        table_section, ask_nature = rate_table_section(sec, row, rules)
+        if ask_nature:
+            nature_needed.append(row)
+            continue
+        rates = tds_screen_rates(tds_rate_sections, table_section, rate_date)
         if rates is None:
             unavailable_tds_sections.add(sec)
             continue
@@ -207,25 +336,39 @@ def check_tax_crossfile_reconciliation(
         if base <= Decimal("0"):
             continue
         pan = str(row.get("pan") or "").strip().upper()
+        applied = section_name(table_section, rate_date, rules)
+        entry = _rate_table_row(rules, table_section)
+        if tds_ded > 0:
+            blank_rate = no_pan_rate(table_section, rate_date, rules)
+            if "pan" not in row:
+                no_pan_column.append(row)
+            elif pan in _NO_PAN_WORDS and blank_rate is not None and (
+                lead := _no_pan_lead(row, sec, applied, blank_rate, base, tds_ded, tolerance, currency)
+            ):
+                findings.append(lead)
+                continue
         rate = rates.for_pan(pan)
-        min_rate = format((rate * 100).normalize(), "f")
         expected_min_tds = quantize_money(base * rate, currency)
-        if (expected_min_tds - tds_ded) > tolerance:
+        if (expected_min_tds - tds_ded) <= tolerance:
+            if question := _tds_rate_question(row, sec, applied, entry, rates, base, tds_ded, tolerance, currency):
+                findings.append(question)
+        else:
             short = expected_min_tds - tds_ded
             findings.append({
                 "kind": "tds_short_deduction_by_section",
                 "status": "unexplained_anomaly",
                 "severity": "high",
                 "tds_section": sec,
+                "section_on_date": applied,
                 "tds_screen_date": rate_date.isoformat() if rate_date else None,
                 "tds_screen_rate": format(rate, "f"),
                 "currency": currency,
                 "excess_amount": fmt_report_amount(short, currency),
                 "calculation": (
-                    f"TDS deducted {fmt_report_amount(tds_ded, currency)} on {fmt_report_amount(base, currency)} is below the {min_rate}% screen for {sec} "
+                    f"TDS deducted {fmt_report_amount(tds_ded, currency)} on {fmt_report_amount(base, currency)} is below the {_pct(rate)} screen for {applied} "
                     f"({fmt_report_amount(expected_min_tds, currency)}). The screening difference is {fmt_report_amount(short, currency)}. Confirm applicability and the governing tax year."
                 ),
-                "innocent_alternatives": ["Threshold exemption (e.g. 194C ₹30k/₹1L) or Section 197 certificate not flagged in export."],
+                "innocent_alternatives": _tds_alternatives(entry, rules, currency),
                 "citations": [make_citation(row, f"Sec {sec} short TDS {fmt_report_amount(short, currency)}")],
             })
 
@@ -237,7 +380,23 @@ def check_tax_crossfile_reconciliation(
             "detail": f"Rate screening skipped for some {sections} records. Check the credit or payment date and confirm a valid rate rule for the period.",
         })
 
+    if nature_needed:
+        coverage.append({
+            "kind": "tds_nature_of_payment_needed", "count": len(nature_needed),
+            "detail": f"{len(nature_needed)} payment(s) name a section that covers many kinds of payment, so the rate was not checked. "
+                      "Say what each payment was for, or add its table item, such as 6(i).",
+            "citations": [make_citation(row) for row in nature_needed[:6]],
+        })
+    if no_pan_column:
+        coverage.append({"kind": "tds_pan_column_missing", "count": len(no_pan_column),
+                         "detail": "The file has no PAN column, so the higher rate for a missing PAN was not checked. Add the supplier's PAN."})
+
     # 5. Late TDS challan deposit u/s 201(1A)
+    undated_challans = [row for row in tds_challans or [] if not (row.get("deduction_date") or row.get("date")) or not (row.get("deposit_date") or row.get("challan_date"))]
+    if undated_challans:
+        coverage.append({"kind": "tds_challan_dates_missing", "count": len(undated_challans),
+                         "detail": "Some tax deposits have no deduction date or deposit date, so late deposit was not checked for them.",
+                         "citations": [make_citation(row) for row in undated_challans[:6]]})
     for row in (tds_challans or []):
         ded_raw = row.get("deduction_date") or row.get("date")
         dep_raw = row.get("deposit_date") or row.get("challan_date")
@@ -246,7 +405,10 @@ def check_tax_crossfile_reconciliation(
         ded_dt = parse_date(ded_raw, fmt=date_format, field_name="deduction_date")
         dep_dt = parse_date(dep_raw, fmt=date_format, field_name="deposit_date")
         supplied_due = first_supplied(row, "tds_due_date", "due_date")
-        due_dt = parse_date(supplied_due, "tds_due_date", fmt=date_format) if supplied_due is not None else _tds_due_date(ded_dt)
+        due_dt = parse_date(supplied_due, "tds_due_date", fmt=date_format) if supplied_due is not None else deposit_due_date(rules, "tds_deposit", ded_dt)
+        if due_dt is None:
+            coverage.append({"kind": "tds_challan_due_date_not_recorded", "detail": f"No deposit rule is recorded for tax deducted on {ded_dt.isoformat()}. Supply its due date.", "citations": [make_citation(row)]})
+            continue
         if dep_dt < ded_dt or due_dt < ded_dt:
             coverage.append({"kind": "tds_challan_dates_unresolved", "detail": "A deposit or due date precedes its deduction date. Confirm the linked dates.", "citations": [make_citation(row)]})
             continue
@@ -313,7 +475,8 @@ def check_tax_crossfile_reconciliation(
 
     return make_check_result(
         check_name="tax_crossfile",
-        parameters={"einvoice_applicable": einvoice_applicable, "tolerance": str(tolerance), "default_currency": currency},
+        parameters={"einvoice_applicable": "unknown" if einvoice_applicable is None else einvoice_applicable, "tolerance": str(tolerance), "default_currency": currency,
+                    "highest_yearly_turnover": str(highest_yearly_turnover) if highest_yearly_turnover is not None else None},
         input_summary={
             "sales_register_rows": len(sales_register or []),
             "gstr1_rows": len(gstr1_rows or []),

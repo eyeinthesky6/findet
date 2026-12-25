@@ -200,7 +200,7 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
             raise FinDataError("Use recognized finance objectives.")
         modules = selected_checks(objectives, modules)
     if set(modules).intersection(EXPLICIT_MODULES) - set(original_modules):
-        raise FinDataError("Explicitly approve each additional commercial check.")
+        raise FinDataError("Explicitly approve each additional check.")
     _selected(roles, modules)
     if any(TAX_COUNTRIES.get(m, scope["jurisdiction"]) != scope["jurisdiction"] for m in modules):
         raise FinDataError("Choose tax checks belonging to the approved jurisdiction.")
@@ -804,7 +804,7 @@ class FinanceOperations:
                     "status": "not_tracked", "period": active["period"], "roles": {},
                     "next": "This case has no monthly department history. For a broad review, compare the role "
                             "catalog with the available records and run supported checks. Do not infer coverage "
-                            "or dates from a checked answer.",
+                            "or dates from a checked answer. Check for a measurable improvement even in a clean month.",
                 }
             result["handoff"]["revision"] = stable_hash([
                 result["handoff"]["revision"], active["case_id"], topics, latest, view.get("department_history"),

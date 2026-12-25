@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Progressive department reviews and business improvements
+
+On `feat/department-coverage` from `4025a90` extend the existing coverage scan and receipts to resume bounded batches, include the native bank-pattern review, and separate opportunities from check dates. Reuse scoped company memory for proposals and outcomes, preserve old approvals and test restarts, empty inputs, defects and company boundaries. Leave actual business changes with the authorized owner.
+
 ## On-demand business process reviews
 
 Continue on `feat/department-coverage` from `6e2925c`. Extend the existing business-flow hypothesis planner with reviewed data packs, local mappings and evidence gaps. Route two existing checks through the monthly close, retain approval scope, test multiple activities and damaged packs in the installed skill. Keep source discovery with the host. Defer running external code and publishing private changes.

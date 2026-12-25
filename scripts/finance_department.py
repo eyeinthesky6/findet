@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from uuid import uuid4
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import Any
 from case_manager import CaseError, _read_jsonl, append_journal_entry, read_json
 import finance_review
 from discover import inspect_sources
+from finance_decisions import FinanceDecisions, evidence_status
 from jurisdictions import SUPPORTED_JURISDICTIONS
 from finance_close import EXPLICIT_MODULES, ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
 from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, workspace_output_path
@@ -39,7 +41,7 @@ ROLES = {
                        ("bank_to_books", "cash", "controller", "inventory", "asset_continuity"),
                        ("controller-audit.md", "money-map.md"), ("review_report.py",)),
     "treasury": Role("Treasury", "Reconcile the bank, review liquidity and investigate cash at risk.",
-                     ("bank_to_books", "cash", "working_capital", "forecast", "expense_channels"),
+                     ("bank_to_books", "cash", "working_capital", "forecast", "expense_channels", "bank_patterns"),
                      ("cfo-cashflow-runway.md", "financial-inquiry.md", "general-leakage-triage.md"),
                      ("verify_checks.py bank-activity", "verify_checks.py bank-patterns", "verify_checks.py cross-border-transfers",
                       "verify_checks.py bank-review", "verify_checks.py spend-summary")),
@@ -65,7 +67,7 @@ ROLES = {
                   "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
     "commercial": Role("Commercial finance and contract performance",
                        "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
-                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", *EXPLICIT_MODULES),
+                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", "delivery_billing", "marketplace"),
                        ("finance-department.md", "vendor-payments.md", "revenue-receivables.md", "from-finding-to-action.md"),
                        ("case_manager.py reassess-supplier-credit", "finance_tasks.py brief", "finance_decisions.py propose",
                         "finance_decisions.py record", "state_store.py value-summary"),
@@ -84,7 +86,7 @@ ROLES = {
                      ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
                      ("finance_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
     "controls": Role("Internal controls and investigation", "Investigate suspicious transactions, fraud risks, leakage and control gaps. Test ordinary explanations and track remediation.",
-                     ("supplier_controls", "procurement", "forensics", "operational_controls", "asset_continuity"),
+                     ("supplier_controls", "procurement", "forensics", "bank_patterns", "operational_controls", "asset_continuity"),
                      ("process-discovery.md", "hypothesis-driven-investigation.md", "operational-fraud.md",
                       "connected-evidence-and-public-research.md"),
                      ("verify_checks.py forensics", "verify_checks.py custom-rules", "verify_checks.py check-delta", "propose_hypotheses.py", "money_map.py",
@@ -194,8 +196,23 @@ def _role_questions(*, strict: bool = True) -> dict[str, dict[str, str]]:
     return guidance
 
 
+def _ideas() -> dict[str, dict[str, str]]:
+    """Optional examples. One missing or malformed card must not prevent other work."""
+    try:
+        cards = read_json(Path(__file__).resolve().parents[1] / "references" / "role-improvements.json")
+    except (CaseError, OSError, ValueError):
+        return {}
+    if not isinstance(cards, dict):
+        return {}
+    fields = ("baseline", "trial", "metric", "stop_if", "partner")
+    return {key: row for key, row in cards.items() if key in ROLES and isinstance(row, dict)
+            and all(isinstance(row.get(f), str) and row[f].strip() for f in fields)
+            and row["partner"] in ROLES and row["partner"] != key}
+
+
 def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
     guidance = _role_questions()
+    ideas = _ideas() if roles and not brief else {}
     result: dict[str, Any] = {}
     for key in roles or list(ROLES):
         role = ROLES[key]
@@ -212,6 +229,7 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
                 "investigate", "pattern_test", "challenge", "follow_up", *ACTION_FIELDS)}
             detail["playbooks"] = ["playbooks/" + name for name in role.playbooks]
             detail["native_tools"] = role.tools
+            detail["example_hypothesis"] = ideas.get(key)
             detail["inputs"] = {name: {"required": WORKSTREAMS[name].required, "optional": WORKSTREAMS[name].optional,
                                       "options": WORKSTREAMS[name].options, "one_input_required": WORKSTREAMS[name].min_one_input}
                                 for name in role.workstreams}
@@ -427,6 +445,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                                   include_brief=key == "cfo")
             role["handover"] = {
                 "from_role": key, "handoff": guidance[key]["handoff"],
+                "improvement_topic": "improvement/" + key,
                 "repair_first": [repair for repair in repairs if key in repair["roles"]],
                 "open": [{**lead, "shared_with": [k for k, other in ROLES.items()
                                                   if k != key and lead["workstream"] in other.workstreams]}
@@ -602,13 +621,70 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
     return latest, history
 
 
+def _trial_status(memory: FinanceDecisions, key: str) -> dict[str, Any]:
+    topic = "improvement/" + key
+    rows = memory.store.recall(memory.company, memory.scope, topic=topic, limit=1)
+    if not rows:
+        return {"topic": topic, "state": "unreviewed"}
+    row = rows[0]
+    event = row["event"]
+    status = evidence_status(event)
+    review = event.get("review_on")
+    kind = event["kind"]
+    state = {"proposal": "await_decision", "accepted": "check_owner_terms", "outcome": "outcome_recorded",
+             "observation": "investigate", "lesson": "reviewed"}.get(kind, kind)
+    if not isinstance(kind, str):
+        raise FinDataError("Invalid improvement record.")
+    if status in {"stale", "recheck_access"}:
+        state = "recheck_source"
+    elif review and review <= memory.month_end.isoformat():
+        state = "review_due"
+    elif kind in {"lesson", "outcome"} and not review and row["period"] < memory.scope["period"]:
+        state = "reassess"
+    return {"topic": topic, "state": state, "kind": kind, "revision": row["revision"],
+            "period": row["period"], "source_status": status, "basis": event.get("basis"),
+            "review_on": review, "next_check": event.get("next_check", "")[:240]}
+
+
+_MEMORY_ERRORS = (CaseError, FinDataError, OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError)
+
+
+def _improvements(case: Path, roles: dict[str, Any], *, brief: bool = False,
+                  checks: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Company-scoped decision history is independent of successful check receipts."""
+    try:
+        memory = FinanceDecisions(case, read_only=True)
+    except _MEMORY_ERRORS:
+        return {"status": "memory_unavailable", "execution_authorized": False}
+    groups: dict[str, list[str]] = {}
+    details = {}
+    for key in roles:
+        try:
+            item = _trial_status(memory, key)
+        except _MEMORY_ERRORS:
+            item = {"state": "memory_unavailable", "topic": "improvement/" + key}
+        if checks is not None:
+            blocked = [name for name in ROLES[key].workstreams if checks.get(name, {}).get("defect")]
+            if blocked:
+                item.update(prior_state=item["state"], state="repair_first", blocked_by=blocked)
+            elif item["state"] == "unreviewed" and roles[key] is not None:
+                item["state"] = "explore" if roles[key].get("recent") or roles[key].get("follow_up") else "find_baseline"
+        groups.setdefault(item["state"], []).append(key)
+        details[key] = item
+    follow_up = ("recheck_source", "review_due", "check_owner_terms", "investigate", "reassess", "explore")
+    return {"as_of": memory.month_end.isoformat(), "by_state": groups, "execution_authorized": False,
+            "review_queue": [key for state in follow_up for key in groups.get(state, [])],
+            **({} if brief else {"roles": details})}
+
+
 def department_history(case: Path, company: str, scope: dict[str, Any], *,
                        brief: bool, roles: list[str] | None = None) -> dict[str, Any]:
     """Dates come from verified case receipts. Only coverage with a plan can assess live inputs."""
-    _, history = _check_history(case, company, scope)
+    latest, history = _check_history(case, company, scope)
     summary: dict[str, Any] = {}
     unrun = []
-    for key in roles or list(ROLES):
+    requested = roles or list(ROLES)
+    for key in requested:
         checks = history[key]
         completed = [c["last_checked_at"] for c in checks.values() if c.get("last_checked_at")]
         if not completed:
@@ -629,6 +705,7 @@ def department_history(case: Path, company: str, scope: dict[str, Any], *,
     repairs = list({state["defect"]["ref"]: state["defect"] for key in summary
                     for state in history[key].values() if state.get("defect")}.values())
     return {"period": scope["period"], "roles": summary, "without_completed_checks": unrun,
+            "improvements": _improvements(case, dict.fromkeys(requested), brief=brief, checks=latest),
             "repair_first": repairs,
             "next": ("Resolve reported defects first. Continue independent checks only." if repairs else
                      "Check coverage with the current plan for changed evidence and work still due.")}
@@ -686,12 +763,38 @@ def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
                       for field in WORKSTREAMS["forensics"].optional if field in config.get("inputs", {})]
         investigation["confirm_inputs_from"] = candidates
         investigation["next_check"] = "Confirm mappings for forensics. For bank-only records use bank-patterns."
+    if items["bank_patterns"]["state"] == "unmapped" and items["cash"]["status"] == "inputs_present":
+        items["bank_patterns"].update(confirm_inputs_from=["cash.bank_statements"],
+                                     next_check="Confirm scoped posted rows, sign convention and return coverage separately.")
     intervals = {name: items[name].get("review_days", days or 30) for name in close.modules}
     values = set(intervals.values())
     return {"company_id": close.company, "scope": close.scope, "roles": roles, "review_days": intervals,
             "days": next(iter(values), days or 30) if len(values) <= 1 else None,
+            "improvements": _improvements(close.case, roles, checks=items),
             "repair_first": sorted(name for name, item in latest.items() if item["state"] == "repair_first"),
             "run_modules": close.workstreams(list(due)) if due else [], "workstreams": items}
+
+
+def _batch(scan: dict[str, Any], limit: int) -> list[str]:
+    """Spend the batch on distinct due checks. Keep cash dependencies in the same close."""
+    if limit < 1:
+        raise FinDataError("Choose a positive batch size.")
+    items = scan["workstreams"]
+    due = scan["run_modules"]
+    cash_needed = {"controller", "forecast"} & set(due) if "cash" in due else set()
+    if items["forecast"]["status"] != "depends_on":
+        cash_needed.discard("forecast")
+    candidates = [name for name in due if name != "cash" or not cash_needed]
+
+    def priority(name: str) -> tuple[bool, bool, str]:
+        info = items[name]
+        return (info["state"] == "incomplete", name not in {"forensics", "bank_patterns"},
+                info.get("attempted_at") or "")
+
+    chosen = set(sorted(candidates, key=priority)[:limit])
+    if cash_needed & chosen:
+        chosen.add("cash")
+    return [name for name in due if name in chosen]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -705,6 +808,7 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--case-dir", type=Path, required=True)
     scan.add_argument("--plan", type=Path, required=True)
     scan.add_argument("--days", type=int, help="Review interval for this run. Defaults to the saved interval or 30 days.")
+    scan.add_argument("--batch-size", type=int, help="Limit due checks in this pass, plus any required cash check.")
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
     history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
     history.add_argument("--case-dir", type=Path, required=True)
@@ -752,10 +856,18 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "coverage":
             close = FinanceClose(args.case_dir, args.plan)
             result = coverage(close, args.days)
-            if args.run_due and result["run_modules"]:
-                intervals = {name: result["review_days"][name] for name in result["run_modules"]}
-                executed = department(close, [], result["run_modules"], preview=False, review_days=intervals)
+            batch = result["run_modules"] if args.batch_size is None else _batch(result, args.batch_size)
+            result["next_batch"] = batch
+            if args.run_due and batch:
+                intervals = {name: result["review_days"][name] for name in batch}
+                executed = department(close, [], batch, preview=False, review_days=intervals)
                 result["run"] = _receipt_index(executed)
+                after = coverage(FinanceClose(args.case_dir, args.plan), args.days)
+                result["remaining"] = after["run_modules"]
+                result["next_batch"] = after["run_modules"] if args.batch_size is None else _batch(after, args.batch_size)
+                result["improvements"] = after["improvements"]
+                result["repair_first"] = after["repair_first"]
+                result["still_due"] = [name for name in batch if name in after["run_modules"]]
         else:
             close = FinanceClose(args.case_dir, args.plan, run_key=args.run_key)
             if args.command == "run" and args.repair_ref:

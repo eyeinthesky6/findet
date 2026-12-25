@@ -277,7 +277,8 @@ def _net_return(related: list[Movement], debit: Movement) -> Fraction | None:
     return sum((item.cash for item in related), Fraction())
 
 
-def _charge_increases(movements: list[Movement], origins: set[tuple[Scope, str]], blocked: set[Scope]) -> tuple[list[dict[str, Any]], int]:
+def _charge_increases(movements: list[Movement], origins: set[tuple[Scope, str]], blocked: set[Scope],
+                      comparison_month: str = "") -> tuple[list[dict[str, Any]], int]:
     streams: dict[tuple[Scope, str, str], dict[int, list[Movement]]] = defaultdict(lambda: defaultdict(list))
     for item in movements:
         if (
@@ -294,6 +295,8 @@ def _charge_increases(movements: list[Movement], origins: set[tuple[Scope, str]]
     comparisons = 0
     for (scope, key, basis), months in sorted(streams.items()):
         for month in sorted(months):
+            if comparison_month and months[month][0].posted.isoformat()[:7] != comparison_month:
+                continue
             consecutive = [months.get(i, []) for i in range(month - 3, month + 1)]
             if any(len(entries) != 1 for entries in consecutive):
                 continue
@@ -360,13 +363,20 @@ def check_bank_patterns(
     bank_rows: list[dict[str, Any]], *, as_of: date, positive_means: str,
     expectations: list[dict[str, Any]] | None = None, coverage: list[dict[str, Any]] | None = None,
     owners: list[dict[str, Any]] | None = None, date_format: str = "%Y-%m-%d", default_currency: str | None = None,
-    transfer_days: int = 7,
+    transfer_days: int = 7, comparison_month: str = "",
 ) -> dict[str, Any]:
     if positive_means not in {"inflow", "outflow"} or transfer_days < 0:
         raise FinDataError("Supply the sign of posted bank amounts and a nonnegative transfer posting window.")
     movements, blocked, gaps = _load_movements(bank_rows, as_of, date_format, positive_means, default_currency)
+    # Historical rows only establish the baseline. Never republish old transfers or alerts as this month's.
+    comparison = list(movements.values())
+    if comparison_month:
+        movements = {k: m for k, m in movements.items() if m.posted.isoformat()[:7] == comparison_month}
+        if not movements:
+            raise FinDataError("Supply usable posted movements for the current month before comparing history.")
+        comparison = [m for m in comparison if m.posted.isoformat()[:7] == comparison_month or not m.field("return_kind")]
     returns, overdue, return_gaps, origins = _review_returns(movements, list(expectations or []), coverage or [], blocked.copy(), as_of, default_currency)
-    charges, comparisons = _charge_increases(list(movements.values()), origins, blocked)
+    charges, comparisons = _charge_increases(comparison, origins, blocked, comparison_month)
     transfers, transfer_gaps, transfer_refs_checked = _own_transfers(list(movements.values()), owners or [], origins, blocked, transfer_days)
     preview = []
     for item in sorted(overdue, key=lambda result: result["due_date"])[:2] + charges[:2]:

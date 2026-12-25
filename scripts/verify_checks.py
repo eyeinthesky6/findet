@@ -41,6 +41,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import sys
 from collections.abc import Callable, Iterator
 from decimal import Decimal
@@ -633,6 +634,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         return check_bank_patterns(
             [row for path in args.bank_statements for row in load_records(path)],
             as_of=parse_date(args.as_of_date), positive_means=args.positive_means, transfer_days=args.transfer_days,
+            comparison_month=getattr(args, "comparison_month", ""),
             expectations=load_records(args.return_expectations) if args.return_expectations else None,
             coverage=load_records(args.bank_coverage) if args.bank_coverage else None,
             owners=load_records(args.owned_accounts) if args.owned_accounts else None,
@@ -1343,10 +1345,23 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
     history_scopes: list[dict[str, str]] = []
     history_source = None
     if history_periods is not None:
-        if (args.command not in _HISTORY_SCOPE_CHECKS or not args.input
-                or not isinstance(history_periods, list) or not history_periods):
-            raise FinDataError("Provide a nonempty history_periods list with the transaction history input for spend or cash forecasting.")
-        history_source = Path(args.input).expanduser().resolve()
+        if not isinstance(history_periods, list) or not history_periods:
+            raise FinDataError("Provide a nonempty history_periods list with the transaction history input.")
+        if args.command == "bank-patterns":
+            if len(args.bank_statements) != 1 or any(
+                not isinstance(p, str) or not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", p) or p >= scope["period"]
+                for p in history_periods
+            ):
+                raise FinDataError("Use one combined statement and earlier calendar months for bank pattern history.")
+            if parse_date(args.as_of_date).isoformat()[:7] != scope["period"]:
+                raise FinDataError("Use a bank review date within the current month.")
+            args.comparison_month = scope["period"]
+            history_input = args.bank_statements[0]
+        elif args.command in _HISTORY_SCOPE_CHECKS and args.input:
+            history_input = args.input
+        else:
+            raise FinDataError("History periods require a transaction history input for bank patterns, spend or cash forecasting.")
+        history_source = Path(history_input).expanduser().resolve()
         if _collect_input_paths(args).count(str(history_source)) != 1:
             raise FinDataError("Provide a separate transaction history file for the multi-period review.")
         history_scopes = [
@@ -1373,6 +1388,10 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
             state = "included" if included_periods else ("scope_unverified" if "scope_unverified" in matches.values() else "outside_scope")
             counts[state] += 1
             if state == "included":
+                if args.command == "bank-patterns" and source == history_source:
+                    posted = parse_date(row.get("date"), fmt=args.date_format).isoformat()
+                    if posted[:7] not in included_periods:
+                        raise _ScopeInputMissing("Confirm that bank posting dates match the supplied periods.")
                 selected.append(row)
                 covered_periods.update(included_periods)
             elif state == "scope_unverified" and len(unknown) < 5:
@@ -1383,6 +1402,8 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
             **({"history_periods": [entry["period"] for entry in history_scopes]} if using_history else {}),
         })
         if using_history:
+            if args.command == "bank-patterns" and scope["period"] not in covered_periods:
+                raise _ScopeInputMissing("Supply current-period bank rows alongside the history.")
             missing_periods = sorted({entry["period"] for entry in history_scopes} - covered_periods)
             if missing_periods:
                 limitations.append({"kind": "check_history_scope_missing",
@@ -1609,8 +1630,6 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
         resolved.extend(map(str, _invoice_doc_paths(args)))
     if args.command == "operational-review" and args.evidence_packet and args.case_dir:
         resolved.append(str((Path(args.case_dir).expanduser() / "evidence-manifest.json").resolve()))
-    if args.command in {"bank-patterns", "bank-register", "cross-border-transfers"}:
-        resolved.extend(str(Path(path).expanduser().resolve()) for path in args.bank_statements)
     return resolved
 
 

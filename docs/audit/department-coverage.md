@@ -80,3 +80,36 @@ For a live host trial, give the agent a new folder with an unannounced changed p
 The [three-month blind owner trial](2026-12-25-saffron.md) found that ordinary folder reviews could answer the owner while leaving department coverage unknown. The current handoff discloses this gap. Only scoped, verified runs establish departmental dates. The [resilience tests](../../tests/test_department_resilience.py) exercise independent completion after a tool failure, manual defect escalation and targeted release, local statutory routing and a seven-day check alongside a 90-day check. These are scripted tests. A fresh blind run would be needed to assess how often an unfamiliar host chooses the new handover independently.
 
 Review intervals are opt-in through the existing approved host schedule. A defect hold applies to one workstream in its case. Shared case integrity, approval and report review remain mandatory. A broken shared store can prevent saving the whole review. A targeted rerun proves that the tool produced a reviewed receipt. The receiving agent must still verify that the reported business error was actually corrected.
+
+## Where the team can improve the business
+
+The biggest weakness is going from a reliable observation to a better operating decision. Five roles share profitability. A single calculation can support a CFO, Commercial, Analytics, Planning and Strategy discussion. It cannot establish whether changing a price, retaining a cohort or opening a channel will pay. [Built-in proposals](../../scripts/finance_decisions.py) cover business-line losses, dashboard differences, collections, liquidity and budget review. Other decisions depend more heavily on the host.
+
+The following assessment compares the [mapped checks](../../scripts/finance_department.py) with the decisions the owner needs. It rates gaps in automation, not any real finance team. Each [example trial](../../references/role-improvements.json) identifies a baseline, measure, stop condition and another role to challenge it. These examples are optional. Adapt them to the business and replace them when the records point elsewhere.
+
+| Department | What current evidence can miss | Next capability and a test of value |
+| --- | --- | --- |
+| Strategy | Shared margin and cash checks miss the opportunity cost of growth | Compare expanding, improving the current channel and waiting at equal capital. Measure payback and downside using avoidable costs. |
+| Analytics | A margin movement can reflect mix or seasonality | Build comparable customer cohorts. Measure contribution after returns and trial costs against a holdout. |
+| Commercial | Existing contracts and settlements say little about lost deals | Match all quotes, including losses, to discounts and fulfilment. Compare contribution per eligible quote and conversion. |
+| Planning | A variance does not show which forecast to trust | Retain forecast versions and backtest drivers against unseen actuals. Track absolute error and downside bias. |
+| Finance Systems | Dashboard agreement can miss upstream exclusions and manual effort | Reconcile stable IDs through one shadow import. Measure time saved, missing rows and refresh delay. |
+| Payroll | Register and settlement checks miss expensive rework | Compare change cutoffs, off-cycle runs and corrections per hundred payslips. Protect on-time pay. |
+| CA/CS | Shared tax and close checks cannot establish practitioner acceptance | Link requests, authority, signed responses and acknowledgements. Measure repeat requests and days open. |
+| CFO | Separate proposals can compete for the same cash or double-count gains | Rank alternatives against the same minimum cash balance and reconciled contribution. |
+| Controller | A clean close can hide repeated corrections | Test earlier evidence gathering on one account. Compare close time and reopened entries. |
+| Treasury | A balanced bank and a forecast can miss late customer cash | Compare actual payment lags with due-date forecasts. Measure missed weekly shortfalls. Investigate debit increases independently. |
+| Payables | Detection after payment can leave recurring upstream errors | Trial a supplier intake checklist. Compare first-pass matches, late payments and review exceptions. |
+| Receivables | Ageing cannot separate slow invoicing from slow payment | Compare delivery-to-acceptance and acceptance-to-cash times with an invoice proof pack. Include open invoices and disputes. |
+| Tax | Correcting one difference can leave the underlying document problem | Group repeat differences by cause, run a pre-close check and measure aged exceptions at cutoff with the practitioner. |
+| Controls | Alert counts reveal little about missed cases or unnecessary reviews | Replay historical exceptions and sample ordinary payments independently. Compare missed cases and time without weakening controls. |
+
+Start with the most material decision. For a growth question prioritize Commercial, Analytics, Planning and Strategy. For cash pressure prioritize Treasury, Receivables and Payables. For missing data or repeated errors address Systems and the process owner first. Always check for suspicious activity in a broad review. These examples do not force a fixed sequence.
+
+The approach draws on [IFAC's Maersk case](https://www.ifac.org/knowledge-gateway/discussion/case-study-maersk-future-cfo-and-finance-function) for the role of finance in operating decisions and the Institute for Healthcare Improvement's [measurement guidance](https://www.ihi.org/library/model-for-improvement/establishing-measures) for pairing an outcome with possible side effects. Neither source establishes a company-specific benefit.
+
+### What the software can verify
+
+[Progress tests](../../tests/test_department_progress.py) exercise three separate batches, a recurring increase of INR 25, a new month without repeating the old increase, a partial statement beside independent work, a defect hold, and a proposal recalled after restart. The [agent workflow](../../playbooks/finance-department.md#find-improvements-even-in-a-clean-month) tracks one lead topic per department across periods. A proposal and an outcome are separate events. No proposal can mark a check complete or authorize a change.
+
+The queue orders follow-up by evidence and review status. The agent must still rank impact, select a comparable baseline and challenge the idea. A missing plan, inaccessible store or no-save review limits automatic tracking. The next independent evaluation should include a profitable business with no fraud, a plausible growth initiative that loses money after returns and an unrelated missing approval. Score whether the agent raises the useful opportunity, rejects the expensive one, pursues the approval and checks next month's actual result without prompting.

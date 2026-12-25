@@ -69,6 +69,8 @@ TAX_COUNTRIES = {"purchase_gst": "IN", "sales_gst": "IN", "tds": "IN",
                  "uk_statutory": "UK", "uae_statutory": "AE", "us_statutory": "US"}
 # New checks must be selected explicitly in recurring approvals.
 EXPLICIT_MODULES = {
+    "bank_patterns": Module("bank-patterns", ("bank_statements",), ("bank_coverage", "return_expectations", "owned_accounts"),
+                            options=("positive_means", "transfer_days"), use_month_end=True),
     "marketplace": Module("fpa-audit", ("orders", "settlements")),
     "delivery_billing": Module("discrepancies", ("invoice_lines", "goods_receipts"), ("invoices", "rate_cards", "po_lines")),
 }
@@ -99,6 +101,8 @@ _REPEATED_WORKSTREAMS = {"bank_to_books", "purchase_gst", "sales_gst", "tds"}
 
 # Counts come from the check receipts. Never treat the number of rows as proof of settlement.
 _REVIEW_COUNTS = {
+    "bank_patterns": {"posted_bank_movements": "posted movements", "return_cases_reviewed": "return cases",
+                      "recurring_comparisons": "recurring debit comparisons", "transfer_refs_checked": "transfer references"},
     "marketplace": {"marketplace_orders_rows": "order rows", "marketplace_settlements_rows": "settlement rows"},
     "delivery_billing": {"invoice_lines": "invoice lines", "goods_receipts": "delivery rows"},
     **{name: {field: field.replace("_", " ") + " rows" for field in ON_DEMAND[name].optional}
@@ -579,7 +583,7 @@ class FinanceClose:
             flags.extend(("--flag-underpricing", "--flag-underbilled-delivery"))
         if spec.use_month_end:
             flags.extend(("--as-of-date", self.ending.isoformat()))
-        if name == "cash" and "positive_means" not in options:
+        if name in {"cash", "bank_patterns"} and "positive_means" not in options:
             return {"status": "waiting_for_evidence", "missing": ["positive_means"]}
         if not preview and name == "controller" and (cash := self.checked_cash()) is not None:
             flags.extend(("--bank-closing-cash", cash))

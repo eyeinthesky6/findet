@@ -79,6 +79,18 @@ def _note(case: FinanceDecisions, args: argparse.Namespace) -> dict[str, Any]:
              "next_check": args.next_check.strip(), "evidence": case.evidence(args.evidence_id)}
     if args.kind in ("observation", "outcome") and not event["evidence"]:
         raise FinDataError("Link at least one registered source to an observation or outcome.")
+    trial = {field: getattr(args, field, "").strip() for field in ("baseline", "metric", "stop_if")}
+    if any(trial.values()) or (args.kind == "proposal" and args.topic in {"improvement/" + role for role in ROLES}):
+        if args.kind != "proposal" or not all(trial.values()) or not (
+                event["owner"] and event["next_check"] and args.review_on):
+            raise FinDataError("Give a trial proposal a baseline, metric, stop condition, owner, next check and review date.")
+        if args.topic.startswith("improvement/") and args.topic.split("/", 1)[1] not in ROLES:
+            raise FinDataError("Use improvement/<role> with a role from the department catalog.")
+        for field, value in trial.items():
+            if len(value) > 600 or len(value.splitlines()) != 1:
+                raise FinDataError("Keep each trial field to one short line.")
+            _check_non_accusatory(value, field)
+        event["trial"] = trial
     if args.kind == "proposal":
         if args.basis == "case_evidence" and not event["evidence"]:
             raise FinDataError("Link a registered source for a case-based proposal.")
@@ -387,6 +399,8 @@ def main() -> int:
             continue
         p.add_argument("--kind", choices=NOTES if command == "note" else CHOICES, required=True)
         if command == "note":
+            for field in ("baseline", "metric", "stop-if"):
+                p.add_argument("--" + field, default="")
             p.add_argument("--basis", choices=("practice", "hypothesis", "case_evidence"))
             p.add_argument("--perspective", nargs=2, action="append", metavar=("ROLE", "VIEW"))
             p.add_argument("--step", nargs=2, action="append", metavar=("BASIS", "TEXT"),

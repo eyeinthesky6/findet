@@ -1,0 +1,100 @@
+{
+  "cfo": {
+    "baseline": "Minimum available cash and contribution by initiative against the owner's floor.",
+    "trial": "Compare staging one discretionary investment with funding it in full and doing nothing.",
+    "metric": "Incremental contribution per unit of peak cash committed over the same horizon.",
+    "stop_if": "The downside breaches the cash floor or puts committed payments at risk.",
+    "partner": "treasury"
+  },
+  "controller": {
+    "baseline": "Close dates, repeat corrections and late evidence by source.",
+    "trial": "Try a pre-close evidence check for one high-rework account.",
+    "metric": "Days to close and reopened entries versus comparable closes.",
+    "stop_if": "Reopened entries rise or any review is skipped.",
+    "partner": "finance-systems"
+  },
+  "treasury": {
+    "baseline": "Dated forecast snapshots, settled receipts and cash obligations.",
+    "trial": "Shadow-test a receipt schedule based on actual customer payment lags.",
+    "metric": "Worst weekly cash shortfall missed versus the current forecast.",
+    "stop_if": "The alternative hides an obligation or increases missed shortfalls.",
+    "partner": "planning"
+  },
+  "payables": {
+    "baseline": "Invoice receipt, exception, approval, due and settlement dates by supplier.",
+    "trial": "Pilot a submission checklist with one high-rework supplier.",
+    "metric": "First-pass match rate and time to approval versus similar invoices.",
+    "stop_if": "Late payments rise or any duplicate or approval check is bypassed.",
+    "partner": "controls"
+  },
+  "receivables": {
+    "baseline": "Delivery, invoice acceptance, dispute and cleared receipt dates by customer.",
+    "trial": "Test proof of delivery with the initial invoice for one customer group.",
+    "metric": "Median days from delivery to cleared cash versus similar terms, including open items separately.",
+    "stop_if": "Disputes increase or unpaid invoices age faster.",
+    "partner": "commercial"
+  },
+  "payroll": {
+    "baseline": "Approved changes, cutoff times, corrections and off-cycle pay runs.",
+    "trial": "Rehearse a pre-cutoff changes review for one pay cycle.",
+    "metric": "Corrections per hundred payslips and hours of rework versus prior cycles.",
+    "stop_if": "Pay is delayed, access widens or corrections increase.",
+    "partner": "controller"
+  },
+  "tax": {
+    "baseline": "Recurring reconciliation differences by source, age and practitioner disposition.",
+    "trial": "Dry-run a pre-close document check for one repeated mismatch.",
+    "metric": "Unresolved items at cutoff and rework hours versus like periods.",
+    "stop_if": "Any eligible item is excluded or a deadline is put at risk.",
+    "partner": "ca-cs"
+  },
+  "ca-cs": {
+    "baseline": "Request, response, evidence and acceptance dates for practitioner queries.",
+    "trial": "Try one indexed evidence pack for a recurring request after checking authority.",
+    "metric": "Repeat requests and days to documented closure versus prior cycles.",
+    "stop_if": "Necessary review is bypassed or unrelated data would be shared.",
+    "partner": "controller"
+  },
+  "commercial": {
+    "baseline": "Quotes, discounts, wins, fulfilment costs, returns and settlement by segment.",
+    "trial": "Replay a different discount band on comparable deals with downside conversion scenarios.",
+    "metric": "Contribution per eligible quote after returns versus current terms.",
+    "stop_if": "Conversion risk erases the gain or existing terms would be affected.",
+    "partner": "analytics"
+  },
+  "analytics": {
+    "baseline": "Customer cohorts with acquisition cost, repeat orders, refunds and contribution.",
+    "trial": "Test a retention idea on a small eligible cohort against a comparable holdout.",
+    "metric": "Incremental contribution per eligible customer net of trial cost.",
+    "stop_if": "Returns or complaints rise or comparison groups are no longer comparable.",
+    "partner": "commercial"
+  },
+  "planning": {
+    "baseline": "Dated forecasts, volume, price, mix and actuals across like periods.",
+    "trial": "Backtest a volume-driven forecast against the current method on unseen months.",
+    "metric": "Absolute forecast error and direction of bias by month.",
+    "stop_if": "Downside misses worsen or future data enters the forecast.",
+    "partner": "treasury"
+  },
+  "strategy": {
+    "baseline": "Incremental costs, capacity, retention and cash cycle by channel.",
+    "trial": "Compare a capped channel expansion with improving the current channel and waiting.",
+    "metric": "Time to cash payback and downside contribution at equal capital.",
+    "stop_if": "Payback exceeds the owner's horizon or core service deteriorates.",
+    "partner": "cfo"
+  },
+  "controls": {
+    "baseline": "Reviewed alerts, confirmed exceptions, ordinary explanations and review time.",
+    "trial": "Replay an extra corroboration check on historical alerts and a sample of unflagged payments.",
+    "metric": "Exceptions found and missed per review hour versus existing controls.",
+    "stop_if": "Known cases are missed or required checks would be weakened.",
+    "partner": "payables"
+  },
+  "finance-systems": {
+    "baseline": "Source versions, manual edits, refresh delays and failed reconciliations.",
+    "trial": "Shadow-run one repeated import with control totals and a rollback copy.",
+    "metric": "Manual minutes saved per refresh and mismatches versus the original report.",
+    "stop_if": "A total differs, provenance is lost or access would expand.",
+    "partner": "controller"
+  }
+}

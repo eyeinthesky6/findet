@@ -60,7 +60,8 @@ _FIXES = {
     "ambiguous_owner_number": "Write the currency before the amount, or set \"currency\" to \"not stated\" if the records do not state one.",
     "false_clearance_with_gaps": "Say what was checked and what was not, instead of giving an overall all-clear.",
     "owner_text_format": "Use plain sentences without tables, quotes, code blocks or links.",
-    "evidence_integrity": "The original file changed after it was registered. Check which version is right and register it under a new name.",
+    "evidence_integrity": "A record behind this answer changed after it was registered. Check which version is right. Then use the corrected file under a new name, "
+                          "or register it with case_manager.py add-evidence --corrected-version.",
     "unsupported_status": "Only say paid, settled, filed or submitted beside a figure from the bank, payment or filing record that shows it.",
     "accusatory_language": "State the observation, such as a missing record or an unusual payment, and the check to make.",
     "unbound_decision": "Write it as your suggestion, not as something the owner decided.",
@@ -118,22 +119,13 @@ def _internal_wording(text: str) -> list[str]:
 
 
 def _case(request: Row, root: Path, records: Path) -> Path:
-    slug = re.sub(r"[^a-z0-9]+", "-", str(request["business"]).casefold()).strip("-")[:40] or "company"
     months = figures.months_in(str(request["period"]))
     period = months[0] if len(months) == 1 else f"{months[0]} to {months[-1]}"
-    case_id = cases._validate_case_id(f"{slug}-{months[0]}" + (f"-to-{months[-1]}" if len(months) > 1 else ""))
-    case = workspace_write_path(request.get("case_dir") or root / "findet-cases" / case_id, within=root)
-    if (case / "evidence-manifest.json").exists():
-        meta = cases.read_json(case / "evidence-manifest.json")["case_meta"]
-        if meta["business"].casefold() != str(request["business"]).casefold():
-            raise FinDataError(f"The case {case.name} belongs to {meta['business']}. Use that name, or a \"case_dir\" for this business.")
-        if months[0] not in figures.months_in(str(meta.get("period") or "")):
-            raise FinDataError(f"The case {case.name} covers {meta.get('period')}. Leave out \"case_dir\" to use the case for {period}.")
-        return case
-    cases.cmd_init(cases.build_parser().parse_args([
-        "init", "--case-dir", str(case), "--case-id", case.name, "--title", "Owner questions", "--period", period,
-        "--business", str(request["business"]), "--concern", str(request["question"]), "--objective", str(request["question"]),
-        "--authorized-root", str(records)]))
+    case = cases.company_case(root, str(request["business"]), period, question=str(request["question"]), records=records,
+                              case_dir=request.get("case_dir") or "")
+    meta = cases.read_json(case / "evidence-manifest.json")["case_meta"]
+    if months[0] not in figures.months_in(str(meta.get("period") or "")):
+        raise FinDataError(f"The case {case.name} covers {meta.get('period')}. Leave out \"case_dir\" to use the case for {period}.")
     return case
 
 
@@ -266,7 +258,9 @@ def run(request: Row) -> Row:
                                        earlier_problems=problems)
     notes += [w["detail"] for w in checked.get("warnings", []) if w.get("advice")]
     if not checked["passed"]:
-        return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(checked["errors"]), "figures": shown, "working": working_shown,
+        # With no usable figure there is no source to register either. The figure's own message says what to do.
+        faults = [e for e in checked["errors"] if e["kind"] != "empty_owner_evidence"] or checked["errors"]
+        return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(faults), "figures": shown, "working": working_shown,
                 **({"check": notes} if notes else {}), "next": "Change the request file for every point above, then run the same command once more."}
     with cases.dir_lock(case):
         asked_before = cases.record_user_input(case, kind="request", text=asked["question"], request_key="answer-" + key)

@@ -1,8 +1,38 @@
 # Execution plan and gates
 
+## Faster, evidence-based department reviews
+
+On `feat/department-coverage` from `88bbf19` measure the 14-role restart, batch the existing scoped memory reads and verify isolation under bad or stale evidence. Check price and volume explanations against comparable units, tighten receipt handling and load detailed guidance only when needed. Keep company authority and existing case formats intact.
+
+## Investigation history for ordinary and scoped cases
+
+On `feat/department-coverage` from `f5cf2d4` reuse the case journal, evidence manifest, review events and handoff. Bind native checks to their original inputs, surface missing checks and open investigations on restart, and keep individual work separate from department sign-off. Test changed sources, damaged output, isolation and read-only retrieval. Preserve unverified older records without inventing historical evidence.
+
+## Company-specific review timing
+
+On `feat/department-coverage` from `a36c31b` reuse recurring interval parsing and saved check receipts. Guide agents to choose review frequency from company risk and data availability, test mixed intervals after restart and preserve existing scheduling approvals.
+
+## Progressive department reviews and business improvements
+
+On `feat/department-coverage` from `4025a90` extend the existing coverage scan and receipts to resume bounded batches, include the native bank-pattern review, and separate opportunities from check dates. Reuse scoped company memory for proposals and outcomes, preserve old approvals and test restarts, empty inputs, defects and company boundaries. Leave actual business changes with the authorized owner.
+
+## On-demand business process reviews
+
+Continue on `feat/department-coverage` from `6e2925c`. Extend the existing business-flow hypothesis planner with reviewed data packs, local mappings and evidence gaps. Route two existing checks through the monthly close, retain approval scope, test multiple activities and damaged packs in the installed skill. Keep source discovery with the host. Defer running external code and publishing private changes.
+
+## Cross-country review and recovery
+
+On `feat/department-coverage` above `8489945`, scoped monthly work now shares the close and history across jurisdictions. The [approved host tick](../playbooks/recurring-finance-operations.md) supports company intervals. The [handover](../playbooks/finance-department.md#report-a-defect-and-hand-over-work) isolates broken checks and requires a verified repair. See the [coverage audit](audit/department-coverage.md) for the comparison, test evidence and limits. Next, measure independent use of the new workflow on an unfamiliar business and verify the target host schedule with explicit authorization.
+
+## Department coverage and suspicious transactions
+
+On `feat/department-coverage` from `d9f8189`, reuse the role catalog, case journal, close runner and investigation playbooks. Show due, incomplete and unavailable checks per role. Test a first review, changed evidence, a fresh process and a suspicious payment alongside an ordinary explanation. Preserve historical receipts and recheck work without a verifiable input history. Keep company rules private. Leave scheduled scopes and external actions under their existing approvals. See the [package comparison](audit/department-coverage.md).
+
+The [three-month Saffron exercise](audit/2026-12-25-saffron.md) on `feat/department-coverage` tested integrated build `8a9cecf`. The ordinary folder path saved answers and deliverables but no department receipts. The handoff now discloses untracked coverage. Next, retain evidence-backed check history for supported work on ordinary folder cases without guessing company identity or creating a duplicate case. Verify source changes and month and company boundaries in a fresh uncoached run.
+
 ## Owner outcomes and repeatability
 
-The [Business Bench founder trial](audit/2026-12-17_business-bench.md) on `codex/finance-simulator-plan` tested FinDet `fa3e980`. Codex played the founder across three invoice deliveries and a read-only return. Repeat on an unseen seed with private storage from the start, explicit date sources and measured retries. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
+The [first Business Bench trial](audit/2026-12-17_business-bench.md), [Hermes follow-up](audit/2026-12-17_hermes-business-bench.md) and [Friday repeat](audit/2026-12-25_hermes-continuation.md) tested FinDet `fa3e980`. The repeat is recorded on `codex/hermes-trial-verification`. On the next candidate, use fresh records and check whether every material exception survives a restart, both handoff versions can be recovered and the review covers the exact advice delivered. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).
 
 Use the [three-month acceptance exercise](audit/2026-12-17_business-months.txt) to check what the owner receives and what the next agent can recover. Repeat on a frozen candidate before making release claims.
 

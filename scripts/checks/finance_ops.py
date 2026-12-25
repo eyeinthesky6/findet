@@ -12,11 +12,14 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from checks import CASH_TIMING_REVISION as CASH_TIMING_REVISION
 from checks.expense_heads import NON_EXPENSE_KINDS, expense_entry_kind, summarize_expense_heads
+from checks.spend_channels import is_petty_cash_row
 from finmath import (
     FinDataError,
     decimal_median,
     detect_prompt_injection_markers,
+    first_supplied,
     fmt_report_amount,
     is_credit_or_reversal,
     is_petty_cash,
@@ -24,6 +27,7 @@ from finmath import (
     ledger_scope,
     make_check_result,
     make_citation,
+    normalize_id,
     normalize_name,
     parse_date,
     parse_decimal,
@@ -36,7 +40,16 @@ from finmath import (
 from jurisdictions import review_jurisdiction_match
 from profile_manager import validate_recipe_doc
 
-CASH_TIMING_REVISION = 1
+_DIRECTION_FIELDS = ("direction", "cashflow_type", "txn_type", "dc", "dr_cr")
+_MONEY_IN_LABELS = frozenset({
+    "in", "inflow", "money in", "cash in", "paid in", "payment in", "transfer in", "incoming", "c", "cr", "credit", "bank giro credit",
+    "receipt", "received", "money received", "payment received", "ar receipt", "sales receipt", "customer payment", "collection", "deposit",
+})
+_MONEY_OUT_LABELS = frozenset({
+    "out", "outflow", "money out", "cash out", "paid out", "payment out", "transfer out", "outgoing", "d", "dr", "debit", "direct debit",
+    "payment", "paid", "money paid", "payment made", "ap payment", "supplier payment", "vendor payment", "card payment", "card purchase",
+    "bill payment", "standing order", "disbursement", "withdrawal", "cash withdrawal", "expense", "payroll", "tax",
+})
 _INDIA_RULES = Path(__file__).resolve().parents[2] / "references" / "india-statutory-guardrails.json"
 
 _OPEN_AP_TOKENS = frozenset(
@@ -200,7 +213,7 @@ def check_finance_ops_summary(
             row.get("direction") or row.get("cashflow_type") or row.get("txn_type")
             or row.get("dc") or row.get("dr_cr") or row.get("ledger_side") or row.get("type") or ""
         ).strip().upper()
-        is_inflow_receipt = direction in {
+        is_inflow_receipt = _cash_direction(row)[0] == "in" or direction in {
             "IN", "INFLOW", "RECEIPT", "CUSTOMER_PAYMENT", "SALES_RECEIPT",
             "COLLECTION", "CR", "CREDIT", "DEPOSIT", "AR", "AR_RECEIPT",
         } or bool(not direction and row.get("customer_name") and not row.get("vendor_name"))
@@ -216,7 +229,7 @@ def check_finance_ops_summary(
 
         pmode = str(row.get("payment_mode") or "").strip().lower()
         is_cash_mode = bool(re.search(r"\bcash\b", pmode)) or (
-            not pmode and is_petty_cash(vname, row.get("memo"), row.get("record_type"))
+            not pmode and (is_petty_cash(row.get("memo"), row.get("record_type")) or is_petty_cash_row(row))
         )
         if not is_rev and amt > Decimal("0") and is_cash_mode:
             entity, _ = ledger_scope(row)
@@ -1059,7 +1072,23 @@ def check_declarative_rules(
     )
 
 
-def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: bool) -> Decimal:
+def _cash_direction(row: dict[str, Any]) -> tuple[str, str]:
+    """Return "in", "out" or "" plus the label as written. The first readable label decides."""
+    written = ""
+    for field in _DIRECTION_FIELDS:
+        raw = str(row.get(field) or "").strip()
+        label = re.sub(r"[\W_]+", " ", raw).strip().lower()
+        if label in _MONEY_IN_LABELS:
+            return "in", raw
+        if label in _MONEY_OUT_LABELS:
+            return "out", raw
+        written = written or raw
+    side = str(row.get("ledger_side") or "").strip().upper()
+    return {"AR": "in", "AP": "out"}.get(side, ""), written
+
+
+def _credit_less_debit(row: dict[str, Any]) -> Decimal | None:
+    """Read separate credit and debit columns, or None when the amount column has to be used."""
     credit_raw = row.get("credit_amount")
     debit_raw = row.get("debit_amount")
     cr_txt = str(credit_raw if credit_raw is not None else "").strip()
@@ -1069,35 +1098,107 @@ def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: boo
         dr = parse_optional_decimal(dr_txt, "debit_amount")
         if cr != Decimal("0") or dr != Decimal("0") or str(row.get("amount") or "").strip() == "":
             return cr - dr
-    amt = parse_decimal(row.get("amount"), field_name="amount")
-    direction = (
-        str(
-            row.get("direction")
-            or row.get("cashflow_type")
-            or row.get("txn_type")
-            or row.get("dc")
-            or row.get("dr_cr")
-            or ""
+    return None
+
+
+def _require_readable_directions(rows: list[dict[str, Any]]) -> None:
+    """Stop when an unsigned amount cannot be read as money in or money out."""
+    unclear: list[tuple[Decimal, str]] = []
+    paid_out: list[Decimal] = []
+    for row in rows:
+        if _credit_less_debit(row) is not None:
+            continue
+        direction, label = _cash_direction(row)
+        amount = parse_decimal(row.get("amount"), field_name="amount")
+        if direction == "out" and amount:
+            paid_out.append(amount)
+        elif not direction:
+            unclear.append((amount, label or "(blank)"))
+    # The export carries its own signs when money out is negative. Payments shown as positive rule that out.
+    if any(amount < 0 for amount in [*paid_out, *(amount for amount, _ in unclear)]) and not any(amount > 0 for amount in paid_out):
+        return
+    labels = sorted({label for amount, label in unclear if amount > 0})
+    if labels:
+        shown = ", ".join(repr(label) for label in labels[:8]) + (" and others" if len(labels) > 8 else "")
+        raise FinDataError(
+            f"Which of these labels mean money in, and which mean money out: {shown}? "
+            "Set direction to inflow or outflow for those rows, or supply signed amounts."
         )
-        .strip()
-        .lower()
-    )
+
+
+def _infer_cashflow_signed_amount(row: dict[str, Any], default_all_outflows: bool) -> Decimal:
+    net = _credit_less_debit(row)
+    if net is not None:
+        return net
+    amt = parse_decimal(row.get("amount"), field_name="amount")
+    direction, _ = _cash_direction(row)
     rtype_norm = re.sub(r"[\s-]+", "_", str(row.get("record_type") or row.get("doc_type") or "").strip().lower())
     is_rev_doc = rtype_norm in {"credit_note", "cn", "reversal", "refund"}
     incoming = amt.copy_abs()
     outgoing = incoming.copy_negate()
-    if direction in {"inflow", "in", "receipt", "collection", "cr", "credit", "deposit", "ar_receipt"}:
+    if direction == "in":
         return outgoing if is_rev_doc else incoming
-    if direction in {"outflow", "out", "disbursement", "payment", "dr", "debit", "withdrawal", "ap_payment", "expense", "payroll", "tax"}:
-        return incoming if is_rev_doc else outgoing
-    side = str(row.get("ledger_side") or "").strip().upper()
-    if side == "AR":
-        return outgoing if is_rev_doc else incoming
-    if side == "AP":
+    if direction == "out":
         return incoming if is_rev_doc else outgoing
     if default_all_outflows and amt > Decimal("0") and not is_credit_or_reversal(row, amt):
         return outgoing
     return amt
+
+
+def _open_party(row: dict[str, Any]) -> str:
+    """Identify the supplier or customer, or return blank when neither is stated."""
+    code = first_supplied(row, "vendor_id", "supplier_id", "customer_id", "party_id")
+    if code is not None:
+        return f"ID:{str(code).strip().upper()}"
+    return normalize_name(str(first_supplied(row, "vendor_name", "supplier_name", "customer_name", "party_name") or ""))
+
+
+def _net_open_credits(items: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], Decimal, list[dict[str, Any]]]:
+    """Take credit notes off the same party's open items, named invoice first and then earliest due.
+
+    Returns the remaining items, the amount taken off, and credits with an amount left over.
+    """
+    bills = [dict(item) for item in items if not item["is_credit"] and item["amount"] > 0]
+    used = Decimal("0")
+    left_over: list[dict[str, Any]] = []
+    for credit in items:
+        remaining = abs(credit["amount"])
+        if not credit["is_credit"] or not remaining or credit["side"] == "UNKNOWN":
+            continue
+        party = _open_party(credit["row"])
+        reference = normalize_id(first_supplied(credit["row"], "invoice_ref", "against_invoice", "original_invoice_no") or "")
+        matches = [bill for bill in bills if party and bill["side"] == credit["side"] and _open_party(bill["row"]) == party]
+        matches.sort(key=lambda bill: (
+            not reference or reference not in {normalize_id(bill["row"].get(key) or "") for key in ("invoice_id", "invoice_no")},
+            bill["due_date"],
+        ))
+        for bill in matches:
+            taken = min(remaining, bill["amount"])
+            bill["amount"] -= taken
+            remaining -= taken
+            used += taken
+        if remaining:
+            left_over.append({**credit, "amount": remaining})
+    return [bill for bill in bills if bill["amount"] > 0], used, left_over
+
+
+def _observed_days(dates: list[date], ref_date: date) -> int:
+    """Count the days the payments cover, including the days that follow the last regular payment.
+
+    Rent paid on the 1st of three months covers three months, not the 60 days between the
+    first and last payment. The allowance never exceeds a gap already seen in the history, or
+    the days that exist between the start of the first month and the forecast date.
+    """
+    days = sorted(set(dates))
+    gaps = sorted((later - earlier).days for earlier, later in zip(days, days[1:]))
+    span = (days[-1] - days[0]).days
+    if not gaps:
+        return 0
+    usual = gaps[-1]
+    if len(gaps) > 1 and gaps[-2] * 5 < usual * 4:
+        usual = gaps[-2]  # One long gap is an exception, not the payment rhythm.
+    available = (days[0].day - 1) + max(0, (ref_date - days[-1]).days) + 1
+    return max(7, span + min(usual, available))
 
 
 def _simulate_cashflow_schedule(
@@ -1185,6 +1286,14 @@ def _simulate_cashflow_schedule(
             first_neg_week = w_entry
 
     return (min_bal if min_bal is not None else start_cash), min_week, first_neg_week, min_week_rows, schedule
+
+
+def _withhold_balances(schedule: list[dict[str, Any]], scenarios: dict[str, dict[str, Any]]) -> None:
+    """Show weekly amounts as unknown. Level balances would look like safe cash."""
+    for week in schedule:
+        week.update(dict.fromkeys(("opening_cash", "projected_inflows", "projected_outflows", "closing_cash")))
+    for scenario in scenarios.values():
+        scenario.update(dict.fromkeys(scenario))
 
 
 def cash_outlook(weeks: list[dict[str, Any]], floor: Decimal, currency: str) -> dict[str, Any]:
@@ -1295,6 +1404,9 @@ def check_cfo_cashflow_forecast(
             }
         )
 
+    if not default_all_outflows:
+        _require_readable_directions([row for _, row in eligible_transactions])
+
     parsed_txns: list[dict[str, Any]] = []
     max_seen_dt: date | None = None
     for dt, row in eligible_transactions:
@@ -1324,7 +1436,8 @@ def check_cfo_cashflow_forecast(
             due_dt = parse_date(due_raw, field_name="open_invoice.due_date", fmt=date_format)
         else:
             due_dt = inv_dt + timedelta(days=30)
-            cf_assumed_due += 1
+            # Credits are set against open items, so their own due date does not matter.
+            cf_assumed_due += not (amt <= Decimal("0") or is_credit_or_reversal(row, amt))
         cur = resolve_currency(row, default_currency)
         side, side_inferred = _resolve_open_item_side(row)
         collection_date = due_dt
@@ -1428,18 +1541,33 @@ def check_cfo_cashflow_forecast(
 
         tot_in = sum(m_in.values(), Decimal("0"))
         tot_out = sum(m_out.values(), Decimal("0"))
-        if cur_txns:
-            c_min = min(t["date"] for t in cur_txns)
-            c_max = max(t["date"] for t in cur_txns)
-            obs_days = max(7, (c_max - c_min).days + 1)
-        else:
-            obs_days = 7
+        obs_days = _observed_days([t["date"] for t in cur_txns], ref_date) if cur_txns else 0
         obs_weeks = Decimal(obs_days) / 7
-        weekly_in = quantize_money(Fraction(tot_in) * 7 / obs_days, cur)
-        weekly_out = quantize_money(Fraction(tot_out) * 7 / obs_days, cur)
+        weekly_in = quantize_money(Fraction(tot_in) * 7 / obs_days, cur) if obs_days else Decimal("0")
+        weekly_out = quantize_money(Fraction(tot_out) * 7 / obs_days, cur) if obs_days else Decimal("0")
         weekly_net_burn = weekly_out - weekly_in
-
-        cur_open = [o for o in parsed_open if o["currency"] == cur and not o["is_credit"] and o["amount"] > Decimal("0")]
+        pace_unknown = bool(cur_txns) and not obs_days
+        all_open = [o for o in parsed_open if o["currency"] == cur]
+        use_open_schedule = any(not o["is_credit"] and o["amount"] > Decimal("0") for o in all_open)
+        history_gap = (f"The {cur} history has payments on one date only, so weekly cash use and runway are unknown. "
+                       "Supply at least two months of bank history.") if pace_unknown else None
+        if history_gap and not use_open_schedule:  # Dated open items do not rest on the history.
+            coverage.append({"kind": "cash_history_too_short", "currency": cur, "detail": history_gap})
+        cur_open, credit_used, credit_left = _net_open_credits(all_open)
+        if credit_used:
+            coverage.append({
+                "kind": "open_credits_netted", "currency": cur, "amount": fmt_report_amount(credit_used, cur),
+                "detail": f"Credit notes of {cur} {fmt_report_amount(credit_used, cur)} are taken off the same party's open items, "
+                          "using the named invoice first and then the earliest due. Confirm that they can be used this way.",
+            })
+        if credit_left:
+            left_total = sum((o["amount"] for o in credit_left), Decimal("0"))
+            coverage.append({
+                "kind": "open_credits_left_out", "currency": cur, "amount": fmt_report_amount(left_total, cur),
+                "detail": f"{len(credit_left)} credit note(s) with {cur} {fmt_report_amount(left_total, cur)} unused have no matching "
+                          "open item for the same party, so the forecast leaves that amount out. Confirm how they will be settled.",
+                "citations": [make_citation(o["row"]) for o in credit_left[:6]],
+            })
         overdue_ar = Decimal("0")
         overdue_ap = Decimal("0")
         upcoming_ar = Decimal("0")
@@ -1507,14 +1635,16 @@ def check_cfo_cashflow_forecast(
             )
 
         historical_summary[cur] = {
-            "forecast_basis": "dated_open_items" if cur_open else "historical_average",
+            "forecast_basis": "dated_open_items" if use_open_schedule else "historical_average",
             "total_inflows": fmt_report_amount(tot_in, cur),
             "total_outflows": fmt_report_amount(tot_out, cur),
+            "observed_days": obs_days,
             "observed_weeks": str(obs_weeks.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
-            "weekly_avg_inflow": fmt_report_amount(weekly_in, cur),
-            "weekly_avg_outflow": fmt_report_amount(weekly_out, cur),
-            "weekly_net_burn": fmt_report_amount(weekly_net_burn, cur),
+            "weekly_avg_inflow": None if pace_unknown else fmt_report_amount(weekly_in, cur),
+            "weekly_avg_outflow": None if pace_unknown else fmt_report_amount(weekly_out, cur),
+            "weekly_net_burn": None if pace_unknown else fmt_report_amount(weekly_net_burn, cur),
             "runway_weeks": str(runway_weeks) if runway_weeks is not None else None,
+            **({"runway_unknown_reason": history_gap} if history_gap else {}),
             "open_ar_upcoming": fmt_report_amount(upcoming_ar, cur),
             "open_ap_upcoming": fmt_report_amount(upcoming_ap, cur),
             "open_ar_overdue_excluded": fmt_report_amount(overdue_ar, cur),
@@ -1523,7 +1653,6 @@ def check_cfo_cashflow_forecast(
         }
 
         # Build 13-week rolling forecast schedule + AR stress tests via shared simulator
-        use_open_schedule = bool(cur_open)
         min_bal, min_week, first_neg_week, min_week_rows, schedule = _simulate_cashflow_schedule(
             currency=cur,
             start_cash=start_cash,
@@ -1582,6 +1711,9 @@ def check_cfo_cashflow_forecast(
                 "detail": f"Supply the {cur} bank balance on {ref_date.isoformat()} to estimate available cash. "
                           f"Use {cur} 0 only if the balance was zero.",
             })
+            if pace_unknown and not use_open_schedule:
+                _withhold_balances(schedule, stress_scenarios[cur])
+                continue
             for week in schedule:
                 week.pop("dated_closes", None)
                 week["cumulative_net_movement"] = week["closing_cash"]
@@ -1589,6 +1721,10 @@ def check_cfo_cashflow_forecast(
             for scenario in stress_scenarios[cur].values():
                 scenario["lowest_cumulative_net_movement"] = scenario["trough_closing_cash"]
                 scenario.update(trough_closing_cash=None, trough_week=None, first_negative_week=None, breaches_zero=None)
+            continue
+
+        if pace_unknown and not use_open_schedule and start_cash >= max(cash_buffer, Decimal("0")):
+            _withhold_balances(schedule, stress_scenarios[cur])
             continue
 
         outlook = cash_outlook(schedule, cash_buffer, cur)

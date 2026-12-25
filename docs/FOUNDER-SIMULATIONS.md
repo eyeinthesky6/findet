@@ -2,7 +2,7 @@
 
 Can an owner ask a simple question, act on the answer and come back later to find out what changed? Test that with records supplied by a simulator. Start with [Business Bench](https://github.com/erphq/business-bench). Keep every simulator and grader in development only.
 
-**Status · 17 December 2026.** The [first Business Bench trial](audit/2026-12-17_business-bench.md) tests the supplier invoice backlog. Keep the [eight-business exercise](audit/2026-12-17_business-months.txt) as a regression check. Both use scheduled evidence. Neither demonstrates what would have happened if the owner had made a different decision.
+**Status · 25 December 2026.** The [first invoice trial](audit/2026-12-17_business-bench.md) and [Hermes trials](audit/2026-12-17_hermes-business-bench.md) covered two invoice backlogs, a month-end close and a margin decline. The [Friday repeat](audit/2026-12-25_hermes-continuation.md) checks whether another session can recover the team’s instructions. Keep Business Bench as a development test alongside the [eight-business exercise](audit/2026-12-17_business-months.txt). Both use scheduled evidence. Neither establishes what a different owner decision would have changed.
 
 ## Who does what
 

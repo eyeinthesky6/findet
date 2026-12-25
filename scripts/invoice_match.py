@@ -9,7 +9,8 @@ Decimal comparisons, and journaled outputs for review grounding.
 Statuses per invoice: matched | on_hold (price/quantity exceptions) |
 no_po (no line matched a PO line) | partial (some lines matched).
 Receipt quantities only count posted, non-reversed receipts when a
-status/reversed_on column is present.
+status/reversed_on column is present. Billed quantities add up across the
+invoices in the batch, in file order, so one delivery cannot support two bills.
 """
 from __future__ import annotations
 
@@ -95,14 +96,21 @@ def match_invoices(
                 received_by_po_line[key] = received_by_po_line.get(key, Decimal("0")) + qty
 
     po_index: list[dict[str, Any]] = []
+    ordered: dict[tuple[str, str], list[Decimal | None]] = {}
     for row in po_lines:
-        po_index.append({
+        entry_po: dict[str, Any] = {
             "po_id": str(_pick(row, "po_id", "po", "order_id") or ""),
             "line": str(_pick(row, "line", "line_no") or ""),
             "description": str(_pick(row, "description", "item", "sku") or ""),
             "qty": _dec(_pick(row, "qty", "quantity", "ordered_qty")),
             "unit_price": _dec(_pick(row, "unit_price", "price", "rate")),
-        })
+        }
+        # Lines without a number stay separate, so their quantities are never mixed.
+        entry_po["key"] = (entry_po["po_id"], entry_po["line"] or f"row {len(po_index) + 1}")
+        ordered.setdefault(entry_po["key"], []).append(entry_po["qty"])
+        po_index.append(entry_po)
+    billed: dict[tuple[str, str], Decimal] = {}
+    billed_by: dict[tuple[str, str], list[str]] = {}
 
     results: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
@@ -131,8 +139,11 @@ def match_invoices(
                     and abs(inv_price - cand["unit_price"])
                     <= abs(cand["unit_price"]) * price_tolerance_pct / Decimal("100")
                 )
-                scored.append((overlap, price_close, cand))
-            scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+                # Between equally good lines, take the same wording, then one with quantity left to bill.
+                left = (cand["qty"] or Decimal("0")) + qty_tolerance - billed.get(cand["key"], Decimal("0"))
+                same_text = desc.strip().lower() == cand["description"].strip().lower()
+                scored.append((overlap, price_close, cand, same_text, inv_qty is not None and inv_qty <= left))
+            scored.sort(key=lambda t: (t[0], t[1], t[3], t[4]), reverse=True)
             best = scored[0] if scored and (scored[0][0] > 0 or scored[0][1]) else None
             if best is None:
                 entry: dict[str, Any] = {
@@ -157,10 +168,20 @@ def match_invoices(
                 reasons.append("price_diff")
             if qty_unreadable:
                 reasons.append("unreadable_qty")
-            else:
+            earlier_qty = billed.get(cand["key"], Decimal("0"))
+            earlier_invoices = list(billed_by.get(cand["key"], []))
+            if inv_qty is not None:
+                total_billed = earlier_qty + inv_qty
                 received = received_by_po_line.get((cand["po_id"], cand["line"]))
-                if received is not None and inv_qty is not None and inv_qty > received + qty_tolerance:
+                if received is not None and inv_qty > 0 and total_billed > received + qty_tolerance:
                     reasons.append("qty_over_received")
+                order_parts = [qty for qty in ordered[cand["key"]] if qty is not None]
+                if (len(order_parts) == len(ordered[cand["key"]]) and inv_qty > 0
+                        and total_billed > sum(order_parts, Decimal("0")) + qty_tolerance):
+                    reasons.append("qty_over_ordered")
+                billed[cand["key"]] = total_billed
+                billed_by.setdefault(cand["key"], []).append(
+                    str(inv.get("invoice_number") or rec.get("source_file") or "unnumbered invoice"))
             status = "matched" if not reasons else "exception"
             any_exception = any_exception or bool(reasons)
             matched_entry: dict[str, Any] = {
@@ -172,6 +193,9 @@ def match_invoices(
                 "invoice_qty": str(inv_qty) if inv_qty is not None else None,
                 "invoice_unit_price": str(inv_price) if inv_price is not None else None,
             }
+            if earlier_invoices:
+                matched_entry["earlier_billed_qty"] = str(earlier_qty)
+                matched_entry["earlier_invoices"] = list(dict.fromkeys(earlier_invoices))
             if price_unreadable:
                 matched_entry["unreadable_price"] = str(raw_price)
             if qty_unreadable:

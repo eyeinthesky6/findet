@@ -109,7 +109,7 @@ class TestCfoBriefE2E(unittest.TestCase):
         self.assertIn("week 3", brief(min_cash_buffer="70")["actions"][0]["title"])
 
     def test_runway_warning_uses_exact_boundary(self) -> None:
-        forecast = partial(check_cfo_cashflow_forecast, [{"date": "2026-04-30", "amount": "-100"}],
+        forecast = partial(check_cfo_cashflow_forecast, [{"date": day, "amount": "-100"} for day in ("2026-04-23", "2026-04-30")],
                            as_of_date="2026-04-30", default_currency="INR")
         for cash, expected in (("1199", ["1.00"]), ("1200", []), ("1201", [])):
             alerts = forecast(cash_balance=cash)["findings"]

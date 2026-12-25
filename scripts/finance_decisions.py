@@ -18,7 +18,7 @@ from jurisdictions import normalize_review_scope
 from state_store import FinDetStateStore, stable_hash
 
 
-def evidence_status(event: dict[str, Any]) -> str:
+def evidence_status(event: dict[str, Any], *, hashes: dict[Path, str] | None = None) -> str:
     if not event.get("evidence"):
         return "unverified"
     for item in event["evidence"]:
@@ -26,7 +26,11 @@ def evidence_status(event: dict[str, Any]) -> str:
             if not configured_workspace() or not item.get("source_file") or not item.get("sha256"):
                 return "recheck_access"
             source = workspace_write_path(item["source_file"])
-            if not source.is_file() or sha256_file(source) != item["sha256"]:
+            if not source.is_file():
+                return "stale"
+            if hashes is not None and source not in hashes:
+                hashes[source] = sha256_file(source)
+            if (hashes[source] if hashes is not None else sha256_file(source)) != item["sha256"]:
                 return "stale"
         except (OSError, FinDataError):
             return "recheck_access"
@@ -177,7 +181,7 @@ class FinanceDecisions:
         return self.store.record_finance_followup(
             company_id=self.company, case_id=self.case_id, scope=self.scope, decision_id=decision["decision_id"],
             approval_ref=approval_ref, status=decision["status"], note=decision["note"].strip(), evidence=self.evidence(evidence_ids),
-            benefit=benefit,
+            benefit=benefit, approved_at=str(user_input.get("timestamp") or ""),
         )
 
     def compare(self, decision_id: str) -> dict[str, Any]:
@@ -233,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
                                             confidence="assumption", goal_id=args.goal_id)
             current = next(item for item in decisions.snapshot() if item["decision_id"] == decision_id)
             result = {"decision_id": decision_id, "status": "registered", "decision_status": current["status"],
-                      "compare_with": current.get("compare_with", [])}
+                      "compare_with": current.get("compare_with", []),
+                      **({"note": "The owner declined this earlier, and it stays declined. If they have changed their mind, record their new reply as an approval."}
+                         if current["status"] == "rejected" else {})}
         else:
             result = {"items": decisions.snapshot() if decisions.store.db_path.is_file() else []}
         if args.command in {"record", "propose"}:

@@ -48,7 +48,9 @@ _DONE = re.compile(
 _UNSURE = re.compile(
     r"\b(?:not|no|never|cannot|whether|if|until|once|unless|confirm|check|ask|verify|proof|unclear|unconfirmed|you\s+(?:said|told)|when|assum\w+)\b"
     r"|n['\u2019]t\b", re.I)
-_PAID_RECORD = re.compile(r"bank|payment|receipt|paid|settle|withdraw|deposit|challan|remit|cash|credit|debit", re.I)
+_PAID_RECORD = re.compile(r"bank|payment|receipt|(?<!un)paid|settle|withdraw|deposit|challan|remit|cash|credit|debit", re.I)
+_STILL_OWED = re.compile(r"\b(?:unpaid|open|outstanding|payables?|receivables?|age?ing|trial\s+balance)\b", re.I)
+_STILL_TO_PAY = re.compile(r"\bdue\b|upcoming|schedule|\bplan|budget|forecast|to\s+pay\b", re.I)
 _FILED_RECORD = re.compile(r"return|filing|filed|challan|acknowledg|gstr|submission", re.I)
 _STAFF_RECORD = re.compile(r"payroll|salar|wage", re.I)
 _OWNER_SAID = re.compile(
@@ -70,7 +72,7 @@ _LOOSE_DUE = re.compile(
     rf"(?P<when>\b(?:(?P<part>end\s+of|mid|middle\s+of|early|late|start\s+of|beginning\s+of)[\s-]+(?:the\s+month|(?P<m1>{_MONTH}))"
     rf"|(?:in|by|before|during)\s+(?P<m2>{_MONTH})|next\s+(?:week|month|(?:mon|tues|wednes|thurs|fri|satur|sun)day)"
     r"|(?:this|coming|by|on)\s+(?:mon|tues|wednes|thurs|fri|satur|sun)day))\b(?!\s+\d)", re.I)
-_OWN_PLAN = re.compile(r"\b(?:I|we)(?:['\u2019](?:ll|d)|\s+(?:suggest|recommend|propose|would|will|can|could|plan|intend))\b|\blet['\u2019]?s\b", re.I)
+_OWN_PLAN = re.compile(r"^\W*(?:(?:first|then|next|also|now|please)\W+)*(?:chase|call|ring|phone|email|remind|ask|check|review|follow\s+up|speak|visit|meet|look)\b|\b(?:I|we)(?:['\u2019](?:ll|d)|\s+(?:suggest|recommend|propose|would|will|can|could|plan|intend))\b|\blet['\u2019]?s\b", re.I)
 _TOPICS = {
     "~tds": r"\btds\b|withh[eo]ld|withholding|salary[\s_]*tax|tax\s+(?:on|from)\s+(?:salar|wage)|deducted\s+at\s+source|tax\s+deducted",
     "~fund": r"provident|\be?pf\b|\bfund\b", "~ptax": r"profession(?:al)?[\s_]*tax",
@@ -90,6 +92,8 @@ _GENERIC_NAME = frozenset(_GENERIC_WORDS.split())
 def sentences(text: str) -> list[tuple[int, str]]:
     found, start = [], 0
     for m in re.finditer(r"(?<=[.!?;])(?<!\bRs\.)(?<!\bNo\.)(?<!\.\w\.)\s+|\n+", text):
+        if re.match(r"\d", text[m.end():]) and re.search(rf"\b(?:{'|'.join([*calendar.month_abbr[1:], 'Sept'])})\.$", text[:m.start()]):
+            continue  # 'Sept. 7' is one date.
         found.append((start, text[start:m.start()]))
         start = m.end()
     return [*found, (start, text[start:])]
@@ -190,7 +194,7 @@ _SPANS = (
     (12, r"\b(?:full|whole|entire)[\s-]+(?:(?:financial|calendar)\s+)?year\b"
          r"|\b(?:for|over|during|across)\s+(?:the|this|last)\s+(?:(?:financial|calendar)\s+)?year\b(?!\s+(?:to\s+date|so\s+far))"
          rf"|\b(?:annual|yearly)\b(?!\s+{_THINGS})"),
-    (6, r"\bhalf[\s-]*(?:of\s+the\s+)?year\b|\b(?:first|second)\s+half\b"),
+    (6, r"\bhalf[\s-]*(?:of\s+the\s+)?year\b|\b(?:first|second)\s+half\b(?!\s+of\s+(?:the\s+month|(?:" + "|".join(calendar.month_name[1:]) + r")\b))"),
     (3, r"\b(?:for|in|over|during|across)\s+(?:the|this|last)\s+(?:(?:full|whole|entire|last|past|previous)\s+)*quarter\b|\bQ[1-4]\b"
         rf"|\bquarterly\b(?!\s+{_THINGS})"),
     (2, r"\bthis\s+(?:financial\s+)?year\b|\byear[\s-]to[\s-]date\b|\bYTD\b"),
@@ -310,8 +314,24 @@ def _kinds(text: str) -> set[str]:
         ("tax", r"(?<!professional )\btax|\btds\b")) if re.search(pattern, re.sub(r"_", " ", text.casefold()))}
 
 
-def claim_problems(sentence: str, used: list[Row]) -> list[Row]:
-    """Refuse an all-clear, and refuse 'paid' or 'filed' unless a figure in the sentence comes from such a record."""
+def _proves(f: Row, filed: bool, about: set[str]) -> bool:
+    """A bank, payment or filing record about the same tax. A list of what is due shows nothing paid."""
+    record = f"{f.get('file', '')} {f.get('measure', '')}".replace("_", " ")
+    if re.search(r"calendar", record, re.I) or _STILL_TO_PAY.search(str(f.get("file", "")).replace("_", " ")) or not (_FILED_RECORD if filed else _PAID_RECORD).search(record):
+        return False
+    # A list of open bills, or one balance for each account, shows what is owed. Only its own 'paid' column shows a payment.
+    if not filed and not re.search(r"\b(?:paid|settled)\b", str(f.get("measure", "")).replace("_", " "), re.I) and (
+            f.get("balances") or _STILL_OWED.search(str(f.get("file", "")).replace("_", " "))):
+        return False
+    named = {t for t in topics(f"{f.get('row_text', '')} {f['label']} {f.get('chosen_by', '')} {record}") if t.startswith("~")}
+    return not about or bool(about & named)
+
+
+def claim_problems(sentence: str, used: list[Row], elsewhere: Iterable[Row] = ()) -> list[Row]:
+    """Refuse an all-clear, and refuse 'paid' or 'filed' unless a figure in the answer comes from such a record.
+
+    'elsewhere' holds the figures of the whole answer. One of them about the same thing is enough, and the agent checks the match.
+    """
     problems = []
     for m in _CLEAR.finditer(sentence):
         before = sentence[:m.start()]
@@ -329,17 +349,18 @@ def claim_problems(sentence: str, used: list[Row]) -> list[Row]:
         for item in used:
             f = item["figure"]
             record = f"{f.get('file', '')} {f.get('measure', '')}"
-            if re.search(r"calendar", record, re.I):
-                continue
-            if (_FILED_RECORD if filed else _PAID_RECORD).search(record.replace("_", " ")):
-                named = {t for t in topics(f"{f.get('row_text', '')} {f['label']} {f.get('chosen_by', '')} {record}") if t.startswith("~")}
-                backed = backed or not about or bool(about & named)
+            if _proves(f, filed, about):
+                backed = True
             elif not filed and _STAFF_RECORD.search(record) and not about:
                 # '21 staff were paid' and 'Asha was paid X' repeat the payroll record itself.
                 near = m.start() - item["end"] if f["kind"] == "count" else item["start"] - m.end()
                 cited = re.search(r"\b(?:according\s+to|(?:register|records?)\s+shows?)\b", sentence, re.I)
                 backed = backed or 0 <= near <= 20 or bool(cited)
-        if not backed:
+        shown = next((f for f in elsewhere if _proves(f, filed, about) and topics(sentence) & topics(f"{f.get('row_text', '')} {f['label']}")), None)
+        if not backed and shown:
+            problems.append({"kind": "shown_elsewhere", "raw": m[0], "detail":
+                             f"'{m[0]}' has no record in its own sentence. Check that '{shown['label']}' ({shown.get('file', '')}) is the payment it speaks of."})
+        elif not backed:
             record = "return or filing record" if filed else "bank or payment record"
             problems.append({"kind": "unsupported_status", "raw": m[0], "detail":
                              f"'{m[0]}' needs a figure from a {record} in the same sentence. Add that figure, or say that you have not seen proof."})
@@ -378,8 +399,19 @@ def _score(about: set[str], kinds: set[str], source: DueSource) -> int:
 _BEFORE = re.compile(r"\b(?:earlier|previous|prior|preceding|last|before|brought\s+forward|carried\s+over|overdue)\b", re.I)
 
 
-def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: list[DueSource], period_end: date) -> list[Row]:
-    """Every future or due date must come from a record about the same thing."""
+def _contradicts(about: set[str], same: list[DueSource], sources: list[DueSource]) -> bool:
+    """True when the date belongs to another tax, or a record that shares two words with the sentence gives another day."""
+    if any(about & topics(f"{s.text} {s.label}") for s in same):
+        return False
+    return any(t.startswith("~") for t in about) or any(s.is_due and s.day != same[0].day and len(about & topics(s.text)) > 1 for s in sources)
+
+
+def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: list[DueSource], period_end: date,
+                      official: Iterable[DueSource] = ()) -> list[Row]:
+    """Every future or due date must come from a record, or from the country's own rule for that tax.
+
+    A date that a record contradicts is refused. Whether the words describe the right row is for the agent to judge.
+    """
     problems = []
     earlier = ""
     for offset, sentence in sentences(text):
@@ -393,9 +425,14 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
             shown = f"{day.day} {calendar.month_name[day.month]} {day.year}"
             # A receipt or start date elsewhere in the records does not make a due date.
             same = [s for s in sources if s.day == day and (s.is_due or not is_due)]
+            # The taxes named since the last date, or straight after this one when none is.
+            taxes = next((t for part in (sentence[here[index - 1][1] if index else 0:start], sentence[end:])
+                          if (t := {w for w in topics(part) if w.startswith("~")})), set())
+            if taxes and any(s.day == day and taxes <= topics(f"{s.text} {s.label}") for s in official):
+                continue
             if not same:
                 if not owner_said(sentence):
-                    problems.append({"kind": "due_date_without_source", "raw": raw, "detail":
+                    problems.append({"kind": "due_date_without_source", "raw": raw, "day": day.isoformat(), **({"about": topics(sentence)} if is_due else {}), "detail":
                                      f"Due date '{raw}' is not in the records used. Add a figure that reads the date from the company's calendar or bill "
                                      "(\"from\", \"where\" and \"column\"). A cell such as 'Day 20 of the following month' is turned into its date. "
                                      "Or use \"rule\" from due_dates.py. If neither has it, say the date is not confirmed, or leave the date out."})
@@ -421,8 +458,7 @@ def due_date_problems(text: str, found: list[tuple[int, int, date]], sources: li
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. The record that fits this sentence, '{rival.text[:80]}', gives "
                                  f"{rival.day.day} {calendar.month_name[rival.day.month]} {rival.day.year}, not {shown}."})
             elif not best or not fits and any(about & topics(s.text) for s in sources):
-                # Another record that fits the words better, on another day, contradicts the date. Otherwise the agent decides.
-                other = any(s.day != day and _score(about, kinds, s) > best for s in sources)
+                other = _contradicts(about, same, sources)
                 problems.append({"kind": "due_date_for_something_else" if other else "date_beside_other_words", "raw": raw, "detail":
                                  f"'{raw}' is recorded for '{same[0].text[:80]}'. Name that in the same sentence, or use the date recorded for what you mean."})
         earlier = sentence
@@ -460,6 +496,9 @@ _UP = (r"\b(?:rose|risen|rises?|rising|grew|grown|grows?|increas(?:e|es|ed|ing)|
 _DOWN = (r"\b(?:fell|fallen|falls?|falling|dropp?(?:s|ed|ing)?|decreas(?:e|es|ed|ing)|declin(?:e|es|ed|ing)|down(?!\s+payment)|lower|less\s+than|shrank|halved"
          r"|worse\s+than)\b")
 _BASE = re.compile(r"\b(?:from|than|compared\s+(?:with|to)|against|versus|vs|beat|exceed(?:s|ed)?)\b", re.I)
+# 'X, below the budget of Y' compares two amounts. 'X over the budget of Y' may give the size of the gap, so only a comma settles that.
+_BESIDE = re.compile(r"^\s*(?P<comma>,?)\s*(?:(?:which|that|and|is|was|are|were|well|just|far|still|slightly|much)\s+)*"
+                     r"(?:(?P<up>above|over|ahead\s+of|larger\s+than|bigger\s+than|greater\s+than)|(?P<down>below|under|short\s+of|smaller\s+than)|(?P<within>within))\b", re.I)
 _TIMES = {"doubled": (Decimal("1.9"), Decimal("2.5")), "tripled": (Decimal("2.85"), Decimal("3.5")), "halved": (Decimal("0.4"), Decimal("0.55"))}
 
 
@@ -482,9 +521,16 @@ def direction_problems(sentence: str, amounts: list[Row]) -> list[str]:
         before = sentence[:a["span"][0]]
         before = re.split(r"[;:]|\b(?:but|while|whereas)\b", before[max((x["span"][1] for x in amounts if x["span"][1] <= a["span"][0]), default=0):])[-1]
         gap = sentence[a["span"][1]:b["span"][0]]
-        if a["kind"] != b["kind"] or a["value"] is None or b["value"] is None or len(gap) > 90 or re.search(r";|\b(?:but|while|whereas)\b", gap):
+        if a["kind"] != b["kind"] or a["value"] is None or b["value"] is None or len(gap) > 90 or re.search(r";|\b(?:but|while|whereas)\b|,\s*(?:or|so)\b", gap):
             continue
         if re.search(r"\bby\s*$", gap, re.I):  # 'exceeds it by 3,000' gives the size of a gap, not a second level.
+            continue
+        if (m := _BESIDE.match(gap)) and not a.get("trend") and not b.get("trend") and min(a["value"], b["value"]) >= 0 and not re.search(r"\b(?:not|no|never)\b|n['\u2019]t\b", before, re.I):
+            bad = a["value"] > b["value"] if m["within"] else a["value"] >= b["value"] if m["down"] else (
+                a["value"] <= b["value"] and bool(m["comma"] or re.search(r"than", m["up"], re.I)))
+            if bad:
+                change = "is higher than" if a["value"] > b["value"] else "is lower than" if a["value"] < b["value"] else "equals"
+                found.append(f"The words do not fit the amounts: {a['raw']} {change} {b['raw']}. Correct the direction or the figures.")
             continue
         if re.search(r"\bfrom\b[^.,;]{0,30}$", before, re.I) and re.search(r"\bto\b", gap, re.I):
             now, base, words = b, a, before + " " + gap

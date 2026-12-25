@@ -64,6 +64,9 @@ def exercise(root: Path, *, brief: bool = False) -> None:
             assert output["review_limits"][role] == result["roles"][role]["review_limit"]
         assert all(review["actions"][key] for key in ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff"))
         assert not any(item["status"] == "error" for item in review["needs_attention"]), review["needs_attention"]
+        transfer = result["roles"][role]["handover"]
+        assert transfer["from_role"] == role and transfer["handoff"] and not transfer["repair_first"]
+        assert [item["workstream"] for item in transfer["open"]] == [item["workstream"] for item in review["needs_attention"]]
         stream = result["workstreams"][check]
         assert stream.get("answer"), (role, check, stream)
         lead, = [row for row in review["needs_attention"] + review["checked"] if row["workstream"] == check]
@@ -75,6 +78,11 @@ def exercise(root: Path, *, brief: bool = False) -> None:
         assert output["receipt"] == result["receipt"]
         resumed = _run(str(scripts / "finance_operations.py"), "next")
         assert Path(resumed["workspace_memory"]["active_case"]["case_dir"]).resolve() == case.resolve()
+        saved = resumed["handoff"]["department_history"]
+        assert saved["roles"][role]["last_checked_at"] and role not in saved["without_completed_checks"]
+        detail = _run(runner, "history", "--case-dir", case, "--role", role)["roles"][role]["checks"][check]
+        assert detail["last_checked_at"] and detail["next_due_at"] and detail["receipt"] == output["receipt"]
+        assert review["pattern_test"]
         agenda = _run(str(scripts / "finance_tasks.py"), "agenda", "--case-dir", case)
         assert not agenda["reminders_enabled"] and not agenda["handoffs"]
         if lead in review["needs_attention"]:

@@ -7,13 +7,13 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from checks.spend_channels import is_petty_cash_row
 from finmath import (
     detect_prompt_injection_markers,
     extract_indian_pan,
     fmt_report_amount,
     indian_pan_entity_type,
     is_credit_or_reversal,
-    is_petty_cash,
     is_valid_indian_gstin,
     is_valid_indian_ifsc,
     make_check_result,
@@ -231,7 +231,7 @@ def check_vendor_beneficiaries(
         ben = normalize_account(row.get("beneficiary_account") or "")
         raw_ben = str(row.get("beneficiary_account") or "").strip()
 
-        if is_petty_cash(vname, row.get("memo"), row.get("record_type")):
+        if is_petty_cash_row(row):
             lookalikes.append(
                 {
                     "kind": "petty_cash_excluded",

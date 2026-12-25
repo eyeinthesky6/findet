@@ -41,6 +41,10 @@ _STATUTORY_HEAD_MAP = {
 }
 
 
+_PAY_PERIOD_FIELDS = ("period", "pay_period", "payroll_period", "month", "week", "period_start", "period_end")
+_PAY_DATE_FIELDS = ("pay_date", "payment_date", "date")
+
+
 def _emp_id(row: dict[str, Any]) -> str:
     return str(row.get("employee_id") or row.get("emp_id") or row.get("staff_id") or "").strip().upper()
 
@@ -61,6 +65,15 @@ def _emp_key(row: dict[str, Any]) -> str:
     if bank:
         return f"ACC:{bank}"
     return f"NAME:{normalize_name(_emp_name(row))}"
+
+
+def _pays_employee(payment: dict[str, Any], employee: dict[str, Any]) -> bool:
+    """Match on the first identifier both rows carry: employee ID, account, then name."""
+    for read in (_emp_id, _emp_bank, lambda row: normalize_name(_emp_name(row))):
+        paid, listed = read(payment), read(employee)
+        if paid and listed:
+            return bool(paid == listed)
+    return False
 
 
 def _net_pay(row: dict[str, Any]) -> Decimal | None:
@@ -199,6 +212,44 @@ def check_payroll_reconciliation(
                 "calculation": f"Employee {ekey} has {len(entries)} {field} entries totaling {fmt_report_amount(total, currency)} in the supplied register. Check the earning dates and approvals for repeated payments.",
                 "innocent_alternatives": ["Split pay-cycle adjustment or separate shift-differential batch."],
                 "citations": [make_citation(row, f"{field} entry") for row, _ in entries],
+            })
+
+    # A doubled register agrees with doubled bank payments, so the comparison below cannot show it.
+    for ekey, erows in sorted(reg_by_key.items()):
+        if ekey == "NAME:":
+            continue
+        same_pay: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+        for row in erows:
+            net_value, gross_value = _net_pay(row), _gross_pay(row)
+            # A stated period decides. Without one, different pay dates are separate pay runs.
+            pay_period = next((stated for fields in (_PAY_PERIOD_FIELDS, _PAY_DATE_FIELDS)
+                               if any(stated := tuple(str(row.get(field) or "").strip().lower() for field in fields))), ())
+            if net_value is not None and net_value > 0:
+                same_pay[(net_value, gross_value, pay_period)].append(row)
+        for (net_value, _, _), repeats in same_pay.items():
+            if len(repeats) < 2:
+                continue
+            bank_repeats = [brow for brow in bank_payments or [] if _net_pay(brow) == net_value and _pays_employee(brow, repeats[0])]
+            if bank_payments is not None and len(bank_repeats) < 2:
+                continue  # The bank comparison below reports a register that pays less than it lists.
+            copies = len(repeats) if bank_payments is None else min(len(repeats), len(bank_repeats))
+            findings.append({
+                "kind": "repeated_payroll_register_entry",
+                "status": "unexplained_anomaly",
+                "severity": "high" if bank_repeats else "medium",
+                "employee_key": ekey,
+                "currency": currency,
+                "excess_amount": fmt_report_amount(net_value * (copies - 1), currency),
+                "calculation": (
+                    f"Employee {ekey} is on the supplied register {len(repeats)} times with the same net pay of "
+                    f"{fmt_report_amount(net_value, currency)}"
+                    + (f", and the bank export shows {len(bank_repeats)} payments of that amount." if bank_repeats
+                       else ". Bank payments were not supplied, so payment is not confirmed.")
+                ),
+                "innocent_alternatives": [
+                    "Arrears, pay split into equal parts, a second pay period in one file, two people with the same name, or a repeated export row.",
+                ],
+                "citations": [make_citation(row, "Register row") for row in repeats] + [make_citation(row, "Bank payment") for row in bank_repeats],
             })
 
     # 2. Payroll Register vs Bank Disbursements

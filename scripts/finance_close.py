@@ -13,7 +13,7 @@ import re
 import sqlite3
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -23,12 +23,11 @@ from typing import Any
 from uuid import uuid4
 
 from case_manager import (
-    CaseError, append_journal_entry, build_parser as case_parser, check_safe_private_dir, cmd_add_evidence,
+    CaseError, _read_jsonl, append_journal_entry, build_parser as case_parser, check_safe_private_dir, cmd_add_evidence,
     forecast_bank_receipt, read_check_receipt, read_json, resolve_case_store_settings,
 )
-from checks.gst_reconcile import load_gstr2b_records
 from finance_decisions import FinanceDecisions, cash_review_key
-from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, workspace_output_path
+from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, sha256_file, workspace_output_path
 from founder_report import render_founder_overview
 from incidents import active_finding
 from jurisdictions import normalize_review_scope, review_scope_match
@@ -66,7 +65,24 @@ MODULES = {
     "profitability": Module("profitability", ("profitability_entries", "profitability_controls"), ("shared_allocations",)),
     "forecast": Module("cfo-cashflow", (), ("input", "open_invoices"), options=("min_cash_buffer",), use_month_end=True),
 }
+TAX_COUNTRIES = {"purchase_gst": "IN", "sales_gst": "IN", "tds": "IN",
+                 "uk_statutory": "UK", "uae_statutory": "AE", "us_statutory": "US"}
+# New checks must be selected explicitly in recurring approvals.
+EXPLICIT_MODULES = {
+    "bank_patterns": Module("bank-patterns", ("bank_statements",), ("bank_coverage", "return_expectations", "owned_accounts"),
+                            options=("positive_means", "transfer_days"), use_month_end=True),
+    "marketplace": Module("fpa-audit", ("orders", "settlements")),
+    "delivery_billing": Module("discrepancies", ("invoice_lines", "goods_receipts"), ("invoices", "rate_cards", "po_lines")),
+}
 ON_DEMAND = {
+    **EXPLICIT_MODULES,
+    "uk_statutory": Module("uk-audit", (), ("vat_books", "vat_return", "payroll_register", "rti_remittances",
+                                           "dormant_entities", "revenue", "tax_summary"), min_one_input=True),
+    "uae_statutory": Module("uae-audit", (), ("vat_books", "vat_return", "tax_summary", "payroll_register",
+                                             "wps_transfers", "revenue"), min_one_input=True),
+    "us_statutory": Module("us-audit", (), ("vendors", "vendor_payments", "sales_tax_books", "sales_tax_returns",
+                                           "payroll_register", "form_941_payments", "form_941_returns",
+                                           "tax_summary", "mileage"), min_one_input=True),
     "duplicate_payments": Module("duplicates", ("input",), options=("date_window", "tolerance")),
     "vendor_controls": Module("vendors", ("vendors",), ("payments",)),
     "procurement": Module("procurement", ("bids",), ("awards",)),
@@ -85,6 +101,12 @@ _REPEATED_WORKSTREAMS = {"bank_to_books", "purchase_gst", "sales_gst", "tds"}
 
 # Counts come from the check receipts. Never treat the number of rows as proof of settlement.
 _REVIEW_COUNTS = {
+    "bank_patterns": {"posted_bank_movements": "posted movements", "return_cases_reviewed": "return cases",
+                      "recurring_comparisons": "recurring debit comparisons", "transfer_refs_checked": "transfer references"},
+    "marketplace": {"marketplace_orders_rows": "order rows", "marketplace_settlements_rows": "settlement rows"},
+    "delivery_billing": {"invoice_lines": "invoice lines", "goods_receipts": "delivery rows"},
+    **{name: {field: field.replace("_", " ") + " rows" for field in ON_DEMAND[name].optional}
+       for name in TAX_COUNTRIES if name in ON_DEMAND},
     "bank_to_books": {"matched_postings": "matched postings", "outstanding_timing_items": "timing items"},
     "cash": {"posted_movements": "posted movements", "paired_transfers": "paired transfers"},
     "supplier_payments": {"matched_exact": "exact matches", "matched_split_or_batch": "split or batch matches",
@@ -199,6 +221,7 @@ _FOLLOW_UP = {
     "projected_cash_crunch": "Check cleared funds before the first shortfall. Exclude later receipts and confirm a funding option in time.",
     "cash_buffer_breach": "Check which commitments would consume the reserve and what remains available before each due date.",
     "payroll_bank_net_pay_mismatch": "Check the pay run, split transfers, adjustments and reversals for the affected employee.",
+    "repeated_payroll_register_entry": "Compare the repeated rows with the approved pay run and each bank payment before asking for money back.",
     "payroll_gross_to_net_difference": "Compare earnings, deductions and adjustments with the approved payslip.",
     "payroll_bank_unregistered_disbursement": "Check the beneficiary privately against the approved register and any separate settlement before seeking recovery.",
     "payroll_statutory_deduction_challan_mismatch": "Compare deductions with remittance receipts for the same period and head. Keep employee settlement separate.",
@@ -294,16 +317,25 @@ def _in_process_main(script: str) -> Callable[[list[str] | None], int] | None:
         import finance_plan
 
         mod_file, entry = getattr(finance_plan, "__file__", None), finance_plan.main
-    elif script == "finance_department.py":
-        import finance_department
-
-        mod_file, entry = getattr(finance_department, "__file__", None), finance_department.main
     else:
         return None
     return entry if mod_file and Path(mod_file).resolve() == target else None
 
 
+# Catch specialist import, invocation and result-shape failures only at tool boundaries.
+_TOOL_FAILURES = (ImportError, SyntaxError, OSError, subprocess.SubprocessError, sqlite3.Error,
+                  RuntimeError, TypeError, ValueError, LookupError, AttributeError, ArithmeticError)
+
+
 def _run(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
+    try:
+        return _invoke(script, *args)
+    except _TOOL_FAILURES as exc:
+        # A specialist may be missing or broken on this host. Never echo raw records.
+        return {"tool_defect": True, "error": f"{script} failed ({type(exc).__name__}). Repair and rerun."}, 2
+
+
+def _invoke(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
     argv = [str(arg) for arg in args]
     entry = _in_process_main(script)
     if entry is not None:
@@ -329,7 +361,44 @@ def _run(script: str, *args: str | Path) -> tuple[dict[str, Any], int]:
             continue
         if isinstance(obj, dict):
             return obj, code
-    return {"error": f"{script} exited with code {code} without a structured result."}, code or 2
+    return {"tool_defect": True, "error": f"{script} exited with code {code} without a structured result."}, code or 2
+
+
+def open_repairs(case: Path) -> dict[str, dict[str, Any]]:
+    """Only a verified rerun referencing the current defect can release a hold."""
+    holds: dict[str, dict[str, Any]] = {}
+    for entry in _read_jsonl(workspace_output_path("investigation-log.jsonl", case)):
+        if entry.get("tool") != "finance_department.py":
+            continue
+        for issue in entry.get("defects", []):
+            holds[issue["workstream"]] = issue
+        if ref := entry.get("verified_repair"):
+            name = next((k for k, v in holds.items() if v["ref"] == ref), None)
+            if name and _intact_repair(case, entry, name):
+                del holds[name]
+    return holds
+
+
+def _intact_repair(case: Path, entry: dict[str, Any], name: str) -> bool:
+    """A missing or altered repair receipt puts the check back on hold."""
+    try:
+        outputs = entry["outputs"]
+        path = Path(outputs["out_file"]).resolve()
+        if not path.is_relative_to(workspace_output_path("working/finance-close", case)) or sha256_file(path) != outputs["out_sha256"]:
+            return False
+        result = read_json(path)
+        if result["verified_repair"] != entry["verified_repair"] or result["report"]["review"]["passed"] is not True:
+            return False
+        item = result["workstreams"][name]
+        checks = item.get("accounts", [item])
+        for check in checks:
+            receipt = check["receipt"]
+            source = Path(receipt["path"]).resolve()
+            if not source.is_relative_to(path.parent) or sha256_file(source) != receipt["sha256"]:
+                return False
+        return bool(checks)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return False
 
 
 class FinanceClose:
@@ -338,8 +407,8 @@ class FinanceClose:
         manifest = read_json(self.case / "evidence-manifest.json")
         meta = manifest.get("case_meta") or {}
         self.scope = normalize_review_scope(meta.get("review_scope"))
-        if self.scope["jurisdiction"] != "IN" or self.scope["period"] != meta.get("period"):
-            raise FinDataError("Initialize this case with an India review scope and the same case month.")
+        if self.scope["period"] != meta.get("period"):
+            raise FinDataError("Initialize this case with an explicit review scope and the same case month.")
         self.beginning, self.ending = _period_bounds(self.scope["period"])
         self.store, self.company = resolve_case_store_settings(manifest)
         if not self.store:
@@ -357,8 +426,11 @@ class FinanceClose:
         self.allow_non_private = bool(meta.get("allow_non_private_dir"))
         self.case_args = ["--case-dir", str(self.case)]
         self.write_args = ["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []
+        self.holds = open_repairs(self.case)
+        self.repair_ref: str | None = None
         self.receipts: dict[str, Path] = {}
         self.completed: dict[str, Path] = {}
+        self.review_keys: dict[str, list[str]] | None = None
 
     def draft_outlook(self, snapshot: str | None) -> dict[str, Any]:
         if not snapshot:
@@ -402,7 +474,11 @@ class FinanceClose:
         return result
 
     def _require_rows(self, path: Path, scope: dict[str, str] | None = None, *, gst_portal: bool = False) -> None:
-        rows = load_gstr2b_records(path) if gst_portal else load_records(path)
+        if gst_portal:
+            from checks.gst_reconcile import load_gstr2b_records
+            rows = load_gstr2b_records(path)
+        else:
+            rows = load_records(path)
         wanted = scope if scope is not None else self.scope
         if not rows or any(review_scope_match(row, wanted) != "included" for row in rows):
             raise FinDataError(f"Prepare {path.name} with confirmed rows for this exact review scope.")
@@ -464,7 +540,8 @@ class FinanceClose:
             "currency": currency, "as_of": params["as_of_date"], "checked_cash": params["opening_cash"],
             "minimum": params["min_cash_buffer"],
             "current_gap": fmt_report_amount(max(Decimal("0"), floor - balance), currency),
-            **inputs["currency_summary"][currency]["cash_outlook"],
+            # A history too short to project still leaves the current gap to review.
+            **(inputs["currency_summary"][currency].get("cash_outlook") or {"first_below_start": None}),
         }
 
     def run_module(self, name: str, spec: Module, raw: Any, index: int = 0, *, preview: bool = False,
@@ -478,12 +555,14 @@ class FinanceClose:
                 raise FinDataError(f"Supply a reason for inapplicability for an optional module ({name}).")
             return {"status": "not_applicable", "reason": reason.strip()}
         raw_files = _object(config.get("inputs", {}), f"{name} inputs")
+        if name == "payroll" and "challans" in raw_files and self.scope["jurisdiction"] != "IN":
+            raise FinDataError("Use an India case for payroll challans.")
         if spec.min_one_input and not raw_files:
             return {"status": "waiting_for_evidence", "any_of": list(spec.optional)}
         # A register alone supports salary arithmetic. The payroll check keeps disbursement open.
         missing = [key for key in spec.required if key not in raw_files]
         register_only = name == "payroll" and missing == ["bank_payments"]
-        if missing and (preview or not register_only):
+        if missing and (not register_only or (preview and self.review_keys is None)):
             return {"status": "waiting_for_evidence", "missing": missing}
         files = self._files(raw_files, spec.required + spec.optional)
         options = _object(config.get("options", {}), f"{name} options")
@@ -500,9 +579,11 @@ class FinanceClose:
             if not isinstance(value, str) or not value or value.startswith("--"):
                 raise FinDataError(f"Supply a string value for {key}.")
             flags.append(f"--{key.replace('_', '-')}={value}")
+        if name == "delivery_billing":
+            flags.extend(("--flag-underpricing", "--flag-underbilled-delivery"))
         if spec.use_month_end:
             flags.extend(("--as-of-date", self.ending.isoformat()))
-        if name == "cash" and "positive_means" not in options:
+        if name in {"cash", "bank_patterns"} and "positive_means" not in options:
             return {"status": "waiting_for_evidence", "missing": ["positive_means"]}
         if not preview and name == "controller" and (cash := self.checked_cash()) is not None:
             flags.extend(("--bank-closing-cash", cash))
@@ -512,7 +593,7 @@ class FinanceClose:
                 raise FinDataError("Use previous_case_dir with a saved previous_close for bank-to-books.")
             flags.extend(("--previous-case-dir", str(workspace_output_path(previous_case))))
         scope = dict(self.scope)
-        if name in {"purchase_gst", "sales_gst", "tds"}:
+        if name in TAX_COUNTRIES:
             registration = config.get("registration_id", self.scope.get("registration_id") if name != "tds" else None)
             if not registration:
                 return {"status": "waiting_for_evidence", "missing": ["confirmed filing registration"]}
@@ -529,11 +610,22 @@ class FinanceClose:
                 self._require_rows(files["open_invoices"][0])
             flags.extend(("--cash-register", str(self.completed["cash"])))
             use_scoped_command = False
-        if name == "forecast" and not using_register and not files:
-            if preview and planned_cash:
-                return {"status": "depends_on", "workstream": "cash"}
+        depends_on_cash = preview and planned_cash and name == "forecast" and "input" not in files
+        if name == "forecast" and not using_register and not files and not depends_on_cash:
             return {"status": "waiting_for_evidence", "any_of": ["cash", "input", "open_invoices"]}
+        if self.review_keys is not None:
+            # Bind each account's settings and authorized source bytes before execution.
+            sources = {field: [(str(path), sha256_file(path)) for path in paths] for field, paths in files.items()}
+            binding: list[Any] = [config, sources]
+            if name == "controller" or (name == "forecast" and "input" not in files):
+                binding.append(self.review_keys.get("cash", []))
+            digest = hashlib.sha256(json.dumps(binding, sort_keys=True, default=str).encode()).hexdigest()
+            self.review_keys.setdefault(name, []).append(digest)
         if preview:
+            if depends_on_cash:
+                return {"status": "depends_on", "workstream": "cash"}
+            if register_only:
+                return {"status": "waiting_for_evidence", "missing": missing, "partial_check": "payroll_register"}
             return {"status": "inputs_present"}
         if use_scoped_command:
             flags.extend(("--scope-json", json.dumps({**scope, **periods})))
@@ -548,13 +640,19 @@ class FinanceClose:
                             "--default-currency", self.scope["currency"], "--out", output, "--force-rerun",
                             "--max-stdout-findings", "1")
         if code:
-            return {"status": "error", "reason": result.get("error", f"{spec.command} exited with code {code}.")}
-        result, receipt = read_check_receipt(str(output), str(self.case), spec.command)
-        self.receipts[key] = output
+            return {"status": "error", "reason": result.get("error", f"{spec.command} exited with code {code}."),
+                    **({"tool_defect": True} if result.get("tool_defect") else {})}
+        try:
+            result, receipt = read_check_receipt(str(output), str(self.case), spec.command)
+        except (CaseError, FinDataError, OSError, ValueError):
+            return {"status": "error", "reason": "Check output could not be verified. Repair and rerun.", "tool_defect": True}
         gaps = result.get("coverage_limitations", [])
+        if (not isinstance(result.get("findings"), list) or not isinstance(gaps, list)
+                or any(not isinstance(row, dict) or not row.get("kind") for row in result["findings"])
+                or any(not isinstance(gap, dict) or not (gap.get("kind") or gap.get("detail")) for gap in gaps)
+                or not receipt.get("path") or not receipt.get("sha256")):
+            return {"status": "error", "reason": "Invalid check output. Repair and rerun.", "tool_defect": True}
         status = "waiting_for_evidence" if result.get("scope_state") == "blocked" else "needs_review" if gaps else "checked"
-        if result.get("scope_state") != "blocked":
-            self.completed[key] = output
         module = {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
                   "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
         if module["findings"] and status != "waiting_for_evidence":
@@ -581,18 +679,35 @@ class FinanceClose:
                                                       "variance_amount", "citations")}
                 for finding in result["findings"] if finding["kind"] == "bva_variance_outlier"
             ]
+        # Publish only after all fields consumed by the close have been validated.
+        self.receipts[key] = output
+        if status != "waiting_for_evidence":
+            self.completed[key] = output
         return module
 
     def assess_workstream(self, name: str, *, preview: bool = False, planned_cash: bool = False) -> dict[str, Any]:
+        if name in self.holds and self.holds[name]["ref"] != self.repair_ref:
+            return {"status": "error", "tool_defect": True, "repair_ref": self.holds[name]["ref"],
+                    "reason": "Resolve the reported FinDet defect and verify this check before using it."}
         raw = self.modules.get(name, {})
+        if name in TAX_COUNTRIES and TAX_COUNTRIES[name] != self.scope["jurisdiction"]:
+            return {"status": "error" if name in self.modules else "not_applicable",
+                    "reason": f"{name} requires a {TAX_COUNTRIES[name]} case."}
 
         def assess(config: Any, index: int = 0) -> dict[str, Any]:
             try:
-                return self.run_module(name, WORKSTREAMS[name], config, index, preview=preview, planned_cash=planned_cash)
+                item = self.run_module(name, WORKSTREAMS[name], config, index, preview=preview, planned_cash=planned_cash)
+                if item.get("status") not in {"checked", "needs_review", "inputs_present", "depends_on",
+                                               "waiting_for_evidence", "not_applicable", "error"}:
+                    raise TypeError("Missing or invalid check status.")
+                return item
             except CaseInputMissing as exc:
                 return {"status": "waiting_for_evidence", "reason": str(exc)}
             except (CaseError, FinDataError, OSError, ValueError) as exc:
                 return {"status": "error", "reason": str(exc)}
+            except _TOOL_FAILURES as exc:
+                return {"status": "error", "tool_defect": True,
+                        "reason": f"{name} failed ({type(exc).__name__}). Repair and rerun."}
 
         if name in _REPEATED_WORKSTREAMS and isinstance(raw, list) and raw:
             accounts = [assess(control, index) for index, control in enumerate(raw, 1)]
@@ -636,6 +751,11 @@ class FinanceClose:
                             "--currency", self.scope["currency"], "--period-days", str(self.ending.day), "--out", output)
         if code:
             return {"status": "error", "reason": result.get("error", "The CFO brief could not be built.")}
+        if (not isinstance(result.get("markdown"), str) or not isinstance(result.get("actions"), list)
+                or "snapshot_version" not in result or "limitations" not in result or "next_smallest_input" not in result
+                or any(not isinstance(row, dict) or not {"title", "impact", "confidence", "action"} <= row.keys()
+                       for row in result["actions"])):
+            return {"status": "error", "reason": "Repair the incomplete CFO briefing output."}
         brief = self.directory / "cfo-brief.md"
         atomic_write_text(brief, result["markdown"])
         append_journal_entry(self.case, {"action": "analysis", "tool": "cfo_brief.py",
@@ -672,28 +792,41 @@ class FinanceClose:
             pack["pending_workstreams"].remove(name)
             checkpoint()
 
+        @contextlib.contextmanager
+        def propose(name: str) -> Iterator[None]:
+            try:
+                yield
+            except _TOOL_FAILURES as exc:
+                pack["task_errors"][f"decision_{name}"] = {
+                    "status": "error", "reason": f"Repair the {name} decision step ({type(exc).__name__})."}
+
         try:
             followthrough = FinanceDecisions(self.case)
             business_lines = pack["modules"].get("profitability", {})
-            if business_lines.get("status") == "checked":
-                followthrough.propose_profitability_reviews(business_lines["profitability"], business_lines["receipt"])
+            with propose("profitability"):
+                if business_lines.get("status") == "checked":
+                    followthrough.propose_profitability_reviews(business_lines["profitability"], business_lines["receipt"])
             dashboard = pack["modules"].get("dashboard_review", {})
-            if (dashboard.get("status") == "needs_review" and dashboard.get("dashboard_metrics")
-                    and not any(gap["kind"] == "check_input_scope_unverified" for gap in dashboard["coverage"])):
-                followthrough.propose_dashboard_reviews(dashboard["dashboard_metrics"], dashboard["receipt"])
+            with propose("dashboard_review"):
+                if (dashboard.get("status") == "needs_review" and dashboard.get("dashboard_metrics")
+                        and not any(gap["kind"] == "check_input_scope_unverified" for gap in dashboard["coverage"])):
+                    followthrough.propose_dashboard_reviews(dashboard["dashboard_metrics"], dashboard["receipt"])
             budget = pack["modules"].get("budget", {})
-            for variance in budget.get("material_variances", []):
-                variance["decision_id"] = followthrough.propose_budget_review(variance, budget["budget_series"], budget["receipt"])
+            with propose("budget"):
+                for variance in budget.get("material_variances", []):
+                    variance["decision_id"] = followthrough.propose_budget_review(variance, budget["budget_series"], budget["receipt"])
             capital = pack["modules"].get("working_capital", {})
-            if (capital.get("working_capital") and capital["working_capital"]["rank_collections_review"]
-                    and not any(gap["kind"] == "check_input_scope_unverified" for gap in capital["coverage"])):
-                capital["collections_decision_id"] = followthrough.propose_collections_review(capital["working_capital"], capital["receipt"])
+            with propose("working_capital"):
+                if (capital.get("working_capital") and capital["working_capital"]["rank_collections_review"]
+                        and not any(gap["kind"] == "check_input_scope_unverified" for gap in capital["coverage"])):
+                    capital["collections_decision_id"] = followthrough.propose_collections_review(capital["working_capital"], capital["receipt"])
             forecast = pack["modules"].get("forecast", {})
             liquidity = forecast.get("liquidity")
-            if liquidity and (parse_decimal(liquidity["current_gap"], "current gap") > 0
-                              or (liquidity["first_below_start"] and forecast["status"] == "checked")):
-                forecast["decision_id"] = followthrough.propose_cash_review(
-                    liquidity, pack["modules"]["cash"]["receipt"], forecast["receipt"])
+            with propose("forecast"):
+                if liquidity and (parse_decimal(liquidity["current_gap"], "current gap") > 0
+                                  or (liquidity["first_below_start"] and forecast["status"] == "checked")):
+                    forecast["decision_id"] = followthrough.propose_cash_review(
+                        liquidity, pack["modules"]["cash"]["receipt"], forecast["receipt"])
             decisions = followthrough.snapshot()
             if liquidity and not forecast.get("decision_id"):
                 continuing = next((item for item in decisions if item["key"] == liquidity["key"]
@@ -718,8 +851,8 @@ class FinanceClose:
         if self.receipts:
             triage_flags = [arg for path in self.receipts.values() for arg in ("--input", str(path))]
             result, code = _run("triage.py", *self.case_args, *triage_flags, "--playbook", "monthly-founder-review")
-            if code:
-                triage_failure = result
+            if code or not isinstance(result.get("findings"), list):
+                triage_failure = result if code else {"error": "Repair the incomplete triage output."}
         resume, code = _run("case_manager.py", "resume", *self.case_args, "--json")
         if code:
             pack["task_errors"]["resume"] = resume.get("error", "Could not synchronize the close with company memory.")
@@ -729,6 +862,8 @@ class FinanceClose:
             pack["cfo_brief"] = {"status": "waiting_for_evidence", "reason": str(exc)}
         except (CaseError, FinDataError, OSError, ValueError) as exc:
             pack["cfo_brief"] = {"status": "error", "reason": str(exc)}
+        except _TOOL_FAILURES as exc:
+            pack["cfo_brief"] = {"status": "error", "reason": f"Repair the CFO briefing tool ({type(exc).__name__})."}
         if "draft_outlook" in self.plan and (not selected or "budget" in requested):
             try:
                 pack["draft_outlook"] = self.draft_outlook(pack["cfo_brief"].get("snapshot_version"))
@@ -743,6 +878,8 @@ class FinanceClose:
             result, code = _run("case_manager.py", "report", *self.case_args, *self.write_args, "--out", report)
             if not code:
                 result, code = _run("review_report.py", *self.case_args, "--report", report, "--markdown-only", "--allow-open-tasks")
+            if result.get("passed") is not True or not isinstance(result.get("warnings", []), list):
+                code = 2
             pack["report"] = {"status": "failed" if code else "reviewed", "file": str(report) if report.is_file() else None,
                               "review": result}
         report_result = pack.get("report", {})
@@ -761,7 +898,13 @@ class FinanceClose:
         management = self.directory / "management-pack.md"
         pack["management_pack"] = str(management)
         overview = render_founder_overview(findings, {}, limit=3) if report_passed and pack["open_findings"] else ""
-        atomic_write_text(management, render_management_pack(pack, overview))
+        try:
+            rendered = render_management_pack(pack, overview)
+        except (AttributeError, KeyError, TypeError, ValueError, IndexError, ArithmeticError) as exc:
+            pack["status"] = "open"
+            pack["task_errors"]["management_pack"] = {"status": "error", "reason": f"Check report inputs ({type(exc).__name__})."}
+            rendered = "# Review incomplete\n\nRepair report inputs before using figures. See [individual checks](close.json).\n"
+        atomic_write_text(management, rendered)
         checkpoint()
         append_journal_entry(self.case, {
             "action": "analysis", "tool": "finance_close.py", "status": pack["status"],
@@ -784,6 +927,9 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
     brief = pack["cfo_brief"]
     if pack["scope"].get("registration_id"):
         lines.extend([f"Filing registration · {cell(pack['scope']['registration_id'])}", ""])
+    for name, item in pack["modules"].items():
+        if any(c.get("tool_defect") for c in item.get("accounts", [item])):
+            lines.extend([f"**Repair {name.replace('_', ' ')} before using its result.**", ""])
     if any(item.get("compare_with") for item in pack["decision_followthrough"]["items"]):
         lines.extend(["**Competing recommendations need a decision.** Compare the options and their deadlines "
                       "in Decision follow-through. Record the owner's choice before acting.", ""])

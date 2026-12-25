@@ -299,18 +299,19 @@ def _brief(case: Path, manifest: dict[str, Any], doc: dict[str, Any], args: argp
     fields = ("observation", "recommendation", "alternative", "audience", "draft", "follow_up")
     if not isinstance(body, dict) or set(body) - {"subject"} != {*fields, "evidence_ids"}:
         raise CaseError("Provide observation, recommendation, alternative, audience, draft, follow_up and evidence_ids.")
+    business = str((manifest.get("case_meta") or {}).get("business") or "")
     if "subject" in body:
         subject = body["subject"]
         if not isinstance(subject, str) or not subject.strip() or len(subject) > 160 or any(
             ord(c) < 32 or c in "\u2028\u2029" for c in subject
         ):
             raise CaseError("Use a short single-line email subject.")
-        _check_non_accusatory(subject, "subject")
+        _check_non_accusatory(subject, "subject", business)
     for field in fields:
         value = body[field]
         if not isinstance(value, str) or not value.strip() or len(value) > 6000:
             raise CaseError(f"Provide a short, specific {field} for the handoff.")
-        _check_non_accusatory(value, field)
+        _check_non_accusatory(value, field, business)
     records = {r["evidence_id"]: r for r in manifest.get("evidence", [])}
     ids = body["evidence_ids"]
     if not isinstance(ids, list) or not ids or any(not isinstance(k, str) or k not in records for k in ids):

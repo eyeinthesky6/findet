@@ -1,0 +1,37 @@
+{
+  "schema": "findet-review/v1",
+  "id": "operations-fastag",
+  "version": 1,
+  "license": "MIT",
+  "source": "https://www.npci.org.in/uploads/NETC_OC_005_FY_25_26_New_chargeback_reason_codes_in_NRCS_and_guidelines_for_handling_chargebacks_f5b100df97.pdf",
+  "workflow": "operations",
+  "tests": [
+    {
+      "id": "two_payment_channels",
+      "role": "controls",
+      "module": null,
+      "records": [
+        "tag_statement",
+        "cash_receipts",
+        "trip_log",
+        "posted_reversals"
+      ],
+      "question": "Did one toll crossing result in both a FASTag debit and a cash reimbursement?",
+      "compare": "Trace the paid claim and the posted debit to one vehicle, plaza, direction and crossing time. Match the original receipt to the trip log. Check reversals, refunds and later corrections. Keep two payment references for one exposure.",
+      "ordinary": "A return trip, a neighbouring plaza or a debit reversed later can explain similar charges."
+    },
+    {
+      "id": "route_mismatch",
+      "role": "analytics",
+      "module": null,
+      "records": [
+        "tag_statement",
+        "vehicle_assignments",
+        "trip_log"
+      ],
+      "question": "Does a posted toll have a plausible trip and vehicle assignment?",
+      "compare": "Compare the tag assignment on the travel date with the vehicle, route, crossing and dispatch times. Request independent evidence before attributing use. Distinguish the crossing timestamp from posting time.",
+      "ordinary": "An authorized detour, delayed posting or a reassigned tag can explain an unfamiliar route."
+    }
+  ]
+}

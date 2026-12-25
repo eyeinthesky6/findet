@@ -24,7 +24,7 @@ _DRIVERS = ("collect_ar_amount", "cut_opex_pct", "revenue_delta_pct", "new_hire_
 
 
 def _scenario(raw: Any, currency: str, inherited: dict[str, Decimal] | None = None) -> tuple[str, dict[str, Decimal]]:
-    if not isinstance(raw, dict) or raw.keys() - {"name", *_DRIVERS, "capital_cash_outlay"}:
+    if not isinstance(raw, dict) or raw.keys() - {"name", *_DRIVERS, "capital_cash_outlay", "one_off_cost"}:
         raise FinDataError("Use a scenario name and supported planning drivers.")
     name = raw.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -49,11 +49,15 @@ def _project(kpis: dict[str, Any], name: str, drivers: dict[str, Decimal]) -> di
                                **{key: value for key, value in drivers.items() if key in _DRIVERS})
     capital = drivers.get("capital_cash_outlay", Decimal("0"))
     projected = result["projected"]
-    result["assumptions"]["capital_cash_outlay"] = str(capital)
-    if capital:
-        for section, key in ((projected, "cash_balance"), (result["deltas"], "cash_balance_delta")):
-            if section.get(key) is not None:
-                section[key] = fmt_report_amount(Decimal(section[key]) - capital, kpis["currency"])
+    one_off = drivers.get("one_off_cost", Decimal("0"))
+    result["assumptions"].update(capital_cash_outlay=str(capital), one_off_cost=str(one_off))
+    # A one-off cost lowers profit and cash. A capital outlay lowers cash only.
+    for section, key, amount in (
+        (projected, "cash_balance", capital + one_off), (result["deltas"], "cash_balance_delta", capital + one_off),
+        (projected, "operating_profit", one_off), (result["deltas"], "operating_profit_delta", one_off),
+    ):
+        if amount and section.get(key) is not None:
+            section[key] = fmt_report_amount(Decimal(section[key]) - amount, kpis["currency"])
     if all(projected.get(key) is not None for key in _PLANNING_FACTS):
         profit = Decimal(projected["gross_profit"])
         projected["direct_costs"] = fmt_report_amount(Decimal(projected["revenue"]) - profit, kpis["currency"])

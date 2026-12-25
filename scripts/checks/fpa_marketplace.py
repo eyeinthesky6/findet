@@ -31,6 +31,16 @@ def _acct_key(row: dict[str, Any]) -> str:
     return normalize_name(str(row.get("account_name") or row.get("category") or row.get("sku") or row.get("item") or "UNKNOWN"))
 
 
+def costs_shown_negative(values: list[Decimal]) -> tuple[bool, bool]:
+    """Tell whether a cost column is written with minus signs, and whether its signs are mixed.
+
+    Occasional credits in a column of positive costs keep their usual meaning.
+    """
+    below, above = sum(value < 0 for value in values), sum(value > 0 for value in values)
+    total = sum(values, Decimal("0"))
+    return total < 0 and below > above, total < 0 and above > 0
+
+
 def _settlement_groups(
     rows: list[dict[str, Any]], fields: tuple[str, ...],
 ) -> tuple[dict[str, list[dict[str, Any]]], int]:
@@ -96,6 +106,23 @@ def _check_marketplace_settlements(
         })
         order_groups, settlement_groups = {"": orders}, {"": settlements}
 
+    # Exports write refunds and fees as positive costs or as negative movements. Read each column one way.
+    returns_fields = ("returns", "rto_amount", "refund_amount")
+    fee_fields = ("commission", "platform_fee", "fee")
+    signs: dict[tuple[str, ...], int] = {}
+    signs_mixed = False
+    for label, deduction_fields in (("Refunds", returns_fields), ("Fees", fee_fields)):
+        reversed_sign, mixed = costs_shown_negative(
+            [parse_optional_decimal(first_supplied(row, *deduction_fields), label) for row in orders])
+        signs[deduction_fields] = -1 if reversed_sign else 1
+        signs_mixed = signs_mixed or mixed
+        if reversed_sign or mixed:
+            coverage.append({
+                "kind": "marketplace_deduction_sign_mixed" if mixed else "marketplace_deduction_shown_negative",
+                "detail": (f"{label} have both plus and minus signs. Confirm which ones reduce the payout." if mixed else
+                           f"{label} are written as negative amounts and are deducted from sales. Confirm that they are not credits to you."),
+            })
+
     findings = []
     for batch in sorted(order_groups.keys() & settlement_groups.keys()):
         order_rows = order_groups[batch]
@@ -110,8 +137,8 @@ def _check_marketplace_settlements(
             })
             continue
         gross = sum((parse_optional_decimal(first_supplied(row, *gross_fields), "gmv") for row in order_rows), Decimal("0"))
-        returns = sum((parse_optional_decimal(first_supplied(row, "returns", "rto_amount", "refund_amount"), "returns") for row in order_rows), Decimal("0"))
-        fees = sum((parse_optional_decimal(first_supplied(row, "commission", "platform_fee", "fee"), "fee") for row in order_rows), Decimal("0"))
+        returns = signs[returns_fields] * sum((parse_optional_decimal(first_supplied(row, *returns_fields), "returns") for row in order_rows), Decimal("0"))
+        fees = signs[fee_fields] * sum((parse_optional_decimal(first_supplied(row, *fee_fields), "fee") for row in order_rows), Decimal("0"))
         settled = sum((parse_optional_decimal(first_supplied(row, *settled_fields), "net_settlement") for row in settlement_rows), Decimal("0"))
         expected = gross - returns - fees
         shortfall = expected - settled
@@ -121,7 +148,7 @@ def _check_marketplace_settlements(
         scope = f"Marketplace batch '{batch}'" if batch else "Marketplace uploaded totals"
         findings.append({
             "kind": "marketplace_settlement_leakage" if shortfall > 0 else "marketplace_settlement_overage",
-            "status": "verified_discrepancy" if batch and not unresolved else "unexplained_anomaly",
+            "status": "verified_discrepancy" if batch and not unresolved and not signs_mixed else "unexplained_anomaly",
             "severity": "high",
             "batch_id": batch or None,
             "currency": currency,
@@ -139,6 +166,48 @@ def _check_marketplace_settlements(
             + [make_citation(row, "Net settlement") for row in settlement_rows],
         })
     return findings
+
+
+def _drivers(budget: dict[str, Any], actual: dict[str, Any], currency: str) -> tuple[dict[str, str], str]:
+    """Reprice actual quantities at budget rates before attributing any change to price."""
+    rows = budget["rows"] + actual["rows"]
+    if budget["missing_amount"] or actual["missing_amount"]:
+        return {}, "Confirm all amounts before attributing the variance."
+    units = {str(first_supplied(row, "unit_of_measure", "uom", "unit") or "").strip().casefold() for row in rows}
+    if len(units) != 1:
+        return {}, "Confirm a common quantity unit for every budget and actual row."
+    identity = next((field for field in ("sku", "product_id", "item")
+                     if any(first_supplied(row, field) is not None for row in rows)), None)
+    groups: list[dict[str, tuple[Fraction, Fraction]]] = []
+    for side, amount_key in ((budget, "budget_amount"), (actual, "actual_amount")):
+        group: dict[str, tuple[Fraction, Fraction]] = {}
+        for row in side["rows"]:
+            item = first_supplied(row, identity) if identity else "aggregate"
+            if item is None:
+                return {}, "Confirm each product identifier on both sides before separating price and mix."
+            key = str(item).strip()
+            amount, qty = group.get(key, (Fraction(0), Fraction(0)))
+            units_sold = Fraction(parse_optional_decimal(first_supplied(row, "qty", "quantity", "units"), "qty"))
+            if units_sold <= 0:
+                return {}, "Separate returns and adjustments before comparing unit amounts."
+            value = Fraction(parse_optional_decimal(first_supplied(row, "amount", amount_key), amount_key))
+            group[key] = (amount + value, qty + units_sold)
+        groups.append(group)
+    plan, observed = groups
+    if plan.keys() != observed.keys() or (len(plan) > 1 and "" in units):
+        return {}, "Match the product set and confirm a common quantity unit before attributing the variance."
+    base = Fraction(budget["amt"])
+    scaled = base * Fraction(actual["qty"]) / Fraction(budget["qty"])
+    repriced = sum((amount * observed[k][1] / qty for k, (amount, qty) in plan.items()), Fraction(0))
+    # Round cumulative steps so the three displayed amounts sum to the displayed signed difference.
+    volume = quantize_money(scaled - base, currency)
+    quantity = quantize_money(repriced - base, currency)
+    delta = quantize_money(Fraction(actual["amt"]) - base, currency)
+    drivers = {"volume": fmt_report_amount(volume, currency), "price": fmt_report_amount(delta - quantity, currency),
+               "basis": "matched_products" if identity else "average_unit_amount"}
+    if len(plan) > 1:
+        drivers["mix"] = fmt_report_amount(quantity - volume, currency)
+    return drivers, ""
 
 
 def check_fpa_and_marketplace(
@@ -213,6 +282,7 @@ def check_fpa_and_marketplace(
             if pct is None or pct >= variance_pct:
                 pct_text = "percentage unavailable for a zero budget" if pct is None else f"{quantize_money(pct)}%"
                 bridge_txt = ""
+                drivers: dict[str, str] = {}
                 missing_qty = b_map.get(k, {}).get("missing_qty", []) + a_map.get(k, {}).get("missing_qty", [])
                 if missing_qty and (b_qty or a_qty):
                     coverage.append({
@@ -222,12 +292,18 @@ def check_fpa_and_marketplace(
                         "citations": [make_citation(row, "Missing quantity") for row in missing_qty],
                     })
                 elif b_qty > 0 and a_qty > 0:
-                    exact_vol = (Fraction(a_qty) - Fraction(b_qty)) * Fraction(b_amt) / Fraction(b_qty)
-                    vol_var = quantize_money(exact_vol, currency)
-                    price_var = diff - vol_var
-                    bridge_txt = f" [Volume var: {fmt_report_amount(vol_var, currency)}, Price var: {fmt_report_amount(price_var, currency)}]"
+                    drivers, reason = _drivers(b_map[k], a_map[k], currency)
+                    if reason:
+                        coverage.append({"kind": "bva_volume_bridge_incomplete", "category": k, "detail": reason,
+                                         "citations": [make_citation(r) for r in (b_map[k]["rows"] + a_map[k]["rows"])[:8]]})
+                    else:
+                        mix = f", Mix var: {drivers['mix']}" if "mix" in drivers else ""
+                        bridge_txt = f" [Volume var: {drivers['volume']}{mix}, Price var: {drivers['price']}]"
+                        if drivers["basis"] == "average_unit_amount":
+                            bridge_txt += " Price here is an average unit amount and may include changes in product mix."
                 findings.append({
                     "kind": "bva_variance_outlier",
+                    **({"drivers": drivers} if drivers else {}),
                     "status": "unexplained_anomaly",
                     "severity": "medium",
                     "category": k,

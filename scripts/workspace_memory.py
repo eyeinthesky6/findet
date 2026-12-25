@@ -354,6 +354,14 @@ def case_directory(root: Path, company_id: str | None = None) -> list[dict[str, 
         return [{**dict(row), "scope": json.loads(row["scope"])} for row in rows]
 
 
+def department_cases(root: Path, company_id: str) -> set[str]:
+    """Locate prior department runs in the rebuildable index. The caller selects the exact scope."""
+    with _index_db(root) as conn:
+        return {row[0] for row in conn.execute(
+            """SELECT DISTINCT r.case_path FROM runs r JOIN cases c ON c.path=r.case_path
+               WHERE c.company_id=? AND r.tool='finance_department.py' AND r.action='analysis'""", (company_id,))}
+
+
 def latest_checked_answer(root: Path, relative_case: str) -> dict[str, Any] | None:
     """Read one verified local artifact, even for reviews without a transaction topic."""
     with _index_db(root) as conn:
@@ -459,11 +467,13 @@ def changed_journals(root: Path, directory: list[dict[str, Any]]) -> list[dict[s
 
 
 def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
-    from case_manager import _read_jsonl, read_json
+    from case_manager import _read_jsonl, read_json, rebind_company_store
     results = []
     for candidate in candidates:
         try:
             case = workspace_write_path(candidate, within=root)
+            workspace_write_path(case / "evidence-manifest.json", within=case)
+            moved = rebind_company_store(case, root) if _temporary_db(root) is None else ""
             manifest = read_json(workspace_write_path(case / "evidence-manifest.json", within=case))
             stamp = _journal_stamp(case)
             journal = _read_jsonl(case / "investigation-log.jsonl")
@@ -472,7 +482,9 @@ def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
                 with _index_db(root, write=True) as conn, conn:
                     conn.execute("INSERT OR REPLACE INTO replayed_journals VALUES (?, ?)",
                                  (case.relative_to(root).as_posix(), stamp))
-            results.append({"status": status, "case_dir": str(case)})
+            results.append({"status": status, "case_dir": str(case), **({"company_store": moved} if moved else {}), **({"warning":
+                            f"This case points to a company store that is not in this workspace: {manifest['store_dir']}. Its goals, decisions and "
+                            "tasks are not shown. Copy that store into the workspace and reindex."} if moved == "missing" else {})})
         except (FinDataError, OSError, ValueError, sqlite3.Error) as exc:
             results.append({"status": "pending_reindex", "case_dir": str(candidate), "error": str(exc)})
     status = "pending_reindex" if any(item["status"] != "indexed" for item in results) else "indexed"

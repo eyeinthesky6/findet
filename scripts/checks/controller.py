@@ -48,10 +48,10 @@ _CAPEX_RE = re.compile(
 )
 _CASH_BANK_RE = re.compile(r"\b(?:cash\s+in\s+hand|cash\s+at\s+bank|petty\s+cash|bank\s+balance|hdfc|icici|sbi|axis|kotak|current\s+account|cash\s+and\s+cash\s+equivalents)\b", re.IGNORECASE)
 _RETAINED_EARNINGS_RE = re.compile(r"\b(?:retained\s+earnings|reserves\s+and\s+surplus|profit\s+and\s+loss\s+appropriation|surplus)\b", re.IGNORECASE)
-_DRAWINGS_DIVIDENDS_RE = re.compile(r"\b(?:drawings|dividend|dividends\s+paid|interim\s+dividend)\b", re.IGNORECASE)
+_DRAWINGS_DIVIDENDS_RE = re.compile(r"\b(?:drawings?|dividends?|owner'?s?\s+draws?)\b", re.IGNORECASE)
 
 _CONTRA_ASSET_EXCLUSION_RE = re.compile(
-    r"\b(?:accumulated\s+dep(?:reciation)?|provision\s+for|allowance\s+for|reserve\s+for\s+doubtful|overdraft|od\s+account|cash\s+credit|cc\s+account)\b",
+    r"\b(?:accumulated\s+dep(?:reciation)?|provision\s+for|allowance\s+for|reserve\s+for\s+(?:doubtful|obsolete|slow[\s-]moving)|overdraft|od\s+account|cash\s+credit|cc\s+account)\b",
     re.IGNORECASE,
 )
 _CONTRA_LIABILITY_EXCLUSION_RE = re.compile(
@@ -292,6 +292,16 @@ def _resolve_account_role(
     return ""
 
 
+def _is_inventory(role: str, acct_name: str) -> bool:
+    """Stock accounts, but not the allowance or provision held against them."""
+    return role == "inventory" or bool(
+        role == "" and _INVENTORY_RE.search(acct_name) and not _CONTRA_ASSET_EXCLUSION_RE.search(acct_name))
+
+
+def _is_drawings(role: str, acct_name: str) -> bool:
+    return role == "drawings_dividends" or bool(role == "" and _DRAWINGS_DIVIDENDS_RE.search(acct_name))
+
+
 def check_controller_audit(
     trial_balance: list[dict[str, Any]],
     *,
@@ -374,7 +384,7 @@ def check_controller_audit(
             liabilities_total += -net_dr
         elif acct_type == "equity":
             has_bs_types = True
-            if acct_role == "drawings_dividends" or (acct_role == "" and _DRAWINGS_DIVIDENDS_RE.search(acct_name)):
+            if _is_drawings(acct_role, acct_name):
                 drawings_dividends_total += net_dr
             else:
                 equity_total += -net_dr
@@ -431,7 +441,8 @@ def check_controller_audit(
             })
 
         # 3. Negative inventory
-        if (acct_role == "inventory" or (acct_role == "" and _INVENTORY_RE.search(acct_name))) and net_dr < -tolerance:
+        is_inventory = _is_inventory(acct_role, acct_name)
+        if is_inventory and net_dr < -tolerance:
             findings.append({
                 "kind": "negative_inventory_balance",
                 "status": "verified_discrepancy",
@@ -455,7 +466,6 @@ def check_controller_audit(
             })
             continue
         acct_type = next(iter(account["types"]), "")
-        is_inventory = acct_role == "inventory" or (acct_role == "" and _INVENTORY_RE.search(acct_name))
         if acct_type == "asset" and net_dr < -tolerance and not is_inventory:
             if acct_role == "contra_asset" or (acct_role == "" and _CONTRA_ASSET_EXCLUSION_RE.search(acct_name)):
                 lookalikes.append({
@@ -718,7 +728,9 @@ def check_controller_audit(
 
     # 9. Prior-period flux, Retained Earnings roll-forward & CapEx-vs-OpEx ratio jump
     prior_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
-    prior_equity_total = Decimal("0")
+    prior_equity_total = Decimal("0")  # Excludes drawings and dividends.
+    prior_drawings_total = Decimal("0")
+    prior_profit = Decimal("0")
 
     for prow in prior_trial_balance or trial_balance:
         p_net_dr = _parse_current_dr_cr(prow)[2] if prior_trial_balance else _parse_prior_net(prow)
@@ -726,17 +738,29 @@ def check_controller_audit(
             continue
         ptype = _normalize_account_type(prow)
         _add_account_balance(prior_by_key, prow, ptype, p_net_dr)
-        if ptype == "equity":
+        if ptype == "equity" and _is_drawings(_resolve_account_role(prow, _account_name(prow), coa_roles), _account_name(prow)):
+            prior_drawings_total += p_net_dr
+        elif ptype == "equity":
             prior_equity_total += -p_net_dr
+        elif ptype in {"revenue", "expense"}:
+            prior_profit += -p_net_dr
 
     if prior_by_key:
         # Retained Earnings / Equity roll-forward check (when equity & P&L exist)
-        if has_bs_types and has_pnl_types and prior_equity_total != Decimal("0"):
-            expected_closing_equity = prior_equity_total + net_profit - drawings_dividends_total
+        if has_bs_types and has_pnl_types and (prior_equity_total or prior_drawings_total):
             # In an unclosed Trial Balance, Retained Earnings has not yet absorbed current Net Profit.
             actual_closing_equity = (
                 equity_total - drawings_dividends_total + (net_profit if pnl_from_tb else Decimal("0"))
             )
+            # Drawings, income and expenses run up through the year, so within one year the prior amounts
+            # are already in the current ones. A new year instead opens with last year's profit moved into
+            # equity, with or without its drawings. The books are fine if either reading ties.
+            closed_year = prior_equity_total + prior_profit
+            opening_equity = min(
+                (prior_equity_total, closed_year, closed_year - prior_drawings_total),
+                key=lambda opening: abs(actual_closing_equity - (opening + net_profit - drawings_dividends_total)),
+            )
+            expected_closing_equity = opening_equity + net_profit - drawings_dividends_total
             eq_diff = actual_closing_equity - expected_closing_equity
             if abs(eq_diff) > tolerance:
                 findings.append({
@@ -746,9 +770,10 @@ def check_controller_audit(
                     "currency": currency,
                     "excess_amount": fmt_report_amount(abs(eq_diff), currency),
                     "calculation": (
-                        f"Closing Equity ({fmt_report_amount(actual_closing_equity, currency)}) != Prior Equity ({fmt_report_amount(prior_equity_total, currency)}) "
+                        f"Closing Equity ({fmt_report_amount(actual_closing_equity, currency)}) != Opening Equity ({fmt_report_amount(opening_equity, currency)}) "
                         f"+ Net Profit ({fmt_report_amount(net_profit, currency)}) - Drawings/Dividends ({fmt_report_amount(drawings_dividends_total, currency)}); "
-                        f"unexplained diff = {fmt_report_amount(abs(eq_diff), currency)}."
+                        f"unexplained diff = {fmt_report_amount(abs(eq_diff), currency)}. "
+                        "Opening equity uses the closest of the same-year and new-year readings of the prior trial balance."
                     ),
                     "innocent_alternatives": [
                         "Fresh share capital infusion, prior-period correction, or direct reserve transfer.",

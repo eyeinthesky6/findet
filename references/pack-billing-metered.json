@@ -1,0 +1,37 @@
+{
+  "schema": "findet-review/v1",
+  "id": "billing-metered",
+  "version": 1,
+  "license": "MIT",
+  "source": "https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api",
+  "workflow": "billing",
+  "tests": [
+    {
+      "id": "usage",
+      "role": "finance-systems",
+      "module": null,
+      "records": [
+        "usage_events",
+        "meter_events",
+        "invoice_lines",
+        "price_versions"
+      ],
+      "question": "Were eligible usage events included exactly once?",
+      "compare": "Reconcile distinct event IDs by customer, meter and billing window to accepted aggregates. Apply the effective unit conversion, pricing tiers and credits before checking the final invoice.",
+      "ordinary": "Retries can be deduplicated. Late events, free allowances and asynchronous processing can change the total."
+    },
+    {
+      "id": "contract_units",
+      "role": "commercial",
+      "module": "delivery_billing",
+      "records": [
+        "invoice_lines",
+        "goods_receipts",
+        "rate_cards"
+      ],
+      "question": "Do billed units and prices match a simple unit contract?",
+      "compare": "Use only for a single confirmed linear rate per line after allowances. Match chargeable meter totals to bill lines using stable contract and item references. Do not flatten tiers or prorations.",
+      "ordinary": "An amendment, credit or negotiated commitment can reduce billed units or change the effective rate."
+    }
+  ]
+}

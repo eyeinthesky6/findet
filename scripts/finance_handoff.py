@@ -76,6 +76,8 @@ def _priority(row: dict[str, Any]) -> tuple[int, float, int]:
 def _freshness(manifest: dict[str, Any], root: Path, cache: dict[Path, str]) -> list[str]:
     alerts = []
     for item in manifest.get("evidence", []):
+        if item.get("superseded_by"):
+            continue  # Its later version is in the same list and is checked instead.
         path = Path(item["resolved_path"])
         try:
             if (not _is_within_roots(path, manifest.get("authorized_roots", [str(root)]))
@@ -126,7 +128,7 @@ def reminder_status(task: dict[str, Any], now: datetime, policy: dict[str, Any],
 
 
 def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any], offset: int,
-            *, recover: bool = False) -> dict[str, Any]:
+            *, recover: bool = False, source_hashes: dict[Path, str] | None = None) -> dict[str, Any]:
     """Never use the five most recent runs as a proxy for the outstanding obligations."""
     queue: list[dict[str, Any]] = []
     reviews: dict[str, Any] = {}
@@ -137,7 +139,7 @@ def handoff(root: Path, directory: list[dict[str, Any]], active: dict[str, Any],
     now = datetime.now(timezone.utc)
     active_policy: dict[str, Any] = {"status": "unavailable"}
     messages: dict[str, dict[str, Any]] = {}
-    hashes: dict[Path, str] = {}
+    hashes: dict[Path, str] = source_hashes if source_hashes is not None else {}
     closed = None
     resolution = None
     source_versions = {}

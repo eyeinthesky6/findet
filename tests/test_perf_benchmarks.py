@@ -122,3 +122,36 @@ def test_bench_finance_ops_3k(benchmark: Any) -> None:
     ]
     res = benchmark(check_finance_ops_summary, txns, as_of_date="2026-06-30", default_currency="INR")
     assert res["check"] == "spend_summary"
+
+
+def _review_case(root: Path, monkeypatch: Any) -> Path:
+    from finance_decisions import FinanceDecisions
+    from finance_department import ROLES
+    from test_finance_close import _case, _collection_inputs, _run, _write
+
+    monkeypatch.setenv("FINDET_WORKSPACE", str(root))
+    case = _case(root, "2026-04")
+    plan = _write(root / "plan.json", {"modules": {"collections": {"inputs": _collection_inputs(root, "2026-04")}}})
+    _run("finance_department.py", "coverage", "--case-dir", case, "--plan", plan, "--run-due")
+    memory = FinanceDecisions(case)
+    for key in ROLES:
+        memory.store.remember(memory.company, memory.case_id, memory.scope, "improvement/" + key,
+                              {"kind": "lesson", "text": "Recheck in May", "review_on": "2026-05-01"})
+    return case
+
+
+def test_bench_department_history(benchmark: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    from finance_department import department_history, ROLES
+    from test_finance_close import _scope
+
+    case = _review_case(tmp_path, monkeypatch)
+    result = benchmark(department_history, case, "IN-MAKER", _scope("2026-04"), brief=True)
+    assert set(result["improvements"]["by_state"]["reviewed"]) == set(ROLES)
+
+
+def test_bench_department_handoff(benchmark: Any, tmp_path: Path, monkeypatch: Any) -> None:
+    from finance_operations import FinanceOperations
+
+    _review_case(tmp_path, monkeypatch)
+    result = benchmark(FinanceOperations(tmp_path).context, brief=True)
+    assert result["handoff"]["department_history"]["investigations"]["checks"][0]["workstreams"] == ["collections"]

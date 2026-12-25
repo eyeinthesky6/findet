@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 
 import answer_figures as figures
 from answer_rows import accounts, amount_columns, ledger_columns, number
-from answer_wording import RULE_DAY, rule_date
+from answer_wording import RULE_DAY, month_refs, rule_date
 from checks.statutory_common import INPUT, OUTPUT, SIDE_FIELDS, token, trade_side
 from checks.uae_statutory import check_uae_statutory_audit
 from checks.uk_statutory import check_uk_statutory_audit
@@ -47,6 +47,8 @@ _REGISTRATION = re.compile(r"\b(?:gstin|trn|vat\s+(?:reg\w*|no|number|id)|tax\s+
 SALES, PURCHASES, NET, REFUND = "Tax on sales", "Tax on purchases", "Net tax to pay", "Net tax to claim back"
 STATEMENT, PAID, UNPAID = "Purchase tax on supplier statement", "Tax payment for an earlier period", "Earlier tax still unpaid"
 UNPAID_DUE = "Earlier tax due"
+_CREDIT = "_credit_note"  # Marks the rows of a register that are credit notes.
+_KIND_FIELDS = {"record_type", "document_type", "doc_type", "voucher_type", "transaction_type", "type", "kind"}
 
 
 class Position(NamedTuple):
@@ -55,6 +57,7 @@ class Position(NamedTuple):
     facts: list[str]
     needs: list[str]
     problems: list[tuple[str, str, Any]]
+    order: str = ""
 
 
 def asks_tax(question: str) -> bool:
@@ -87,13 +90,22 @@ class _Register(NamedTuple):
     dated: str
     unlabelled: int
     late: list[Row]
+    kind: str  # The column that says a row is a credit note.
 
     def purchase_columns(self) -> list[str]:
         return [self.claimed] if self.claimed else self.tax
 
 
 def _total(rows: Sequence[Row], columns: Sequence[str]) -> Decimal:
-    return sum((number(r.get(c)) or Decimal(0) for r in rows for c in columns), Decimal(0))
+    """Add up the tax. A credit note lowers it, whether its amount is written as a positive or a negative number."""
+    amounts = ((number(r.get(c)) or Decimal(0), r.get(_CREDIT)) for r in rows for c in columns)
+    return sum((-abs(amount) if credit else amount for amount, credit in amounts), Decimal(0))
+
+
+def _credit_column(headers: Sequence[str], rows: Sequence[Row], side: str) -> str:
+    """The column that says which rows are credit notes."""
+    return next((h for h in (side, *headers) if (h == side or token(h) in _KIND_FIELDS)
+                 and any("credit_note" in token(r.get(h)) for r in rows)), "")
 
 
 def _register(path: Path, months: list[str], order: str) -> _Register | None:
@@ -107,7 +119,8 @@ def _register(path: Path, months: list[str], order: str) -> _Register | None:
     if not proven:
         proven = figures.date_order([v for p in figures.tables_in(path.parent) for v in figures._all_date_text(p)])
     skip = set(figures.file_totals(path).left_out)
-    held = [r for r in rows if r["_source_row"] not in skip]
+    kind = _credit_column(headers, rows, side)
+    held = [{**r, _CREDIT: bool(kind) and "credit_note" in token(r.get(kind))} for r in rows if r["_source_row"] not in skip]
     late: list[Row] = []
     if dated:
         month_of = {r["_source_row"]: f"{d:%Y-%m}" if (d := figures.cell_date(r.get(dated), proven)) else "" for r in held}
@@ -126,7 +139,7 @@ def _register(path: Path, months: list[str], order: str) -> _Register | None:
     claimed = next((h for h in headers if h not in tax and _CLAIMED.search(_words(h)) and purchases
                     and all(number(r.get(h)) is not None for r in purchases)), "")
     sales = [r for r in held if trade_side(r.get(side)) == OUTPUT]
-    return _Register(path, side, tax, claimed, sales, purchases, proven, dated, len(held) - len(sales) - len(purchases), late)
+    return _Register(path, side, tax, claimed, sales, purchases, proven, dated, len(held) - len(sales) - len(purchases), late, kind)
 
 
 def _month_name(month: str) -> str:
@@ -242,6 +255,7 @@ class _Filing(NamedTuple):
 def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
     """The company's own calendar rows for this tax, with the date each gives for the month."""
     found = []
+    plain: dict[tuple[Path, str], list[_Filing]] = {}  # Rows with a date and no month, by file and name.
     for path in beside:
         headers, rows = figures.table(path)
         if not re.search(r"calendar|compliance|filing|due.?date", figures.subject(path), re.I):
@@ -260,8 +274,20 @@ def _filings(beside: list[Path], month: str, order: str) -> list[_Filing]:
                 quarterly = bool(re.search(r"\bquarter", line, re.I))
                 before = _earlier_month(month, (int(month[5:]) - 1) % 3 + 1 if quarterly else 1)
                 name = next((str(r.get(h)) for h in headers if str(r.get(h) or "").strip()), "Tax")
-                found.append(_Filing(path, int(r["_source_row"]), header, name, day, quarterly, rule_date(rule, before) if rule else None, before))
+                filing = _Filing(path, int(r["_source_row"]), header, name, day, quarterly, rule_date(rule, before) if rule else None, before)
+                about = {m for h in headers if h != header and not re.search(r"\b(?:due|deadline|date|filed|paid|remind\w*|status)\b", _words(h), re.I)
+                         for ref in month_refs(str(r.get(h) or "").replace("_", " "), [month]) if not ref.is_date for m in ref.months}
+                if not rule and about and month not in about:
+                    break  # This row is for another month's return.
+                found.append(filing)
+                if not rule and not about:
+                    plain.setdefault((path, re.sub(r"[\d\W_]+", " ", name).strip().casefold()), []).append(filing)
                 break
+    for same in plain.values():
+        after = [f for f in same if f"{f.day:%Y-%m}" > month]
+        if len(same) > 1 and after:  # One row for each period: the first date after the period ends is this one.
+            first = min(after, key=lambda f: f.day)
+            found = [f for f in found if f not in same or f is first]
     paying = [f for f in found if re.search(r"\bpay", f.name, re.I)]
     return paying or found
 
@@ -359,6 +385,29 @@ def _country_rules(register: _Register, country: str, currency: str) -> list[str
     return [str(group[0]["calculation"]) + (f" {len(group) - 1} more like this." if len(group) > 1 else "") for group in list(kinds.values())[:5]]
 
 
+def _side_figures(register: _Register, title: str, rows: list[Row], columns: list[str], source: str, more: Row) -> list[Row]:
+    """The figure for one side. Credit notes written as positive amounts get a figure of their own, which is taken off."""
+    def summed(label: str, chosen: list[Row], extra: Row) -> Row:
+        sides = list(dict.fromkeys(str(r.get(register.side)) for r in chosen))
+        return {"label": label, "from": source, "sum": columns if len(columns) > 1 else columns[0], "where": {register.side: sides, **extra, **more}}
+
+    credits = [r for r in rows if r.get(_CREDIT)]
+    signs = {1 if amount > 0 else -1 for r in credits for c in columns if (amount := number(r.get(c)))}
+    if 1 not in signs:
+        return [summed(title, rows, {})]
+    other = [r for r in rows if not r.get(_CREDIT)]
+    kinds = {} if register.kind == register.side else {register.kind: list(dict.fromkeys(str(r.get(register.kind)) for r in credits))}
+    plain = {} if register.kind == register.side else {register.kind: list(dict.fromkeys(str(r.get(register.kind)) for r in other))}
+    parts = [summed(f"{title} before credit notes", other, plain)] if other else []
+    written = {1: ("Tax on credit notes", ">0"), -1: ("Tax on credit notes written as minus", "<0")}
+    taken_off = ""
+    for sign in sorted(signs, reverse=True):
+        name, test = f"{written[sign][0]}, {title.removeprefix('Tax on ')}", written[sign][1]
+        parts.append(summed(name, credits, {**kinds, **({columns[0]: test} if len(signs) > 1 else {})}))
+        taken_off += f" {'-' if sign > 0 else '+'} {{{name}}}"
+    return [*parts, {"label": title, "calc": (f"{{{title} before credit notes}}" if other else "0") + taken_off}]
+
+
 def position(root: Path, period: str, *, currency: str, country: str = "", order: str = "") -> Position | None:
     """The tax position for the period, or None when no table labels each row as a sale or a purchase with its tax."""
     months = figures.months_in(period)
@@ -392,26 +441,26 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
     label = NET if net >= 0 else REFUND
     span = _month_name(months[0]) if len(months) == 1 else f"{_month_name(months[0])} to {_month_name(months[-1])}"
 
-    def side_values(rows: list[Row]) -> list[str]:
-        return list(dict.fromkeys(str(r.get(register.side)) for r in rows))
-
     # Bills claimed late carry an earlier date, so the dates are given for the purchases.
     earliest = min((d for r in register.late if (d := figures.cell_date(r.get(register.dated), register.order))), default=None)
     late_too = {register.dated: f"{earliest}..{figures._last_day(months[-1])}"} if earliest else {}
     offered: list[Row] = []
     for title, rows, columns in ((SALES, register.sales, register.tax), (PURCHASES, register.purchases, register.purchase_columns())):
         if rows:
-            offered.append({"label": title, "from": where(register.path), "sum": columns if len(columns) > 1 else columns[0], "where": {register.side: side_values(rows), **(late_too if rows is register.purchases else {})}})
-    if len(offered) == 2:
+            offered += _side_figures(register, title, rows, columns, where(register.path), late_too if rows is register.purchases else {})
+    if register.sales and register.purchases:
         offered.append({"label": label, "calc": f"{{{SALES}}} - {{{PURCHASES}}}" if net >= 0 else f"{{{PURCHASES}}} - {{{SALES}}}"})
     else:
-        label = offered[0]["label"]
+        label = offered[-1]["label"]
     facts = [f"{name}: tax on sales {_money(sales)}, tax on purchases {_money(purchases)}, net {_money(net)} to {'pay' if net >= 0 else 'claim back'} for {span}."]
     needs = [f"Give the tax for {span} as {{{label}}} and say it is tax on sales less tax on purchases."]
     problems: list[tuple[str, str, Any]] = []
     acceptable = {abs(net)}
     if register.unlabelled:
         facts.append(f"{register.unlabelled} row(s) of {name} are not labelled as a sale or a purchase, so they are not in these totals.")
+    for title, rows, columns in ((SALES, register.sales, register.tax), (PURCHASES, register.purchases, register.purchase_columns())):
+        if credits := [r for r in rows if r.get(_CREDIT)]:
+            facts.append(f"{title} is after taking off {_money(abs(_total(credits, columns)))} for {len(credits)} credit note row(s) in {name}.")
     if register.late:
         facts.append(f"{len(register.late)} purchase row(s) of {name} are dated before {span} and claimed in it, with tax of {_money(_total(register.late, register.purchase_columns()))}.")
         if earliest:
@@ -505,7 +554,7 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
     facts += _documents(register, beside, months)
     facts += _country_rules(register, country, currency) if currency != figures.UNSTATED else []
     needs.append("Say that the amount is subject to the tax adviser's confirmation, and what the owner should have ready.")
-    return Position(offered, facts, needs, problems)
+    return Position(offered, facts, needs, problems, register.order.casefold())
 
 
 def answer_problems(found: Position, question: str, text: str, period: str, explained: Any) -> list[Row]:
@@ -515,7 +564,7 @@ def answer_problems(found: Position, question: str, text: str, period: str, expl
         return []
     reasons = {str(k).casefold() for k, v in explained.items() if str(v).strip()} if isinstance(explained, dict) else set()
     amounts = {abs(v) for t in re.findall(r"\d+(?:,\d+)*(?:\.\d+)?", text) if (v := number(t)) is not None}
-    stated = {day for _, _, day in dates_in(text, year=int(figures.months_in(period)[-1][:4]))}
+    stated = {day for _, _, day in dates_in(text, year=int(figures.months_in(period)[-1][:4]), order=found.order)}
     issues = []
     for file, detail, wanted in found.problems:
         if isinstance(wanted, re.Pattern):

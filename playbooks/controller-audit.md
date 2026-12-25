@@ -25,6 +25,7 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
    ```
 3. **Challenge innocent alternatives before reporting:**
    - Contra-assets (`Accumulated Depreciation`, `Bank Overdraft`), input tax credits (`Input GST`), and `Sales Return` accounts are automatically filtered into `lookalikes_filtered`.
+   - The equity roll-forward accepts prior books from the same year, or from a year since closed into retained earnings. Fresh capital still shows as a difference to explain.
    - Confirm whether flux outliers reflect seasonal volume, annual renewals, or unclosed current-year profit.
    - Use the closing trial balance to verify any account movement flagged by `forensics --journals`. The journal figure measures the movement in the supplied rows. It carries no confirmed financial impact in the case report.
    - Trace a rise in the fixed-asset balance to additions, disposals, or transfers before treating it as spending. The cost mix screen compares account balances with operating expenses for the supplied periods.

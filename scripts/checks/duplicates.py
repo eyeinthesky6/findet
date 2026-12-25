@@ -8,12 +8,12 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from checks.spend_channels import is_petty_cash_row
 from finmath import (
     detect_prompt_injection_markers,
     fmt_report_amount,
     id_similarity,
     is_credit_or_reversal,
-    is_petty_cash,
     make_check_result,
     make_citation,
     normalize_id,
@@ -126,7 +126,7 @@ def check_duplicates(
             "record_type": rtype,
         }
 
-        if exclude_cash and is_petty_cash(vname, memo, rtype):
+        if exclude_cash and is_petty_cash_row(row):
             lookalikes.append(
                 {
                     "kind": "petty_cash_excluded",

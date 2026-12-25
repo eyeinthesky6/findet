@@ -9,6 +9,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from decimal import Decimal
+from functools import lru_cache
 from typing import Any, NamedTuple
 
 from finmath import FinDataError, currency_minor_unit, parse_decimal
@@ -16,7 +17,7 @@ from finmath import FinDataError, currency_minor_unit, parse_decimal
 Row = dict[str, Any]
 _BARE_TOTAL = re.compile(r"(?:grand\s+|sub.?\s*|net\s+)?totals?\s*:?", re.I)
 _TOTAL_WORD = re.compile(r"^(?:grand\s+|sub.?\s*|net\s+)?totals?\b|\btotals?\s*(?:\([^)]*\))?\s*:?$|^sum\b", re.I)
-_KEY = re.compile(r"(?:^|_|\b)(?:id|no|ref|code|voucher|year|phone)\.?(?:$|_|\b)|(?:^|_|\b)account\s*$|\ba/c\b|\b(?:mobile|ifsc|iban)\b", re.I)
+_KEY = re.compile(r"(?:^|_|\b)(?:id|no|ref|code|voucher|year|phone|trn|tin|ein|pan|gstin|hsn|sac)\.?(?:$|_|\b)|(?:^|_|\b)account\s*$|\ba/c\b|\b(?:mobile|ifsc|iban)\b", re.I)
 _UNIT = re.compile(
     r"(?:^|[\s_(/'\u2019-])(?:(?P<minor>cents?|paise|paisa|pence|fils|minor(?:[\s_]units?)?)|(?P<thousand>0{3}s?|thousands?)|(?P<lakh>lakhs?|lacs?)"
     r"|(?P<crore>crores?)|(?P<million>millions?|mn)|(?P<billion>billions?|bn))(?=$|[\s_)/-])", re.I)
@@ -35,10 +36,32 @@ _PLAIN = frozenset({
 
 
 def number(raw: Any) -> Decimal | None:
+    return _number(str(raw).strip())
+
+
+@lru_cache(maxsize=262_144)
+def _number(text: str) -> Decimal | None:
     try:
-        return parse_decimal(str(raw).strip(), "cell")
+        return parse_decimal(text, "cell")
     except (FinDataError, TypeError, ValueError):
         return None
+
+
+def words(header: str) -> str:
+    """A heading as separate words: 'DueDate', 'due_date' and '*Due Date' are the same."""
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", header.replace("_", " ")).lstrip("* ")
+
+
+def runs_on(header: str, headers: Sequence[str]) -> bool:
+    """True for a balance that carries on from row to row. In a list of bills, 'Balance' is what is still owed on each one."""
+    name = words(header)
+    if not re.search(r"balance", name, re.I) or re.search(r"\b(?:open|due|outstanding|unpaid|remaining)\b", name, re.I):
+        return False
+    others = [words(h) for h in headers if h != header]
+    if any(re.search(r"\bdue\b", h, re.I) for h in others):
+        return False
+    moves = any(re.search(r"withdraw|debit|paid out|money out", h, re.I) for h in others)
+    return moves or not any(re.search(r"\b(?:invoice|bill)\b", h, re.I) for h in others)
 
 
 def _text(row: Row, header: str) -> str:
@@ -66,6 +89,8 @@ def total_lines(headers: Sequence[str], rows: Sequence[Row]) -> TotalLines:
     A line is a total when its amount equals the rows above and it is labelled or left blank like one. A total label with
     another amount is reported as unsure. An ordinary row that happens to equal the rows above is only pointed out.
     """
+    if grouped := _group_lines(headers, rows):
+        return TotalLines(grouped, {}, [])
     amounts = amount_columns(headers, rows)
     words = [h for h in headers if h not in amounts]
     filled = Counter(h for r in rows for h in words if _text(r, h))
@@ -99,6 +124,73 @@ def total_lines(headers: Sequence[str], rows: Sequence[Row]) -> TotalLines:
         above += 1
         in_block += 1
     return found
+
+
+def _group_lines(headers: Sequence[str], rows: Sequence[Row]) -> list[int]:
+    """The group lines and closing totals of a trial balance that lists each group above its own accounts.
+
+    The figures have to prove it: every row belongs to a group, and each group line equals the net of the accounts below it.
+    """
+    columns = ledger_columns(headers)
+    if not columns or re.search(r"\bdate\b", " ".join(headers).replace("_", " "), re.I):
+        return []
+    _, name, debit, credit = columns
+    sides = [(number(r.get(debit)) or Decimal(0), number(r.get(credit)) or Decimal(0)) for r in rows]
+    end = len(rows)
+    while end and _TOTAL_WORD.search(_text(rows[end - 1], name)):
+        end -= 1
+    if end < 5:
+        return []
+    upto = [Decimal(0)]
+    for debits, credits_ in sides[:end]:
+        upto.append(upto[-1] + debits - credits_)
+    following: list[int | None] = [None] * end  # Where the next group starts when a group line stands here.
+    for i in range(end - 2, -1, -1):
+        own = upto[i + 1] - upto[i]
+        following[i] = next((j for j in range(i + 2, end + 1) if upto[j] - upto[i + 1] == own and (j == end or following[j] is not None)), None)
+    groups, at = [], 0
+    while at < end:
+        after = following[at]
+        if after is None:
+            return []
+        groups.append(at)
+        at = after
+    if len(groups) < 2 or len(groups) * 2 >= end:
+        return []
+    lines = set(groups)
+    whole = [sum((sides[i][side] for i in range(end) if i not in lines), Decimal(0)) for side in (0, 1)]
+    if any(value and value != whole[side] for i in range(end, len(rows)) for side, value in enumerate(sides[i])):
+        return []
+    return [int(rows[i]["_source_row"]) for i in (*groups, *range(end, len(rows)))]
+
+
+def fill_entries(headers: Sequence[str], rows: Sequence[Row]) -> tuple[list[Row], list[str]]:
+    """Repeat the date and number of an entry on its other lines, where a day book writes them on the first line only.
+
+    The figures have to prove it: the debits and credits of the entries read this way agree.
+    """
+    named = [(h, h.replace("_", " ")) for h in headers]
+    day = next((h for h, w in named if re.search(r"\bdate\b", w, re.I)), "")
+    debit, credit = (next((h for h, w in named if re.search(p, w, re.I)), "") for p in (r"\bdebits?\b|\bdr\b", r"\bcredits?\b|\bcr\b"))
+    if not (day and debit and credit) or not rows or not _text(rows[0], day) or sum(1 for r in rows if not _text(r, day)) * 3 < len(rows):
+        return list(rows), []
+    entries: list[list[int]] = []
+    for i, r in enumerate(rows):
+        if _text(r, day):
+            entries.append([i])
+        elif not any(_TOTAL_WORD.search(_text(r, h)) for h in headers) and (number(r.get(debit)) is not None or number(r.get(credit)) is not None):
+            entries[-1].append(i)
+    long = [e for e in entries if len(e) > 1]
+    agree = [e for e in long if sum((number(rows[i].get(debit)) or Decimal(0)) - (number(rows[i].get(credit)) or Decimal(0)) for i in e) == 0]
+    if len(long) < 2 or len(agree) * 20 < len(long) * 19:
+        return list(rows), []
+    once = [h for h in headers if h not in (debit, credit) and not any(_text(rows[i], h) for e in long for i in e[1:]) and any(_text(rows[e[0]], h) for e in long)]
+    filled = list(rows)
+    for entry in long:
+        first = {h: rows[entry[0]].get(h) for h in once}
+        for i in entry[1:]:
+            filled[i] = {**rows[i], **first}
+    return filled, once
 
 
 def heading_unit(heading: str) -> str:
@@ -143,8 +235,9 @@ def ledger_columns(headers: Sequence[str]) -> tuple[str, str, str, str] | None:
 def _lists_particulars(headers: Sequence[str]) -> bool:
     """Some accounting programs head the account names 'Particulars'. A bank statement does too, but it has dates and no voucher."""
     text = " ".join(headers)
-    return bool(re.search(r"\bparticulars\b", text, re.I)) and not re.search(r"balance|cheque|chq|\bvalue d", text, re.I) and (
-        not re.search(r"\bdate\b", text, re.I) or bool(re.search(r"\bvch\b|voucher|journal", text, re.I)))
+    if not re.search(r"\bparticulars\b", text, re.I) or re.search(r"cheque|chq|\bvalue d", text, re.I):
+        return False
+    return not re.search(r"\bdate\b", text, re.I) or not re.search(r"balance", text, re.I) and bool(re.search(r"\bvch\b|voucher|journal", text, re.I))
 
 
 def is_books(headers: Sequence[str]) -> bool:
@@ -243,6 +336,31 @@ class Trace(NamedTuple):
     rows: tuple[int, ...]
     accounts: tuple[str, ...]
     text: str
+
+
+_ACCOUNT_NUMBER = re.compile(r"(?<!\d)\d{4,}(?!\d)")
+
+
+def numbered_leads(book: str, listed: list[tuple[str, str, Decimal, int]], statements: dict[str, tuple[str, str, Decimal]]) -> list[Difference]:
+    """Compare the closing balance of each bank statement with the one ledger account that carries its account number.
+
+    'statements' holds the balance column, the text that names the account, and the closing balance, by file with the newest last.
+    """
+    leads: dict[int, Difference | None] = {}
+    for name, (column, about, value) in statements.items():
+        numbers = set(_ACCOUNT_NUMBER.findall(about))
+        same = [(c, n, b, row) for c, n, b, row in listed
+                if any(whole.endswith(part) for part in _ACCOUNT_NUMBER.findall(n) if not re.fullmatch(r"(?:19|20)\d\d", part) for whole in numbers)]
+        if len(same) != 1 or not value:
+            continue
+        code, account, balance, row = same[0]
+        held, gap = abs(balance), abs(abs(value) - abs(balance))
+        leads[row] = None
+        if gap and gap * 10 <= held:
+            label = f"{code} {account}".strip()
+            leads[row] = Difference(name, column, book, ((code, account),), (row,), gap, f"{name} {column} comes to {abs(value):,f}. {label} in "
+                                    f"{book.rpartition('/')[2]} comes to {held:,f}. The gap is {gap:,f}.", (1 if balance > 0 else -1) * (abs(value) - held))
+    return [lead for lead in leads.values() if lead]
 
 
 def trace_difference(lead: Difference, listed: Sequence[tuple[str, str, Decimal, int]], headers: Sequence[str], rows: Sequence[Row],

@@ -71,7 +71,8 @@ def test_invoice_match_statuses() -> None:
     by_no = {inv["invoice_number"]: inv for inv in result["invoices"]}
     assert by_no["INV-1"]["status"] == "matched"
     assert by_no["INV-2"]["status"] == "on_hold"
-    assert by_no["INV-2"]["lines"][0]["reasons"] == ["price_diff"]
+    # INV-1 already used the 40 units ordered and received.
+    assert by_no["INV-2"]["lines"][0]["reasons"] == ["price_diff", "qty_over_received", "qty_over_ordered"]
     assert by_no["INV-3"]["status"] == "no_po"
     assert result["counts"] == {"matched": 1, "on_hold": 1, "no_po": 1}
     assert Decimal("40") == Decimal(by_no["INV-1"]["lines"][0]["received_qty"])

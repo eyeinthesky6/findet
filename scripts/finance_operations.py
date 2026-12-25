@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resume company work and run approved India close workstreams from a local inbox."""
+"""Resume company work and run approved monthly close workstreams from a local inbox."""
 
 from __future__ import annotations
 
@@ -25,20 +25,23 @@ from case_manager import (
     _read_jsonl,
     append_journal_entry,
     check_safe_private_dir,
+    company_case_names,
+    company_name_key,
     read_json,
     source_schema_fingerprint,
     source_schema_headers,
     task_continuation,
 )
-from checks.finance_ops import CASH_TIMING_REVISION
-from finance_close import WORKSTREAMS, _object, _only_keys, _period_bounds, _run
+from checks import CASH_TIMING_REVISION
+from finance_close import EXPLICIT_MODULES, TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
-from finance_department import OBJECTIVES, ROLES, inquiry_fields, question_arguments, selected_checks
+from investigation_history import investigations
+from finance_department import OBJECTIVES, ROLES, department, department_history, inquiry_fields, question_arguments, review_intervals, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import FinDetStateStore, stable_hash
-from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, recent, recover_index, review_topics
+from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, department_cases, recent, recover_index, review_topics
 from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
 from transaction_claims import fact_scope
@@ -81,11 +84,32 @@ def _local(path: Path, root: Path) -> Path:
     return target
 
 
+def _owner_key(row: dict[str, Any]) -> tuple[Any, ...]:
+    """One business per group. The months that quick answers opened for one named business belong together, although they have no company record."""
+    business, folder = str(row.get("business") or ""), PurePosixPath(row["path"])
+    monthly = any(re.fullmatch(re.escape(name) + r"-\d{4}-\d{2}(?:-to-\d{4}-\d{2})?", folder.name) for name in company_case_names(business))
+    if row.get("company_id") or row.get("store") or row.get("scope") or not company_name_key(business) or not monthly:
+        return identity(row)
+    return ("business", company_name_key(business), folder.parent.as_posix())
+
+
+def _open_work(root: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """How much is still open for one business, so that an overdue task is seen before the choice is made."""
+    tasks = []
+    for row in rows:
+        try:
+            tasks += [t for t in read_json(_local(root / row["path"] / "tasks.json", root))["tasks"] if t["status"] != "done"]
+        except (CaseError, FinDataError, OSError, ValueError, KeyError, TypeError):
+            return {"open_tasks": "not readable"}
+    due = sorted((t["due_at"] for t in tasks if t.get("due_at")), key=lambda at: datetime.fromisoformat(at).timestamp())
+    return {"open_tasks": len(tasks), **({"next_deadline": due[0]} if due else {})}
+
+
 def _case_manifest(case: Path) -> tuple[dict[str, Any], dict[str, str]]:
     manifest = read_json(_local(case / "evidence-manifest.json", case))
     scope = normalize_review_scope(manifest.get("case_meta", {}).get("review_scope"))
-    if scope["jurisdiction"] != "IN" or scope["period"] != manifest["case_meta"].get("period"):
-        raise FinDataError("Recurring close requires an exact India review scope and case period.")
+    if scope["period"] != manifest["case_meta"].get("period"):
+        raise FinDataError("Recurring close requires an exact monthly review scope and case period.")
     _period_bounds(scope["period"])
     return manifest, scope
 
@@ -99,12 +123,48 @@ def _selected(roles: list[str], modules: list[str]) -> set[str]:
     workstreams = {module for role in roles for module in ROLES[role].workstreams}
     if roles and set(modules) - workstreams:
         raise FinDataError("Choose workstreams belonging to the approved roles.")
-    return set(modules) or workstreams or set(WORKSTREAMS)
+    return set(modules) or (workstreams or set(WORKSTREAMS)) - EXPLICIT_MODULES.keys()
+
+
+def _review_days(intervals: dict[str, int], roles: list[str], modules: list[str], country: str) -> dict[str, int]:
+    approved = {name for name in _selected(roles, modules) if TAX_COUNTRIES.get(name, country) == country}
+    days: dict[str, int] = {}
+    for key, interval in _object(intervals, "Review intervals").items():
+        names = approved.intersection(ROLES[key].workstreams if key in roles else [key])
+        if not names or type(interval) is not int or not 1 <= interval <= 3650:
+            raise FinDataError("Choose an approved role or workstream and a review interval from 1 to 3650 days.")
+        for name in names:
+            days[name] = min(interval, days.get(name, interval))
+    return days
+
+
+def _review_cycle(conn: sqlite3.Connection, workflow: str, period: str, source: str,
+                  intervals: dict[str, int], plan: dict[str, Any], now: float
+                  ) -> tuple[str, list[str], dict[str, float]]:
+    """Derive retry-stable run IDs from the last committed receipt, never from a clock bucket."""
+    previous = conn.execute("""SELECT fingerprint, result FROM runs WHERE workflow=? AND period=?
+                             AND status IN ('advanced','needs_review') ORDER BY checked_at DESC, rowid DESC LIMIT 1""",
+                            (workflow, period)).fetchone()
+    last = json.loads(previous["result"]) if previous else {}
+    mapped = {k: days for k, days in intervals.items() if k in plan.get("modules", {})}
+    if last.get("review_source") != source:
+        key = stable_hash([source, previous["fingerprint"]]) if previous else source
+        return key, [], dict.fromkeys(mapped, now)
+    attempts = last["review_attempts"]
+    due = {k for k, days in mapped.items() if now >= attempts[k] + days * 86400}
+    if not due:
+        return previous["fingerprint"], [], attempts
+    if ("cash" in plan["modules"] and due.intersection({"controller", "forecast"})
+            and ("controller" in due or "input" not in plan["modules"]["forecast"].get("inputs", {}))):
+        due.add("cash")
+    key = stable_hash([source, previous["fingerprint"], sorted(due)])
+    attempts.update(dict.fromkeys(due.intersection(mapped), now))
+    return key, sorted(due), attempts
 
 
 def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: list[str], minutes: int,
                 on_change: bool = False, reuse_plan: bool = False, objectives: list[str] | None = None,
-                inquiry: dict[str, str] | None = None) -> dict[str, Any]:
+                inquiry: dict[str, str] | None = None, review_every: dict[str, int] | None = None) -> dict[str, Any]:
     case = workspace_write_path(case, within=root)
     inbox = workspace_write_path(inbox, within=root)
     if inbox == root or not inbox.is_dir() or inbox.is_relative_to(case) or case.is_relative_to(inbox):
@@ -125,22 +185,30 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
             or any(not isinstance(role, str) or role not in ROLES for role in roles)
             or any(not isinstance(module, str) or module not in WORKSTREAMS for module in modules)):
         raise FinDataError("Choose roles and workstreams from the FinDet catalog.")
+    original_modules = modules
     if objectives:
         if not isinstance(objectives, list) or any(not isinstance(k, str) or k not in OBJECTIVES for k in objectives):
             raise FinDataError("Use recognized finance objectives.")
         modules = selected_checks(objectives, modules)
+    if set(modules).intersection(EXPLICIT_MODULES) - set(original_modules):
+        raise FinDataError("Explicitly approve each additional check.")
     _selected(roles, modules)
+    if any(TAX_COUNTRIES.get(m, scope["jurisdiction"]) != scope["jurisdiction"] for m in modules):
+        raise FinDataError("Choose tax checks belonging to the approved jurisdiction.")
+    if review_every:
+        review_days = _review_days(review_every, roles, modules, scope["jurisdiction"])
     if inquiry is not None:
         inquiry = inquiry_fields(_object(inquiry, "Approved question"))
         if not roles and not modules:
             raise FinDataError("Choose which checks or roles may run for this recurring question.")
     policy: dict[str, Any] = {
-        "purpose": PURPOSE, "version": 1, "action": "enable",
+        "purpose": PURPOSE if scope["jurisdiction"] == "IN" else "finance-operations", "version": 1, "action": "enable",
         "authority": "local_input_analysis_and_case_updates",
         "case": case.relative_to(root).as_posix(), "case_id": manifest["case_id"], "scope": scope,
         "company_id": manifest["company_id"], "inbox": inbox.relative_to(root).as_posix(),
         "store": store.relative_to(root).as_posix(), "roles": sorted(set(roles)), "modules": sorted(set(modules)),
         "interval_minutes": minutes,
+        **({"review_days": review_days, "review_every": review_every} if review_every else {}),
         **({"on_change": True} if on_change else {}),
         **({"objectives": sorted(set(objectives))} if objectives else {}),
         **({"inquiry": inquiry} if inquiry else {}),
@@ -222,7 +290,8 @@ def _input_plan(folder: Path, policy: dict[str, Any], cached: dict[str, Any],
 
     modules = _object(pack.get("modules", {}), "Inbox modules")
     roles, selected = policy["roles"], policy["modules"]
-    approved = _selected(roles, selected)
+    country = policy["scope"]["jurisdiction"]
+    approved = {m for m in _selected(roles, selected) if TAX_COUNTRIES.get(m, country) == country}
     _only_keys(modules, tuple(approved), "approved inbox workstream")
     for name, configs in modules.items():
         for raw in configs if isinstance(configs, list) else [configs]:
@@ -351,7 +420,7 @@ def _intake_retrievals(case: Path, folder: Path, declared: dict[str, str],
                     approval = json.loads(entry["text"])
                 except ValueError:
                     approval = None
-                if isinstance(approval, dict) and approval.get("purpose") in {PURPOSE, "findet-product-feedback"}:
+                if isinstance(approval, dict) and approval.get("purpose") in {PURPOSE, "finance-operations", "findet-product-feedback"}:
                     raise FinDataError("Use the case approval for the connected source. This approval is for a different operation.")
         except (CaseError, FinDataError, OSError, ValueError) as exc:
             gaps[source] = str(exc)[:300]
@@ -454,7 +523,7 @@ class FinanceOperations:
         try:
             policy = _get_policy(self.root, anchor, self.root / _plain_relative(raw["inbox"]),
                                  raw["roles"], raw["modules"], raw["interval_minutes"], raw.get("on_change") is True,
-                                 "template" in raw, raw.get("objectives"), raw.get("inquiry"))
+                                 "template" in raw, raw.get("objectives"), raw.get("inquiry"), raw.get("review_every"))
         except KeyError as exc:
             raise FinDataError("Record the exact proposed recurring workflow in the user approval.") from exc
         if stable_hash(raw) != stable_hash(policy):
@@ -546,20 +615,24 @@ class FinanceOperations:
             if len(selected) != 1:
                 raise FinDataError("Select one indexed case in the correct company.")
             company_id = selected[0]["company_id"]
-            directory = [r for r in directory if identity(r) == identity(selected[0])]
+            directory = [r for r in directory if _owner_key(r) == _owner_key(selected[0])]
             owners = [item for item in owners if identity(item["policy"]) == identity(selected[0])]
         if workflow:
             directory = [r for r in directory if identity(r) == identity(owners[0]["policy"])]
             if not directory:
                 return {"status": "pending_reindex", "workflows": [], "workspace_memory": {"cases": [], "runs": []},
                         "next_step": "Recover the approved case index before resuming."}
-        choices = {identity(r) for r in directory} | {identity(item["policy"]) for item in owners}
+        choices = {_owner_key(r) for r in directory} | {identity(item["policy"]) for item in owners}
         if len(choices) > 1:
-            options = list({identity(r): r for r in reversed(directory)}.values())
+            # The directory is newest first, so each business is offered with its latest period.
+            grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+            for r in directory:
+                grouped.setdefault(_owner_key(r), []).append(r)
+            options = list(grouped.values())
             return {"status": "select_case", "workflows": [],
                     "workspace_memory": {"status": "select_case", "cases": [
-                        {k: r[k] for k in ("case_id", "company_id", "business", "period", "scope")}
-                        for r in options[offset:offset + 5]], "runs": []},
+                        {**{k: rows[0][k] for k in ("case_id", "company_id", "business", "period", "scope")}, **_open_work(self.root, rows)}
+                        for rows in options[offset:offset + 5]], "runs": []},
                     "next_offset": offset + 5 if offset + 5 < len(options) else None,
                     "next_step": "Confirm the business and scope. Use --case-id or --workflow-id."}
         if topic_offset < 0 or (focus and (workflow or case_id or topic_offset)):
@@ -605,6 +678,7 @@ class FinanceOperations:
             workflows.append({
                 "workflow_id": item["id"], "enabled": bool(item["enabled"]), "company_id": policy["company_id"],
                 "roles": policy["roles"], "modules": policy["modules"], "interval_minutes": policy["interval_minutes"],
+                "review_days": policy.get("review_days", {}),
                 "inbox": str(self.root / policy["inbox"]), "next_due_unix": item["next_check"] or None,
                 "last_work": work, "host": _health(item, checks),
             })
@@ -645,7 +719,8 @@ class FinanceOperations:
             active = next((r for r in directory if self.root / r["path"] == Path(selected_case["case_dir"])), None)
             if active is None:
                 raise FinDataError("The approved case is missing from this scope. Recover its index before continuing.")
-            result["handoff"] = handoff(self.root, directory, active, offset, recover=recover)
+            source_hashes: dict[Path, str] = {}
+            result["handoff"] = handoff(self.root, directory, active, offset, recover=recover, source_hashes=source_hashes)
             view = result["handoff"]
             latest = latest_checked_answer(self.root, active["path"])
             answer_scope = latest.pop("answer_scope", None) if latest else None
@@ -696,8 +771,38 @@ class FinanceOperations:
             if focus:
                 result["handoff"]["original_objective"] = result["handoff"]["objective"]
                 result["handoff"]["objective"] = topics[0]["question"][:240]
+            scope = active["scope"]
+            if (active["store"] and scope.get("jurisdiction") and scope.get("period")
+                    and scope["period"] == active["period"]):
+                active_path = _local(self.root / active["path"], self.root)
+                if (active_path / "evidence-manifest.json").is_file() and (active_path / "tasks.json").is_file():
+                    progress = department_history(active_path, active["company_id"], scope, brief=True)
+                    if len(directory) > 1:
+                        indexed = department_cases(self.root, active["company_id"])
+                        previous = next((r for r in directory if r["path"] in indexed and identity(r) == identity(active)
+                                         and r["period"] and r["period"] < active["period"]), None)
+                        if previous:
+                            prior = _local(self.root / previous["path"], self.root)
+                            if (prior / "evidence-manifest.json").is_file() and (prior / "tasks.json").is_file():
+                                old = department_history(prior, previous["company_id"], previous["scope"], brief=True)
+                                progress["previous_case"] = {
+                                    "case_id": previous["case_id"], "period": previous["period"],
+                                    "last_checked_at": {role: r["last_checked_at"] for role, r in old["roles"].items()
+                                                        if r["last_checked_at"]}}
+                    view["department_history"] = progress
+            else:
+                # A checked answer from an ordinary folder carries no department sign-off.
+                view["department_history"] = {
+                    "status": "not_tracked", "period": active["period"], "roles": {},
+                    "next": "This case has no monthly department history. For a broad review, compare the role "
+                            "catalog with the available records and run supported checks. Do not infer coverage "
+                            "or dates from a checked answer. Check for a measurable improvement even in a clean month.",
+                }
+            if "department_history" in view:
+                view["department_history"]["investigations"] = investigations(
+                    _local(self.root / active["path"], self.root), brief=True, cache=source_hashes)
             result["handoff"]["revision"] = stable_hash([
-                result["handoff"]["revision"], active["case_id"], topics, latest,
+                result["handoff"]["revision"], active["case_id"], topics, latest, view.get("department_history"),
                 [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])
             result["handoff"]["wake"] = [w["host"]["state"] for w in workflows] or ["no_workflow"]
             if brief:
@@ -825,14 +930,11 @@ class FinanceOperations:
         bind(plan.get("draft_outlook", {}))
         scoped_plan = revision / "bound-plan.json"
         atomic_write_text(scoped_plan, json.dumps(plan, ensure_ascii=False, indent=2))
-        args = [arg for flag, values in (("--role", policy["roles"]), ("--module", policy["modules"]))
-                for value in values for arg in (flag, value)]
         for key_name in policy.get("objectives", []):
+            if key_name not in OBJECTIVES:
+                raise FinDataError("Restore the approved preset question before retrying.")
             if not set(OBJECTIVES[key_name].checks) <= set(policy["modules"]):
                 raise FinDataError("This objective now requires additional checks. Review the workflow before expanding it.")
-            args.extend(("--objective", key_name))
-        for field, value in policy.get("inquiry", {}).items():
-            args.append(f"--{field}={value}")
         expected_receipt = _local(case / "working" / "finance-close" / key / "department.json", case)
         if expected_receipt.is_file():
             run = read_json(expected_receipt)
@@ -842,7 +944,10 @@ class FinanceOperations:
             if not _local(Path(run["management_pack"]), case).is_file():
                 raise FinDataError("The completed run's management pack is unavailable. Restore it before resuming.")
         else:
-            run = _call("finance_department.py", "run", "--case-dir", case, "--plan", scoped_plan, "--run-key", key, *args)
+            close = FinanceClose(case, scoped_plan, run_key=key)
+            run = department(close, policy["roles"], policy["modules"], preview=False,
+                             objectives=policy.get("objectives"), inquiry=policy.get("inquiry"),
+                             review_days=policy.get("review_days"))
         report = run.get("report") or {}
         attention = run["attention"]
         failed = run["task_errors"] or report.get("status") == "failed" or any(item["status"] == "error" for item in attention)
@@ -850,6 +955,9 @@ class FinanceOperations:
                   "receipt": run["receipt"], "report": report.get("file"), "report_status": report.get("status"),
                   "management_pack": run["management_pack"], "next_work": attention[:3],
                   "workstreams_needing_attention": len(attention)}
+        result["repair_first"] = run.get("repair_first", [])
+        if result["repair_first"]:
+            result["status"] = "needs_review"
         result["owner_questions"] = {
             key: review["question"] for key, role in run.get("roles", {}).items()
             if (review := role.get("owner_review")) and review["needs_attention"]
@@ -929,6 +1037,16 @@ class FinanceOperations:
                     lineage["inquiry"] = policy["inquiry"]
                 fingerprint = stable_hash({"period": period, "plan": plan, "files": files, **timing,
                                            "roles": policy["roles"], "modules": policy["modules"], **lineage})
+                execution = policy
+                intervals = policy.get("review_days")
+                if intervals:
+                    source = stable_hash([fingerprint, intervals])
+                    fingerprint, due, attempts_by_module = _review_cycle(
+                        conn, row["id"], period, source, intervals, plan, now)
+                    if due:
+                        # A partial refresh cannot answer an entire multi-check objective.
+                        owners = [r for r in policy["roles"] if set(ROLES[r].workstreams).intersection(due)]
+                        execution = {**policy, "roles": owners, "modules": due, "objectives": [], "inquiry": None}
                 previous = conn.execute("SELECT status, attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
                                         (row["id"], period, fingerprint)).fetchone()
                 completed = previous and previous["status"] in {"advanced", "needs_review"}
@@ -953,9 +1071,11 @@ class FinanceOperations:
                 executions += 1
                 case = receipt_case or self._case_for_period(row["id"], policy, period)
                 result = self._execute(
-                    case, folder, plan, files, fingerprint, policy,
+                    case, folder, plan, files, fingerprint, execution,
                     receipts=receipts, intake_gaps=intake_gaps, blocked_sources=blocked_sources,
                 )
+                if intervals:
+                    result.update(review_source=source, review_attempts=attempts_by_module, due_modules=due)
                 self._finish_approvals(conn, row["id"], case, result)
             except (FinDataError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
                 last_error = conn.execute("SELECT attempts, result FROM runs WHERE workflow=? AND period=? AND fingerprint=?",
@@ -1062,6 +1182,8 @@ def main(argv: list[str] | None = None) -> int:
     proposal.add_argument("--objective", choices=tuple(OBJECTIVES), action="append", default=[])
     question_arguments(proposal)
     proposal.add_argument("--reuse-plan", action="store_true", help="Include the anchor month's relative input mapping in the approval.")
+    proposal.add_argument("--review-every", action="append", default=[], metavar="ROLE_OR_MODULE=DAYS",
+                          help="Propose intervals based on company risk, fresh data and owner priorities. Requires approval.")
     proposal.add_argument("--interval-minutes", type=int, required=True)
     proposal.add_argument("--on-change", action="store_true", help="Also check after approved local exports arrive.")
     enroll = sub.add_parser("enroll", help="Enable a workflow using its case's matching user approval.")
@@ -1110,7 +1232,8 @@ def main(argv: list[str] | None = None) -> int:
         operations = FinanceOperations(root)
         if args.command == "prepare":
             result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes,
-                                 args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)))
+                                 args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)),
+                                 review_intervals(args.review_every))
         elif args.command == "enroll":
             result = operations.enroll(args.case_dir, args.approval_ref)
         elif args.command == "pause":

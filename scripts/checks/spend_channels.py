@@ -2,17 +2,32 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 from decimal import Decimal
 from typing import Any
 
-from finmath import FinDataError, amount_currency, fmt_report_amount, make_citation, normalize_name, parse_date, parse_decimal, resolve_currency
+from finmath import FinDataError, amount_currency, first_supplied, fmt_report_amount, make_citation, normalize_name, parse_date, parse_decimal, resolve_currency
 
 CHANNEL_TITLES = {
     "card_repeat_charge": "Check repeated corporate card charges",
     "petty_cash_count_difference": "Reconcile petty cash to the physical count",
     "bank_fee_above_supplied_rate": "Check bank charges against agreed terms",
 }
+
+
+_PETTY_CASH_RE = re.compile(r"\b(?:petty[\s_-]*cash|cash[\s_-]+in[\s_-]+hand|cash[\s_-]+voucher|imprest)(?![^\W_])|^\s*cash\s*$", re.IGNORECASE)
+_PETTY_CASH_PAYEE_RE = re.compile(r"^\s*(?:petty\s+cash|cash\s+in\s+hand|imprest)\b|^\s*cash\s*$", re.IGNORECASE)
+
+
+def is_petty_cash_row(row: dict[str, Any]) -> bool:
+    """Tell a cash float entry from a payment whose supplier or note merely mentions cash."""
+    mode = str(first_supplied(row, "payment_mode", "payment_method") or "")
+    paid_electronically = bool(mode.strip()) and not re.search(r"cash|imprest", mode, re.IGNORECASE)
+    if paid_electronically or any(char.isdigit() for char in str(row.get("beneficiary_account") or "")):
+        return False
+    return bool(_PETTY_CASH_PAYEE_RE.search(_text(row, "vendor_name"))) or any(
+        _PETTY_CASH_RE.search(_text(row, field)) for field in ("memo", "record_type"))
 
 
 def _text(row: dict[str, Any], field: str) -> str:

@@ -88,6 +88,36 @@ def _ceil_multiple(qty: Decimal, multiple: Decimal) -> Decimal:
     return (qty / multiple).to_integral_value(rounding=ROUND_CEILING) * multiple
 
 
+def read_on_hand(
+    rows: list[dict[str, Any]],
+) -> tuple[dict[str, Decimal], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Add up stock per SKU. Return the totals, the rows left out and a note for each combined SKU."""
+    on_hand: dict[str, Decimal] = {}
+    row_counts: dict[str, int] = {}
+    rejected: list[dict[str, Any]] = []
+    for row in rows:
+        sku = str(_pick(row, "sku", "item") or "").strip()
+        qty_raw = _pick(row, "qty", "quantity", "on_hand")
+        qty = _dec(qty_raw)
+        if not sku or qty is None:
+            rejected.append({
+                "source": "on_hand", "sku": sku or None,
+                "reason": "missing sku" if not sku else "missing quantity" if qty_raw is None else "unreadable quantity",
+                "value": str(qty_raw) if qty_raw is not None else None, "row": row,
+            })
+            continue
+        on_hand[sku] = on_hand.get(sku, Decimal("0")) + qty
+        row_counts[sku] = row_counts.get(sku, 0) + 1
+    warnings = [{
+        "kind": "on_hand_rows_combined", "sku": sku,
+        "detail": (
+            f"Stock for SKU {sku!r} adds {count} rows to {on_hand[sku]}. Confirm that they are separate "
+            "locations or batches that can all supply this demand, and not repeated or older counts."
+        ),
+    } for sku, count in sorted(row_counts.items()) if count > 1]
+    return on_hand, rejected, warnings
+
+
 def net_requirements(
     items: list[dict[str, Any]],
     demand: list[dict[str, Any]],
@@ -257,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--demand", required=True,
                    help="Demand CSV (sku, need_date, qty) -- caller states additive vs max rule")
     p.add_argument("--on-hand", default="",
-                   help="On-hand CSV (sku, qty); absent means zero stock everywhere")
+                   help="On-hand CSV (sku, qty); rows for one SKU are added together; absent means zero stock everywhere")
     p.add_argument("--scheduled", default="",
                    help="Scheduled receipts CSV (sku, need_date, qty)")
     p.add_argument("--as-of", required=True, help="Planning date YYYY-MM-DD")
@@ -266,13 +296,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--case-dir", default="")
     args = p.parse_args(argv)
 
-    on_hand: dict[str, Decimal] = {}
-    if args.on_hand:
-        for row in _read_csv(Path(args.on_hand).expanduser()):
-            sku = str(_pick(row, "sku", "item") or "")
-            qty = _dec(_pick(row, "qty", "quantity", "on_hand"))
-            if sku and qty is not None:
-                on_hand[sku] = qty
+    on_hand, rejected_stock, stock_warnings = read_on_hand(
+        _read_csv(Path(args.on_hand).expanduser()) if args.on_hand else [])
     result = net_requirements(
         _read_csv(Path(args.items).expanduser()),
         _read_csv(Path(args.demand).expanduser()),
@@ -281,6 +306,8 @@ def main(argv: list[str] | None = None) -> int:
         as_of=date.fromisoformat(args.as_of),
         release_window_days=args.release_window_days,
     )
+    result["rejected_rows"].extend(rejected_stock)
+    result["warnings"].extend(stock_warnings)
     payload = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
     if args.out:
         out_path = Path(args.out).expanduser()

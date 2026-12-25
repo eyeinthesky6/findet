@@ -20,4 +20,5 @@
 - To use a bill, contract, mail or photo as the source, quote it: `"from": "oven-bill.pdf", "quote": "Total GBP 1,250.00", "value": "1250"`, with `"page"` or `"line"` when helpful. For a date add `"kind": "date"`. A photo or scan is marked "read by eye", so look at the number once more.
 - If FinDet names a difference behind your figures, tell the owner the gap and what it does to the result. If it does not matter, give the reason in `"differences": {"<file>": "<reason>"}`.
 - Write amounts in figures, never in words. Say "paid" or "filed" only beside a figure from the bank, payment or filing record.
-- To record a review of one or more departments add `"departments": {"payroll": "one line on what was found or agreed"}`. At least one figure must come from that department's records.
+- For a business review or high-impact decision include [the full review](full-review.md). Only `passed` together with `review.complete` finishes it. `figures_passed` alone means only that the answer cleared its other checks.
+- To record a narrow check by one or more departments add `"departments": {"payroll": "one line on what was found or agreed"}`. At least one figure must come from that department's records.

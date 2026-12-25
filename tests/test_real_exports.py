@@ -329,10 +329,11 @@ def test_an_overall_answer_must_give_the_cash_facts(tmp_path: Path) -> None:
     request["answer"] = ("I cannot tell whether April made a profit or a loss, because there is no ledger. The bank balance is {Bank balance}. It was overdrawn at its lowest balance of {Lowest balance}. "
                          "First, call Pine because the bank shows its payment of {Pine payment} left twice.")
     told = quick_answer.run_unsaved(request)
-    assert told["passed"], told
+    assert told["figures_passed"] and not told["passed"] and told["review"]["remaining"], told
     request["answer"] = request["answer"].replace(" It was overdrawn at its lowest balance of {Lowest balance}.", "")
-    assert not quick_answer.run_unsaved(request)["passed"]
-    assert quick_answer.run_unsaved({**request, "differences": {"bank.csv below zero": "The owner has an agreed overdraft."}})["passed"]
+    assert not quick_answer.run_unsaved(request)["figures_passed"]
+    explained = quick_answer.run_unsaved({**request, "differences": {"bank.csv below zero": "The owner has an agreed overdraft."}})
+    assert explained["figures_passed"] and not explained["review"]["complete"]
 
 
 def test_a_bill_paid_twice_is_seen_when_the_bank_numbers_every_payment() -> None:

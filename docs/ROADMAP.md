@@ -1,5 +1,14 @@
 # Execution plan and gates
 
+## Complete the review and test it blind
+
+On `feat/complete-finance-review`, reuse the department catalog, file inventory,
+case journal, checked answers and follow-up tasks. Drain runnable batches, preserve
+unfinished work, require evidence of challenge and CFO judgment for full reviews,
+and measure the proposed change in later periods. Test with fresh agents seeing
+only dated business records. Keep evaluation outside the installed skill.
+Defer automatic external action and any new agent scheduler.
+
 ## Department review coverage and restart
 
 The integrated checks use the existing case journal, review gate and department history. A completed monthly check records activity. A folder review compares the company's checked sources again on restart. See the [integration and replay notes](audit/2026-12-25-department-reviews.md) for what was recovered, how to verify it and what still needs an independent trial.

@@ -1,0 +1,40 @@
+# Complete an owner review
+
+Use one agent and one private company case. Follow the ordinary [answer request](answer-request.md). Keep the owner's exact question. Extend it with `review`. Use `full` for a business update and `decision` for a specific consequential choice. For a single factual question leave it out.
+
+1. Read `finance_operations.py next --brief` for the right company, earlier decisions and outcomes due. Examine the records, including new files and changes to earlier periods. Use each relevant [department's questions](department-reviews.md). File names are hints. Identify additional roles from the contents. Follow each lead to its source, including ordinary explanations, missing items and independent counterevidence. For a mapped monthly plan use `finance_department.py coverage --case-dir <case> --plan <plan> --until-blocked --batch-size 3`. Resolve outstanding checks before relying on them.
+2. Run `quick_answer.py` with the checked figure definitions and `"review":{"scope":"full"}` before writing the answer. Read `review.files`, `questions`, `leads`, `outcomes_due` and `progress`. With private storage this saves review progress. Keep the same question, period, records folder and scope when resuming. Changed inputs require a fresh review. Without storage use one complete request with `--no-save`.
+3. Work through all remaining items in this turn. Resolve one department's claim against another's evidence. Challenge the strongest interpretation, look for disconfirming records, then record the actual reply and any revision. Cover every checked role in at least one exchange. Don't invent independent people, approvals, disagreements or records.
+4. As CFO weigh every reply, rank the largest business impact, and decide what to do first. Compare doing nothing with a reversible change to the process that caused the gap. State what could go wrong, who acts, when to check and what evidence would reverse the choice. Put that recommendation in the short owner answer. Leave disputed payments on hold. No recommendation authorizes action.
+
+Add this shape to the request. Replace every example with the business evidence. Use actual relative file names and checked figure labels. The recommendation must appear verbatim in the answer template.
+
+```json
+{
+  "review": {
+    "scope": "full",
+    "roles": {
+      "receivables": {"finding": "Invoice A remains open on the sales list.", "files": ["sales.csv"]},
+      "treasury": {"finding": "The bank shows only a pending transfer.", "files": ["bank.csv"]}
+    },
+    "challenges": [
+      {"from":"treasury","to":"receivables","file":"bank.csv","reply_file":"sales.csv",
+       "question":"Can the pending transfer be counted as available?",
+       "response":"The invoice remains open and there is no settlement reference.","result":"revised"}
+    ],
+    "strategy": {"gap":"Pending receipts enter the cash plan too early.","baseline":"Open balance",
+      "do_nothing":"The next payment could bounce.","trial":"Require settlement references for one week.",
+      "downside":"The team could delay a safe payment.","metric":"Open balance","owner":"Controller","due":"2027-01-08"},
+    "cfo": {"rulings":["Keep the transfer outside available funds until it settles."],
+      "recommendation":"Wait for settlement before spending.","why":"The transfer is still pending.",
+      "assumption":"No other funds arrive.","reverse_if":"The bank confirms settlement."}
+  }
+}
+```
+
+- If prior decisions conflict, compare them and give a reason for each decision ID in `cfo.options`. Keep action on hold until the conflict is settled by the authorized person.
+- Use one of `upheld`, `revised` or `disputed` for each result. Give one reasoned CFO ruling per exchange in order. Re-submit all exchanges after changing a finding. Never use a shared check as proof that a department answered.
+- Cover every listed file for its role. A false match needs `{"status":"excluded","reason":"...","files":["..."]}`. Add `"leads":{"<id>":{"status":"explained","file":"...","finding":"..."}}` under review for each lead, or use `confirmed` with evidence. Assess open case leads via `finance_review.py`. A blocked or deferred role or lead needs status, reason, owner, due date and any files. Finish unaffected work. If only blockers remain give a limited update and the smallest missing input. Never call it complete or retry unchanged.
+- For outcomes due, include `"outcomes":{"<key>":{"figure":"Later balance","assessment":"..."}}` under review, with a checked later measurement of the same metric, or `{"missing":"which evidence is missing"}`. Compare actual with baseline. Explain links cautiously. Intent, a new promise and silence prove no outcome.
+- When asked for a reusable manager note or team control, save the unsent draft or working file through the case tools as well as including it in the answer. Verify the file was captured.
+- Check `passed` and `review.complete`. Fix all errors and continue until both are true or there is a real blocker. Send only checked owner wording.

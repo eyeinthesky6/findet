@@ -802,6 +802,10 @@ class FinanceOperations:
                             "or dates from a checked answer. Check for a measurable improvement even in a clean month.",
                 }
             if "department_history" in view:
+                import review_cycle
+                stale = active["period"] if view.get("active_sources_changed") else ""
+                if cycle := review_cycle.handoff(self.root, str(active.get("business") or ""), stale_period=stale):
+                    view["department_history"]["owner_review"] = cycle
                 view["department_history"]["investigations"] = investigations(
                     _local(self.root / active["path"], self.root), brief=True, cache=source_hashes)
             result["handoff"]["revision"] = stable_hash([

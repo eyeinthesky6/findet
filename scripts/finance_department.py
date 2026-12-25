@@ -620,6 +620,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                          "review_events": leads, "defects": defects, "verified_repair": verified,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
+                                         "roles_requested": roles,
                                          "roles_run": [key for key in role_ids if any(
                                              name in workstreams and _gave_result(workstreams[name]) for name in ROLES[key].workstreams)],
                                          "check_status": {name: item["status"] for name, item in workstreams.items()},
@@ -993,6 +994,7 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--review-every", action="append", default=[], metavar="CHECK=DAYS",
                       help="Set a mapped check's interval by risk and data availability. Repeat for other checks.")
     scan.add_argument("--batch-size", type=int, help="Limit due checks in this pass, plus any required cash check.")
+    scan.add_argument("--until-blocked", action="store_true", help="Run every runnable batch once and report gaps and unresolved checks.")
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
     history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
     history.add_argument("--case-dir", type=Path, required=True)
@@ -1058,8 +1060,24 @@ def main(argv: list[str] | None = None) -> int:
             overrides = review_intervals(args.review_every)
             result = coverage(close, args.days, overrides)
             batch = result["run_modules"] if args.batch_size is None else _batch(result, args.batch_size)
+            if args.until_blocked and args.batch_size is None:
+                batch = _batch(result, 3)
             result["next_batch"] = batch
-            if args.run_due and batch:
+            if args.until_blocked:
+                runs = []
+                attempted: set[str] = set()
+                while batch:
+                    intervals = {name: result["review_days"][name] for name in batch}
+                    runs.append(_receipt_index(department(close, [], batch, preview=False, review_days=intervals)))
+                    attempted.update(batch)
+                    close = FinanceClose(args.case_dir, args.plan)
+                    result = coverage(close, args.days, overrides)
+                    available = [name for name in result["run_modules"] if name not in attempted]
+                    batch = _batch({**result, "run_modules": available}, args.batch_size or 3)
+                result.update(runs=runs, next_batch=[], still_due=result["run_modules"],
+                              remaining=result["run_modules"], review_complete=False,
+                              next="Resolve outstanding checks and gaps. Then challenge findings and finish the CFO review with quick_answer.py.")
+            elif args.run_due and batch:
                 intervals = {name: result["review_days"][name] for name in batch}
                 executed = department(close, [], batch, preview=False, review_days=intervals)
                 result["run"] = _receipt_index(executed)

@@ -800,7 +800,7 @@ TESTS = (
 )
 
 
-def review(tables: Sequence[Table], *, each: int = 3) -> dict[str, Any]:
+def review(tables: Sequence[Table], *, each: int | None = 3) -> dict[str, Any]:
     """Every test on every table that fits it. Larger amounts come first within a test."""
     # 'purchase_orders' and 'purchase orders' are the same subject.
     usable = [t._replace(subject=words(t.subject)) for t in tables if t.rows and t.headers]
@@ -814,7 +814,7 @@ def review(tables: Sequence[Table], *, each: int = 3) -> dict[str, Any]:
         ran.append(f"{test.name}: {len(leads) or 'nothing'} found")
         leads.sort(key=lambda lead: -lead.amount)
         found += [{"for": lead.role, "check": lead.text} for lead in leads[:each]]
-        if len(leads) > each:
+        if each is not None and len(leads) > each:
             found.append({"for": test.role, "check": f"{len(leads) - each} more of the kind: {test.name}."})
     return {"found": found, "tested": ran, "not_tested_needs": waiting}
 

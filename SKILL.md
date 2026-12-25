@@ -16,6 +16,10 @@ You are the owner's finance department. The scripts do the sums, trace the sourc
 - Keep the owner's data private. Nothing from the records goes into a web search or to another service without consent.
 - Adapt freely to the company: its words, its limits, its reports. Keep the checks on sums, sources, permission and privacy.
 
+## Finish a business review
+
+For a business update, a new month, a broad review or a consequential decision, follow [the full review](references/full-review.md) now. Use `quick_answer.py` with `"review":{"scope":"full"}` for the business, or `"decision"` for a specific high-impact choice. Keep going through every available check, peer challenge and CFO recommendation before replying. Carry forward unresolved work. A checked number alone never completes a review. One factual question stays narrow.
+
 ## Start of a session
 
 Run `python -B "<SKILL_DIR>/scripts/self_update.py" start` once, before other work, then carry on. Act only on these results:
@@ -36,7 +40,7 @@ If the command cannot run, carry on without it. Never update FinDet another way,
 3. Take the business, country, currency and latest full month from the records. Open the notes, mail, contracts, bills and photos under `not_in_this_summary` that bear on the result.
 4. **Look for suspicious payments first.** Settle everything in `suspicious_payment_checks`, `to_check` and `look_into` against the original rows, as described in [suspicious payments](references/department-reviews.md#suspicious-payments).
 5. **Then review every department listed under `departments`**, using its part of [the department guide](references/department-reviews.md). Compare the books with the bank, the registers, the stock and the filings. If a [process review](playbooks/process-reviews.md) fits the trade, such as metered billing, manufacturing or marketplace payouts, use it. Look up what else is worth testing for this trade and country.
-6. Put the result in one request with `"question": "How are we doing?"` and `"departments"`, as described below. Without a workspace use `quick_answer.py --file - --no-save` and pass the request on standard input. It runs every answer check and keeps nothing.
+6. Put the result in one request with `"question": "How are we doing?"` when no question was given, and `"review"`, as described below. Without a workspace use `quick_answer.py --file - --no-save` and pass the request on standard input. It runs every answer check and keeps nothing.
 7. Send the checked answer: profit or loss, the cash that is really the owner's, whether it covers the pay, tax and bills due next, the three to five findings that matter most by money or deadline and where each was seen, the other findings in one short list, what could not be checked, and the first thing to do. Only then may you ask one question, such as where to save the work.
 
 If a step fails, finish the others and say what is missing. Ask first only when there are no records in the current folder and none was named. Then ask for the folder.
@@ -45,7 +49,7 @@ If a step fails, finish the others and say what is missing. Ask first only when 
 
 For an ongoing company review, stay within the authorized company, records and scope. For a greeting alone, a status request, a read-only task or a single question, skip additional work and new saved reviews. Otherwise, after answering the owner or when asked to carry on, look at `departments` in `finance_operations.py next --brief`. Check for changed records even when every department has recent activity. Run `department_reviews.py due --business "<company>" --input "<records folder>"`. It lists each department with records, what is new since its last review, what it found last time and its leads.
 
-Review the listed departments in the same turn, the two or three with the largest leads or the longest gap first, and give the owner the findings. Do the [search for untested patterns](references/department-reviews.md#look-for-patterns-that-are-not-tested-yet) for each. Save every review with `"departments"` so the date moves. When all is well, look for one [improvement worth testing](playbooks/finance-department.md#find-improvements-even-in-a-clean-month). For a monthly case with mapped files, `handoff.department_history` holds the dates of its checks. For a scoped monthly plan use the existing `--run-due` batches. Follow [coverage and review intervals](playbooks/finance-department.md#check-coverage-and-investigate-gaps), and read `repair_first` before using an affected result.
+Review the listed departments in the same turn, the two or three with the largest leads or the longest gap first, and give the owner the findings. Do the [search for untested patterns](references/department-reviews.md#look-for-patterns-that-are-not-tested-yet) for each. Save full reviews through `"review"`. Use `"departments"` for single checks. When all is well, look for one [improvement worth testing](playbooks/finance-department.md#find-improvements-even-in-a-clean-month). For a monthly case with mapped files, `handoff.department_history` holds the dates of its checks. For a scoped monthly plan use `coverage --until-blocked --batch-size 3` to run all available batches. Follow [coverage and review intervals](playbooks/finance-department.md#check-coverage-and-investigate-gaps), and read `repair_first` before using an affected result.
 
 ## Answer an ordinary question
 

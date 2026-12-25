@@ -147,6 +147,15 @@ def last_reviews(root: Path | None, business: str = "", *, today: date | None = 
             continue
         if reviewed_on > (today or date.today()):
             continue
+        if entry.get("action") == "department_review_cycle" and entry.get("status") == "complete":
+            if folder is not None and Path(entry["folder"]) != folder:
+                continue
+            work = entry["work"]
+            for name, row in {**work["roles"], "cfo": {"finding": work["cfo"].get("owner_recommendation", work["cfo"]["recommendation"]), "files": list(entry["hashes"])}}.items():
+                if row.get("status", "checked") == "checked" and when >= latest.get(name, {}).get("when", ""):
+                    latest[name] = {"when": when, "found": row["finding"], "folder": entry["folder"],
+                                    "records": {file: entry["hashes"][file] for file in row["files"]}}
+            continue
         if entry.get("action") == ACTION and entry.get("found") and isinstance(entry.get("records"), dict):
             if folder is not None and Path(entry.get("records_folder") or "") != folder:
                 continue
@@ -156,7 +165,10 @@ def last_reviews(root: Path | None, business: str = "", *, today: date | None = 
             names = entry.get("roles_run")
             if not isinstance(names, list):
                 continue
-            reviewed = dict.fromkeys((n for n in names if isinstance(n, str)), str(entry.get("summary") or ""))
+            # A shared workstream does not establish which department answered its questions.
+            selected = entry.get("roles_requested") or (names if len(names) == 1 else [])
+            reviewed = dict.fromkeys((n for n in names if isinstance(n, str) and n in selected and n != "cfo"),
+                                     str(entry.get("summary") or ""))
         else:
             continue
         for name, found in reviewed.items():
@@ -186,6 +198,7 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
 
     tables, others = _folder(records)
     own = records_by_department(tables, others)
+    inventory = {n.split("#")[0] for n, _ in tables} | set(others)
     pass_result = suspicious_leads.review(suspicious_leads.tables_in(records, figures.all_tables(records)))
     latest = last_reviews(root, business, today=today, folder=records)
     waiting, recent = [], []
@@ -197,6 +210,8 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
         changed: list[str] = []
         if review:
             before = {k.replace("\\", "/"): v for k, v in review["records"].items()}
+            # Content can identify a role even if a generic export name cannot.
+            files.update(k for k in before if k in inventory)
             changed = sorted((set(before) - files) | {n for n in files if before.get(n) != sha256_file(records / n)})
         when = review["when"][:10] if review else ""
         days = (today - date.fromisoformat(when)).days if when else None
@@ -205,11 +220,12 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
             recent.append(f"{name}: {when}")
             continue
         leads = [lead["check"] for lead in pass_result["found"] if lead["for"] == name]
-        waiting.append({"department": name, "title": role.title, "why": why, "records": own.get(name, [])[:8],
+        waiting.append({"department": name, "title": role.title, "why": why, "records": sorted(files)[:8],
                         **({"records_left_out": len(files) - 8} if len(files) > 8 else {}),
                         **({"leads": leads} if leads else {}), **({"last_time": {"on": when, "found": review["found"]}} if review else {}),
                         "guide": f"{GUIDE}#{name}"})
-    missing = {name: _RECORDS[name][1] for name in ROLES if name not in own and name in _RECORDS}
+    missing = {name: _RECORDS[name][1] for name in ROLES if name not in own and name in _RECORDS
+               and not inventory.intersection(latest.get(name, {}).get("records", {}))}
     return {"due": waiting, **({"recently_reviewed": recent} if recent else {}), **({"no_records_for": missing} if missing else {}),
             "tested_for_suspicious_payments": pass_result["tested"], "not_tested_needs": pass_result["not_tested_needs"],
             "next": f"Within the scope the owner authorized, review each department under \"due\" now, without asking which one. Read its part of {GUIDE}, settle its leads against the rows, and answer its questions from the records. "

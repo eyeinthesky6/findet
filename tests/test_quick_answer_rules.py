@@ -212,7 +212,8 @@ WHOLE = "June 2026 made a loss of {Profit or loss}. The bank holds {Bank}, of wh
 def test_overall_answer_needs_profit_and_own_cash(shop: Path) -> None:
     _write(shop, "trial.csv", TRIAL)
     question = "How are we doing?"
-    assert _ask(shop, WHOLE, OVERALL, question)["passed"]
+    summary = _ask(shop, WHOLE, OVERALL, question)
+    assert summary["figures_passed"] and not summary["passed"] and summary["review"]["remaining"]
     assert len(_ask(shop, "", OVERALL, question)["answer_must"]) == 3
     missing = _refused(_ask(shop, "The bank holds {Bank} at the end of June 2026.", OVERALL, question))
     assert "does not give the profit or loss" in missing and "Customer deposits held" in missing
@@ -229,7 +230,8 @@ def test_overall_answer_may_say_why_profit_is_unknown(shop: Path) -> None:
     _write(shop, "bank.csv", "Date,Text,Balance\n2026-06-14,Sale,500\n2026-06-30,Sale,900\n")
     bank = [{"label": "Bank", "from": "bank.csv", "row": "last", "column": "Balance"}]
     said = "I cannot tell the profit or loss, because there is no ledger. The bank held {Bank} at the end of June 2026. First, send the ledger, because it shows the result."
-    assert _ask(shop, said, bank, "How are we doing?")["passed"]
+    summary = _ask(shop, said, bank, "How are we doing?")
+    assert summary["figures_passed"] and not summary["passed"] and not summary["review"]["complete"]
 
 
 # --- The owner's rules ------------------------------------------------------------------------------------------------

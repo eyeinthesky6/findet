@@ -68,6 +68,14 @@ The command uses this case's department receipts. Changed settings, changed inpu
 
 For another jurisdiction, a folder without a case or an unmapped export, use the same role tests with the applicable [native checks](../references/cli-routing.md) and original records. Check prior dates and evidence manually where available. With no saved history, treat coverage as unknown and start with the supported checks now. Respect no-save mode. Never claim the monthly runner ran.
 
+### What ran last and what needs another look
+
+Read `handoff.department_history` in `finance_operations.py next --brief` for an India monthly case. The handoff separates the active period from the most recent indexed earlier department case in the same company, entity, currency, jurisdiction, registration and store. Use the earlier dates as context only. A role can have one completed check and several missing ones.
+
+Use `finance_department.py history --case-dir <case> --role controls` for details even without a plan. Omit the role for all departments. Each check shows the latest attempt, its state and receipt when available. A failed retry retains the earlier `last_checked_at` and supporting receipt. A completed check can still require follow-up. A role's summary shows its latest completed check and earliest scheduled review. Dates are UTC. `never_run` means no recorded department attempt for that check in this case.
+
+History verifies saved results. Always compare current evidence with `coverage` before relying on them. Use the agreed company interval when running checks. A `coverage --run-due` execution saves its interval for the checks it runs. A read-only preview changes nothing. New checks default to 30 days. Treat unresolved findings, failed attempts and changed evidence as work to assess now, even when the next routine date is later. The dates do not schedule a job or authorize action.
+
 ## Invoke one role or coordinate work
 
 Run the commands using `python -B "<SKILL_DIR>/scripts/finance_department.py"` with the approved `FINDET_WORKSPACE`.

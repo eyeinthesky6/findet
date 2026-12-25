@@ -1,5 +1,7 @@
 # FinDet CLI Decision & Routing Guide
 
+Read the latest attempt and last completed check with `finance_department.py history --case-dir <case> --role controls`. Omit `--role` for all teams or use `--brief` for dates. The current case summary also appears in `finance_operations.py next --brief` under `handoff.department_history`.
+
 For a broad India monthly review, `finance_department.py coverage --case-dir <case> --plan <plan.json>` shows all roles, mapped checks due and evidence gaps. Add `--days <days>` to set recency. Add `--run-due` only for an authorized run of the mapped checks. Read the [coverage workflow](../playbooks/finance-department.md#check-coverage-and-investigate-gaps) for other jurisdictions and unmapped records.
 
 For grouped counts, comparisons and private follow-ups use [transaction review](../playbooks/transaction-review.md). Run `transaction_review.py --help` to inspect the available operations.

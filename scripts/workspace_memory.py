@@ -354,6 +354,14 @@ def case_directory(root: Path, company_id: str | None = None) -> list[dict[str, 
         return [{**dict(row), "scope": json.loads(row["scope"])} for row in rows]
 
 
+def department_cases(root: Path, company_id: str) -> set[str]:
+    """Locate prior department runs in the rebuildable index. The caller selects the exact scope."""
+    with _index_db(root) as conn:
+        return {row[0] for row in conn.execute(
+            """SELECT DISTINCT r.case_path FROM runs r JOIN cases c ON c.path=r.case_path
+               WHERE c.company_id=? AND r.tool='finance_department.py' AND r.action='analysis'""", (company_id,))}
+
+
 def latest_checked_answer(root: Path, relative_case: str) -> dict[str, Any] | None:
     """Read one verified local artifact, even for reviews without a transaction topic."""
     with _index_db(root) as conn:

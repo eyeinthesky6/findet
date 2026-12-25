@@ -33,12 +33,12 @@ from case_manager import (
 from checks.finance_ops import CASH_TIMING_REVISION
 from finance_close import WORKSTREAMS, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
-from finance_department import OBJECTIVES, ROLES, inquiry_fields, question_arguments, selected_checks
+from finance_department import OBJECTIVES, ROLES, department_history, inquiry_fields, question_arguments, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import FinDetStateStore, stable_hash
-from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, recent, recover_index, review_topics
+from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, department_cases, recent, recover_index, review_topics
 from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
 from transaction_claims import fact_scope
@@ -696,8 +696,27 @@ class FinanceOperations:
             if focus:
                 result["handoff"]["original_objective"] = result["handoff"]["objective"]
                 result["handoff"]["objective"] = topics[0]["question"][:240]
+            scope = active["scope"]
+            if (active["store"] and scope.get("jurisdiction") == "IN" and scope.get("period")
+                    and scope["period"] == active["period"]):
+                active_path = _local(self.root / active["path"], self.root)
+                if (active_path / "evidence-manifest.json").is_file() and (active_path / "tasks.json").is_file():
+                    progress = department_history(active_path, active["company_id"], scope, brief=True)
+                    if len(directory) > 1:
+                        indexed = department_cases(self.root, active["company_id"])
+                        previous = next((r for r in directory if r["path"] in indexed and identity(r) == identity(active)
+                                         and r["period"] and r["period"] < active["period"]), None)
+                        if previous:
+                            prior = _local(self.root / previous["path"], self.root)
+                            if (prior / "evidence-manifest.json").is_file() and (prior / "tasks.json").is_file():
+                                old = department_history(prior, previous["company_id"], previous["scope"], brief=True)
+                                progress["previous_case"] = {
+                                    "case_id": previous["case_id"], "period": previous["period"],
+                                    "last_checked_at": {role: r["last_checked_at"] for role, r in old["roles"].items()
+                                                        if r["last_checked_at"]}}
+                    view["department_history"] = progress
             result["handoff"]["revision"] = stable_hash([
-                result["handoff"]["revision"], active["case_id"], topics, latest,
+                result["handoff"]["revision"], active["case_id"], topics, latest, view.get("department_history"),
                 [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])
             result["handoff"]["wake"] = [w["host"]["state"] for w in workflows] or ["no_workflow"]
             if brief:

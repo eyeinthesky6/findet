@@ -279,7 +279,8 @@ def _owner_review(names: list[str], result: dict[str, Any], previous: dict[str, 
 
 
 def department(close: FinanceClose, roles: list[str], selected: list[str], *, preview: bool,
-               objectives: list[str] | None = None, inquiry: dict[str, str] | None = None) -> dict[str, Any]:
+               objectives: list[str] | None = None, inquiry: dict[str, str] | None = None,
+               review_days: dict[str, int] | None = None) -> dict[str, Any]:
     selected = selected_checks(objectives or [], selected)
     role_workstreams = {name for key in roles for name in ROLES[key].workstreams}
     role_ids = list(dict.fromkeys(roles)) if roles else [key for key, role in ROLES.items() if not selected or any(
@@ -376,6 +377,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
             role["owner_review"] = _owner_review(role["workstreams"], result, previous, guidance[key],
                                                   include_brief=key == "cfo")
         result["review_keys"] = close.review_keys
+        if review_days is not None:
+            result["review_days"] = review_days
         receipt = close.directory / "department.json"
         manifest = read_json(close.case / "evidence-manifest.json")
         ids = [e["evidence_id"] for e in manifest["evidence"]]
@@ -386,6 +389,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
         result["receipt"] = str(receipt)
         atomic_write_text(receipt, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
         append_journal_entry(close.case, {"action": "analysis", "tool": "finance_department.py",
+                                         "roles": {key: role["workstreams"] for key, role in role_details.items()},
                                          "review_events": leads,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
@@ -431,71 +435,123 @@ def _saved_output(path: str, digest: str, root: Path) -> Path:
     return target
 
 
-def _latest_checks(close: FinanceClose, days: int) -> dict[str, dict[str, Any]]:
-    """Only the last attempt per stream counts, including a failed or partial attempt."""
+def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int | None = None,
+                   keys: dict[str, list[str]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Keep the latest attempt and last intact check separately for each role and stream."""
     now = datetime.now(timezone.utc)
-    root = close.directory.parent
+    root = workspace_output_path("working/finance-close", case)
     latest: dict[str, dict[str, Any]] = {}
-    for entry in reversed(_read_jsonl(close.case / "investigation-log.jsonl")):
+    history: dict[str, dict[str, Any]] = {role: {} for role in ROLES}
+    for entry in reversed(_read_jsonl(workspace_output_path("investigation-log.jsonl", case))):
         if entry.get("tool") != "finance_department.py" or entry.get("action") != "analysis":
             continue
-        names = (set(entry.get("workstreams", [])) & WORKSTREAMS.keys()) - latest.keys()
+        names = set(entry.get("workstreams", [])) & WORKSTREAMS.keys()
+        recorded = entry.get("roles", {})
+        if recorded:
+            names = {name for name in names if name not in latest or any(
+                name in streams and not history[role].get(name, {}).get("last_checked_at")
+                for role, streams in recorded.items() if role in history)}
         if not names:
             continue
-        for name in names:
-            latest[name] = {"state": "unverified", "attempted_at": entry.get("timestamp")}
+        attempt = {"state": "unverified", "attempted_at": entry.get("timestamp")}
         try:
             outputs = entry["outputs"]
             path = _saved_output(outputs["out_file"], outputs["out_sha256"], root)
             doc = read_json(path)
             when = datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00"))
-            if (when > now or doc["scope"] != close.scope or doc["company_id"] != close.company
-                    or entry.get("engine") != ENGINE_TAG):
-                continue
-        except (AttributeError, CaseError, KeyError, OSError, TypeError, ValueError):
+            if when > now or doc["scope"] != scope or doc["company_id"] != company:
+                raise ValueError("Check the original case scope and timestamp.")
+        except (AttributeError, CaseError, KeyError, OSError, OverflowError, TypeError, ValueError):
+            for name in names:
+                latest.setdefault(name, attempt.copy())
+                for role in ROLES:
+                    if name in recorded.get(role, []):
+                        history[role].setdefault(name, attempt.copy())
             continue
         report = doc.get("report") or {}
         review = report.get("review") or {}
         review_open = (report.get("status") != "reviewed" or review.get("passed") is not True
                        or review.get("warnings") or doc.get("task_errors"))
         for name in names:
+            roles = [key for key, role in doc["roles"].items() if key in ROLES and name in role["workstreams"]]
+            interval = days if days is not None else doc.get("review_days", {}).get(name, 30)
+            current: dict[str, Any] = {**attempt, "receipt": str(path), "roles": roles, "review_days": interval}
+            latest.setdefault(name, current)
+            for role in roles:
+                history[role].setdefault(name, current)
             item = doc["workstreams"][name]
             checks = item.get("accounts", [item])
             if any(c["status"] not in {"checked", "needs_review"} for c in checks):
-                latest[name]["state"] = "incomplete"
+                current["state"] = "not_applicable" if item["status"] == "not_applicable" else "incomplete"
+                current["result"] = item["status"]
                 continue
             try:
+                due_at = when + timedelta(days=interval)
                 for check in checks:
                     saved = check["receipt"]
                     _saved_output(saved["path"], saved["sha256"], path.parent)
-            except (KeyError, OSError, TypeError, ValueError):
+            except (KeyError, OSError, OverflowError, TypeError, ValueError):
                 continue
-            if not doc.get("review_keys", {}).get(name) or not close.review_keys:
-                continue
-            if doc["review_keys"][name] != close.review_keys.get(name):
+            if not doc.get("review_keys", {}).get(name) or entry.get("engine") != ENGINE_TAG:
+                state = "unverified"
+            elif keys is not None and doc["review_keys"][name] != keys.get(name):
                 state = "changed"
-            elif now - when >= timedelta(days=days):
+            elif now >= due_at:
                 state = "overdue"
             elif review_open or any(c["status"] == "needs_review" or c.get("findings") for c in checks):
                 state = "follow_up"
             else:
                 state = "recent"
-            latest[name].update(state=state, receipt=str(path), review_open=bool(review_open),
-                                findings=sum(c.get("findings", 0) for c in checks),
-                                roles=[key for key, role in doc["roles"].items() if name in role["workstreams"]])
-    return latest
+            current.update(state=state, review_open=bool(review_open),
+                           next_due_at=due_at.isoformat().replace("+00:00", "Z"),
+                           findings=sum(c.get("findings", 0) for c in checks))
+            current["last_checked_at"] = entry["timestamp"]
+            for role in roles:
+                last = history[role][name]
+                if "last_checked_at" not in last:
+                    history[role][name] = {**last, "last_checked_at": entry["timestamp"],
+                                           "last_checked_receipt": str(path)}
+    return latest, history
 
 
-def coverage(close: FinanceClose, days: int) -> dict[str, Any]:
+def department_history(case: Path, company: str, scope: dict[str, Any], *,
+                       brief: bool, roles: list[str] | None = None) -> dict[str, Any]:
+    """Dates come from verified case receipts. Only coverage with a plan can assess live inputs."""
+    _, history = _check_history(case, company, scope)
+    summary: dict[str, Any] = {}
+    unrun = []
+    for key in roles or list(ROLES):
+        checks = history[key]
+        completed = [c["last_checked_at"] for c in checks.values() if c.get("last_checked_at")]
+        if not completed:
+            unrun.append(key)
+        if not checks and brief:
+            continue
+        pending = {name: c["state"] for name, c in checks.items()
+                   if c["state"] not in {"recent", "not_applicable"}}
+        dates = [c["next_due_at"] for c in checks.values() if c.get("next_due_at")]
+        summary[key] = {
+            "last_checked_at": max(completed, default=None),
+            "last_attempted_at": max((c["attempted_at"] for c in checks.values() if c.get("attempted_at")), default=None),
+            "next_due_at": min(dates, default=None),
+            **({"attention": pending} if pending else {}),
+        }
+        if not brief:
+            summary[key]["checks"] = {name: checks.get(name, {"state": "never_run"}) for name in ROLES[key].workstreams}
+    return {"period": scope["period"], "roles": summary, "without_completed_checks": unrun,
+            "next": "Check coverage with the current plan for changed evidence and work still due."}
+
+
+def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
     """Inspect every role, but execute only checks with a confirmed plan on request."""
-    if not 1 <= days <= timedelta.max.days:
+    if days is not None and not 1 <= days <= (datetime.max.date() - datetime.now(timezone.utc).date()).days:
         raise FinDataError("Choose a positive review interval in days.")
     close.review_keys = {}
     items: dict[str, Any] = {}
     for name in WORKSTREAMS:
         planned_cash = items.get("cash", {}).get("status") == "inputs_present"
         items[name] = close.assess_workstream(name, preview=True, planned_cash=planned_cash)
-    latest = _latest_checks(close, days)
+    latest, history = _check_history(close.case, close.company, close.scope, days=days, keys=close.review_keys)
     due: set[str] = set()
     roles: dict[str, Any] = {}
     for name, item in items.items():
@@ -511,11 +567,12 @@ def coverage(close: FinanceClose, days: int) -> dict[str, Any]:
         for name in role.workstreams:
             item = items[name]
             if item["state"] in {"recent", "follow_up"}:
-                if key not in item["roles"]:
+                own = history[key].get(name, {})
+                if own.get("state") not in {"recent", "follow_up"}:
                     due.add(name)
                     group = "due"
                 else:
-                    group = item["state"]
+                    group = "follow_up" if "follow_up" in (own["state"], item["state"]) else "recent"
             elif name in due:
                 group = "due"
             else:
@@ -533,7 +590,10 @@ def coverage(close: FinanceClose, days: int) -> dict[str, Any]:
                       for field in WORKSTREAMS["forensics"].optional if field in config.get("inputs", {})]
         investigation["confirm_inputs_from"] = candidates
         investigation["next_check"] = "Confirm mappings for forensics. For bank-only records use bank-patterns."
-    return {"company_id": close.company, "scope": close.scope, "days": days, "roles": roles,
+    intervals = {name: items[name].get("review_days", days or 30) for name in close.modules}
+    values = set(intervals.values())
+    return {"company_id": close.company, "scope": close.scope, "roles": roles, "review_days": intervals,
+            "days": next(iter(values), days or 30) if len(values) <= 1 else None,
             "run_modules": close.workstreams(list(due)) if due else [], "workstreams": items}
 
 
@@ -547,8 +607,12 @@ def main(argv: list[str] | None = None) -> int:
     scan = sub.add_parser("coverage", help="Find checks due across roles for one India monthly case.")
     scan.add_argument("--case-dir", type=Path, required=True)
     scan.add_argument("--plan", type=Path, required=True)
-    scan.add_argument("--days", type=int, default=30, help="Maximum age of a reusable run in days.")
+    scan.add_argument("--days", type=int, help="Review interval for this run. Defaults to the saved interval or 30 days.")
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
+    history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
+    history.add_argument("--case-dir", type=Path, required=True)
+    history.add_argument("--role", action="append", choices=tuple(ROLES))
+    history.add_argument("--brief", action="store_true")
     run = sub.add_parser("run", help="Run the whole monthly close or a selected role or module.")
     run.add_argument("--brief", action="store_true", help="Print a small index and save the complete receipt.")
     for command in (sub.add_parser("plan", help="Report which workstreams have inputs without executing checks."), run):
@@ -570,11 +634,15 @@ def main(argv: list[str] | None = None) -> int:
                 result = {"objectives": {key: obj.question if args.brief else vars(obj) for key, obj in OBJECTIVES.items()}}
         elif args.command == "inspect":
             result = _inspect(args.case_dir, args.input)
+        elif args.command == "history":
+            close = FinanceClose(args.case_dir)
+            result = department_history(close.case, close.company, close.scope, brief=args.brief, roles=args.role)
         elif args.command == "coverage":
             close = FinanceClose(args.case_dir, args.plan)
             result = coverage(close, args.days)
             if args.run_due and result["run_modules"]:
-                executed = department(close, [], result["run_modules"], preview=False)
+                intervals = {name: result["review_days"][name] for name in result["run_modules"]}
+                executed = department(close, [], result["run_modules"], preview=False, review_days=intervals)
                 result["run"] = _receipt_index(executed)
         else:
             close = FinanceClose(args.case_dir, args.plan, run_key=args.run_key)

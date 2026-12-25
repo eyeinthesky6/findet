@@ -121,6 +121,38 @@ def _load_timing(
     return unique_items
 
 
+def _offer_probable(
+    bank: list[tuple[Posting, dict[str, Any]]], book: list[tuple[Posting, dict[str, Any]]], problems: list[dict[str, Any]], currency: str,
+) -> list[dict[str, Any]]:
+    """Offer entries left over on both sides with the same date and amount as probable matches. They stay open until someone confirms them.
+
+    One question for each pair takes the place of two separate searches.
+    """
+    sides: dict[tuple[date, Fraction], tuple[list[tuple[Posting, dict[str, Any]]], list[tuple[Posting, dict[str, Any]]]]] = defaultdict(lambda: ([], []))
+    for index, items in enumerate((bank, book)):
+        for item in items:
+            sides[item[0].day, item[0].amount][index].append(item)
+    offered = []
+    for (day, amount), (banks, books) in sorted(sides.items(), key=lambda entry: entry[0]):
+        if not banks or len(banks) != len(books):
+            continue
+        both = [*banks, *books]
+        bank_refs, book_refs = (", ".join(p.ref or p.entry_id for p, _ in items) for items in (banks, books))
+        value = fmt_report_amount(quantize_money(amount, currency), currency)
+        settled = [problem for _, problem in both]
+        at = min(i for i, p in enumerate(problems) if any(p is q for q in settled))
+        problems[:] = [p for p in problems if not any(p is q for q in settled)]
+        rows = [p.row for p, _ in both]
+        problems.insert(at, _problem(
+            "bank_close_probable_match",
+            f"Bank entry {bank_refs} and cash-book entry {book_refs} have the same date, {day}, and amount, {currency} {value}, but not the same reference. "
+            "They are probably the same payment. Confirm it from the voucher and correct the reference.", "Accounting", rows))
+        offered.append({"date": day.isoformat(), "amount": value, "currency": currency, "bank_refs": [p.ref for p, _ in banks],
+                        "book_refs": [p.ref for p, _ in books], "entries": len(banks), "status": "probable, not confirmed",
+                        "citations": [_locator(row) for row in rows]})
+    return offered
+
+
 def _target_next(posting: Posting, side: str) -> tuple[str, str]:
     ref = posting.ref or posting.entry_id
     if side == "bank":
@@ -289,6 +321,12 @@ def check_bank_close(
             "Treasury", [control, *(item.row for item in prior)],
         ))
 
+    left_over: dict[str, list[tuple[Posting, dict[str, Any]]]] = {"bank": [], "book": []}
+
+    def unmatched(side: str, posting: Posting, problem: dict[str, Any]) -> None:
+        problems.append(problem)
+        left_over[side].append((posting, problem))
+
     bank_by_ref: dict[str, list[Posting]] = defaultdict(list)
     book_by_ref: dict[str, list[Posting]] = defaultdict(list)
     for side, postings, index in (("bank", bank, bank_by_ref), ("book", book, book_by_ref)):
@@ -297,7 +335,7 @@ def check_bank_close(
                 index[posting.ref].append(posting)
             else:
                 owner, detail = _target_next(posting, side)
-                problems.append(_problem("bank_close_reference_missing", detail, owner, [posting.row]))
+                unmatched(side, posting, _problem("bank_close_reference_missing", detail, owner, [posting.row]))
     prior_by_id = {item.posting.entry_id for item in prior}
     for item in prior:
         book_by_ref[item.posting.ref].append(item.posting)
@@ -343,10 +381,11 @@ def check_bank_close(
                     ))
             else:
                 owner, detail = _target_next(posting, "book")
-                problems.append(_problem("bank_close_unexplained_book_entry", detail, owner, [posting.row]))
+                unmatched("book", posting, _problem("bank_close_unexplained_book_entry", detail, owner, [posting.row]))
         else:
             owner, detail = _target_next(banks[0], "bank")
-            problems.append(_problem("bank_close_unexplained_bank_entry", detail, owner, [banks[0].row]))
+            unmatched("bank", banks[0], _problem("bank_close_unexplained_bank_entry", detail, owner, [banks[0].row]))
+    probable = _offer_probable(left_over["bank"], left_over["book"], problems, currency)
     for ref, item in schedule.items():
         if ref not in consumed_timing:
             problems.append(_problem("bank_close_timing_not_supported_by_book",
@@ -401,7 +440,7 @@ def check_bank_close(
         "state": state, "entity_id": scope[0], "bank_account_id": scope[1], "currency": currency,
         "period_from": start.isoformat(), "period_through": end.isoformat(),
         **{field: money(amount) if amount is not None else None for field, amount in amounts.items()},
-        "matched_postings": len(matches), "cleared_brought_forward": sum(row["brought_forward"] for row in matches),
+        "matched_postings": len(matches), "probable_matches": sum(item["entries"] for item in probable), "cleared_brought_forward": sum(row["brought_forward"] for row in matches),
         "previous_close_verified": carried_forward_verified,
         "voucher_review": {"state": voucher_state, "cash_book_postings": len(book), "supported_postings": len(voucher_matches),
                            "brought_forward_supported": len(prior) if voucher_state == "verified" else 0},
@@ -414,5 +453,5 @@ def check_bank_close(
                        "outstanding_timing_items": len(close_items), "unresolved_checks": len(problems)},
         findings=[], lookalikes_filtered=[], coverage_limitations=problems,
         untrusted_text_warnings=detect_prompt_injection_markers(bank_rows + book_rows + balance_rows + (timing_rows or []) + (voucher_rows or [])),
-        extra={"bank_close_review": review, "matched_entries": matches, "timing_items": timing_out, "voucher_matches": voucher_matches},
+        extra={"bank_close_review": review, "matched_entries": matches, "probable_matches": probable, "timing_items": timing_out, "voucher_matches": voucher_matches},
     )

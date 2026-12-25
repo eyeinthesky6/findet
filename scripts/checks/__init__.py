@@ -1,7 +1,7 @@
 """Deterministic financial verification checks for FinDet."""
 
 # Shared with the scheduler so it can fingerprint inputs without loading the forecast engine.
-CASH_TIMING_REVISION = 2
+CASH_TIMING_REVISION = 3
 
 # Evidence vocabulary used by case intake and storage even when a specialist is unavailable.
 CONTROL_GAP_TYPES = frozenset({

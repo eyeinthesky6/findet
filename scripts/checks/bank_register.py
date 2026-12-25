@@ -12,6 +12,8 @@ from checks.bank_patterns import Scope, _gap, _load_movements, _money, _own_tran
 from finmath import FinDataError, detect_prompt_injection_markers, first_supplied, make_check_result, make_citation, parse_date, parse_decimal, quantize_money, split_export_copies
 from jurisdictions import independent_record_sources
 
+# An overdraft or cash credit account is a loan with a limit. It pays and receives like a bank account, but it holds no cash.
+_ACCOUNT_KINDS = {"bank": "bank", "card": "card", "overdraft": "overdraft", "cash_credit": "overdraft", "credit_line": "overdraft"}
 _GROUP_TRANSFER_KINDS = frozenset({"cross_border_transfer", "intercompany_transfer", "fx_transfer"})
 
 
@@ -96,18 +98,51 @@ def _statement_checks(
     return checked, gaps
 
 
+def _account_kinds(owners: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    kinds: dict[tuple[str, str], str] = {}
+    for owner in owners:
+        key = (_text(owner, "entity_id"), _text(owner, "bank_account_id"))
+        kind = _ACCOUNT_KINDS.get(_text(owner, "account_type").casefold().replace(" ", "_").replace("-", "_"))
+        if not all(key) or kind is None or key in kinds:
+            raise FinDataError("List each owned account once with entity_id, bank_account_id and account_type bank, card or overdraft. "
+                               "Use overdraft for a cash credit account or any other bank loan with a limit.")
+        kinds[key] = kind
+    return kinds
+
+
+def _credit_line(owner: dict[str, Any], balance: Fraction, currency: str) -> dict[str, Any]:
+    """What one overdraft owes and what is left of its limit. The unused limit is borrowing room, not cash."""
+    supplied = first_supplied(owner, "credit_limit", "limit")
+    limit = parse_bank_amount(supplied, currency) if supplied is not None else None
+    if limit is not None and limit < 0:
+        raise FinDataError(f"Enter the limit of {_text(owner, 'bank_account_id')} as a positive amount.")
+    owed = max(Fraction(0), -balance)
+    room = limit - owed if limit is not None else None
+    return {
+        "account_id": _text(owner, "bank_account_id"), "currency": currency, "amount_owed": _money(owed, currency),
+        "credit_limit": _money(limit, currency) if limit is not None else None,
+        "unused_limit": _money(max(Fraction(0), room), currency) if room is not None else None,
+        "over_limit": _money(max(Fraction(0), -room), currency) if room is not None else None,
+        "citations": [make_citation(owner)],
+    }
+
+
+def credit_line_text(line: dict[str, Any]) -> str:
+    currency = line["currency"]
+    owed = f"{line['account_id']} owes {currency} {line['amount_owed']}"
+    if line["credit_limit"] is None:
+        return f"{owed}. Its limit was not supplied"
+    if parse_decimal(line["over_limit"]) > 0:
+        return f"{owed}, which is {currency} {line['over_limit']} above its limit of {currency} {line['credit_limit']}"
+    return f"{owed} and has {currency} {line['unused_limit']} of its limit unused"
+
+
 def check_bank_register(
     rows: list[dict[str, Any]], owners: list[dict[str, Any]], controls: list[dict[str, Any]], *,
     as_of: date, positive_means: str, date_format: str = "%Y-%m-%d", transfer_days: int = 3,
     supplied_files: set[str] | None = None,
 ) -> dict[str, Any]:
-    kinds: dict[tuple[str, str], str] = {}
-    for owner in owners:
-        key = (_text(owner, "entity_id"), _text(owner, "bank_account_id"))
-        kind = _text(owner, "account_type")
-        if not all(key) or kind not in {"bank", "card"} or key in kinds:
-            raise FinDataError("List each owned account once with entity_id, bank_account_id and account_type bank or card.")
-        kinds[key] = kind
+    kinds = _account_kinds(owners)
     entities = {entity for entity, _ in kinds}
     if len(entities) != 1 or transfer_days < 0:
         raise FinDataError("Use owned accounts for one entity and a nonnegative transfer window.")
@@ -123,10 +158,10 @@ def check_bank_register(
     links = {}
     for pair in pairs:
         key = (pair["currency"], pair["transfer_ref"])
-        types = (kinds[(entity, pair["from_account"])], kinds[(entity, pair["to_account"])])
-        if types == ("bank", "bank"):
+        source, target = kinds[(entity, pair["from_account"])], kinds[(entity, pair["to_account"])]
+        if source != "card" and target != "card":
             links[key] = "internal_transfer"
-        elif types == ("bank", "card"):
+        elif source != "card":
             links[key] = "card_payment"
         else:
             links[key] = "unresolved_transfer"
@@ -169,13 +204,22 @@ def check_bank_register(
     ending: dict[tuple[str, str], set[Fraction]] = defaultdict(set)
     for statement in statements:
         account, currency = statement["account_id"], statement["currency"]
-        if statement["state"] == "matched" and statement["period_through"] == as_of.isoformat() and kinds[(entity, account)] == "bank":
+        if statement["state"] == "matched" and statement["period_through"] == as_of.isoformat() and kinds[(entity, account)] != "card":
             ending[(account, currency)].add(parse_bank_amount(statement["closing_amount"], currency))
     bank_totals: dict[str, Fraction] = defaultdict(Fraction)
-    bank_accounts = {account for (_, account), kind in kinds.items() if kind == "bank"}
+    bank_accounts = {account for (_, account), kind in kinds.items() if kind != "card"}
+    account_rows = {_text(owner, "bank_account_id"): owner for owner in owners}
+    credit_lines: list[dict[str, Any]] = []
+    overdrawn: list[dict[str, Any]] = []
     if not issues and bank_accounts == {account for account, _ in ending} and all(len(values) == 1 for values in ending.values()):
-        for (_, currency), values in ending.items():
-            bank_totals[currency] += next(iter(values))
+        for (account, currency), values in sorted(ending.items()):
+            balance = next(iter(values))
+            if kinds[(entity, account)] == "overdraft":
+                credit_lines.append(_credit_line(account_rows[account], balance, currency))
+                balance = max(Fraction(0), balance)
+            elif balance < 0:
+                overdrawn.append({"account_id": account, "currency": currency, "balance": _money(balance, currency)})
+            bank_totals[currency] += balance
     fields = ("observed_inflows", "observed_outflows", "unclassified_inflows", "unclassified_outflows")
     summary = {"entity_id": entity, "as_of": as_of.isoformat(), "posted_movements": len(register),
                "paired_transfers": sum(kind == "internal_transfer" for kind in links.values()),
@@ -184,6 +228,8 @@ def check_bank_register(
                "verified_statements": sum(statement["state"] == "matched" for statement in statements),
                "coverage_checks": len(issues),
                "bank_closing_by_currency": {currency: _money(amount, currency) for currency, amount in sorted(bank_totals.items())},
+               "credit_lines": credit_lines,
+               "overdrawn_bank_accounts": overdrawn,
                "bank_accounts_by_currency": {
                    currency: sorted(account for account, unit in ending if unit == currency) for currency in sorted(bank_totals)
                },
@@ -212,7 +258,7 @@ def register_movements(document: dict[str, Any]) -> list[dict[str, Any]]:
         citations = row.get("citations")
         if (scope[0] != summary["entity_id"] or not movement_id or key in seen or parse_date(row.get("date")) > end
                 or row.get("classification") not in ("posted_activity", "internal_transfer", "card_payment", "unresolved_transfer", "unclassified_account")
-                or row.get("account_type") not in ("bank", "card", None)
+                or row.get("account_type") not in ("bank", "card", "overdraft", None)
                 or not isinstance(citations, list) or not citations or not isinstance(citations[0], dict)
                 or not citations[0].get("file") or citations[0].get("row") is None):
             raise FinDataError("The cash register contains invalid or duplicate movement evidence.")
@@ -330,7 +376,7 @@ def check_cross_border_transfers(
 def forecast_movements(document: dict[str, Any]) -> list[dict[str, Any]]:
     history = []
     for row in register_movements(document):
-        if row["account_type"] == "bank" and row["classification"] != "internal_transfer":
+        if row["account_type"] in ("bank", "overdraft") and row["classification"] != "internal_transfer":
             source = row["citations"][0]
             history.append({**row, "direction": "inflow" if parse_bank_amount(row["amount"], row["currency"]) >= 0 else "outflow",
                             "_source_file": source["file"], "_source_row": source["row"]})

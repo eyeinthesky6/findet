@@ -214,17 +214,18 @@ def company_case_names(business: str) -> tuple[str, ...]:
 
 def company_id_for(business: str, store_dir: str | Path = "") -> str:
     """The id for a company named only by its business name. The plain id is kept unless it is empty or another company has it."""
-    plain = _older_company_slug(business)
+    plain, full = _older_company_slug(business), company_slug(business, keep="._-")
     if not plain:
-        return company_slug(business, keep="._-")
+        return full
     folder = store_dir or configured_workspace()
-    if folder and plain != company_slug(business, keep="._-"):
+    if folder:
         from state_store import FinDetStateStore, resolve_state_db_path
 
         if resolve_state_db_path(folder, create_dir=False).is_file():
             holder = FinDetStateStore(folder, read_only=True).company_names().get(plain, "")
             if holder and not same_company(holder, business):
-                return company_slug(business, keep="._-")
+                # 'Traders' and a name that earlier versions shortened to 'traders' are two companies.
+                return full if full != plain else f"{plain}-{hashlib.sha256(company_name_key(business).encode()).hexdigest()[:8]}"
     return plain
 
 
@@ -671,6 +672,38 @@ def investigation_binding(manifest: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
+def replaced_evidence(manifest: dict[str, Any], path: str) -> dict[str, Any] | None:
+    """The current registered version of a file that was corrected or added to in place, when its bytes are still the registered ones."""
+    versions = [ev for ev in manifest.get("evidence", []) if ev.get("resolved_path") == path]
+    current = [ev for ev in versions if not ev.get("superseded_by")]
+    if len(versions) < 2 or len(current) != 1 or _verify_evidence_integrity({"evidence": current})[0]["integrity"] != "ok":
+        return None
+    replaced: dict[str, Any] = current[0]
+    return replaced
+
+
+def settled_versions(manifest: dict[str, Any], journal: list[dict[str, Any]], findings: list[dict[str, Any]] | None = None) -> set[str]:
+    """Earlier versions of a file that no saved work still rests on, because each step that read the file ran again on the later version."""
+    settled = set()
+    for ev in manifest.get("evidence", []):
+        if not ev.get("superseded_by") or not (current := replaced_evidence(manifest, ev["resolved_path"])):
+            continue
+        since = current["registered_at"]
+        last: dict[str, bool] = {}
+        for entry in journal:
+            ids = {*(entry.get("evidence_ids") or []), (entry.get("calculation") or {}).get("evidence_id")}
+            if entry.get("action") in {"add_evidence", "register_evidence"} or not (ids & {ev["evidence_id"], current["evidence_id"]}
+                                                                or ev["resolved_path"] in _collect_strings(entry.get("inputs"))):
+                continue
+            step = f"{entry.get('action')} {entry.get('tool')}"
+            last[step] = ev["evidence_id"] not in ids and str(entry.get("timestamp") or "") >= since
+        told = [f for f in findings or [] if str(f.get("updated_at") or "") < since
+                and (ev["evidence_id"] in (text := json.dumps(f, ensure_ascii=False, default=str)) or ev["filename"] in text)]
+        if all(last.values()) and not told:
+            settled.add(ev["evidence_id"])
+    return settled
+
+
 def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
     """Read a saved check result and, for a case, check its recorded output hash."""
     receipt = Path(path).expanduser().resolve()
@@ -685,7 +718,10 @@ def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, 
             raise FinDataError(f"Use the case's latest saved {check} result, or rerun {check}.")
         inputs = set(latest.get("inputs") or [])
         manifest = _read_json(case / "evidence-manifest.json")
-        registered = [row for row in manifest.get("evidence", []) if row.get("resolved_path") in inputs]
+        registered = [row for row in manifest.get("evidence", []) if row.get("resolved_path") in inputs and not (
+            # The check ran again after this version was replaced.
+            row.get("superseded_by") and (later := replaced_evidence(manifest, row["resolved_path"]))
+            and str(latest.get("timestamp") or "") >= later["registered_at"])]
         if any(row["integrity"] != "ok" for row in _verify_evidence_integrity({"evidence": registered})):
             raise FinDataError(f"A registered source used by {check} changed or is missing. Refresh the source and rerun the check.")
     doc = json.loads(raw)
@@ -1460,6 +1496,9 @@ def _validate_finding_payload(raw: dict[str, Any]) -> dict[str, Any]:
             )
     except (FinDataError, AttributeError, KeyError) as exc:
         raise CaseError(str(exc)) from exc
+    for run_field in ("reported_by", "not_reported_since"):
+        if isinstance(raw.get(run_field), dict):
+            out[run_field] = {str(key): str(value) for key, value in raw[run_field].items()}
     for fb_field in ("feedback_outcome", "feedback_explanation", "feedback_basis", "feedback_updated_at"):
         if fb_field in raw and raw[fb_field] is not None:
             out[fb_field] = raw[fb_field]
@@ -1997,8 +2036,72 @@ def _match_payroll_requests(case_dir: Path, path: str, records: list[dict[str, A
         })
 
 
+def _reported_key(kind: Any, text: Any, citations: list[dict[str, Any]]) -> tuple[str, str, frozenset[tuple[str, str, str]]]:
+    return str(kind or ""), str(text or ""), frozenset(
+        (str(c.get("file") or ""), str(c.get("row") or ""), str(c.get("record_id") or "")) for c in citations)
+
+
+def _saved_check_runs(case_dir: Path, paths: list[str]) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The recorded runs behind these check files, with what each reported, and every recorded run by its output checksum."""
+    if not paths:
+        return [], {}
+    recorded: dict[str, dict[str, Any]] = {}
+    now: dict[str, str] = {}
+    for order, entry in enumerate(_read_jsonl(case_dir / "investigation-log.jsonl")):
+        outputs = entry.get("outputs")
+        if str(entry.get("action") or "").startswith("verify_") and isinstance(outputs, dict) and outputs.get("out_sha256"):
+            for name in entry.get("inputs") or []:
+                source = moved_case_file(case_dir, name)
+                if name not in now:
+                    now[name] = sha256_file(source) if source.is_file() else ""
+            versions = entry.get("input_sha256")
+            current = bool(versions) and versions == [now[name] for name in entry["inputs"]]
+            # An unchanged check can reuse its saved result without a new journal entry, so the files as they are now decide first.
+            recorded[outputs["out_sha256"]] = {**entry, "order": (current, order)}
+    runs = []
+    for path in paths:
+        raw = Path(path).expanduser().read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        if not (run := recorded.get(digest)) or run["outputs"].get("scope_state") == "blocked":
+            continue
+        doc = json.loads(raw)
+        reported = {_reported_key(f.get("kind"), f.get("calculation"), f.get("citations") or []) for f in doc.get("findings", [])}
+        reported |= {_reported_key(gap.get("kind"), gap.get("detail"), []) for gap in doc.get("coverage_limitations", [])}
+        runs.append({**run, "reported": reported, "kinds": {key[0] for key in reported}, "origin": {
+            "check": str(run["action"]).removeprefix("verify_"), "at": str(run.get("timestamp") or ""),
+            "out_file": Path(path).name, "out_sha256": digest}})
+    return runs, recorded
+
+
+def _repeats_review(later: dict[str, Any], earlier: dict[str, Any]) -> bool:
+    """The later run is the same check on the same files, scope and settings. A shorter list from different work clears nothing."""
+    def basis(entry: dict[str, Any]) -> tuple[Any, ...]:
+        unused = sorted(str(item.get("file")) for item in entry["outputs"].get("scope_inputs") or [] if item.get("used") is False)
+        return entry.get("action"), entry.get("inputs"), entry.get("input_fields"), unused
+
+    new, old = ({key: value for key, value in (entry.get("parameters") or {}).items() if key not in {"as_of_date", "register_sha256"}}
+                for entry in (later, earlier))
+    return bool(later["order"] > earlier["order"] and basis(later) == basis(earlier) and all(new[key] == old[key] for key in new.keys() & old.keys()))
+
+
+def _mark_findings_no_longer_reported(
+    findings: list[dict[str, Any]], saved_now: set[str], runs: list[dict[str, Any]], recorded: dict[str, dict[str, Any]],
+) -> None:
+    """Note each earlier finding that the latest run of its own check left out. The finding, its history and its decisions stay."""
+    for finding in findings:
+        origin = finding.get("reported_by") or {}
+        earlier = recorded.get(origin.get("out_sha256", ""))
+        if finding["id"] in saved_now or finding.get("not_reported_since") or finding.get("resolution") or not earlier:
+            continue
+        key = _reported_key(finding.get("check_kind"), finding["summary"], finding["citations"])
+        later = next((run for run in runs if key not in run["reported"] and _repeats_review(run, earlier)), None)
+        if later:
+            finding["not_reported_since"] = {**later["origin"], "last_reported_at": origin.get("at", ""), "last_reported_file": origin.get("out_file", "")}
+
+
 def save_triage_findings(
     case_dir: Path, findings: list[dict[str, Any]], *, cleared_reviews: list[dict[str, Any]] | None = None,
+    check_files: list[str] | None = None,
     process_path: str | None = None,
     forecast_path: str | None = None, profitability_path: str | None = None, payroll_path: str | None = None,
 ) -> dict[str, str]:
@@ -2047,6 +2150,7 @@ def save_triage_findings(
             if re.fullmatch(r"F-\d+", archived["id"]):
                 serial = max(serial, int(archived["id"][2:]))
         now = _utc_now()
+        runs, recorded_runs = _saved_check_runs(case_dir, check_files or [])
         for finding in findings:
             temporary_id = finding["id"]
             key = identity(finding)
@@ -2075,6 +2179,19 @@ def save_triage_findings(
             ):
                 previous_review = {"created_at": previous["created_at"]}
             _preserve_finding_review(validated, previous_review, now)
+            reported_key = _reported_key(validated.get("check_kind"), validated["summary"], validated["citations"])
+            run = next((item for item in runs if reported_key in item["reported"]), None)
+            if run is None:  # Triage joined two findings of one kind, so the text differs from the check's own.
+                same_kind = [item for item in runs if reported_key[0] in item["kinds"]]
+                run = same_kind[0] if len(same_kind) == 1 else None
+            if run:
+                validated["reported_by"] = run["origin"]
+            elif previous and previous.get("reported_by"):
+                validated["reported_by"] = previous["reported_by"]
+            left_out = (previous or {}).get("not_reported_since")
+            newer = recorded_runs.get((left_out or {}).get("out_sha256", ""))
+            if run and newer and run["order"] < newer["order"]:
+                validated["not_reported_since"] = left_out  # An older result was read again.
             if previous and not validated["hypothesis_ids"]:
                 validated["hypothesis_ids"] = previous.get("hypothesis_ids", [])
             existing_by_id[case_id] = validated
@@ -2104,6 +2221,7 @@ def save_triage_findings(
                     document.setdefault("resolved_process_requests", []).append({
                         **existing_by_id.pop(previous_id), "approval_correction": {**correction, "receipt": receipt, "at": now},
                     })
+        _mark_findings_no_longer_reported(list(existing_by_id.values()), set(remapped.values()), runs, recorded_runs)
         document["findings"] = sorted(existing_by_id.values(), key=lambda f: (f.get("rank", 999), f["id"]))
         if forecast_path:
             _match_cash_requests(case_dir, forecast_path, document["findings"])
@@ -2816,8 +2934,9 @@ def _compute_case_gaps(
                 }
             )
 
+    settled = settled_versions(manifest, journal) if any(row["integrity"] == "superseded" for row in integrity_rows) else set()
     for row in integrity_rows:
-        if row["integrity"] != "ok":
+        if row["integrity"] != "ok" and row["evidence_id"] not in settled:
             gaps.append(
                 {
                     "kind": "evidence_integrity_alert",
@@ -3251,6 +3370,8 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                 lines.append("_All recorded findings have been reviewed and dismissed by management._")
             elif not findings:
                 lines.append("_No findings recorded._")
+        if left_out := sum(bool(f.get("not_reported_since")) and not active_finding(f) for f in findings):
+            lines.append(f"- **No longer reported:** {left_out} earlier finding(s) were not found by the latest run of the same check. They are kept below with both run dates.")
         lines.append("")
 
         if corr_doc:
@@ -3262,7 +3383,7 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                     "## 2b. Cross-Signal Detective Correlations (Entity Convergence, Actor Patterns & Signal Profile)",
                     "_Objective structural pattern breakdown under ICAI FAIS 510 — indicators guide confirmatory verification and do not establish personal culpability or wrongful intent._",
                     f"- **Signal distribution:** "
-                    f"active concealment / siphoning indicators = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
+                    f"patterns that can hide a payment = {tiers.get('active_concealment_or_siphoning_indicator', 0)} | "
                     f"systemic control / negligence indicators = {tiers.get('systemic_control_negligence_indicator', 0)} | "
                     f"isolated clerical / reconciliation indicators = {tiers.get('isolated_clerical_or_reconciliation_indicator', 0)}",
                 ]
@@ -3318,6 +3439,11 @@ def cmd_report(args: argparse.Namespace) -> dict[str, Any]:
                     "- **Source citations:**",
                 ]
             )
+            if later := f.get("not_reported_since"):
+                lines.insert(len(lines) - 1, (
+                    f"- **No longer reported by the latest run** of {later['check']} on {later['at'][:10]} (`{later['out_file']}`). "
+                    f"Last reported on {later['last_reported_at'][:10]} (`{later['last_reported_file']}`)."
+                    + (" It stays open because it has been reviewed or carries a decision." if active_finding(f) else "")))
             issue = issue_by_finding.get(f["id"])
             if issue:
                 lines.insert(len(lines) - 1, f"- **Review queue:** Issue {issue}")
@@ -4251,6 +4377,8 @@ def sync_case_to_state_store(
                 citations=list(f.get("citations") or []),
                 review_scope=f.get("review_scope"),
             )
+            if f.get("not_reported_since") and not active_finding(f):
+                store.supersede_unanswered_decision(resolved_company, decision_id)
         elif fb_outcome == "dismissed":
             store.upsert_decision(
                 company_id=resolved_company,

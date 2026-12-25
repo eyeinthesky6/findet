@@ -29,6 +29,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from case_manager import (  # noqa: E402
     CaseError,
+    _collect_strings,
     _compute_case_gaps,
     _ensure_case_exists,
     _load_tasks_doc,
@@ -54,6 +55,7 @@ from case_manager import (  # noqa: E402
     read_json,
     report_output_path,
     resolve_prior_finance_case,
+    settled_versions,
     render_case_feedback_log,
     render_case_taskboard,
     render_finding_review_note,
@@ -227,11 +229,16 @@ def _add_issue(
 
 def _unused_changed_sources(
     rows: list[dict[str, Any]], manifest: dict[str, Any], figures_doc: dict[str, Any], used_ids: set[str], findings: list[dict[str, Any]],
-    text: str,
+    text: str, journal: list[dict[str, Any]],
 ) -> dict[str, str]:
     """Changed or missing sources that this exact answer and the case's findings do not use, with a note for each. No row is dropped silently."""
     latest = {str(ev["resolved_path"]): ev for ev in manifest["evidence"]}
-    read = {str(Path(p).resolve()) for f in figures_doc["figures"] for p in (f.get("path"), f.get("currency_path")) if p}
+    read = {str(Path(p).resolve()) for f in figures_doc["figures"] for p in (f.get("path"), f.get("currency_path"), f.get("document")) if p}
+    # A working table made from an original rests on that original.
+    made_from = [(str(Path(out).resolve()), {str(Path(p).resolve()) for p in _collect_strings(entry.get("inputs")) if Path(p).is_absolute()})
+                 for entry in journal if isinstance(entry.get("outputs"), dict) and (out := entry["outputs"].get("out_file"))]
+    while more := {p for out, sources in made_from if out in read for p in sources} - read:
+        read |= more
     used = used_ids | {ev["evidence_id"] for path, ev in latest.items() if path in read}
     cited = (json.dumps(findings, default=str, ensure_ascii=False) + text).casefold()
     by_id = {ev["evidence_id"]: ev for ev in manifest["evidence"]}
@@ -1014,8 +1021,9 @@ def review_case_deliverables(
     disclosure_combined_lower = (disclosure_report_text + "\n" + summary_text).lower()
 
     # 1. Evidence SHA-256 integrity
+    settled = settled_versions(manifest, journal, find_doc.get("findings", [])) if any(row["integrity"] == "superseded" for row in integrity_rows) else set()
     for row in integrity_rows:
-        if row["integrity"] != "ok":
+        if row["integrity"] != "ok" and row["evidence_id"] not in settled:
             _add_issue(
                 errors,
                 "evidence_integrity",
@@ -1825,7 +1833,7 @@ def review_case_deliverables(
         # Only the sources behind a quick answer can make it wrong. The rest stay on record and are named as a note.
         if finish and figures_doc is not None and not (transaction_count or comparison_count or reused_ids):
             unused = _unused_changed_sources(integrity_rows, manifest, figures_doc, set(saved_run.get("evidence_ids") or []),
-                                             [vf for vf in validated_findings if active_finding(vf)], summary_text)
+                                             [vf for vf in validated_findings if active_finding(vf)], summary_text, journal)
             errors = [e for e in errors if e["kind"] != "evidence_integrity" or e.get("evidence_id") not in unused]
             for note in dict.fromkeys(filter(None, unused.values())):
                 _add_issue(warnings, "unused_source_changed", note, advice=True)

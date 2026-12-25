@@ -55,9 +55,26 @@ def _settlement_groups(
     return groups, unresolved
 
 
+_HOLD_FIELDS = {"chargebacks": ("chargebacks", "chargeback"), "held": ("reserve_held",), "released": ("reserve_released",)}
+
+
+def _holds(order_rows: list[dict[str, Any]], settlement_rows: list[dict[str, Any]]) -> dict[str, tuple[Decimal, list[dict[str, Any]]]]:
+    """Chargebacks and reserve movements for one payout, read from the payout file, or from the orders when only they show them."""
+    amounts: dict[str, tuple[Decimal, list[dict[str, Any]]]] = {}
+    for name, fields in _HOLD_FIELDS.items():
+        for rows in (settlement_rows, order_rows):
+            stated = [(row, parse_optional_decimal(value, name)) for row in rows if (value := first_supplied(row, *fields)) is not None]
+            if stated:
+                # A column written with minus signs says the same thing as one without them.
+                total = sum((amount for _, amount in stated), Decimal("0"))
+                amounts[name] = -total if costs_shown_negative([amount for _, amount in stated])[0] else total, [row for row, amount in stated if amount]
+                break
+    return amounts
+
+
 def _check_marketplace_settlements(
     orders: list[dict[str, Any]], settlements: list[dict[str, Any]], currency: str, tolerance: Decimal,
-    coverage: list[dict[str, Any]],
+    coverage: list[dict[str, Any]], reserves: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     if not orders or not settlements:
         coverage.append({"kind": "marketplace_settlement_input_missing", "detail": "Supply both order and settlement rows to compare amounts."})
@@ -140,8 +157,21 @@ def _check_marketplace_settlements(
         returns = signs[returns_fields] * sum((parse_optional_decimal(first_supplied(row, *returns_fields), "returns") for row in order_rows), Decimal("0"))
         fees = signs[fee_fields] * sum((parse_optional_decimal(first_supplied(row, *fee_fields), "fee") for row in order_rows), Decimal("0"))
         settled = sum((parse_optional_decimal(first_supplied(row, *settled_fields), "net_settlement") for row in settlement_rows), Decimal("0"))
-        expected = gross - returns - fees
+        holds = _holds(order_rows, settlement_rows)
+        chargebacks, held, released = (holds.get(name, (Decimal("0"), []))[0] for name in _HOLD_FIELDS)
+        expected = gross - returns - fees - chargebacks - held + released
         shortfall = expected - settled
+        if holds:
+            reserves.append({
+                "batch_id": batch or None, "currency": currency,
+                "chargebacks": fmt_report_amount(chargebacks, currency),
+                "held_expected_later": fmt_report_amount(held, currency),
+                "released_from_earlier": fmt_report_amount(released, currency),
+                "unexplained": fmt_report_amount(shortfall, currency),
+                "detail": (f"{fmt_report_amount(held, currency)} is held by the marketplace and expected later. "
+                           f"{fmt_report_amount(abs(shortfall), currency)} is unexplained. Check the release date of the held amount against the marketplace terms."),
+                "citations": [make_citation(row, "Chargeback or reserve") for row in {id(row): row for _, rows in holds.values() for row in rows}.values()],
+            })
         if abs(shortfall) <= tolerance or (shortfall < 0 and not batch):
             continue
         direction = "shortfall" if shortfall > 0 else "over-settlement"
@@ -157,11 +187,17 @@ def _check_marketplace_settlements(
             "actual_settled": fmt_report_amount(settled, currency),
             "calculation": (
                 f"{scope} expected net ({fmt_report_amount(expected, currency)} = GMV {fmt_report_amount(gross, currency)} - "
-                f"Returns/RTO {fmt_report_amount(returns, currency)} - Fees {fmt_report_amount(fees, currency)}) "
+                f"Returns/RTO {fmt_report_amount(returns, currency)} - Fees {fmt_report_amount(fees, currency)}"
+                + (f" - Chargebacks {fmt_report_amount(chargebacks, currency)}" if "chargebacks" in holds else "")
+                + (f" - Reserve held {fmt_report_amount(held, currency)}" if "held" in holds else "")
+                + (f" + Reserve released {fmt_report_amount(released, currency)}" if "released" in holds else "")
+                + ") "
                 f"vs. actual settled {fmt_report_amount(settled, currency)}. "
                 f"The recorded {direction} is {fmt_report_amount(abs(shortfall), currency)}."
+                + (f" The {fmt_report_amount(held, currency)} held in reserve is expected later and is not part of it." if held else "")
             ),
-            "innocent_alternatives": ["Rolling reserve holdback, ad-spend deduction, an incomplete export, or an unmapped COD payout."],
+            **({"held_expected_later": fmt_report_amount(held, currency)} if "held" in holds else {}),
+            "innocent_alternatives": [("Ad-spend deduction" if "held" in holds else "Rolling reserve holdback, ad-spend deduction") + ", an incomplete export, or an unmapped COD payout."],
             "citations": [make_citation(row, "Order amount and deductions") for row in order_rows]
             + [make_citation(row, "Net settlement") for row in settlement_rows],
         })
@@ -384,8 +420,9 @@ def check_fpa_and_marketplace(
                     })
 
     # 3. Marketplace / D2C 3-Way Settlement Tie-Out
+    reserves: list[dict[str, Any]] = []
     if marketplace_orders is not None or marketplace_settlements is not None:
-        findings.extend(_check_marketplace_settlements(marketplace_orders or [], marketplace_settlements or [], currency, tolerance, coverage))
+        findings.extend(_check_marketplace_settlements(marketplace_orders or [], marketplace_settlements or [], currency, tolerance, coverage, reserves))
 
     return make_check_result(
         check_name="fpa_audit",
@@ -401,4 +438,5 @@ def check_fpa_and_marketplace(
         lookalikes_filtered=lookalikes,
         coverage_limitations=coverage,
         untrusted_text_warnings=warnings,
+        extra={"marketplace_reserves": reserves} if reserves else None,
     )

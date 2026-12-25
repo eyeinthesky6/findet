@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -722,7 +722,41 @@ def _match_gst_pairs(
             matches[li] = (rj, "probable_typo")
             used_right.add(rj)
 
+    # Pass 4: the same supplier, amounts and date, one on each side, whatever the number says. A voucher number is often booked instead.
+    for li, rj in _same_bill_other_number(left, right, set(matches), used_right, tolerance, date_format).items():
+        matches[li] = (rj, "other_number")
+        used_right.add(rj)
+
     return matches, used_right
+
+
+_OTHER_NUMBER_DAYS = 3  # A bill is often entered a day or two after its date.
+
+
+def _same_bill_other_number(
+    left: list[dict[str, Any]], right: list[dict[str, Any]], used_left: set[int], used_right: set[int],
+    tolerance: Decimal, date_format: str, *, by_name: bool = False,
+) -> dict[int, int]:
+    """Pairs with the same supplier, amounts and date where each side has only one candidate."""
+    def open_items(items: list[dict[str, Any]], used: set[int]) -> list[tuple[int, dict[str, Any], date]]:
+        return [(i, item, day) for i, item in enumerate(items) if i not in used and item["abs_total_tax"] > 0
+                and (day := _try_parse_gst_date(item.get("raw_date"), date_format))]
+
+    def same(a: dict[str, Any], b: dict[str, Any]) -> bool:
+        return (abs(a["abs_total_tax"] - b["abs_total_tax"]) <= tolerance and abs(a["abs_taxable"] - b["abs_taxable"]) <= tolerance
+                and a["currency"] == b["currency"] and (_names_supplier(a, b) if by_name else bool(a["gstin"]) and a["gstin"] == b["gstin"]))
+
+    waiting = open_items(left, used_left)
+    pairs = [(i, j) for j, b, b_day in open_items(right, used_right) for i, a, a_day in waiting
+             if abs((a_day - b_day).days) <= _OTHER_NUMBER_DAYS and same(a, b)]
+    lefts, rights = Counter(i for i, _ in pairs), Counter(j for _, j in pairs)
+    return {i: j for i, j in pairs if lefts[i] == rights[j] == 1}
+
+
+def _names_supplier(book: dict[str, Any], portal: dict[str, Any]) -> bool:
+    """The book row names the supplier, in its name or its description."""
+    name = normalize_name(portal["vendor_name"])
+    return bool(name) and any(name in normalize_name(text) for text in (book["vendor_name"], *book["descriptions"]))
 
 
 def _registration_questions(
@@ -1162,7 +1196,8 @@ def check_gst_itc_reconciliation(
         tail_matched = match_mode == "tail"
         g_item = g_regular[g_idx]
         vname = b_item["vendor_name"] or g_item["vendor_name"]
-        if match_mode == "probable_typo":
+        if match_mode in ("probable_typo", "other_number"):
+            other_number = match_mode == "other_number"
             sim_score = id_similarity(b_item["invoice_no"], g_item["invoice_no"])
             finding_seq += 1
             findings.append(
@@ -1180,6 +1215,10 @@ def check_gst_itc_reconciliation(
                     "currency": b_item["currency"],
                     "excess_amount": "0.00",
                     "calculation": (
+                        f"Probably the same bill under another number: books='{b_item['invoice_no']}' and GSTR-2B='{g_item['invoice_no']}' "
+                        f"have the same supplier, amounts and date (tax {b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])}). "
+                        "Compare the number on the bill itself."
+                        if other_number else
                         f"Probable invoice-number typo under same GSTIN {b_item['gstin']} and matching taxable/tax amounts "
                         f"({b_item['currency']} {fmt_report_amount(b_item['total_tax'], b_item['currency'])}): books='{b_item['invoice_no']}' vs "
                         f"GSTR-2B='{g_item['invoice_no']}' (similarity={sim_score:.2f})."
@@ -1393,8 +1432,27 @@ def check_gst_itc_reconciliation(
                     currency=b_item["currency"],
                 )
 
+    # A book row without a usable registration cannot confirm a match, but it can show that the bill was entered.
+    entered = [b for b in b_rows if b["doc_type"] != "credit_note" and id(b) not in b_usable_ids]
+    probable = {j: entered[i] for i, j in _same_bill_other_number(
+        entered, g_regular, set(), matched_g | questioned_portal, tolerance, date_format, by_name=True).items()}
     for idx, g_item in enumerate(g_regular):
         if idx in matched_g or idx in questioned_portal or invoice_key(g_item) in unresolved_keys["purchase_register"]:
+            continue
+        if booked := probable.get(idx):
+            finding_seq += 1
+            findings.append({
+                "id": f"GST-{finding_seq:03d}", "kind": "gst_probable_invoice_typo_match", "status": "unexplained_anomaly",
+                "evidence_confidence": "medium", "gstin": g_item["gstin"], "vendor_name": g_item["vendor_name"],
+                "invoice_no": g_item["invoice_no"], "books_invoice_no": booked["invoice_no"], "gstr2b_invoice_no": g_item["invoice_no"],
+                "similarity": round(id_similarity(booked["invoice_no"], g_item["invoice_no"]), 4),
+                "currency": g_item["currency"], "excess_amount": "0.00",
+                "calculation": (
+                    f"Bill {g_item['invoice_no']} from {g_item['vendor_name']} in GSTR-2B is probably in the books as "
+                    f"'{booked['invoice_no'] or 'an entry without a bill number'}'. The supplier, amounts and date are the same, but the books row has no usable GSTIN."),
+                "citations": [*[make_citation(r, "books entry") for r in booked["rows"]], *[make_citation(r, "GSTR-2B entry") for r in g_item["rows"]]],
+                "alternative_explanations": ["Two separate bills of the same value on the same date. Compare the number on the bill itself."],
+            })
             continue
         missing_in_books_tax += g_item["total_tax"]
         missing_in_books_by_cur[g_item["currency"]] += g_item["total_tax"]

@@ -31,6 +31,21 @@ Use when a founder, controller, or CA asks for a month-end / pre-audit review of
    - Trace a rise in the fixed-asset balance to additions, disposals, or transfers before treating it as spending. The cost mix screen compares account balances with operating expenses for the supplied periods.
 4. **Consolidate, correlate & validate:** Pass `--input "<working/controller.json>"` (and any `check-delta`, `ar-close`, `treasury-audit`, `invoice-forensics` outputs) into `triage.py`, manually correlate **ID-less temporal events** across outputs (e.g., a `check-delta` bank-account change on Day $T$ with an ID-less `controller` suspense entry or `ar-close` unreversed accrual on Day $T+2$), generate deliverables (`case_manager.py report --xlsx`), and run `review_report.py` before presenting numbers.
 
+## Prepare the auditor's list
+
+Auditors and lenders ask for much the same records every time. Keep one list with the period, who has each record, and whether it is ready, missing or disputed:
+
+- Trial balance, ledgers and the year's adjusting entries with their reasons.
+- Bank statements and confirmations, with each account agreed to the books.
+- Customer and supplier lists by age, and proof of what was received or paid after the year end.
+- Stock count sheets, how stock was valued, and slow or damaged items.
+- Fixed asset list with bills for additions, sales and depreciation.
+- Loan agreements, statements and conditions, and any guarantees.
+- Payroll summary, tax and staff fund returns, with proof of payment.
+- Contracts, leases, board minutes, deals with owners and relatives, and open disputes.
+
+Test each item before handing it over. A blank cell is not a zero, and an export that stops part way through the month looks complete.
+
 ## Review published statements before testing the close
 
 1. Use `controller --balance-sheet … --pnl …` for one entity, period and reporting perimeter at a time. Preserve the PDF page and row. Exclude duplicate subtotals, keep the sign of credits and losses, and convert lakhs or crores to actual currency units before passing the data to FinDet.

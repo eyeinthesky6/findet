@@ -1465,9 +1465,8 @@ class TestV13ForensicsAndLegacyFormats(unittest.TestCase):
         kinds_f = [f["kind"] for f in f_lk["findings"]]
         self.assertNotIn("vendor_impersonation_lookalike", kinds_f)
         self.assertIn("ghost_employee_shared_identifier", kinds_f)
-        self.assertIn("potential_round_trip_flow", kinds_f)
-        rt_finding = next(f for f in f_lk["findings"] if f["kind"] == "potential_round_trip_flow")
-        self.assertEqual(rt_finding["evidence_confidence"], "low")
+        # A receipt from an unrelated customer that is close to a supplier payment is not a round trip.
+        self.assertNotIn("potential_round_trip_flow", kinds_f)
         lk_kinds = {item["kind"] for item in f_lk["lookalikes_filtered"]}
         self.assertIn("punctuation_or_ampersand_variant", lk_kinds)
         self.assertIn("branch_or_regional_vendor_variant", lk_kinds)
@@ -1798,7 +1797,7 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
         self.assertEqual({f["kind"] for f in c_edge["findings"]}, {"document_sequence_gap", "possible_approval_threshold_splitting"})
         self.assertTrue(any(c["kind"] == "sequence_gap_span_too_sparse" for c in c_edge["coverage_limitations"]))
 
-        # Forensics: blank-name RT is low confidence, scattered weekends >30d do not cluster
+        # Forensics: two blank names are not paired on amount, scattered weekends >30d do not cluster
         f_edge = check_forensic_red_flags(
             payments=[
                 {"payment_id": "W1", "vendor_id": "VW", "vendor_name": "Sat Co", "date": "2026-01-03", "amount": "15000", "currency": "INR"},
@@ -1812,9 +1811,7 @@ class TestV14AuditHardeningAndIntegration(unittest.TestCase):
             default_currency="INR",
         )
         self.assertFalse(any(f["kind"] == "weekend_disbursement_cluster" for f in f_edge["findings"]))
-        rt_low = [f for f in f_edge["findings"] if f["kind"] == "potential_round_trip_flow"]
-        self.assertEqual(len(rt_low), 1)
-        self.assertEqual(rt_low[0]["evidence_confidence"], "low")
+        self.assertFalse(any(f["kind"] == "potential_round_trip_flow" for f in f_edge["findings"]))
 
     def test_profile_cli_integration_and_case_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

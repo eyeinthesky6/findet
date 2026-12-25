@@ -12,7 +12,7 @@ Subcommands:
   match          - invoice-to-payment matching (credit/TDS/PG netted & subset-sum)
   vendors        - beneficiary mismatches, approved changes, shared bank/tax/PAN IDs
   completeness   - sequence gaps, calendar gaps, missing GRNs, split approvals
-  discrepancies  - line math, footing, unit-rate and quantity-vs-delivery checks
+  discrepancies  - line math, footing, unit-rate, supplier price rises and quantity-vs-delivery checks
   procurement    - shared bid submission identities and repeated award rotation
   register       - POS, books, settlement, and refund evidence checks
   gst-itc        - GSTR-2B (JSON/XLSX/CSV) vs purchase register ITC reconciliation (+ Sec 17(5) & Rule 37)
@@ -22,9 +22,10 @@ Subcommands:
   forensics      - 2024-2026 forensic fraud patterns, SoD/GL journal & 2-digit Benford checks
   controller     - Trial Balance, P&L & Balance Sheet audit, contra-natural & flux checks
   invoice-forensics - AI/PDF/image document metadata tampering & tabular invoice forensics
-  payroll        - HR payroll vs bank, MoM variance, EPF/ESIC/PT/TDS challans & F&F recovery
+  payroll        - HR payroll vs bank, joiners, leavers and pay changes, EPF/ESIC/PT/TDS challans & F&F recovery
+  india-payroll  - PF and ESI deducted for the right people and amounts, and the share of basic pay
   tax-crossfile  - GSTR-1/3B vs Sales, e-invoice IRN, 26AS/AIS vs Books TDS & Sec 201(1A)
-  ar-close       - AR receipt lapping, credit-memo SoD, depreciation & accrual cutoffs
+  ar-close       - receipts used against another customer's bill, credit notes, sales reversed after month end, depreciation & accruals
   fpa-audit      - budget price/volume bridge, SaaS deferred revenue cutoff & marketplace tie-out
   statutory-audit - RPT arm's-length, Sec 269SS/269T, MSMED Sec 16 interest & Drawing Power
   treasury-audit - BRS stale items, FX revaluation, slow/NRV inventory & T&E double-dip
@@ -43,6 +44,7 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -54,10 +56,10 @@ if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
 from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, investigation_binding, read_check_receipt, read_json, require_case_task, resolve_case_store_settings, resolve_prior_finance_case
-from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
+from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, normalize_id, parse_date, parse_decimal, protect_inputs, sha256_file, vendor_key, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
-from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, normalize_jurisdiction, normalize_review_scope, resolve_active_jurisdictions, review_jurisdiction_match, review_scope_match
+from jurisdictions import DISCOVERY_FOCUSES, build_country_discovery_plan, normalize_jurisdiction, normalize_review_scope, recorded_scope_values, resolve_active_jurisdictions, review_jurisdiction_match, review_scope_match
 from profile_manager import load_profile
 
 
@@ -283,6 +285,8 @@ def build_parser() -> argparse.ArgumentParser:
     cfo_history.add_argument("--cash-register", default="", help="Saved bank-register result, with bank-to-bank transfers excluded.")
     p_cfo.add_argument("--open-invoices", default="", help="Map ledger_side AR/AP, amount, currency, invoice date (date) "
                        "or commitment evidence date (known_on), payment due_date and optional AR earliest_receipt_date.")
+    p_cfo.add_argument("--paid-invoices", default="", help="Customer invoices already paid, with due_date and payment_date. "
+                       "Adds a scenario with each customer's usual delay.")
     p_cfo.add_argument("--cash-balance", default="", help="Opening cash balance in primary currency.")
     p_cfo.add_argument("--cash-balance-date", default="")
     p_cfo.add_argument("--as-of-date", default="")
@@ -353,6 +357,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_pay.add_argument("--mom-min-amount", default=None, help="Minimum salary movement in the review currency (INR default 5000).")
     _add_common_flags(p_pay)
 
+    p_ipay = sub.add_parser("india-payroll", help="Compare PF, ESI and the share of basic pay on a register with the dated India rules.")
+    p_ipay.add_argument("--payroll-register", required=True)
+    p_ipay.add_argument("--period", default="", help="Pay month (YYYY-MM) for rows that do not state one.")
+    p_ipay.add_argument("--tolerance", default="2.00")
+    _add_common_flags(p_ipay)
+
     p_tax = sub.add_parser("tax-crossfile", help="Cross-reconcile GSTR-1/3B vs Sales, IRN gaps, 26AS vs Books TDS, and 201(1A).")
     p_tax.add_argument("--sales-register", default="")
     p_tax.add_argument("--gstr1", default="")
@@ -360,11 +370,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tax.add_argument("--books-tds", default="")
     p_tax.add_argument("--portal-26as", default="")
     p_tax.add_argument("--tds-challans", default="")
-    p_tax.add_argument("--no-einvoice", action="store_true")
+    p_einvoice = p_tax.add_mutually_exclusive_group()
+    p_einvoice.add_argument("--einvoice", choices=("yes", "no", "unknown"), default="unknown",
+                            help="Whether e-invoice numbers are required for this business. Unknown gives one question.")
+    p_einvoice.add_argument("--no-einvoice", action="store_const", const="no", dest="einvoice", help="Same as --einvoice no.")
+    p_tax.add_argument("--highest-yearly-turnover", default="", help="Highest yearly turnover so far. Decides an unknown --einvoice.")
     p_tax.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_tax)
 
-    p_arc = sub.add_parser("ar-close", help="Check AR receipt lapping, credit-memo SoD, depreciation, and accrual cutoffs.")
+    p_arc = sub.add_parser("ar-close", help="Check receipts used against another customer's bill, credit notes, sales reversed after month end, depreciation and accruals.")
     p_arc.add_argument("--ar-receipts", default="")
     p_arc.add_argument("--ar-credit-notes", default="")
     p_arc.add_argument("--ar-invoices", default="")
@@ -378,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_col = sub.add_parser("collections-close", help="Tie customer invoice allocations and receipts to posted bank credits.")
     for name in ("ar-invoices", "ar-receipts", "receipt-allocations", "bank-credits"):
         p_col.add_argument("--" + name, required=True)
+    p_col.add_argument("--as-of-date", default="", help="Date to count time limits from. Defaults to the latest date in the files.")
     _add_common_flags(p_col)
 
     p_profit = sub.add_parser("profitability", help="Tie business-line profit and approved shared costs to company totals.")
@@ -421,6 +436,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_stat.add_argument("--rpt-rate-dev-pct", default=None)
     p_stat.add_argument("--rbi-bank-rate-pct", default=None)
     p_stat.add_argument("--dp-margin-pct", default=None)
+    p_stat.add_argument("--dp-stock-margin-pct", default=None, help="Bank margin on stock, when it differs from the margin on debtors.")
+    p_stat.add_argument("--dp-debtor-margin-pct", default=None, help="Bank margin on debtors, when it differs from the margin on stock.")
     p_stat.add_argument("--tolerance", default="1.00")
     _add_common_flags(p_stat)
 
@@ -525,14 +542,18 @@ def _resolve_recipe_path(raw_recipe: str, profile_dir: str) -> str:
     return raw_recipe
 
 
-def _resolve_threshold(raw_val: str | None, profile: dict[str, Any] | None, key: str, fallback: str) -> Decimal:
-    """Resolve a threshold from CLI -> profile investigation_thresholds -> fallback default."""
+def _stated_threshold(raw_val: str | None, profile: dict[str, Any] | None, key: str) -> Decimal | None:
+    """The threshold given on the command line or in the profile, or None when nobody has set one."""
     if raw_val not in (None, ""):
         return parse_decimal(raw_val, key)
     th = (profile.get("investigation_thresholds") or {}) if profile else {}
-    if th.get(key) not in (None, ""):
-        return parse_decimal(str(th[key]), key)
-    return parse_decimal(fallback, key)
+    return parse_decimal(str(th[key]), key) if th.get(key) not in (None, "") else None
+
+
+def _resolve_threshold(raw_val: str | None, profile: dict[str, Any] | None, key: str, fallback: str) -> Decimal:
+    """Resolve a threshold from CLI -> profile investigation_thresholds -> fallback default."""
+    stated = _stated_threshold(raw_val, profile, key)
+    return parse_decimal(fallback, key) if stated is None else stated
 
 
 def _resolve_monetary_threshold(
@@ -599,7 +620,99 @@ def _require_statutory_country(rows: list[dict[str, Any]], path: str | Path, cou
     return rows
 
 
+_Needs = list[tuple[tuple[str, ...], str]]
+_WHO_PAID: tuple[tuple[str, ...], str] = (("vendor_name", "vendor_id"), "telling suppliers apart")
+_AMOUNT: tuple[tuple[str, ...], str] = (("amount",), "every amount")
+_DATE: tuple[tuple[str, ...], str] = (("date",), "every date")
+_PERSON: tuple[tuple[str, ...], str] = (
+    ("employee_id", "employee_name", "emp_id", "staff_id", "name", "full_name", "beneficiary_name", "bank_account", "salary_account", "beneficiary_account"),
+    "telling people apart")
+_NET_PAY = ("net_pay", "net_salary", "payable_amount", "amount", "paid_amount")
+_GROSS_PAY = ("gross_pay", "gross_salary", "gross_earnings", "total_earnings", "ctc", "salary")
+_BILL_REFS = ("invoice_no", "invoice_id", "invoice_number")
+_CUSTOMER: tuple[tuple[str, ...], str] = (("customer_name", "customer_id", "party_name", "party_id", "payer_name"), "telling customers apart")
+# What each check reads from each input. A check stops when no row has a needed amount or date, and reports the other gaps.
+_KEY_COLUMNS: dict[str, dict[str, _Needs]] = {
+    "duplicates": {"input": [_AMOUNT, _DATE, _WHO_PAID, (("invoice_no", "invoice_number", "invoice_ref"), "matching bill numbers")]},
+    "vendors": {
+        "vendors": [_WHO_PAID, (("bank_account",), "shared and changed bank accounts")],
+        "payments": [_AMOUNT, _DATE, _WHO_PAID, (("beneficiary_account",), "checking which account was paid")],
+        "vendor_changes": [(("vendor_id",), "linking a change to its supplier"), (("field",), "finding bank account changes"),
+                           (("new_value",), "checking the new account"), (("approved_by",), "checking who approved the change")],
+        "employees": [(("bank_account",), "accounts shared by a supplier and an employee")],
+    },
+    "forensics": {
+        "payments": [_AMOUNT, _DATE, _WHO_PAID],
+        "vendors": [_WHO_PAID, (("bank_account",), "accounts shared between suppliers and employees")],
+        "employees": [(("employee_id", "emp_id", "employee_name", "name", "full_name"), "telling people apart"),
+                      (("bank_account", "salary_account"), "accounts shared between people")],
+        "inflows": [_AMOUNT, _DATE],
+        "journals": [(("account", "account_name", "account_code", "ledger", "gl_account", "gl_code"), "checking each account"),
+                     (("debit", "credit", "amount", "debit_amount", "credit_amount", "dr", "cr"), "every journal amount"),
+                     (("date", "posting_date", "entry_date"), "period-end and weekend checks")],
+    },
+    "completeness": {
+        "invoices": [_AMOUNT, _DATE, (_BILL_REFS, "gaps in bill numbers")],
+        "payments": [_AMOUNT, _DATE, (("payment_id",), "gaps in payment numbers")],
+        "purchase_orders": [_AMOUNT, _DATE, (("po_id",), "gaps in order numbers")],
+        "goods_receipts": [(("po_id", "invoice_id"), "linking a delivery to its bill")],
+    },
+    "discrepancies": {"invoice_lines": [
+        (("qty",), "quantities"), (("line_total",), "line totals"), (("item_code", "item_name", "description"), "telling items apart")]},
+    "payroll": {
+        "payroll_register": [_PERSON, (_NET_PAY, "net pay")],
+        "bank_payments": [_PERSON, (_NET_PAY, "salary payments")],
+        "prior_payroll": [_PERSON, (_GROSS_PAY + _NET_PAY, "comparing pay with the earlier register")],
+    },
+    "ar-close": {
+        "ar_receipts": [_CUSTOMER, (("amount", "receipt_amount"), "receipt amounts"), ((*_BILL_REFS, "applied_invoice_id"), "linking a receipt to its bill")],
+        "ar_invoices": [_CUSTOMER, (_BILL_REFS, "linking receipts and credit notes to a bill")],
+        "ar_credit_notes": [(("amount", "credit_amount"), "credit note amounts")],
+    },
+}
+_STOP_WITHOUT = {
+    "duplicates": {"input": {"amount", "date"}}, "vendors": {"payments": {"amount", "date"}},
+    "forensics": {"payments": {"amount", "date"}, "inflows": {"amount", "date"}}, "discrepancies": {"invoice_lines": {"qty", "line_total"}},
+}
+
+
+def _column_gaps(args: argparse.Namespace, loaded: dict[str, list[dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    gaps = []
+    for source, needs in _KEY_COLUMNS.get(args.command, {}).items():
+        path = getattr(args, source, "") or ""
+        if loaded.get(path):
+            from map_table import missing_columns  # noqa: E402
+
+            if gap := missing_columns(path, loaded[path], needs):
+                gaps.append((source, gap))
+    return gaps
+
+
 def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[dict[str, Any]]] = load_records) -> dict[str, Any]:
+    """Run a check, and say which of its key columns no row holds, so an empty result is not read as a clean one."""
+    loaded: dict[str, list[dict[str, Any]]] = {}
+
+    def load_and_keep(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
+        rows = load_records(path, **kwargs)
+        loaded[str(path)] = rows
+        for source, gap in _column_gaps(args, {str(path): rows}):
+            if _STOP_WITHOUT.get(args.command, {}).get(source, set()) & set(gap["missing_columns"]):
+                raise FinDataError(gap["detail"])
+        return rows
+
+    try:
+        result = _run_check(args, load_records=load_and_keep)
+    except FinDataError as error:
+        gaps = [gap for _, gap in _column_gaps(args, loaded) if set(gap["missing_columns"]) & {"amount", "date"}]
+        if gaps and gaps[0]["detail"] not in str(error):
+            raise FinDataError(f"{error} {gaps[0]['detail']}") from error
+        raise
+    for _, gap in _column_gaps(args, loaded):
+        result["coverage_limitations"].append(gap)
+    return result
+
+
+def _run_check(args: argparse.Namespace, *, load_records: Callable[..., list[dict[str, Any]]]) -> dict[str, Any]:
     statutory_country = _CHECK_JURISDICTIONS.get(args.command)
     if statutory_country:
         source_loader = load_records
@@ -919,6 +1032,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             )
         register, forecast_receipt = _read_cash_register(args.cash_register, args.case_dir) if args.cash_register else (None, None)
         invoices = load_records(args.open_invoices) if args.open_invoices else None
+        paid_invoices = load_records(args.paid_invoices) if args.paid_invoices else None
         history = forecast_movements(register) if register is not None else (load_records(args.input) if args.input else [])
         register_cutoff = forecast_cutoff = None
         if register is not None:
@@ -932,7 +1046,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
                     forecast_cutoff = parse_date(args.as_of_date)
             if forecast_cutoff < register_cutoff:
                 raise FinDataError("Rebuild the cash register at the older forecast cutoff so later transfer legs cannot alter that date's history.")
-            if any(str(row.get("entity_id") or "").strip() not in {"", review_scope["entity_id"]} for row in (invoices or [])):
+            if any(str(row.get("entity_id") or "").strip() not in {"", review_scope["entity_id"]} for row in [*(invoices or []), *(paid_invoices or [])]):
                 raise FinDataError("Use forecast open items for the same entity as the cash register.")
             history = [{**row, "date": parse_date(row["date"]).strftime(date_fmt)} for row in history]
         raw_cash_bal = args.cash_balance
@@ -954,6 +1068,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         result = check_cfo_cashflow_forecast(
             history,
             open_invoices=invoices,
+            paid_invoices=paid_invoices,
             cash_balance=raw_cash_bal or None,
             cash_balance_date=raw_cash_bal_date or None,
             as_of_date=args.as_of_date or (register["cash_register_review"]["as_of"] if register is not None else None),
@@ -1072,6 +1187,13 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             default_currency=str(default_cur or ""),
             jurisdiction=review_jurisdiction,
         )
+    if args.command == "india-payroll":
+        from checks.india_payroll import check_india_payroll
+
+        return check_india_payroll(
+            load_records(args.payroll_register), period=args.period,
+            tolerance=parse_decimal(args.tolerance, "tolerance"), default_currency=str(default_cur or "INR"),
+        )
     if args.command == "tax-crossfile":
         from checks.tax_crossfile import check_tax_crossfile_reconciliation
 
@@ -1082,7 +1204,8 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             books_tds=load_records(args.books_tds) if args.books_tds else None,
             portal_26as_rows=load_records(args.portal_26as) if args.portal_26as else None,
             tds_challans=load_records(args.tds_challans) if args.tds_challans else None,
-            einvoice_applicable=not args.no_einvoice,
+            einvoice_applicable={"yes": True, "no": False}.get(args.einvoice),
+            highest_yearly_turnover=parse_decimal(args.highest_yearly_turnover, "highest_yearly_turnover") if args.highest_yearly_turnover else None,
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
@@ -1132,7 +1255,7 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
         return check_customer_collections(
             load_records(args.ar_invoices, include_input_identity=True), load_records(args.ar_receipts, include_input_identity=True),
             load_records(args.receipt_allocations, include_input_identity=True), load_records(args.bank_credits, include_input_identity=True),
-            default_currency=str(default_cur or ""),
+            default_currency=str(default_cur or ""), jurisdiction=review_jurisdiction, as_of_date=args.as_of_date, date_format=date_fmt,
         )
     if args.command == "working-capital":
         from checks.working_capital import check_working_capital
@@ -1177,8 +1300,10 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
             dp_inputs=load_records(args.dp_inputs) if args.dp_inputs else None,
             as_of_date=args.as_of_date or None,
             rpt_rate_dev_pct=_resolve_threshold(args.rpt_rate_dev_pct, profile, "rpt_rate_dev_pct", "15"),
-            rbi_bank_rate_pct=_resolve_threshold(args.rbi_bank_rate_pct, profile, "rbi_bank_rate_pct", "6.5"),
+            rbi_bank_rate_pct=_stated_threshold(args.rbi_bank_rate_pct, profile, "rbi_bank_rate_pct"),
             dp_margin_pct=_resolve_threshold(args.dp_margin_pct, profile, "dp_margin_pct", "25"),
+            dp_stock_margin_pct=_stated_threshold(args.dp_stock_margin_pct, profile, "dp_stock_margin_pct"),
+            dp_debtor_margin_pct=_stated_threshold(args.dp_debtor_margin_pct, profile, "dp_debtor_margin_pct"),
             tolerance=parse_decimal(args.tolerance, "tolerance"),
             default_currency=str(default_cur or ""),
             date_format=date_fmt,
@@ -1293,20 +1418,99 @@ def _run_command(args: argparse.Namespace, *, load_records: Callable[..., list[d
 _ROW_SCOPED_CHECKS = frozenset({
     "bank-activity", "bank-patterns", "duplicates", "match", "vendors", "completeness", "discrepancies",
     "procurement", "operational-review", "asset-continuity", "register", "spend-summary", "cfo-cashflow", "custom-rules",
-    "forensics", "controller", "invoice-forensics", "payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
+    "forensics", "controller", "invoice-forensics", "payroll", "india-payroll", "ar-close", "fpa-audit", "tax-crossfile", "statutory-audit",
     "treasury-audit", "check-delta", "process-gaps", "collections-close", "profitability", "dashboard-review", "working-capital",
     "uk-audit", "uae-audit", "us-audit",
 })
 _CHECK_JURISDICTIONS = {
     "uk-audit": "UK", "uae-audit": "AE", "us-audit": "US", "gst-itc": "IN", "tax-crossfile": "IN", "statutory-audit": "IN",
+    "india-payroll": "IN",
 }
 _PRIOR_SCOPE_INPUTS = {"controller": "prior_trial_balance", "payroll": "prior_payroll", "check-delta": "prior",
                        "working-capital": "prior_working_capital"}
-_HISTORY_SCOPE_CHECKS = frozenset({"spend-summary", "cfo-cashflow"})
+_HISTORY_SCOPE_CHECKS = frozenset({"spend-summary", "cfo-cashflow", "duplicates"})
+# The files a check is about. The first group with a file supplied is what is under review, and any other file only supports it.
+# A check that is not listed needs rows from every file that is supplied.
+_MAIN_INPUTS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "match": (("payments",), ("invoices",)),
+    "vendors": (("vendors", "payments"),),
+    "process-gaps": (("payments",), ("invoices",)),
+    "completeness": (("invoices", "payments"), ("purchase_orders",), ("goods_receipts",)),
+    "discrepancies": (("invoice_lines",),),
+    "payroll": (("payroll_register", "bank_payments"), ("fnf",)),
+    "tax-crossfile": (("sales_register", "gstr1", "gstr3b", "books_tds"), ("portal_26as", "tds_challans")),
+    "ar-close": (("ar_receipts",), ("ar_credit_notes",), ("ar_invoices",), ("journals", "fixed_assets")),
+    "forensics": (("payments",), ("journals",), ("vendors", "employees"), ("inflows",)),
+    "statutory-audit": (("transactions", "msme_payables", "dp_inputs"),),
+    "spend-summary": (("input",),),
+    "cfo-cashflow": (("input", "open_invoices"),),
+    "register": (("pos_events",),),
+    "bank-patterns": (("bank_statements",),),
+    "uk-audit": (("vat_books", "vat_return", "payroll_register", "dormant_entities", "revenue", "tax_summary"), ("rti_remittances",)),
+    "uae-audit": (("vat_books", "vat_return", "payroll_register", "revenue", "tax_summary"), ("wps_transfers",)),
+}
+# Supporting records that are often dated before the transaction they support. Later months never count as earlier evidence.
+_EARLIER_MONTH_INPUTS: dict[str, set[str]] = {
+    "match": {"invoices", "payments"},
+    "vendors": {"vendor_changes"},
+    "process-gaps": {"invoices", "purchase_orders", "receipts", "approvals", "approval_evidence", "compensating_controls"},
+    "completeness": {"purchase_orders", "goods_receipts"},
+    "ar-close": {"ar_invoices"},
+    "cfo-cashflow": {"paid_invoices"},
+}
+_MONTH = re.compile(r"\d{4}-(?:0[1-9]|1[0-2])")
 
 
 class _ScopeInputMissing(Exception):
     """A supplied input has no records in the requested comparison scope."""
+
+
+class _SupportingInputUnused(Exception):
+    """An optional file has no rows that this review can use."""
+
+    def __init__(self, source: Path, gap: dict[str, Any], counts: dict[str, Any]) -> None:
+        super().__init__(gap["detail"])
+        self.source, self.gap, self.counts = source, gap, counts
+
+
+def _is_earlier_month(row: dict[str, Any], scope: dict[str, str]) -> bool:
+    """The same company, country and currency, in one stated month before the month under review."""
+    if review_scope_match(row, {field: value for field, value in scope.items() if field != "period"}) != "included":
+        return False
+    try:
+        periods = recorded_scope_values(row, "period")
+    except ValueError:
+        return False
+    return len(periods) == 1 and all(_MONTH.fullmatch(period) and period < scope["period"] for period in periods)
+
+
+def _row_key(row: dict[str, Any]) -> tuple[str, str]:
+    cite = make_citation(row)
+    return str(cite["file"]), str(cite["row"])
+
+
+def _document_key(row: dict[str, Any]) -> tuple[str, str]:
+    return vendor_key(row), normalize_id(first_supplied(row, "payment_id", "invoice_no", "invoice_id") or _row_key(row))
+
+
+def _keep_to_the_month(result: dict[str, Any], earlier: set[tuple[str, str]], month: set[tuple[str, str]], period: str) -> None:
+    """Leave out findings whose every record is from an earlier month. Those records were read only to explain this month."""
+    older = earlier - month
+    for field in ("findings", "lookalikes_filtered"):
+        result[field] = [item for item in result[field] if not (cites := item.get("citations") or [])
+                         or any((str(cite.get("file")), str(cite.get("row"))) not in older for cite in cites)]
+    result["earlier_months"] = {"rows": len(older), "note": (
+        f"Records from months before {period} were read only to explain that month. "
+        "Findings about earlier months alone are left out. Row and match totals include those records.")}
+    if "join_diagnostics" in result:
+        from checks.matching import _PAYMENT_LINK_EVIDENCE
+
+        reasons = Counter(finding["join_issue"] for finding in result["findings"] if finding.get("join_issue"))
+        result["input_summary"]["unmatched_payments"] = sum(reasons.values())
+        result["join_diagnostics"]["unresolved_payment_rows_by_reason"] = dict(sorted(reasons.items()))
+        result["coverage_limitations"] = [gap for gap in result["coverage_limitations"] if gap["kind"] not in _PAYMENT_LINK_EVIDENCE] + [
+            {"kind": reason, "detail": f"{count} payment row(s) could not be reconciled. {_PAYMENT_LINK_EVIDENCE[reason]}"}
+            for reason, count in sorted(reasons.items())]
 
 
 def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
@@ -1370,8 +1574,24 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         if len({entry["period"] for entry in history_scopes}) != len(history_scopes) or scope in history_scopes:
             raise FinDataError("List each historical period once. The current period is included automatically.")
 
+    if args.command == "india-payroll" and not args.period:
+        args.period = scope["period"]
+
+    attributes: dict[Path, set[str]] = defaultdict(set)
+    supplied: list[str] = []
+    _collect_input_paths(args, supplied)
+    for attribute in supplied:
+        value = getattr(args, attribute)
+        for item in value if isinstance(value, (list, tuple)) else [value]:
+            attributes[Path(item).expanduser().resolve()].add(attribute)
+    main = next((set(group) for group in _MAIN_INPUTS.get(args.command, ()) if set(group) & set(supplied)), set(supplied))
+    may_be_earlier = _EARLIER_MONTH_INPUTS.get(args.command, set())
+
     input_coverage: list[dict[str, Any]] = []
     limitations: list[dict[str, Any]] = []
+    unused: list[_SupportingInputUnused] = []
+    earlier_rows: set[tuple[str, str]] = set()
+    month_rows: set[tuple[str, str]] = set()
 
     def load_scoped(path: str | Path, **kwargs: Any) -> list[dict[str, Any]]:
         records = load_records(path, **kwargs)
@@ -1379,10 +1599,19 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
         wanted = prior_scope if source == resolved_prior and prior_scope else scope
         allowed = [wanted, *history_scopes] if source == history_source else [wanted]
         counts = dict.fromkeys(("included", "outside_scope", "scope_unverified"), 0)
-        selected = []
+        used_as = attributes[source]
+        supporting = bool(used_as) and not used_as & main
+        # In a match the payments under review are also read for earlier months, so a bill they already settled is not used twice.
+        reads_earlier = used_as and used_as <= may_be_earlier and (supporting or args.command == "match")
+        selected: list[dict[str, Any]] = []
+        older: list[dict[str, Any]] = []
         covered_periods: set[str] = set()
         unknown: list[dict[str, Any]] = []
         for row in records:
+            if reads_earlier and _is_earlier_month(row, scope):
+                older.append(row)
+                counts["outside_scope"] += 1
+                continue
             matches = {entry["period"]: review_scope_match(row, entry) for entry in allowed}
             included_periods = {period for period, state in matches.items() if state == "included"}
             state = "included" if included_periods else ("scope_unverified" if "scope_unverified" in matches.values() else "outside_scope")
@@ -1392,13 +1621,27 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
                     posted = parse_date(row.get("date"), fmt=args.date_format).isoformat()
                     if posted[:7] not in included_periods:
                         raise _ScopeInputMissing("Confirm that bank posting dates match the supplied periods.")
-                selected.append(row)
+                (older if args.command == "duplicates" and scope["period"] not in included_periods else selected).append(row)
                 covered_periods.update(included_periods)
             elif state == "scope_unverified" and len(unknown) < 5:
                 unknown.append(make_citation(row))
+        if older and args.command == "match":
+            # The same number in both months is one document. This month's copy counts.
+            held = {_document_key(row) for row in selected}
+            older = [row for row in older if _document_key(row) not in held]
         using_history = source == history_source
+        coverage = {"file": str(source), "period": wanted["period"], **counts}
+        if supporting and not selected and not older:
+            reason = (f"Its {counts['outside_scope']} row(s) are for other months or another company." if counts["outside_scope"] else
+                      f"Its {counts['scope_unverified']} row(s) do not all state the company, country, currency and month." if records else "It is empty.")
+            raise _SupportingInputUnused(source, {
+                "kind": "supporting_file_not_used", "file": source.name, "used_for": sorted(used_as), "citations": unknown,
+                "detail": f"{source.name} has no usable rows for {wanted['period']}, so what it supports was not checked. {reason}",
+            }, coverage)
+        earlier_rows.update(map(_row_key, older))
+        month_rows.update(map(_row_key, selected))
         input_coverage.append({
-            "file": str(source), "period": wanted["period"], **counts,
+            **coverage, **({"earlier_months": len(older)} if older else {}),
             **({"history_periods": [entry["period"] for entry in history_scopes]} if using_history else {}),
         })
         if using_history:
@@ -1415,18 +1658,32 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
                 "detail": f"{source.name} has {counts['scope_unverified']} row(s) with missing or conflicting scope. Confirm the original scope fields.",
                 "citations": unknown,
             })
-        if not selected:
+        if not selected and not (supporting and older):
             raise _ScopeInputMissing(f"{source.name} has no usable rows in the selected scope for {wanted['period']}.")
-        return selected
+        return [*older, *selected]
 
     try:
-        result = _run_command(args, load_records=load_scoped)
+        while True:
+            try:
+                result = _run_command(args, load_records=load_scoped)
+                break
+            except _SupportingInputUnused as exc:
+                if args.command == "match":  # Payments cannot be matched with no bills at all.
+                    raise _ScopeInputMissing(str(exc)) from exc
+                # Run again as if the file had not been supplied. Its gap is stated below.
+                unused.append(exc)
+                for attribute in attributes[exc.source]:
+                    setattr(args, attribute, "")
+                input_coverage.clear()
+                limitations.clear()
         state = "checked"
     except _ScopeInputMissing as exc:
         result = make_check_result(check_name=args.command, parameters={}, input_summary={}, findings=[],
                                    lookalikes_filtered=[], coverage_limitations=[], untrusted_text_warnings=[])
         limitations.append({"kind": "check_scope_blocked", "detail": str(exc)})
         state = "blocked"
+    if earlier_rows:
+        _keep_to_the_month(result, earlier_rows, month_rows, scope["period"])
     result["parameters"]["review_scope"] = scope
     if not limitations and args.command == "payroll" and args.payroll_register:
         result["parameters"]["register_sha256"] = sha256_file(Path(args.payroll_register).expanduser())
@@ -1445,16 +1702,16 @@ def _run_scoped_command(args: argparse.Namespace) -> dict[str, Any]:
             for metric in ("gross_profit", "direct_contribution", "allocated_shared_cost", "operating_profit", "operating_margin_pct"):
                 line[metric] = None
             line["loss_making"] = False
-    if prior_scope:
+    if prior_scope and resolved_prior not in {exc.source for exc in unused}:
         result["parameters"]["prior_period"] = prior_scope["period"]
     if history_scopes:
         result["parameters"]["history_periods"] = [entry["period"] for entry in history_scopes]
     result["review_scope"] = scope
     result["scope_state"] = state
-    result["scope_inputs"] = input_coverage
+    result["scope_inputs"] = input_coverage + [{**exc.counts, "used": False} for exc in unused]
     for finding in result["findings"]:
         finding["review_scope"] = scope
-    result["coverage_limitations"].extend({**limitation, "review_scope": scope} for limitation in limitations)
+    result["coverage_limitations"].extend({**limitation, "review_scope": scope} for limitation in [*limitations, *(exc.gap for exc in unused)])
     return result
 
 
@@ -1592,7 +1849,7 @@ def _collect_input_paths(args: argparse.Namespace, fields: list[str] | None = No
     path_attrs = (
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
         "inflows", "journals", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
-        "rate_cards", "books", "gstr2b", "open_invoices",
+        "rate_cards", "books", "gstr2b", "open_invoices", "paid_invoices",
         "bids", "awards", "pos_events", "bookings", "return_evidence", "receipt_evidence",
         "trial_balance", "prior_trial_balance", "pnl", "balance_sheet",
         "payroll_register", "bank_payments", "prior_payroll", "challans", "fnf",
@@ -1708,6 +1965,8 @@ def _resolve_check_cache_context(
         **({"open_items_revision": 2} if args.command in {"cfo-cashflow", "spend-summary"} else {}),
         **({"cash_timing_revision": CASH_TIMING_REVISION} if args.command == "cfo-cashflow" else {}),
         **({"profitability_revision": 2} if args.command == "profitability" else {}),
+        **({"scope_revision": 2} if getattr(args, "scope_json", "") else {}),
+        **({"department_revision": 2} if args.command in {*_KEY_COLUMNS, "fpa-audit", "statutory-audit"} else {}),
         **({"register_revision": 3} if args.command in {"payroll", "gst-itc", "duplicates", "treasury-audit"} else {}),
         "profile": _json_safe_param(profile_rules),
         **({"coa_roles": coa_roles_policy} if coa_roles_policy else {}),

@@ -32,6 +32,7 @@ from case_manager import (
     source_schema_headers,
     task_continuation,
 )
+import department_reviews
 from checks import CASH_TIMING_REVISION
 from finance_close import EXPLICIT_MODULES, TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
@@ -177,7 +178,9 @@ def _get_policy(root: Path, case: Path, inbox: Path, roles: list[str], modules: 
     if not manifest.get("company_id") or not manifest.get("store_dir"):
         raise FinDataError("Initialize the case with the company ID and shared local SQLite store.")
     store = workspace_write_path(manifest["store_dir"], within=root)
-    if not store.is_dir() or inbox.is_relative_to(store) or store.is_relative_to(inbox):
+    # Company history kept in the workspace itself is one file beside the inbox, so only a store inside
+    # a folder of its own can overlap with it.
+    if not store.is_dir() or (store != root and inbox.is_relative_to(store)) or store.is_relative_to(inbox):
         raise FinDataError("Keep the company store and approved inbox in separate folders.")
     if type(minutes) is not int or not 1 <= minutes <= 1440:
         raise FinDataError("Choose a refresh interval from 1 to 1440 minutes.")
@@ -809,6 +812,7 @@ class FinanceOperations:
                 result["workspace_memory"] = {"active_case": selected_case, "active_goals": result["handoff"].pop("active_goals"),
                                               "stale_source_count": result["handoff"].pop("stale_source_count"),
                                               "last_run": next((r["action"] for r in memory["runs"]), None)}
+                result["departments"] = department_reviews.state(self.root, str((selected_case or {}).get("business") or ""))
                 result["workflows"] = [{k: w[k] for k in ("workflow_id", "enabled", "next_due_unix", "host")}
                                        for w in workflows]
         elif workflows:

@@ -10,6 +10,8 @@ Compare `open_invoices_total`, `forecast_basis`, projected outflows and coverage
 
 When preparing a CFO brief, pass the JSON saved by the cash forecast with `--cashflow-json`. FinDet uses the forecast for the brief's entity, currency and reporting period. Supply the opening balance for that date. Provide receivables and payables independently. An absent side stays unknown, and an explicitly supplied zero remains a valid balance. Scenario balances also stay unknown when opening cash or a required cost assumption is missing. A scenario can show a calculated change when that change is supported by the supplied assumptions.
 
+**Contents:** [Trigger](#trigger) · [Required & Optional Inputs](#required--optional-inputs) · [Workflow](#workflow) · [Check what the loan promises](#check-what-the-loan-promises) · [Prepare next month's first budget](#prepare-next-months-first-budget) · [Checkpoint Deliverable](#checkpoint-deliverable)
+
 ## Trigger
 
 For a standalone CFO brief, use `cfo_brief.py --out <absolute-path-to-brief.md>` for the human-readable version. Use a JSON filename for the structured result. Standard output always includes the full JSON. Keep the period of a prior month's performance separate from today's bank position.
@@ -53,6 +55,16 @@ Use when a founder, controller, or Virtual CFO asks for:
 5. **Compare forecast with checked cash.** Generate the forecast from a case's saved `bank-register` result. In `cfo_brief.py`, pass `--case-dir` and the saved `--cashflow-json` to retain the forecast and its evidence receipt in the company store. On the next close, pass the new case's saved `--bank-register` result. The brief compares the exact forecast week-end date with actual cash when the saved forecast predates that date and both calculations cover the same entity, currency and bank accounts. A manually supplied balance stays an assumption.
 
 6. **Follow up across closes.** Run the monthly `cash` and `forecast` checks together. A checked bank balance below the operating minimum prompts a Treasury review at month end. A projection with complete checks can also prompt a review by the start of the first affected week. The proposal records the bank and forecast receipts. It authorizes no payment. An improved balance updates the answer. Close the decision only after recording acceptance, supporting evidence and the outcome.
+
+## Check what the loan promises
+
+Read the signed loan paper, not a summary. Make one row for each promise and refresh it before any new borrowing, dividend or large purchase.
+
+| Promise | Limit in the paper | Today | Room left | Next test date | Source |
+| --- | --- | --- | --- | --- | --- |
+| Example: minimum cash | 500,000 | 620,000 | 120,000 | month end | clause 7.2, bank statement |
+
+Look for a minimum cash balance, debt or cover ratios, limits tied to stock and customer balances, reports due to the lender, and consent needed before new loans, asset sales or a change of owners. Use the paper's own definition of each figure. If a promise will be missed, tell the owner before the test date, because lenders are usually easier to deal with before than after. Send the wording to a lawyer when the result depends on it.
 
 ## Prepare next month's first budget
 

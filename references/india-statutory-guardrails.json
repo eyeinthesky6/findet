@@ -105,7 +105,11 @@
         "gst_probable_invoice_typo_match",
         "gstr2b_itc_ineligible",
         "gstr2b_credit_note_missing_in_books"
-      ]
+      ],
+      "effective_from": "2022-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/acts/2017_CGST_act/active/chapter5/section16_v1.00.html",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "sec_16_4": {
       "summary": "Time limit to claim ITC for invoices/debit notes pertaining to a financial year: 30th November following the end of that FY or the date of furnishing the annual return, whichever is earlier.",
@@ -114,17 +118,28 @@
       "agent_note": "Supply --as-of-date to gst-itc to detect purchase-register ITC invoices past the November 30 statutory FY cutoff.",
       "findet_check_kinds": [
         "gst_sec16_4_time_barred_itc"
-      ]
+      ],
+      "effective_from": "2022-10-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/acts/2017_CGST_act/active/chapter5/section16_v1.00.html",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "rule_37a": {
       "summary": "If a supplier furnished an invoice in GSTR-1/2B but failed to file GSTR-3B by September 30 following the end of the FY, the recipient must reverse that ITC in GSTR-3B Table 4(B)(2) by November 30 (re-avail once supplier files GSTR-3B).",
       "findet_check_kinds": [
         "gst_rule37a_supplier_3b_unfiled_risk"
-      ]
+      ],
+      "effective_from": "2022-12-26",
+      "last_checked": "2026-12-25",
+      "source_url": "https://cbic-gst.gov.in/pdf/central-tax/ct26-2022.pdf"
     },
     "rcm_self_invoice_exclusion": {
       "summary": "Reverse Charge (RCM) book entries do not auto-populate as normal B2B forward-charge bills and are excluded from false in_books_missing_in_gstr2b alerts.",
-      "lookalike_kind": "rcm_self_invoice_excluded_from_2b_match"
+      "lookalike_kind": "rcm_self_invoice_excluded_from_2b_match",
+      "effective_from": "2022-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/acts/2017_CGST_act/active/chapter5/section16_v1.00.html",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "sec_17_5": {
       "summary": "Blocked input tax credits ineligible even when appearing as itcavl='Y' in GSTR-2B (unless covered by statutory provisos).",
@@ -164,7 +179,11 @@
       "disable_flag": "--no-blocked-credit-screen",
       "findet_check_kinds": [
         "gst_sec17_5_blocked_credit_risk"
-      ]
+      ],
+      "effective_from": "2020-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/acts/2017_CGST_act/active/chapter5/section17_v1.00.html",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "rule_37": {
       "summary": "Recipient must reverse ITC with interest if invoice value + tax is not paid to supplier within 180 days from invoice issue date (eligible for re-availment once paid).",
@@ -180,13 +199,30 @@
       ],
       "findet_check_kinds": [
         "gst_rule37_unpaid_180d_itc_risk"
+      ],
+      "effective_from": "2022-10-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/rules/cgst_rules/active/chapter5/rule37_v1.00.html"
+    },
+    "e_invoice": {
+      "note": "Turnover is the highest yearly turnover of the whole business (all GST numbers of one PAN) in any year since 2017-18. Some businesses are exempt whatever their turnover.",
+      "turnover_limits": [
+        {
+          "highest_yearly_turnover_above_inr": "50000000.00",
+          "effective_from": "2023-08-01",
+          "last_checked": "2026-12-25",
+          "source_url": "https://tutorial.gst.gov.in/einvoice/files/Notification_No._10_2023.pdf"
+        }
       ]
     }
   },
   "income_tax_provisions": {
     "sec_269st": {
       "daily_cash_receipt_limit_inr": "200000.00",
-      "source_note": "Moved from the check that used it. No official page is recorded for this limit yet."
+      "effective_from": "2020-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://wm.incometaxindia.gov.in/web/guest/w/section-186-41",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "sec_40a_3": {
       "general_daily_cash_limit_inr": "10000.00",
@@ -204,7 +240,11 @@
       "rule_6dd_note": "Verify statutory Rule 6DD exceptions (e.g., bank holiday, village without banking, govt payment) with CA before final disallowance computation.",
       "findet_check_kinds": [
         "cash_daily_limit_exceeded"
-      ]
+      ],
+      "effective_from": "2020-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.incometaxindia.gov.in/w/section-36-171",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     },
     "sec_43b_h_msme": {
       "applicable_enterprises": [
@@ -234,12 +274,226 @@
       ],
       "cli_flags": [
         "--ageing-basis invoice_date",
-        "--overdue-alert-days 45"
+        "--overdue-alert-days"
       ],
       "findet_check_kinds": [
         "overdue_receivable_or_payable"
+      ],
+      "timing_note": "Payment is due by the agreed written date, never more than 45 days after the goods or services were accepted. With no written agreement it is due within 15 days of acceptance.",
+      "effective_from": "2023-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.dcmsme.gov.in/old/faq/FAQs%20-%20Delayed%20Payments%20-%2027.12.2012.pdf",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for.",
+      "more_sources": [
+        "https://samadhaan.msme.gov.in/mymsme/msefc/FAQ.aspx",
+        "https://ramp.msme.gov.in/ramp/sites/default/files/2026-05/msefc.pdf",
+        "https://wm.incometaxindia.gov.in/w/section-37-176"
       ]
-    }
+    },
+    "sec_269ss_269t": {
+      "cash_loan_or_deposit_limit_inr": "20000.00",
+      "effective_from": "2020-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.incometaxindia.gov.in/w/section-185-79",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    "msmed_interest": {
+      "bank_rate_multiple": "3",
+      "compounding": "monthly",
+      "effective_from": "2006-10-02",
+      "last_checked": "2026-12-25",
+      "source_url": "https://ramp.msme.gov.in/ramp/sites/default/files/2026-05/msefc.pdf"
+    },
+    "rbi_bank_rates": [
+      {
+        "rate_pct": "6.75",
+        "effective_from": "2023-02-08",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12776"
+      },
+      {
+        "rate_pct": "6.50",
+        "effective_from": "2025-02-07",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=12776"
+      },
+      {
+        "rate_pct": "6.25",
+        "effective_from": "2025-04-09",
+        "last_checked": "2026-12-25",
+        "source_url": "https://rbidocs.rbi.org.in/rdocs/notification/PDFs/NOTI233D38AE66CB4A4093BDE53A7B5178B25B.PDF"
+      },
+      {
+        "rate_pct": "5.75",
+        "effective_from": "2025-06-06",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/scripts/BS_PressReleaseDisplay.aspx?prid=60604"
+      },
+      {
+        "rate_pct": "5.50",
+        "effective_from": "2025-12-05",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13208&Mode=0"
+      },
+      {
+        "rate_pct": "5.75",
+        "effective_from": "2026-10-07",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13728&Mode=0"
+      },
+      {
+        "rate_pct": "6.25",
+        "effective_from": "2026-12-04",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.rbi.org.in/scripts/FS_PressRelease.aspx?prid=64220"
+      }
+    ],
+    "section_map": [
+      {
+        "old_section": "194A",
+        "new_section": "393(1)",
+        "table_item": "5(iii)",
+        "nature_words": [
+          "interest"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-393_2026-05-01_04-55-07_3da0e0_en.pdf/7a95c7b1-1284-3f02-a521-67ab303e97db?t=1777634883451&version=2.0"
+      },
+      {
+        "old_section": "194C",
+        "new_section": "393(1)",
+        "table_item": "6(i)",
+        "nature_words": [
+          "contract",
+          "contractor",
+          "sub-contractor",
+          "subcontractor",
+          "works contract",
+          "labour supply",
+          "manpower",
+          "job work",
+          "freight",
+          "transport"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance"
+      },
+      {
+        "old_section": "194H",
+        "new_section": "393(1)",
+        "table_item": "1(ii)",
+        "nature_words": [
+          "commission",
+          "brokerage"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-393_2026-05-01_04-55-07_3da0e0_en.pdf/7a95c7b1-1284-3f02-a521-67ab303e97db?t=1777634883451&version=2.0"
+      },
+      {
+        "old_section": "194I",
+        "new_section": "393(1)",
+        "table_item": "2(ii)",
+        "nature_words": [
+          "rent",
+          "rental"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/faqs-on-tds-on-rent"
+      },
+      {
+        "old_section": "194J",
+        "new_section": "393(1)",
+        "table_item": "6(iii)",
+        "nature_words": [
+          "professional",
+          "technical",
+          "consultancy",
+          "consulting",
+          "consultant",
+          "legal",
+          "audit",
+          "royalty",
+          "director fees",
+          "sitting fees"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/15766092/FAQs-Budget-2026.pdf"
+      },
+      {
+        "old_section": "194Q",
+        "new_section": "393(1)",
+        "table_item": "8(ii)",
+        "nature_words": [
+          "purchase of goods",
+          "goods purchase",
+          "goods"
+        ],
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/faqs-on-higher-rate-of-tds-under-section-397"
+      },
+      {
+        "old_section": "206AA",
+        "new_section": "397(2)",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/faqs-on-higher-rate-of-tds-under-section-397"
+      },
+      {
+        "old_section": "201",
+        "new_section": "398",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance"
+      },
+      {
+        "old_section": "269SS",
+        "new_section": "185",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/43138/new-income-tax-bill-2025-navigator.pdf"
+      },
+      {
+        "old_section": "269ST",
+        "new_section": "186",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/43138/new-income-tax-bill-2025-navigator.pdf"
+      },
+      {
+        "old_section": "269T",
+        "new_section": "188",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/43138/new-income-tax-bill-2025-navigator.pdf"
+      },
+      {
+        "old_section": "40A(3)",
+        "new_section": "36(4)",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/w/section-36-171"
+      },
+      {
+        "old_section": "40A(3A)",
+        "new_section": "36(6)",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/w/section-36-171"
+      },
+      {
+        "old_section": "43B(h)",
+        "new_section": "37",
+        "effective_from": "2026-04-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://wm.incometaxindia.gov.in/w/section-37-176"
+      }
+    ]
   },
   "tds_rates": {
     "fy_reference": "FY 2025-26 / FY 2026-27 baseline (confirm latest Finance Act amendments with CA)",
@@ -247,7 +501,8 @@
       "legacy_rates": "https://www.incometaxindia.gov.in/w/tds-rates-1",
       "commission_october_2024_change": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-194H_2026-05-05_12-03-52_4d42fe_en.pdf/727d309f-e83b-36ca-514a-784f96e606ee?version=2.0",
       "goods_july_2021_start": "https://www.incometaxindia.gov.in/documents/d/guest/circular_13_2021-pdf",
-      "2026_transition": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance"
+      "2026_transition": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance",
+      "2026_rates": "https://wm.incometaxindia.gov.in/w/tds-rates-1"
     },
     "sections": [
       {
@@ -267,7 +522,9 @@
         },
         "findet_check_kinds": [
           "tds_pan_rate_class_mismatch"
-        ]
+        ],
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometax.gov.in/iec/foportal/help/all-topics/e-filing-services/tds-compliance"
       },
       {
         "section": "194H",
@@ -281,13 +538,19 @@
           {
             "effective_from": "2021-04-01",
             "effective_to": "2024-10-01",
-            "rates": { "standard_rate": "0.05" }
+            "rates": {
+              "standard_rate": "0.05"
+            },
+            "last_checked": "2026-12-25",
+            "source_url": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-194H_2026-05-05_12-03-52_4d42fe_en.pdf/727d309f-e83b-36ca-514a-784f96e606ee?version=2.0"
           }
         ],
         "thresholds_inr": {
           "annual_aggregate": "20000.00"
         },
-        "notes": "Rate reduced from 5% to 2% (effective Oct 2024) and threshold rationalized to Rs 20,000/FY."
+        "notes": "Rate reduced from 5% to 2% (effective Oct 2024) and threshold rationalized to Rs 20,000/FY.",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-194H_2026-05-05_12-03-52_4d42fe_en.pdf/727d309f-e83b-36ca-514a-784f96e606ee?version=2.0"
       },
       {
         "section": "194I",
@@ -300,10 +563,19 @@
           "land_building_furniture_fittings": "0.10"
         },
         "thresholds_inr": {
-          "monthly_threshold": "50000.00",
-          "prior_annual_threshold": "240000.00"
+          "one_month": "50000.00"
         },
-        "notes": "Verify Finance Act 2025 monthly Rs 50,000 threshold vs prior Rs 2,40,000 annual limit by FY."
+        "notes": "The limit was INR 2,40,000 a year before 1 April 2025.",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/faqs-on-tds-on-rent",
+        "higher_rate_key": "land_building_furniture_fittings",
+        "higher_rate_question": "Is this rent for land, a building or furniture (10%), or for plant, machinery or equipment (2%)?",
+        "lower_rate_words": [
+          "machinery",
+          "machine",
+          "equipment",
+          "plant"
+        ]
       },
       {
         "section": "194J",
@@ -319,7 +591,17 @@
           "annual_aggregate": "50000.00",
           "director_fees_threshold": "0.00"
         },
-        "notes": "Director fees (other than salary) have zero threshold; combined FTS/professional limit increased to Rs 50,000."
+        "notes": "Director fees (other than salary) have zero threshold; combined FTS/professional limit increased to Rs 50,000.",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/15766092/FAQs-Budget-2026.pdf",
+        "higher_rate_key": "professional_services_other_royalty_director_fees",
+        "higher_rate_question": "Is this professional work (10%), or technical services or a call centre (2%)?",
+        "lower_rate_words": [
+          "technical",
+          "call centre",
+          "call center",
+          "film"
+        ]
       },
       {
         "section": "194Q",
@@ -333,7 +615,9 @@
         "thresholds_inr": {
           "annual_aggregate": "5000000.00"
         },
-        "notes": "Takes precedence over TCS u/s 206C(1H) when both apply."
+        "notes": "Tax applies only to the part of a year's purchases from one seller above the limit.",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/circular_13_2021-pdf"
       },
       {
         "section": "194A",
@@ -341,15 +625,304 @@
         "effective_from": "2021-04-01",
         "allow_undated": true,
         "screen_rate_key": "standard_rate",
-        "rates": { "standard_rate": "0.10" }
+        "rates": {
+          "standard_rate": "0.10"
+        },
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/20117/42998/Section-393_2026-05-01_04-55-07_3da0e0_en.pdf/7a95c7b1-1284-3f02-a521-67ab303e97db?t=1777634883451&version=2.0",
+        "thresholds_inr": {
+          "annual_aggregate": "10000.00"
+        },
+        "notes": "The INR 10,000 limit is for payers other than banks, co-operative banks and post offices."
       }
     ],
     "general_rules": {
-      "sec_206aa_no_pan_rate": "0.20",
       "gst_excluded_when_shown_separately": true,
-      "monthly_deposit_due_day": 7,
-      "march_deposit_due_date": "April 30",
-      "matching_deduction_rates_example": "0.01,0.02,0.10,0.0236"
+      "effective_from": "2021-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://wm.incometaxindia.gov.in/w/tds-rates-1",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    "no_pan_rates": [
+      {
+        "rate": "0.20",
+        "rate_by_section": {
+          "194Q": "0.05"
+        },
+        "effective_from": "2021-07-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.incometaxindia.gov.in/documents/d/guest/faqs-on-higher-rate-of-tds-under-section-397",
+        "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+      }
+    ]
+  },
+  "due_dates": [
+    {
+      "obligation_id": "tds_deposit",
+      "obligation": "Deposit of tax deducted at source (TDS)",
+      "day_of_next_month": 7,
+      "day_by_month": {
+        "3": 30
+      },
+      "for_what": "tax deducted",
+      "check_before_use": "Applies to deductors other than government offices. Check the tax portal for an extension before relying on it.",
+      "effective_from": "2021-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://wm.incometaxindia.gov.in/web/guest/w/rule-218-1",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    {
+      "obligation_id": "pf_deposit",
+      "obligation": "Provident Fund deposit, if the business is registered for it",
+      "day_of_next_month": 15,
+      "check_before_use": "The fund's own page says the date does not move for a public holiday. Check its current notices before relying on it.",
+      "effective_from": "2016-02-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.epfindia.gov.in/site_en/FAQ.php"
+    },
+    {
+      "obligation_id": "esi_deposit",
+      "obligation": "Employees' State Insurance deposit, if the business is registered for it",
+      "day_of_next_month": 15,
+      "check_before_use": "Check the insurance corporation's current notices before relying on it.",
+      "effective_from": "2019-07-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://esic.gov.in/contribution",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    {
+      "obligation_id": "gstr1_monthly",
+      "obligation": "GSTR-1, the monthly GST return of sales",
+      "day_of_next_month": 11,
+      "filing_frequency": "monthly",
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.gst.gov.in/",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    {
+      "obligation_id": "gstr3b_monthly",
+      "obligation": "GSTR-3B, the monthly GST return and payment",
+      "day_of_next_month": 20,
+      "filing_frequency": "monthly",
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://tutorial.gst.gov.in/userguide/returns/GSTR3B.htm"
+    },
+    {
+      "obligation_id": "gst_monthly_payment",
+      "obligation": "Monthly GST payment by a quarterly filer",
+      "day_of_next_month": 25,
+      "filing_frequency": "quarterly",
+      "months": [
+        1,
+        2,
+        4,
+        5,
+        7,
+        8,
+        10,
+        11
+      ],
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it. No payment is needed when the ledger balance covers the tax.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://tutorial.gst.gov.in/offlineutilities/returns/QRMP_Advisory.pdf"
+    },
+    {
+      "obligation_id": "gstr1_quarterly",
+      "obligation": "GSTR-1, the quarterly GST return of sales",
+      "day_of_next_month": 13,
+      "filing_frequency": "quarterly",
+      "months": [
+        3,
+        6,
+        9,
+        12
+      ],
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.gst.gov.in/",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+    },
+    {
+      "obligation_id": "gstr3b_quarterly",
+      "obligation": "GSTR-3B, the quarterly GST return and payment",
+      "day_of_next_month": 22,
+      "filing_frequency": "quarterly",
+      "months": [
+        3,
+        6,
+        9,
+        12
+      ],
+      "states": [
+        "Chhattisgarh",
+        "Madhya Pradesh",
+        "Gujarat",
+        "Maharashtra",
+        "Karnataka",
+        "Goa",
+        "Kerala",
+        "Tamil Nadu",
+        "Telangana",
+        "Andhra Pradesh",
+        "Daman and Diu",
+        "Dadra and Nagar Haveli",
+        "Dadra and Nagar Haveli and Daman and Diu",
+        "Puducherry",
+        "Andaman and Nicobar Islands",
+        "Lakshadweep"
+      ],
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/rules/cgst_rules/active/chapter8/rule61_v1.00.html"
+    },
+    {
+      "obligation_id": "gstr3b_quarterly",
+      "obligation": "GSTR-3B, the quarterly GST return and payment",
+      "day_of_next_month": 24,
+      "filing_frequency": "quarterly",
+      "months": [
+        3,
+        6,
+        9,
+        12
+      ],
+      "states": [
+        "Himachal Pradesh",
+        "Punjab",
+        "Uttarakhand",
+        "Haryana",
+        "Rajasthan",
+        "Uttar Pradesh",
+        "Bihar",
+        "Sikkim",
+        "Arunachal Pradesh",
+        "Nagaland",
+        "Manipur",
+        "Mizoram",
+        "Tripura",
+        "Meghalaya",
+        "Assam",
+        "West Bengal",
+        "Jharkhand",
+        "Odisha",
+        "Jammu and Kashmir",
+        "Ladakh",
+        "Chandigarh",
+        "Delhi"
+      ],
+      "check_before_use": "The government can move this date for one period. Check the GST portal before relying on it.",
+      "effective_from": "2021-01-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://taxinformation.cbic.gov.in/content/html/tax_repository/gst/rules/cgst_rules/active/chapter8/rule61_v1.00.html"
+    },
+    {
+      "obligation_id": "advance_tax",
+      "obligation": "Advance income tax instalment, if the year's tax after TDS is INR 10,000 or more",
+      "day_of_next_month": 15,
+      "months": [
+        2,
+        5,
+        8,
+        11
+      ],
+      "share_of_year_tax_pct": {
+        "2": 100,
+        "5": 15,
+        "8": 45,
+        "11": 75
+      },
+      "check_before_use": "A business on the presumptive scheme pays the whole amount by 15 March instead.",
+      "effective_from": "2021-04-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.incometaxindia.gov.in/w/section-408-6",
+      "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
     }
+  ],
+  "due_dates_not_recorded": [
+    "Professional tax (set by each state)",
+    "Extensions announced for one period, including for GST returns or the Provident Fund"
+  ],
+  "export_receipts": [
+    {
+      "months_to_receive": 9,
+      "months_when_in_home_currency": 12,
+      "home_currency": "INR",
+      "warn_days_before": 60,
+      "warn_days_note": "FinDet's own early warning, not a legal limit.",
+      "counted_from": "Date of shipment for goods, date of invoice for services and software. Goods sent to a warehouse abroad count from their sale. A project export follows its contract.",
+      "older_exports_note": "The rules read do not say how the shorter limit applies to exports made before this date. The limit was 15 months before the change.",
+      "ask": "Ask your bank to confirm the limit and whether it can extend it.",
+      "effective_from": "2026-10-01",
+      "last_checked": "2026-12-25",
+      "source_url": "https://www.rbi.org.in/Scripts/NotificationUser.aspx?Id=13277"
+    }
+  ],
+  "payroll": {
+    "pf_wage_ceilings": [
+      {
+        "monthly_wage_inr": "15000.00",
+        "effective_from": "2014-09-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.epfindia.gov.in/site_docs/PDFs/MiscPDFs/WageCeiling.pdf"
+      },
+      {
+        "monthly_wage_inr": "25000.00",
+        "effective_from": "2026-09-17",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.pib.gov.in/PressReleasePage.aspx?PRID=2314111"
+      }
+    ],
+    "pf_employee_rates": [
+      {
+        "rate": "0.12",
+        "lower_rate_for_some_businesses": "0.10",
+        "effective_from": "2014-09-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://pmvbry.epfindia.gov.in/faq-epfo/",
+        "effective_from_basis": "The page read does not say when this rule began. It was in force before effective_from, the earliest date this file uses it for."
+      }
+    ],
+    "esi_employee_rates": [
+      {
+        "rate": "0.0075",
+        "employer_rate": "0.0325",
+        "effective_from": "2019-07-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://esic.gov.in/contribution"
+      }
+    ],
+    "esi_daily_exemptions": [
+      {
+        "average_daily_wage_max_inr": "176.00",
+        "effective_from": "2019-08-26",
+        "last_checked": "2026-12-25",
+        "source_url": "https://esic.gov.in/attachments/publicationfile/6f673bcd3d6110170f790d2909767b4f.pdf#page=8",
+        "more_sources": ["https://dcdelhi.esic.gov.in/attachments/publicationfile/f1ee81962d3e92f947b9285fade78847.pdf#page=68"]
+      }
+    ],
+    "esi_wage_limits": [
+      {
+        "monthly_wage_inr": "21000.00",
+        "monthly_wage_with_disability_inr": "25000.00",
+        "effective_from": "2017-01-01",
+        "last_checked": "2026-12-25",
+        "source_url": "https://esic.gov.in/coverage"
+      }
+    ],
+    "basic_pay_shares": [
+      {
+        "smallest_share_of_total_pay": "0.50",
+        "effective_from": "2025-11-21",
+        "last_checked": "2026-12-25",
+        "source_url": "https://www.labour.gov.in/static/uploads/2026/11/da640b1558a315e81e22ce5ac12f463f.pdf"
+      }
+    ]
   }
 }

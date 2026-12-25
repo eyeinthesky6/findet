@@ -222,6 +222,16 @@ about it, and in what order.
     "order": 19,
     "engine_revision": 8,
     "detect": "Recheck earlier price and volume explanations with the original budget, actuals, product identifiers and units. Keep the total variance separate from its possible causes."
+  },
+  {
+    "date": "2026-12-25",
+    "change": "Payment matching, payroll and tax screens, and source checks for owner answers have changed. Cash forecasts can compare due dates with actual customer payment timing.",
+    "affects": "Saved payment exceptions, payroll and tax estimates, cash forecasts and reviews based on earlier checks.",
+    "action": "verify",
+    "release": "1.6.1",
+    "order": 20,
+    "engine_revision": 9,
+    "detect": "Repeat affected checks against the original records and dates. Compare matched parties, amounts, rule dates and cash timing with the prior handoff. Keep open leads until evidence resolves them and tell the owner what changed."
   }
 ]
 ```

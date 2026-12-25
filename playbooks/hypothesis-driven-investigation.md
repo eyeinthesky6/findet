@@ -2,6 +2,8 @@
 
 Start with the business workflow and the decision the user needs to make. A bank entry can match an invoice while the work was billed above the agreed rate, the wrong vehicle received the fuel, or the vendor was selected through a conflict. Look upstream at what created the obligation and downstream at what the business actually received.
 
+**Contents:** [Generate and test hypotheses](#generate-and-test-hypotheses) · [Work from the real formats](#work-from-the-real-formats) · [Prepare and run a document-backed check](#prepare-and-run-a-document-backed-check) · [Learn from investigators' cases](#learn-from-investigators-cases)
+
 ## Generate and test hypotheses
 
 ```powershell

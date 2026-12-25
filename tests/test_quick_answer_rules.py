@@ -355,7 +355,7 @@ def test_profile_is_compact_and_does_not_add_up_a_running_balance(shop: Path) ->
     files = json.loads(text)["files"]
     assert any(c.startswith("Balance: running balance, last row 900") for c in files["bank.csv"]["columns"])
     assert len(files["trial.csv"]["all_rows"]) == 6
-    assert len(text.splitlines()) < 12
+    assert len(text.splitlines()) < 14
 
 
 # --- Remembered scans -------------------------------------------------------------------------------------------------

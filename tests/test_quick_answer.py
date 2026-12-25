@@ -277,7 +277,7 @@ def test_rule_day_and_date(text: str, wrong: bool) -> None:
 
 
 def test_due_date_command_uses_only_the_rules_file() -> None:
-    assert [d["due_date"] for d in due_dates.due_dates("2026-07", "IN")["due_dates"]] == ["2026-08-07"]
+    assert [d["due_date"] for d in due_dates.due_dates("2026-07", "IN")["due_dates"]] == ["2026-08-07", "2026-08-15", "2026-08-15"]
     assert due_dates.due_dates("2027-03", "in")["due_dates"][0]["due_date"] == "2027-04-30"
     assert due_dates.due_dates("2026-12", "IN")["due_dates"][0]["due_date"] == "2027-01-07"
     missing = " ".join(due_dates.due_dates("2026-07", "IN")["not_in_rules_file"])
@@ -587,7 +587,7 @@ def test_rule_day_for_an_unnamed_earlier_month_is_not_a_conflict() -> None:
 
 
 def test_guide_examples_for_percentages_and_calendar_rules_work(company: Path) -> None:
-    guide = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+    guide = (Path(__file__).resolve().parents[1] / "references" / "answer-request.md").read_text(encoding="utf-8")
     examples = [json.loads(text) for text in re.findall(r"`(\{\"label\".*?\})`", guide)]
     assert [e["label"] for e in examples] == ["Fund share", "GST due"]
     _file(company, "filing_calendar.csv", "Filing,Due\nGSTR-3B,Day 20 of the following month\n")

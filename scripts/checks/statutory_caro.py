@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
+from checks.india_tds import load_india_rules, rule_on, section_name
 from finmath import (
     FinDataError,
     detect_prompt_injection_markers,
@@ -122,6 +125,166 @@ def _funding_parties(row: dict[str, Any]) -> tuple[str, str]:
     return str(row.get("entity_id") or "").strip(), str(row.get("counterparty_id") or "").strip()
 
 
+@dataclass(frozen=True)
+class MsmePaymentLimit:
+    """Last day to pay a micro or small supplier. The two dates differ only when the written terms are not known."""
+
+    start: date
+    counted_from: str
+    earliest: date
+    latest: date
+    terms: str
+
+    @property
+    def known(self) -> bool:
+        return self.earliest == self.latest
+
+
+def msme_payment_limit(row: dict[str, Any], invoice_date: date, rule: dict[str, Any], date_format: str = "%Y-%m-%d") -> MsmePaymentLimit:
+    raw = first_supplied(row, "acceptance_date", "date_of_acceptance", "goods_acceptance_date")
+    accepted = parse_date(raw, "acceptance_date", fmt=date_format) if raw is not None else None
+    start = accepted or invoice_date
+    without = int(rule["credit_period_days_without_written_agreement"])
+    longest = int(rule["max_credit_period_days_with_written_agreement"])
+    agreement = str(first_supplied(row, "written_agreement", "has_written_agreement") or "").strip().lower()
+    stated = str(first_supplied(row, "written_terms_days", "agreed_terms_days") or "").strip().lower()
+    if agreement in {"no", "n", "false", "0", "none"} or stated in {"no", "none", "no agreement"}:
+        first = last = without
+        terms = f"no written agreement, so {without} days"
+    elif stated and (days := parse_optional_decimal(stated, "written_terms_days")) > 0:
+        first = last = min(int(days), longest)
+        terms = f"written terms of {int(days)} days" + (f", held to the legal limit of {longest}" if days > longest else "")
+    else:
+        first, last = without, longest
+        terms = "written terms not known"
+    return MsmePaymentLimit(start, "acceptance date" if accepted else "invoice date",
+                            start + timedelta(days=first), start + timedelta(days=last), terms)
+
+
+def msme_registered_late(row: dict[str, Any], invoice_date: date, date_format: str = "%Y-%m-%d") -> date | None:
+    """The supplier's registration date when it is after the invoice. Such an invoice is outside the late-payment rule."""
+    raw = first_supplied(row, "udyam_date", "udyam_registration_date", "msme_registration_date")
+    registered = parse_date(raw, "udyam_date", fmt=date_format) if raw is not None else None
+    return registered if registered and registered > invoice_date else None
+
+
+def _bank_rate_days(start: date, days: int, fixed: Decimal | None, rows: Any) -> list[Decimal] | None:
+    """The yearly bank rate on each late day, or None when a day is before the first recorded rate."""
+    if fixed is not None:
+        return [fixed] * days
+    found = [rule_on(rows, start + timedelta(days=offset)) for offset in range(1, days + 1)]
+    return [Decimal(row["rate_pct"]) for row in found if row] if all(found) else None
+
+
+def _late_interest(principal: Decimal, daily_rates: list[Decimal], multiple: Decimal) -> Decimal:
+    """Compound every 30 late days at the average rate of those days, then add simple interest for the days left."""
+    factor = Decimal("1")
+    whole = len(daily_rates) // 30 * 30
+    for first in range(0, whole, 30):
+        average = sum(daily_rates[first:first + 30], Decimal("0")) / 30
+        factor *= 1 + average * multiple / 100 / 12
+    rest = sum(daily_rates[whole:], Decimal("0"))
+    return principal * (factor * (1 + rest * multiple / 100 / 365) - 1)
+
+
+def _rate_words(start: date, daily_rates: list[Decimal], multiple: Decimal, fixed: bool) -> str:
+    parts = []
+    for offset, rate in enumerate(daily_rates):
+        if not offset or rate != daily_rates[offset - 1]:
+            parts.append(f"{rate}%" + ("" if fixed else f" from {(start + timedelta(days=offset + 1)).isoformat()}"))
+    return f"{multiple} times the bank rate ({', '.join(parts)})"
+
+
+def _check_msme_interest(
+    payables: list[dict[str, Any]], as_of: date | None, fixed_rate: Decimal | None, tolerance: Decimal, currency: str, date_format: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    findings: list[dict[str, Any]] = []
+    lookalikes: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+    skipped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    rules = (load_india_rules().get("income_tax_provisions") or {})
+    rule, interest_rule = rules.get("sec_43b_h_msme"), rules.get("msmed_interest")
+    if as_of is None or not rule or not interest_rule:
+        detail = "Supply the date to measure late payment from." if as_of is None else "The late-payment rules could not be read."
+        return [], [], [{"kind": "msme_interest_not_checked", "count": len(payables), "detail": f"Interest on late payments to small suppliers was not checked. {detail}"}]
+    multiple = Decimal(interest_rule["bank_rate_multiple"])
+    for row in payables:
+        category = str(row.get("msme_category") or row.get("enterprise_type") or "").strip().lower()
+        if category not in rule["applicable_enterprises"]:
+            if not category:
+                skipped["category"].append(row)
+            continue
+        raw_date = row.get("invoice_date") or row.get("date")
+        if not raw_date:
+            skipped["date"].append(row)
+            continue
+        invoice_date = parse_date(raw_date, fmt=date_format, field_name="invoice_date")
+        principal = parse_optional_decimal(first_supplied(row, "outstanding_amount", "amount"), "outstanding_amount")
+        if principal <= 0:
+            continue
+        if rule["udyam_required"] and (registered := msme_registered_late(row, invoice_date, date_format)):
+            lookalikes.append({"kind": "msme_registered_after_invoice", "citations": [make_citation(row, f"registered {registered.isoformat()}")],
+                               "reason": f"The supplier registered on {registered.isoformat()}, after the invoice of {invoice_date.isoformat()}. The late-payment rule needs registration first."})
+            continue
+        limit = msme_payment_limit(row, invoice_date, rule, date_format)
+        late_days = (as_of - limit.latest).days
+        if not limit.known and as_of > limit.earliest:
+            skipped["terms"].append(row)
+        if late_days <= 0:
+            continue
+        daily = _bank_rate_days(limit.latest, late_days, fixed_rate, rules.get("rbi_bank_rates"))
+        if daily is None:
+            skipped["rate"].append(row)
+            continue
+        provided = parse_optional_decimal(row.get("interest_provided"), "interest_provided", Decimal("0"))
+        estimate = _late_interest(principal, daily, multiple)
+        if estimate <= provided + tolerance:
+            continue
+        gap = estimate - provided
+        other = ""
+        if not limit.known:
+            earlier = _bank_rate_days(limit.earliest, (as_of - limit.earliest).days, fixed_rate, rules.get("rbi_bank_rates"))
+            more = f", and the estimate becomes {fmt_report_amount(_late_interest(principal, earlier, multiple), currency)}" if earlier else ""
+            other = f" With no written agreement the last day was {limit.earliest.isoformat()} instead{more}. Is there a written agreement?"
+        findings.append({
+            "kind": "msmed_sec16_interest_exposure",
+            "status": "unexplained_anomaly",
+            "severity": "high",
+            "vendor_name": str(row.get("vendor_name") or ""),
+            "currency": resolve_currency(row, currency),
+            "excess_amount": fmt_report_amount(gap, currency),
+            "payment_limit_date": limit.latest.isoformat(),
+            "payment_limit_date_without_agreement": None if limit.known else limit.earliest.isoformat(),
+            "calculation": (
+                f"MSME ({category}) outstanding amount {fmt_report_amount(principal, currency)} is {late_days} days past {limit.latest.isoformat()}, "
+                f"the last day to pay ({limit.counted_from} {limit.start.isoformat()}, {limit.terms}). "
+                f"The interest estimate at {_rate_words(limit.latest, daily, multiple, fixed_rate is not None)} is {fmt_report_amount(estimate, currency)} using 30-day compounding periods, "
+                f"against {fmt_report_amount(provided, currency)} provided. The screening difference is {fmt_report_amount(gap, currency)}.{other}"
+            ),
+            "innocent_alternatives": ["Written dispute raised before appointed day or credit-note pending."],
+            "recommended_corroboration": ["Confirm the acceptance date, the agreed terms and the payment history."],
+            "citations": [make_citation(row, f"MSME Sec 16 interest {fmt_report_amount(gap, currency)}")],
+        })
+    asks = {
+        "category": "no size category, so late interest was not checked for them. Say whether each supplier is micro, small or neither.",
+        "date": "no invoice date, so late interest was not checked for them. Supply the date.",
+        "terms": f"past {rule['credit_period_days_without_written_agreement']} days with no record of written terms. They may already be late. Say whether a written agreement exists and its days.",
+        "rate": "late from before the first bank rate in the rules file. Supply the bank rate for that time.",
+    }
+    for reason, rows in skipped.items():
+        coverage.append({"kind": f"msme_{reason}_needed", "count": len(rows), "detail": f"{len(rows)} supplier invoice(s) are {asks[reason]}" if reason in {"terms", "rate"}
+                         else f"{len(rows)} supplier invoice(s) have {asks[reason]}", "citations": [make_citation(row) for row in rows[:6]]})
+    return findings, lookalikes, coverage
+
+
+def _margin(row: dict[str, Any], field: str, supplied: Decimal | None, common: Decimal) -> Decimal:
+    raw = first_supplied(row, field)
+    margin = parse_optional_decimal(raw, field) if raw is not None else common if supplied is None else supplied
+    if not 0 <= margin <= 100:
+        raise FinDataError(f"{field} must be between 0 and 100. Take it from the bank's sanction letter.")
+    return margin
+
+
 def check_statutory_caro_audit(
     *,
     transactions: list[dict[str, Any]] | None = None,
@@ -131,21 +294,30 @@ def check_statutory_caro_audit(
     dp_inputs: list[dict[str, Any]] | None = None,
     as_of_date: str | None = None,
     rpt_rate_dev_pct: Decimal = Decimal("15"),
-    sec_269_limit: Decimal = Decimal("20000"),
-    rbi_bank_rate_pct: Decimal = Decimal("6.5"),
+    sec_269_limit: Decimal | None = None,
+    rbi_bank_rate_pct: Decimal | None = None,
     dp_margin_pct: Decimal = Decimal("25"),
+    dp_stock_margin_pct: Decimal | None = None,
+    dp_debtor_margin_pct: Decimal | None = None,
     tolerance: Decimal = Decimal("1.00"),
     default_currency: str | None = None,
     date_format: str = "%Y-%m-%d",
 ) -> dict[str, Any]:
-    """Run CARO 2020 / Income-tax Sec 269SS-269T / MSMED Sec 16 / Bank Drawing Power checks."""
+    """Run CARO 2020 / Income-tax Sec 269SS-269T / MSMED Sec 16 / Bank Drawing Power checks.
+
+    With no bank rate given, each day uses the dated rate in the India rules file. Stock and debtor margins
+    come from the bank's sanction letter: a column in the file first, then the argument, then dp_margin_pct.
+    """
     if not any((transactions, msme_payables, dp_inputs)):
         raise FinDataError("Supply at least one input (--transactions, --msme-payables, or --dp-inputs) for statutory-audit.")
-    if not 0 <= dp_margin_pct <= 100 or rbi_bank_rate_pct < 0:
+    if not 0 <= dp_margin_pct <= 100 or (rbi_bank_rate_pct is not None and rbi_bank_rate_pct < 0):
         raise FinDataError("Drawing-power margin must be between 0 and 100, and the bank rate must be nonnegative.")
     if (relationships is not None and transactions is None) or (rpt_approvals is not None and relationships is None):
         raise FinDataError("Related-party funding review requires transactions and a relationship register.")
 
+    rules = load_india_rules()
+    if sec_269_limit is None:
+        sec_269_limit = Decimal(rules["income_tax_provisions"]["sec_269ss_269t"]["cash_loan_or_deposit_limit_inr"])
     transaction_rows = transactions or []
     other_rows = (msme_payables or []) + (dp_inputs or [])
     warnings = detect_prompt_injection_markers(transaction_rows + other_rows + (relationships or []) + (rpt_approvals or []))
@@ -206,13 +378,17 @@ def check_statutory_caro_audit(
             ttype = str(row.get("txn_type") or row.get("record_type") or "").strip().lower().replace(" ", "_")
             amt = parse_optional_decimal(row.get("amount"), "amount", Decimal("0"))
             if mode in _CASH_MODES and ttype in _LOAN_DEPOSIT_TYPES and amt >= sec_269_limit:
+                raw_date = first_supplied(row, "date", "transaction_date", "txn_date", "posting_date")
+                on_date = parse_optional_date(raw_date, field_name="date", fmt=date_format)
+                applied = section_name("269T" if ttype.endswith("repaid") else "269SS", on_date, rules)
                 findings.append({
                     "kind": "sec_269ss_269t_cash_loan_violation",
+                    "section_on_date": applied,
                     "status": "verified_discrepancy",
                     "severity": "high",
                     "currency": resolve_currency(row, currency),
                     "excess_amount": fmt_report_amount(amt, currency),
-                    "calculation": f"Cash {ttype} of {fmt_report_amount(amt, currency)} meets/exceeds Sec 269SS/269T limit {fmt_report_amount(sec_269_limit, currency)}.",
+                    "calculation": f"Cash {ttype} of {fmt_report_amount(amt, currency)} meets/exceeds Sec 269SS/269T limit {fmt_report_amount(sec_269_limit, currency)}. The rule on that date is {applied}.",
                     "innocent_alternatives": ["Journal adjustment mislabeled as 'cash' in export."],
                     "citations": [make_citation(row, f"Sec 269SS/269T cash {ttype}")],
                 })
@@ -247,46 +423,10 @@ def check_statutory_caro_audit(
                 })
 
     # 2. MSMED Sec 16 Compound Interest Provisioning (3x RBI Bank Rate)
-    if msme_payables and as_dt:
-        annual_rate = (rbi_bank_rate_pct * Decimal("3")) / Decimal("100")
-        for mrow in msme_payables:
-            cat = str(mrow.get("msme_category") or mrow.get("enterprise_type") or "").strip().lower()
-            if cat not in {"micro", "small"}:
-                continue
-            inv_raw = mrow.get("invoice_date") or mrow.get("date")
-            if not inv_raw:
-                continue
-            inv_dt = parse_date(inv_raw, fmt=date_format, field_name="invoice_date")
-            overdue_days = (as_dt - inv_dt).days - 45
-            if overdue_days <= 0:
-                continue
-            principal = parse_optional_decimal(first_supplied(mrow, "outstanding_amount", "amount"), "outstanding_amount")
-            if principal <= 0:
-                continue
-            provided = parse_optional_decimal(mrow.get("interest_provided"), "interest_provided", Decimal("0"))
-            full_months = overdue_days // 30
-            rem_days = overdue_days % 30
-            monthly_r = annual_rate / Decimal("12")
-            compound_factor = (Decimal("1") + monthly_r) ** full_months
-            rem_factor = Decimal("1") + (annual_rate * Decimal(rem_days) / Decimal("365"))
-            est_interest = principal * ((compound_factor * rem_factor) - Decimal("1"))
-            if est_interest > provided + tolerance:
-                unprov = est_interest - provided
-                findings.append({
-                    "kind": "msmed_sec16_interest_exposure",
-                    "status": "unexplained_anomaly",
-                    "severity": "high",
-                    "vendor_name": str(mrow.get("vendor_name") or ""),
-                    "currency": resolve_currency(mrow, currency),
-                    "excess_amount": fmt_report_amount(unprov, currency),
-                    "calculation": (
-                        f"MSME ({cat}) outstanding amount {fmt_report_amount(principal, currency)} is {overdue_days} days past the invoice-date-plus-45-days screening date. "
-                        f"The interest estimate at {quantize_money(annual_rate * Decimal('100'))}% per year is {fmt_report_amount(est_interest, currency)} using 30-day compounding periods, "
-                        f"against {fmt_report_amount(provided, currency)} provided. The screening difference is {fmt_report_amount(unprov, currency)}. Confirm acceptance, agreed terms, rates and payment history."
-                    ),
-                    "innocent_alternatives": ["Written dispute raised before appointed day or credit-note pending."],
-                    "citations": [make_citation(mrow, f"MSME Sec 16 interest {fmt_report_amount(unprov, currency)}")],
-                })
+    if msme_payables:
+        for target, items in zip((findings, lookalikes, coverage), _check_msme_interest(
+            msme_payables, as_dt, rbi_bank_rate_pct, tolerance, currency, date_format)):
+            target.extend(items)
 
     # 3. CC / OD Drawing Power (DP) Covenant Check
     for drow in (dp_inputs or []):
@@ -294,9 +434,10 @@ def check_statutory_caro_audit(
         elig_ar = parse_optional_decimal(first_supplied(drow, "eligible_ar", "receivables_under_90d"), "eligible_ar", Decimal("0"))
         creditors = parse_optional_decimal(first_supplied(drow, "creditors", "payables"), "creditors", Decimal("0"))
         utilized = parse_optional_decimal(first_supplied(drow, "cc_utilized", "od_utilized", "bank_borrowing"), "cc_utilized", Decimal("0"))
-        keep_ratio = Decimal("1") - (dp_margin_pct / Decimal("100"))
+        stock_margin = _margin(drow, "stock_margin_pct", dp_stock_margin_pct, dp_margin_pct)
+        debtor_margin = _margin(drow, "debtor_margin_pct", dp_debtor_margin_pct, dp_margin_pct)
         paid_stock = max(Decimal("0"), stock - creditors)
-        dp = (paid_stock * keep_ratio) + (elig_ar * keep_ratio)
+        dp = paid_stock * (1 - stock_margin / 100) + elig_ar * (1 - debtor_margin / 100)
         if utilized > dp + tolerance:
             excess_draw = utilized - dp
             findings.append({
@@ -307,15 +448,19 @@ def check_statutory_caro_audit(
                 "excess_amount": fmt_report_amount(excess_draw, currency),
                 "calculation": (
                     f"CC/OD utilized ({fmt_report_amount(utilized, currency)}) exceeds computed Drawing Power ({fmt_report_amount(dp, currency)} "
-                    f"at {dp_margin_pct}% margin); shortfall = {fmt_report_amount(excess_draw, currency)}."
+                    f"at {f'{stock_margin}% margin' if stock_margin == debtor_margin else f'{stock_margin}% margin on paid stock and {debtor_margin}% on debtors'}); shortfall = {fmt_report_amount(excess_draw, currency)}."
                 ),
-                "innocent_alternatives": ["Temporary ad-hoc limit or export packing credit sub-limit sanctioned by bank."],
+                "innocent_alternatives": ["Temporary ad-hoc limit or export packing credit sub-limit sanctioned by bank.",
+                                          "The sanction letter may set other margins for stock or debtors."],
                 "citations": [make_citation(drow, f"DP shortfall {fmt_report_amount(excess_draw, currency)}")],
             })
 
     return make_check_result(
         check_name="statutory_audit",
-        parameters={"rpt_rate_dev_pct": str(rpt_rate_dev_pct), "sec_269_limit": str(sec_269_limit), "rbi_bank_rate_pct": str(rbi_bank_rate_pct), "dp_margin_pct": str(dp_margin_pct)},
+        parameters={"rpt_rate_dev_pct": str(rpt_rate_dev_pct), "sec_269_limit": str(sec_269_limit), "dp_margin_pct": str(dp_margin_pct),
+                    "rbi_bank_rate_pct": str(rbi_bank_rate_pct) if rbi_bank_rate_pct is not None else "dated rates in the India rules file",
+                    "dp_stock_margin_pct": str(dp_stock_margin_pct) if dp_stock_margin_pct is not None else None,
+                    "dp_debtor_margin_pct": str(dp_debtor_margin_pct) if dp_debtor_margin_pct is not None else None},
         input_summary={"transactions_rows": len(transactions or []), "transactions_after_as_of": after_cutoff,
                        "msme_payables_rows": len(msme_payables or []), "dp_inputs_rows": len(dp_inputs or []),
                        "relationship_rows": len(relationships) if relationships is not None else None,

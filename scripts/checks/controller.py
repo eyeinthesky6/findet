@@ -637,21 +637,34 @@ def check_controller_audit(
             elif atype == "equity":
                 bs_eq += -net_dr
         bs_diff = bs_assets - (bs_liab + bs_eq)
-        if abs(bs_diff) > tolerance:
+        profit_diff = bs_diff - net_profit
+        by_amount = f"Assets are {fmt_report_amount(bs_assets, currency)} and liabilities with equity are {fmt_report_amount(bs_liab + bs_eq, currency)}, a difference of {fmt_report_amount(abs(bs_diff), currency)}."
+        if abs(bs_diff) > tolerance and has_pnl_types and abs(profit_diff) <= tolerance:
+            lookalikes.append({
+                "kind": "current_year_profit_not_closed",
+                "reason": f"{by_amount} It equals this year's {'profit' if net_profit > 0 else 'loss'}, which is not yet moved to equity.",
+                "citations": [make_citation(balance_sheet_rows[0], "This year's result is not yet in equity")],
+            })
+        elif abs(bs_diff) > tolerance:
+            # The export may or may not hold this year's profit. Report only the part that neither reading explains.
+            unexplained = min(abs(bs_diff), abs(profit_diff)) if has_pnl_types else abs(bs_diff)
+            if not has_pnl_types:
+                check_profit = " No profit and loss was supplied, so this may be this year's profit not yet moved to equity."
+            elif unexplained < abs(bs_diff):
+                check_profit = f" This year's result of {fmt_report_amount(net_profit, currency)} would explain all but {fmt_report_amount(unexplained, currency)}."
+            else:
+                check_profit = f" This year's result of {fmt_report_amount(net_profit, currency)} does not explain it."
             findings.append({
                 "kind": "balance_sheet_out_of_balance",
-                "status": "verified_discrepancy",
-                "severity": "high",
+                "status": "verified_discrepancy" if has_pnl_types else "unexplained_anomaly",
+                "severity": "high" if has_pnl_types else "medium",
                 "currency": currency,
-                "excess_amount": fmt_report_amount(abs(bs_diff), currency),
-                "calculation": (
-                    f"Balance Sheet Assets ({fmt_report_amount(bs_assets, currency)}) != "
-                    f"Liabilities + Equity ({fmt_report_amount(bs_liab + bs_eq, currency)}); diff = {fmt_report_amount(abs(bs_diff), currency)}."
-                ),
+                "excess_amount": fmt_report_amount(unexplained, currency),
+                "calculation": by_amount + check_profit,
                 "innocent_alternatives": [
-                    "Current-year profit/loss not yet transferred to Reserves & Surplus in the export.",
+                    "A ledger group missing from the export, or a balance filed under the wrong account type.",
                 ],
-                "citations": [make_citation(balance_sheet_rows[0], f"BS imbalance {fmt_report_amount(abs(bs_diff), currency)}")],
+                "citations": [make_citation(balance_sheet_rows[0], f"BS imbalance {fmt_report_amount(unexplained, currency)}")],
             })
     elif has_bs_types:
         bs_rhs = liabilities_total + equity_total - drawings_dividends_total + net_profit

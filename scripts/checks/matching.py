@@ -1230,6 +1230,7 @@ def check_invoice_payment_matching(
                     "payment_id": pay["id"],
                     "record_ids": [pay["id"]],
                     "invoice_ref": pay["invoice_ref"],
+                    "join_issue": join_issue,
                     "age_days": age_days,
                     "as_of_date": ref_date.isoformat(),
                     "excess_amount": fmt_report_amount(pay["amount"], pay["currency"]),

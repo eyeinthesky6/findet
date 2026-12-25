@@ -6,6 +6,18 @@ The default intake is `https://findet-feedback.6edroid.workers.dev/v1/reports`. 
 
 Financial analysis tools stay offline. The consent-aware feedback command has a separate audited HTTPS sender for the fixed product report format.
 
+## Report how a session went
+
+Most owners never report a problem, so FinDet reports it for them if they agree. Choose the outcome of `maker_feedback.py tell`:
+
+- `worked`: the owner got a checked answer.
+- `broken`: a FinDet command crashed or could not read a file it should read. Add `--where <script.py:line>` and `--failure <ErrorName>` from the traceback, never the message.
+- `wrong_answer`: you or the owner found a FinDet figure or statement to be wrong.
+- `incomplete`: the records held the answer and FinDet did not get to it. `missing_feature`: FinDet has no way to do what was asked.
+- `unclear` or `slow`: the owner said so, or had to ask what an answer meant.
+
+A yes from the owner also sends the first result.
+
 ## Agent operation
 
 For how a session went, use `maker_feedback.py tell` as described in `SKILL.md`. `choose allow` or `choose decline`, with `--reply` holding the owner's own words, saves their answer to the question it returns. The answer covers one workspace, or the whole computer when no workspace is set. When the owner has agreed, a crash in a FinDet script leaves a note of the script, line and kind of error for the next report. The steps below cover a local fix recorded in a case.

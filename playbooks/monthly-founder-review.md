@@ -1,5 +1,7 @@
 # Monthly finance review
 
+**Contents:** [Trigger](#trigger) · [Chat flow](#chat-flow) · [Keep the case taskboard current](#keep-the-case-taskboard-current) · [Workflow](#workflow) · [Checkpoint](#checkpoint)
+
 ## Trigger
 Monthly or quarterly check-in: bank vs. books tie-out (with TDS / payment-gateway deductions), spend spikes, Razorpay/marketplace payouts, AR/AP overdue ageing, cash-limit hygiene, and employee expense policies.
 

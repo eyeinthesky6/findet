@@ -10,6 +10,7 @@ import os
 import re
 import sys
 import warnings
+from collections import Counter
 from collections.abc import Callable
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -23,8 +24,18 @@ from skill_package import dependency_command
 _SKILLS_REQ_FILE = Path(__file__).resolve().parent.parent / "requirements-optional.txt"
 _MULTI_GAP_RE = re.compile(r" {3,}")
 _ISO_DATE_RE = re.compile(r"(?<!\d)(20\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))(?!\d)")
+_BANK_DETAILS = (r"(?:bank(?:ing)?\s+(?:a/?c|accounts?|details|particulars)|(?:beneficiary|remittance|payment|account|a/?c)\s+details"
+                 r"|account\s+(?:numbers?|no\b\.?)|a/c(?:\s+no\b\.?)?|(?:our|the)\s+accounts?|routing|remit\s+to|wire\s+(?:transfer|instructions)|ifsc|iban|swift|sort\s+code)")
+_WHOSE = r"(?:\s+(?:our|the|company|supplier|vendor|payment|beneficiary|bank|current))*"
+# Most bills print a bank account. Only words about a change next to it are a lead. 'New Delhi branch' is a place.
+_BANK_CHANGE = re.compile(
+    rf"\b(?:new|changed|updated|revised|amended|different|old|previous|former){_WHOSE}\s+{_BANK_DETAILS}"
+    rf"|{_BANK_DETAILS}[\s:.#-]*(?:[A-Z]{{0,4}}[\dX*]{{3,}}\w*)?[^.;\d]{{0,60}}?\b(?:(?:has|have|is|are|was|were)\s+(?:now\s+|since\s+|recently\s+|been\s+)*(?:changed|updated|revised|amended|replaced|closed|different)"
+    rf"|no\s+longer|(?:changed|updated|revised)\s+(?:to|with\s+effect|w\.?e\.?f|from))\b"
+    rf"|\b(?:instead\s+of|no\s+longer|do\s+not\s+(?:use|pay|remit|send)|stop\s+(?:using|paying)|change\s+(?:of|in|to)|replac\w+)\b[^.;\d]{{0,60}}?{_BANK_DETAILS}", re.IGNORECASE)
+_NO_CHANGE = re.compile(r"\b(?:never|if|unless|should)\s+(?:\w+\s+){0,3}$", re.IGNORECASE)
 _PDF_SIGNAL_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("bank_change", re.compile(r"\b(?:routing|bank account|remit to|wire transfer|ifsc|account number)\b", re.IGNORECASE)),
+    ("bank_change", _BANK_CHANGE),
     ("credit_or_reversal", re.compile(r"\b(?:credit memo|credit note|cancelled|canceled|revised|corrected|replacement)\b", re.IGNORECASE)),
     ("duplicate_or_copy", re.compile(r"\b(?:duplicate|copy)\b", re.IGNORECASE)),
 )
@@ -112,7 +123,42 @@ def detect_pdf_signal_flags(text: str) -> list[str]:
     """Return lightweight keyword leads from extracted PDF text without making conduct claims."""
     if not text:
         return []
-    return [name for name, pattern in _PDF_SIGNAL_RULES if pattern.search(text)]
+    return [name for name, pattern in _PDF_SIGNAL_RULES if any(name != "bank_change" or _tells_of_change(text, m) for m in pattern.finditer(text))]
+
+
+def _tells_of_change(text: str, m: re.Match[str]) -> bool:
+    """False for 'we never changed our bank details' and 'if our bank details have changed, we will call you'."""
+    return not _NO_CHANGE.search(text[max(0, m.start() - 60):m.start()])
+
+
+_ACCOUNT_NUMBER = re.compile(
+    r"\b(?:a/?c|account|acct)\b\.?\s*(?:no|number|num)?\b[\s.:#-]*(\d[\d -]{6,20}\d)(?!\d)|\biban\b[\s:.]*([A-Z]{2}\d{2}(?:\s?[A-Z0-9]{2,4}){3,8})", re.IGNORECASE)
+
+
+def bank_accounts_in(text: str) -> set[str]:
+    """Bank account numbers printed in a document, without spaces or dashes."""
+    return {re.sub(r"[\s-]", "", m[1] or m[2]).upper() for m in _ACCOUNT_NUMBER.finditer(text)}
+
+
+def differing_bank_accounts(documents: list[tuple[str, str, str]]) -> dict[str, list[str]]:
+    """Documents of one party that print another account than most of its other documents: {name: account numbers}.
+
+    Each document is (name, party, text). A document without a party or an account number is never compared.
+    """
+    by_party: dict[str, list[tuple[str, set[str]]]] = {}
+    for name, party, text in documents:
+        if (key := " ".join(party.casefold().split())) and (found := bank_accounts_in(text)):
+            by_party.setdefault(key, []).append((name, found))
+    result: dict[str, list[str]] = {}
+    for held in by_party.values():
+        times = Counter(account for _, accounts in held for account in accounts)
+        usual = max(times.values())
+        common = {account for account, seen in times.items() if seen == usual}
+        for name, accounts in held:
+            # When no account is more common than another, each of the documents is named.
+            if len(times) > 1 and (not accounts & common or len(common) > 1 and accounts != common):
+                result[name] = sorted(accounts)
+    return result
 
 
 def pdf_reader_status() -> dict[str, bool]:

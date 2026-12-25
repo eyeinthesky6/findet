@@ -1,5 +1,7 @@
 # Explain a change in the business
 
+**Contents:** [Reuse checked figures](#reuse-checked-figures) · [Check the original question](#check-the-original-question) · [Carry the work forward](#carry-the-work-forward) · [Use the host](#use-the-host) · [Optional request intake](#optional-request-intake)
+
 ## Reuse checked figures
 
 Use the saved question's `fact_ids` or list up to eight at a time with `transaction_review.py --case-dir <case> --facts`. For another page use the returned offset. Choose only the facts relevant to this decision. A preview ID from `--pick` is usable only for the initial calculation.

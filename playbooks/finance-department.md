@@ -2,6 +2,8 @@
 
 Start from the user's question. A founder can ask how the business is doing, a controller can ask for one reconciliation, and a finance systems lead can ask why a dashboard disagrees with the books. Use the same company case and evidence history for the work. Load the role, playbooks and tools the question needs.
 
+**Contents:** [Start an owner review](#start-an-owner-review) · [Start with the available records](#start-with-the-available-records) · [Invoke one role or coordinate work](#invoke-one-role-or-coordinate-work) · [Answer the decision behind the question](#answer-the-decision-behind-the-question) · [When to involve a specialist](#when-to-involve-a-specialist) · [Review an existing dashboard or operating report](#review-an-existing-dashboard-or-operating-report)
+
 ## Start an owner review
 
 Start with the decision the person can still change. Use `decision_test` to challenge it and `handoff` to involve another team only when that would change the answer. For a junior operator, give the exact record to open, what to compare and whom to ask if the records disagree. For the owner, explain the consequence and one useful step today. Preserve cleared items and avoid unnecessary follow-up.
@@ -138,7 +140,7 @@ Run the commands using `python -B "<SKILL_DIR>/scripts/finance_department.py"` w
 | Coordinate roles for the same case | `run --case-dir <case> --plan <plan.json> --role cfo --role planning` |
 | Run the monthly close and the extra workstreams requested in the plan | `run --case-dir <case> --plan <plan.json>` |
 
-Use the [monthly close plan](monthly-founder-review.md#run-the-monthly-close) to declare inputs and workstreams. The plan is optional when previewing gaps. `inputs_present` means that the paths and plan fields are available. The verification step establishes result quality and scope. `depends_on` marks work such as forecasts that can use a pending cash check. The runner gives the agent a list of workstreams, an `attention` queue and links to the management pack, decision follow-through and original check receipts. If an execution stops, `close.json` lists workstreams pending at its last checkpoint. Other work continues when one workstream is blocked. Native tools in the catalog remain callable independently, including for narrower or non-monthly cases. Use the [CLI reference](../references/cli-routing.md) for their contracts.
+Use the [monthly close plan](monthly-founder-review.md#run-the-monthly-close) to declare inputs and workstreams. The plan is optional when previewing gaps. `inputs_present` means that the paths and plan fields are available. The verification step establishes result quality and scope. `depends_on` marks work such as forecasts that can use a pending cash check. The runner gives the agent a list of workstreams, an `attention` queue and links to the management pack, decision follow-through and original check receipts. If an execution stops, `close.json` lists workstreams pending at its last checkpoint. Other work continues when one workstream is blocked. After a run, use any command listed under `run_next`, and pick the right file when it says `choose_from`. Status `reviewed_in_part` means the results under `withheld` must not be used until their source is repaired. The others can be. Native tools in the catalog remain callable independently, including for narrower or non-monthly cases. Use the [CLI reference](../references/cli-routing.md) for their contracts.
 
 ## Answer the decision behind the question
 
@@ -200,6 +202,19 @@ Give Planning the tested assumptions, Treasury the timing, Finance Systems any r
 Use `catalog --role commercial` to select only the relevant checks. Start with a single agreement or invoice. A check of payment or collection alone leaves the contractual question open. Verify that the sales or purchase terms apply to this party, period and volume tier. Use the [supplier credit workflow](vendor-payments.md#follow-a-supplier-credit-through-to-settlement) to trace an offset, refund or reversal. Record any [confirmed benefit](monthly-founder-review.md#when-a-decision-has-a-measurable-outcome) once.
 
 For a discount, minimum purchase, rebate, renewal or service credit, identify the effective agreement and amendment, the exact party, the triggering event and the notice window. Ask the operating owner what was delivered or accepted. Have Payables or Receivables trace invoices, offsets, credit notes and settlement. Ask Analytics whether the term remains worthwhile after service costs and cash timing. Avoid counting a credit again as a saving. If the right is disputed, prepare a clause reference and event chronology for counsel. Offer a reconciliation note or a draft clarification, and verify the eventual adjustment before closing.
+
+### Read the money terms before signing
+
+Give the owner one line for each term that matters, with the clause and the most it could cost:
+
+- **Price and increases:** what is fixed, what can rise, by how much and with what notice.
+- **Payment:** what starts the clock. "On acceptance" or "when our client pays" can mean never.
+- **Liability:** is there a cap, and does it cover both sides? Is anyone giving a personal guarantee?
+- **Leaving:** who may end it, the notice, any exit fee, and what must be paid anyway.
+- **Renewal:** does it renew by itself, and what is the last day to say no?
+- **Commitments:** minimum quantities, exclusivity, penalties, deposits and who owns the work.
+
+Put the last notice date in the owner's tasks. Send a clause that could cost more than the owner can bear to a lawyer.
 
 ## Review an existing dashboard or operating report
 

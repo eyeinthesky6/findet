@@ -30,7 +30,7 @@ from finance_decisions import FinanceDecisions, cash_review_key
 from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, sha256_file, workspace_output_path
 from founder_report import render_founder_overview
 from incidents import active_finding
-from jurisdictions import normalize_review_scope, review_scope_match
+from jurisdictions import normalize_review_scope, recorded_scope_values, review_scope_match
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,8 @@ class Module:
     scoped: bool = True
     min_one_input: bool = False
     use_month_end: bool = False
+    use_month_start: bool = False
+    one_of: tuple[str, ...] = ()
 
 
 MODULES = {
@@ -60,7 +62,7 @@ MODULES = {
     "controller": Module("controller", ("trial_balance", "pnl", "balance_sheet"), ("prior_trial_balance",)),
     "purchase_gst": Module("gst-itc", ("books", "gstr2b"), ("receipt_evidence",), scoped=False, use_month_end=True),
     "sales_gst": Module("tax-crossfile", ("sales_register", "gstr1", "gstr3b")),
-    "tds": Module("tax-crossfile", ("books_tds", "portal_26as"), ("tds_challans",)),
+    "tds": Module("tax-crossfile", ("books_tds",), ("portal_26as", "tds_challans"), one_of=("portal_26as", "tds_challans")),
     "budget": Module("fpa-audit", ("budget", "actual"), options=("variance_pct", "min_variance_amount")),
     "profitability": Module("profitability", ("profitability_entries", "profitability_controls"), ("shared_allocations",)),
     "forecast": Module("cfo-cashflow", (), ("input", "open_invoices"), options=("min_cash_buffer",), use_month_end=True),
@@ -84,7 +86,7 @@ ON_DEMAND = {
                                            "payroll_register", "form_941_payments", "form_941_returns",
                                            "tax_summary", "mileage"), min_one_input=True),
     "duplicate_payments": Module("duplicates", ("input",), options=("date_window", "tolerance")),
-    "vendor_controls": Module("vendors", ("vendors",), ("payments",)),
+    "vendor_controls": Module("vendors", ("vendors",), ("payments", "vendor_changes")),
     "procurement": Module("procurement", ("bids",), ("awards",)),
     "expense_channels": Module("treasury-audit", (), ("card_txns", "reimbursements", "petty_cash", "bank_charges"),
                                min_one_input=True, use_month_end=True),
@@ -93,8 +95,16 @@ ON_DEMAND = {
                                options=("idle_days", "horizon_days"), min_one_input=True, use_month_end=True),
     "forensics": Module("forensics", (), ("payments", "vendors", "employees", "inflows", "journals"), min_one_input=True),
     "dashboard_review": Module("dashboard-review", ("reported_metrics", "metric_controls")),
+    "register": Module("register", ("pos_events",), ("bookings", "settlements", "return_evidence"), options=("lag_days", "tolerance"),
+                       use_month_start=True, use_month_end=True),
+    "discrepancies": Module("discrepancies", ("invoice_lines",), ("invoices", "po_lines", "goods_receipts", "rate_cards"),
+                            options=("tolerance",)),
+    "completeness": Module("completeness", (), ("invoices", "payments", "purchase_orders", "goods_receipts"),
+                           options=("approval_threshold", "split_window_days", "split_lower_ratio"), min_one_input=True),
 }
 WORKSTREAMS = {**MODULES, **ON_DEMAND}
+# A role run includes these only when the plan has their records, so a review without them can still finish.
+RUN_WHEN_SUPPLIED = frozenset({"register", "discrepancies", "completeness"})
 _INAPPLICABLE = {"payroll", "inventory", "purchase_gst", "sales_gst", "tds", "budget", "supplier_controls", "profitability"}
 _BRIEF_INPUTS = ("pnl", "ar_ap")
 _REPEATED_WORKSTREAMS = {"bank_to_books", "purchase_gst", "sales_gst", "tds"}
@@ -136,6 +146,10 @@ _REVIEW_COUNTS = {
     "asset_continuity": {"registered_assets": "registered assets", "in_scope_payables": "payables"},
     "forensics": {"payments_total": "payments", "vendors_total": "suppliers", "inflows_total": "inflows", "journals_total": "journal rows", "employees_total": "employees"},
     "dashboard_review": {"report_rows": "reported metrics", "control_rows": "comparison rows"},
+    "register": {"register": "till entries", "books": "sales book rows", "settlements": "banked or settled rows",
+                 "return evidence": "return records"},
+    "discrepancies": {"invoice_lines": "bill lines", "po_lines": "order lines", "goods_receipts": "receipt lines", "rate_cards": "agreed rates"},
+    "completeness": {"invoices": "bills", "payments": "payments", "purchase_orders": "orders", "goods_receipts": "receipts"},
 }
 
 
@@ -148,6 +162,8 @@ def _checked_answer(name: str, result: dict[str, Any], currency: str) -> str:
         closing = result["cash_register_review"]["bank_closing_by_currency"].get(currency)
         if closing is not None:
             parts.insert(0, f"Closing cash {currency} {closing}")
+        from checks.bank_register import credit_line_text
+        parts.extend(credit_line_text(line) for line in result["cash_register_review"].get("credit_lines") or [] if line["currency"] == currency)
     elif name == "bank_to_books":
         parts.insert(0, result["bank_close_review"]["state"].replace("_", " ").capitalize())
     elif name == "collections" and (settled := result.get("customer_settlements")):
@@ -255,8 +271,71 @@ def _next_check(item: dict[str, Any]) -> str:
     return ""
 
 
+def _month_list(months: list[str]) -> str:
+    """Name the months, with a run of months as "first to last"."""
+    runs: list[list[str]] = []
+    for month in months:
+        year, number = (int(part) for part in month.split("-"))
+        before = f"{year - (number == 1):04d}-{(number - 2) % 12 + 1:02d}"
+        if runs and runs[-1][-1] == before:
+            runs[-1].append(month)
+        else:
+            runs.append([month])
+    return ", ".join(run[0] if len(run) == 1 else f"{run[0]} to {run[-1]}" for run in runs)
+
+
+def _months_held(rows: list[dict[str, Any]], scope: dict[str, str]) -> list[str]:
+    """The months this company's rows in a file belong to."""
+    company = {key: value for key, value in scope.items() if key != "period"}
+    months: set[str] = set()
+    for row in rows:
+        if review_scope_match(row, company) == "outside_scope":
+            continue
+        with contextlib.suppress(ValueError, KeyError):
+            months |= {value for value in recorded_scope_values(row, "period") if re.fullmatch(r"\d{4}-\d{2}", value)}
+    return sorted(months)
+
+
+def _other_months(path: Path, rows: list[dict[str, Any]], scope: dict[str, str]) -> str:
+    months = _months_held(rows, scope)
+    if not months or scope["period"] in months:
+        return ""
+    return (f"{path.name} has no rows for {scope['period']}. It holds {_month_list(months)}. "
+            f"Supply {scope['period']}, or review one of the months it holds.")
+
+
+def _portal_return(path: Path) -> tuple[str, str] | None:
+    """The registration and month (YYYY-MM) that a tax portal's own GSTR-2B JSON states for the whole file."""
+    if path.suffix.lower() != ".json":
+        return None
+    document = json.loads(path.read_text(encoding="utf-8-sig"))
+    body = document.get("data", document) if isinstance(document, dict) else None
+    if not isinstance(body, dict):
+        return None
+    month = re.fullmatch(r"(0[1-9]|1[0-2])(\d{4})", str(body.get("rtnprd") or ""))
+    registration = str(body.get("gstin") or "").strip().upper()
+    return (registration, f"{month[2]}-{month[1]}") if month and registration else None
+
+
 class CaseInputMissing(FinDataError):
     """The declared path is authorized but currently unavailable."""
+
+
+def _plain(name: str) -> str:
+    return name.replace("_", " ").replace("-", " ")
+
+
+def _family(name: str | None) -> str:
+    return (name or "").replace("-", "_")
+
+
+def _withhold(module: dict[str, Any], finding_ids: list[str]) -> None:
+    """Take this check's figures out of the reports until the source of its finding is repaired."""
+    for field in ("answer", "material_variances", "profitability", "dashboard_metrics", "working_capital", "liquidity", "credit_lines"):
+        module.pop(field, None)
+    module["withheld"] = finding_ids
+    module["status"] = "needs_review"
+    module["next_check"] = f"Figures withheld. Repair the source reference of {', '.join(finding_ids)}, then run this check again."
 
 
 def _object(value: Any, label: str) -> dict[str, Any]:
@@ -480,6 +559,15 @@ class FinanceClose:
         else:
             rows = load_records(path)
         wanted = scope if scope is not None else self.scope
+        if gst_portal and (filed := _portal_return(path)):
+            if filed != (wanted["registration_id"].upper(), wanted["period"]):
+                raise FinDataError(f"{path.name} is the return of {filed[0]} for {filed[1]}. "
+                                   f"This review needs {wanted['registration_id']} for {wanted['period']}.")
+            if not rows:
+                raise FinDataError(f"{path.name} lists no supplier documents. Confirm that the download is complete.")
+            return
+        if other := _other_months(path, rows, wanted):
+            raise FinDataError(other)
         if not rows or any(review_scope_match(row, wanted) != "included" for row in rows):
             raise FinDataError(f"Prepare {path.name} with confirmed rows for this exact review scope.")
 
@@ -527,6 +615,16 @@ class FinanceClose:
             raise FinDataError("Recheck the bank closing balance in the selected currency.")
         return closing
 
+    def credit_lines(self) -> list[dict[str, Any]]:
+        """Overdraft accounts at this close, which the cash figures leave out."""
+        lines: list[dict[str, Any]] = read_json(self.completed["cash"])["cash_register_review"].get("credit_lines") or []
+        return [line for line in lines if line["currency"] == self.scope["currency"]]
+
+    def _blocked_by_month(self, files: dict[str, list[Path]], gaps: list[dict[str, Any]], scope: dict[str, str]) -> str:
+        blocked = " ".join(str(gap.get("detail")) for gap in gaps if gap.get("kind") == "check_scope_blocked")
+        return next((other for path in (path for paths in files.values() for path in paths)
+                     if path.name in blocked and (other := _other_months(path, load_records(path), scope))), "")
+
     def bank_liquidity(self, result: dict[str, Any]) -> dict[str, Any] | None:
         """Link a forecast to the same checked bank accounts at this close."""
         inputs, params = result["input_summary"], result["parameters"]
@@ -564,6 +662,8 @@ class FinanceClose:
         register_only = name == "payroll" and missing == ["bank_payments"]
         if missing and (not register_only or (preview and self.review_keys is None)):
             return {"status": "waiting_for_evidence", "missing": missing}
+        if spec.one_of and not any(key in raw_files for key in spec.one_of):
+            return {"status": "waiting_for_evidence", "any_of": list(spec.one_of)}
         files = self._files(raw_files, spec.required + spec.optional)
         options = _object(config.get("options", {}), f"{name} options")
         _only_keys(options, spec.options, "option")
@@ -581,6 +681,8 @@ class FinanceClose:
             flags.append(f"--{key.replace('_', '-')}={value}")
         if name == "delivery_billing":
             flags.extend(("--flag-underpricing", "--flag-underbilled-delivery"))
+        if spec.use_month_start:
+            flags.extend(("--scope-start", self.beginning.isoformat()))
         if spec.use_month_end:
             flags.extend(("--as-of-date", self.ending.isoformat()))
         if name in {"cash", "bank_patterns"} and "positive_means" not in options:
@@ -652,9 +754,16 @@ class FinanceClose:
                 or any(not isinstance(gap, dict) or not (gap.get("kind") or gap.get("detail")) for gap in gaps)
                 or not receipt.get("path") or not receipt.get("sha256")):
             return {"status": "error", "reason": "Invalid check output. Repair and rerun.", "tool_defect": True}
+
+
+        if name == "tds" and "portal_26as" not in files:
+            gaps = [*gaps, {"kind": "tds_customer_credits_not_compared",
+                            "detail": "Tax that customers deducted from this company was not compared. Supply Form 26AS for that part."}]
         status = "waiting_for_evidence" if result.get("scope_state") == "blocked" else "needs_review" if gaps else "checked"
         module = {"status": status, "receipt": receipt, "findings": len(result.get("findings", [])),
                   "coverage": [{"kind": gap.get("kind"), "detail": gap.get("detail")} for gap in gaps]}
+        if status == "waiting_for_evidence" and (other := self._blocked_by_month(files, gaps, scope)):
+            module["next_check"] = other
         if module["findings"] and status != "waiting_for_evidence":
             module["exception_set"] = hashlib.sha256(json.dumps(result["findings"], sort_keys=True).encode()).hexdigest()
         if status != "waiting_for_evidence":
@@ -664,6 +773,10 @@ class FinanceClose:
                     if step := _FOLLOW_UP.get(finding["kind"]):
                         module["next_check"] = step
                         break
+            if using_register and (lines := self.credit_lines()):
+                module["credit_lines"] = lines
+                from checks.bank_register import credit_line_text
+                module["answer"] = f"{module['answer']}. Apart from this cash, " + ", ".join(credit_line_text(line) for line in lines)
             if using_register and (liquidity := self.bank_liquidity(result)):
                 module["liquidity"] = liquidity
         if "profitability" in result:
@@ -715,6 +828,35 @@ class FinanceClose:
                           if any(account["status"] == status for account in accounts)), "inputs_present" if preview else "checked")
             return {"status": state, "accounts": accounts}
         return assess(raw)
+
+    def isolate_failed_findings(self, review: dict[str, Any], findings: list[dict[str, Any]],
+                                modules: dict[str, Any]) -> list[dict[str, Any]] | None:
+        """Tie each review error to its finding and the checks of this run that reported it. None means the whole report is in doubt."""
+        errors = review.get("errors") or []
+        known = {finding["id"]: finding for finding in findings}
+        if not errors or len(errors) != review.get("error_count") or any(error.get("finding_id") not in known for error in errors):
+            return None
+        reported = {}
+        for key, path in self.receipts.items():
+            document = read_json(path)
+            reported[key] = (_family(document["check"]), {row.get("kind") for row in [*document["findings"], *document["coverage_limitations"]]})
+        withheld = []
+        for finding_id in dict.fromkeys(error["finding_id"] for error in errors):
+            finding = known[finding_id]
+            family = _family(finding.get("check_family"))
+            keys = [key for key, (check, kinds) in reported.items()
+                    if finding.get("check_kind") in kinds and (not family or family == check)]
+            withheld.append({"finding_id": finding_id, "check": _plain(finding.get("check_family") or finding.get("check_kind") or "saved finding"),
+                             "receipts": keys, "reason": next(error["detail"] for error in errors if error["finding_id"] == finding_id)})
+        # Forecast and controller figures rest on the checked cash balance when the run has one.
+        affected = {key for item in withheld for key in item["receipts"]}
+        dependent = {"forecast", "controller"} & self.receipts.keys() if "cash" in affected else set()
+        for key in affected | dependent:
+            name, _, index = key.partition("-")
+            module = modules[name]["accounts"][int(index) - 1] if index else modules[name]
+            sources = [item["finding_id"] for item in withheld if key in item["receipts"] or (key in dependent and "cash" in item["receipts"])]
+            _withhold(module, sources)
+        return withheld
 
     def record_module_task(self, name: str, result: dict[str, Any]) -> dict[str, Any]:
         title = f"Review {name.replace('_', ' ')} for {self.scope['period']}"
@@ -880,8 +1022,15 @@ class FinanceClose:
                 result, code = _run("review_report.py", *self.case_args, "--report", report, "--markdown-only", "--allow-open-tasks")
             if result.get("passed") is not True or not isinstance(result.get("warnings", []), list):
                 code = 2
-            pack["report"] = {"status": "failed" if code else "reviewed", "file": str(report) if report.is_file() else None,
-                              "review": result}
+            withheld = None
+            if code and report.is_file():
+                withheld = self.isolate_failed_findings(result, read_json(self.case / "findings.json").get("findings", []), pack["modules"])
+            pack["report"] = {"status": "reviewed_in_part" if withheld else "failed" if code else "reviewed",
+                              "file": str(report) if report.is_file() else None, "review": result,
+                              **({"withheld": withheld} if withheld else {})}
+            if any("cash" in item["receipts"] or "forecast" in item["receipts"] for item in withheld or []):
+                pack["cfo_brief"] = {"status": "needs_review", "actions": [],
+                                     "reason": "The owner's brief uses a figure that is withheld. Repair its source reference and run it again."}
         report_result = pack.get("report", {})
         report_review = report_result.get("review")
         report_passed = (report_result.get("status") == "reviewed" and isinstance(report_review, dict)
@@ -898,6 +1047,9 @@ class FinanceClose:
         management = self.directory / "management-pack.md"
         pack["management_pack"] = str(management)
         overview = render_founder_overview(findings, {}, limit=3) if report_passed and pack["open_findings"] else ""
+        if withheld := report_result.get("withheld"):
+            ids = {item["finding_id"] for item in withheld}
+            overview = render_founder_overview([finding for finding in findings if finding["id"] not in ids], {}, limit=3)
         try:
             rendered = render_management_pack(pack, overview)
         except (AttributeError, KeyError, TypeError, ValueError, IndexError, ArithmeticError) as exc:
@@ -939,6 +1091,11 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
                       "[Review errors and open work](close.json)"])
         return "\n".join(lines) + "\n"
     else:
+        if withheld := pack.get("report", {}).get("withheld"):
+            names = "; ".join(f"{item['finding_id']} ({item['check']})" for item in withheld)
+            lines.extend([f"**Left out until its source reference is repaired: {cell(names)}.** The other results do not depend on it.", ""])
+            lines.extend(f"- {cell(item['reason'])}" for item in withheld)
+            lines.append("")
         for action in brief.get("actions", []):
             lines.append(f"- **{cell(action['title'])}** ({cell(action['impact'])}, {cell(action['confidence'])}). {cell(action['action'])}")
         if overview:
@@ -1014,7 +1171,8 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
         trade_cashflow = capital["reported_trade_cashflow_adjustments"]
         if trade_cashflow is not None:
             lines.extend(("", f"Reported receivables, inventory and payables cash-flow adjustments total {capital['currency']} {trade_cashflow}."))
-    if pack.get("impact") and pack.get("report", {}).get("status") == "reviewed":
+    report_usable = pack.get("report", {}).get("status") in {"reviewed", "reviewed_in_part"}
+    if pack.get("impact") and report_usable:
         lines.extend(("", "## Owner-confirmed outcomes for this month", ""))
         for currency, values in pack["impact"]["totals_by_currency"].items():
             for key, title in (("actual_realized", "Realized benefit"), ("verified_prevented", "Prevented exposure")):
@@ -1041,8 +1199,9 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
     else:
         lines.append("There are no open decisions or outcomes recorded for this month.")
     lines.extend(("", "[Module evidence and open work](close.json)"))
-    if pack.get("report", {}).get("status") == "reviewed":
-        lines.append("[Reviewed case findings and tasks](case-report.md)")
+    if report_usable:
+        lines.append("[Reviewed case findings and tasks](case-report.md)" + (
+            ". Do not use the items left out above." if pack["report"].get("withheld") else ""))
     if pack["cfo_brief"].get("file"):
         lines.append("[CFO brief, scoped figures and next action](cfo-brief.md)")
     return "\n".join(lines) + "\n"

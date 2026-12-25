@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import calendar
+import re
 from collections import defaultdict
+from collections.abc import Callable
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -43,6 +47,53 @@ _STATUTORY_HEAD_MAP = {
 
 _PAY_PERIOD_FIELDS = ("period", "pay_period", "payroll_period", "month", "week", "period_start", "period_end")
 _PAY_DATE_FIELDS = ("pay_date", "payment_date", "date")
+
+
+def _pay_day(row: dict[str, Any]) -> date | None:
+    """The pay date when it is written year first. Any other form is left to the caller's date settings."""
+    text = next((str(row.get(field)).strip() for field in _PAY_DATE_FIELDS if row.get(field)), "")
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        return None
+
+
+_MONTH_NAME = "|".join([*calendar.month_name[1:], "sept", *calendar.month_abbr[1:]])
+_MONTH_YEAR = re.compile(rf"(?<![a-z])({_MONTH_NAME})[\s_.,'-]*((?:20)?\d{{2}})(?!\d)(?![\s_.-]*\d)", re.IGNORECASE)
+_YEAR_MONTH = re.compile(rf"(?<!\d)(20\d{{2}})[\s_.-]*(?:(0[1-9]|1[0-2])(?=\D|$|[0-3]\d(?!\d))|({_MONTH_NAME})(?![a-z]))", re.IGNORECASE)
+_NUMBER_YEAR = re.compile(r"(?<!\d)(0?[1-9]|1[0-2])[\s_.-]+(20\d{2})(?!\d)")
+
+
+def _months_named(text: str) -> set[str]:
+    def number(name: str) -> int:
+        return [m.casefold() for m in calendar.month_abbr].index(name[:3].casefold())
+
+    found = {f"20{m[2][-2:]}-{number(m[1]):02d}" for m in _MONTH_YEAR.finditer(text)}
+    found |= {f"{m[1]}-{int(m[2]) if m[2] else number(m[3]):02d}" for m in _YEAR_MONTH.finditer(text)}
+    return found or {f"{m[2]}-{int(m[1]):02d}" for m in _NUMBER_YEAR.finditer(text)}
+
+
+def month_of_source(row: dict[str, Any]) -> str:
+    """The pay month written in the sheet name, or else the file name, as YYYY-MM. Blank when neither names exactly one."""
+    file_name, _, sheet = str(row.get("_source_file") or row.get("source_file") or "").replace("\\", "/").rpartition("/")[2].partition("#")
+    for text in (sheet, file_name.rpartition(".")[0] or file_name):
+        if months := _months_named(text):
+            return next(iter(months)) if len(months) == 1 else ""
+        if text and text is sheet and re.fullmatch(_MONTH_NAME, text.strip(), re.IGNORECASE):
+            return text.strip()[:3].capitalize()  # A sheet called May, in a file that may not name the year.
+    return ""
+
+
+def _pay_period(row: dict[str, Any]) -> tuple[str, ...]:
+    """The period stated on the row, or else its pay date, or else the month in the sheet or file name."""
+    return next((stated for fields in (_PAY_PERIOD_FIELDS, _PAY_DATE_FIELDS)
+                 if any(stated := tuple(str(row.get(field) or "").strip().lower() for field in fields))), (month_of_source(row),))
+
+
+def _pay_month(row: dict[str, Any]) -> tuple[str, ...]:
+    """The month a row is paid for. Weekly pay in one month stays together, and a form that is not year first is kept as written."""
+    months = [text[:7] for text in _pay_period(row) if re.match(r"20\d\d-(?:0[1-9]|1[0-2])", text)]
+    return (months[0],) if months else _pay_period(row)
 
 
 def _emp_id(row: dict[str, Any]) -> str:
@@ -86,6 +137,183 @@ def _gross_pay(row: dict[str, Any]) -> Decimal | None:
     return parse_decimal(gross, "gross_pay") if gross is not None else _net_pay(row)
 
 
+# Pay that stays the same until somebody approves a change.
+_FIXED_PAY_FIELDS = {
+    "base pay": ("base_pay", "base_salary", "basic_pay", "basic_salary", "basic", "fixed_pay", "contract_salary"),
+    "annual pay": ("annual_salary", "annual_ctc", "ctc"),
+    "pay rate": ("hourly_rate", "daily_rate", "pay_rate", "rate_of_pay", "monthly_rate"),
+}
+_PAID_DAYS_FIELDS = ("paid_days", "days_paid", "payable_days", "days_worked", "present_days", "working_days_paid")
+_People = dict[str, list[dict[str, Any]]]
+
+
+def _pair_people(current: _People, earlier: _People) -> tuple[list[tuple[str, str]], list[str], list[str]]:
+    """Pair each person in two registers on the first identifier that both hold, then list who is in only one of them."""
+    readers: tuple[Callable[[dict[str, Any]], str], ...] = (_emp_id, _emp_bank, lambda row: normalize_name(_emp_name(row)))
+    left = {key: rows for key, rows in earlier.items() if key != "NAME:"}
+    waiting = [key for key in current if key != "NAME:"]
+    pairs = []
+    for position, read in enumerate(readers):
+        index: dict[str, set[str]] = defaultdict(set)
+        for key, rows in left.items():
+            for value in {read(row) for row in rows} - {""}:
+                index[value].add(key)
+        still = []
+        for key in waiting:
+            found = {other for row in current[key] for other in index.get(read(row), ())} & left.keys()
+            # Two different employee numbers are two people, even with one name or one account.
+            found = {other for other in found if position == 0 or _pays_employee(current[key][0], left[other][0])}
+            if len(found) == 1:
+                pairs.append((key, other := found.pop()))
+                del left[other]
+            else:
+                still.append(key)
+        waiting = still
+    return sorted(pairs), sorted(waiting), sorted(left)
+
+
+def _fixed_pay(rows: list[dict[str, Any]], fields: tuple[str, ...], days: set[Any]) -> tuple[str, Decimal] | None:
+    """The one fixed amount a person has, per paid day when `days` shows that the two registers cover different days."""
+    values = set()
+    field = next((name for name in fields for row in rows if first_supplied(row, name) is not None), "")
+    for row in rows:
+        amount = parse_optional_decimal(row.get(field), field)
+        if amount <= 0:
+            continue
+        if len(days) > 1:
+            paid = parse_optional_decimal(first_supplied(row, *_PAID_DAYS_FIELDS), "paid days")
+            if paid <= 0:
+                return None
+            amount = quantize_money(amount / paid)
+        values.add(amount)
+    return (field, values.pop()) if len(values) == 1 else None
+
+
+def _person_label(rows: list[dict[str, Any]], key: str) -> str:
+    name, number = _emp_name(rows[0]), _emp_id(rows[0])
+    return f"{name} ({number})" if name and number else name or number or key.partition(":")[2]
+
+
+def _register_changes(
+    current: _People, earlier: _People, pairs: list[tuple[str, str]], added: list[str], gone: list[str],
+    settled: list[dict[str, Any]], currency: str, tolerance: Decimal,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Joiners, leavers and fixed pay that moved between two registers, each as one question for whoever approves pay."""
+    def money(value: Decimal | None) -> str:
+        return fmt_report_amount(value, currency) if value is not None else "not shown"
+
+    def total(rows: list[dict[str, Any]]) -> Decimal | None:
+        amounts = [_gross_pay(row) for row in rows]
+        return None if None in amounts else sum((a for a in amounts if a is not None), Decimal(0))
+
+    def finding(kind: str, ask: str, people: list[dict[str, Any]], amount: Decimal | None, why: list[str], cites: list[dict[str, Any]]) -> dict[str, Any]:
+        lines = "; ".join(f"{p['person']}: {p['what']} {p['earlier']} before, {p['current']} now" for p in people[:20])
+        more = f"; and {len(people) - 20} more" if len(people) > 20 else ""
+        return {"kind": kind, "status": "unexplained_anomaly", "severity": "medium", "currency": currency,
+                "excess_amount": money(amount) if amount is not None else None, "people": people,
+                "calculation": f"{ask} {lines}{more}.", "innocent_alternatives": why, "citations": cites}
+
+    findings: list[dict[str, Any]] = []
+    lookalikes: list[dict[str, Any]] = []
+    left_with_settlement = [key for key in gone if any(_pays_employee(row, earlier[key][0]) for row in settled)]
+    lookalikes.extend({
+        "kind": "leaver_with_final_settlement", "employee_key": key, "reason": "This person is off the register and has a final settlement on file.",
+        "citations": [make_citation(row, "Earlier register") for row in earlier[key]],
+    } for key in left_with_settlement)
+    for kind, keys, register, side, ask, why in (
+        ("payroll_person_added", added, current, "current", "Confirm the joining date and approved pay of each person who is new on this register.",
+         ["A new joiner, a return from unpaid leave, a transfer from another register, or a changed employee number."]),
+        ("payroll_person_missing", [key for key in gone if key not in left_with_settlement], earlier, "earlier",
+         "Confirm the last working day and final payment of each person who is no longer on this register.",
+         ["A leaver, unpaid leave, a transfer to another register, or a changed employee number."]),
+    ):
+        if keys:
+            sums = {key: total(register[key]) for key in keys}
+            known = [value for value in sums.values() if value is not None]
+            people = [{"employee_key": key, "person": _person_label(register[key], key), "what": "gross pay",
+                       "earlier": money(sums[key]) if side == "earlier" else "not listed",
+                       "current": money(sums[key]) if side == "current" else "not listed"} for key in keys]
+            findings.append(finding(kind, ask, people, sum(known, Decimal(0)) if len(known) == len(keys) else None, why,
+                                    [make_citation(row, "Only on this register" if side == "current" else "Only on the earlier register")
+                                     for key in keys for row in register[key]]))
+
+    changed, moved, cites = [], Decimal(0), []
+    for key, other in pairs:
+        days = {str(parse_optional_decimal(value, "paid days").normalize()) for row in current[key] + earlier[other]
+                if (value := first_supplied(row, *_PAID_DAYS_FIELDS)) is not None}
+        for label, fields in _FIXED_PAY_FIELDS.items():
+            per_day = days if label == "base pay" else set()
+            now, before = _fixed_pay(current[key], fields, set()), _fixed_pay(earlier[other], fields, set())
+            if not now or not before or now[0] != before[0] or now[1] == before[1] or (label == "base pay" and abs(now[1] - before[1]) <= tolerance):
+                continue
+            if len(per_day) > 1:
+                now, before = _fixed_pay(current[key], fields, per_day), _fixed_pay(earlier[other], fields, per_day)
+                # A month of 31 days instead of 28 moves a daily figure by up to a tenth.
+                if not now or not before or abs(now[1] - before[1]) * 10 <= before[1]:
+                    continue
+            changed.append({"employee_key": key, "person": _person_label(current[key], key), "what": label + (" for each paid day" if len(per_day) > 1 else ""),
+                            "earlier": money(before[1]), "current": money(now[1])})
+            moved += abs(now[1] - before[1])
+            cites.extend([make_citation(row, "Earlier register") for row in earlier[other]] + [make_citation(row, "This register") for row in current[key]])
+    if changed:
+        findings.append(finding("payroll_fixed_pay_changed", "Confirm that each change of fixed pay or pay rate was approved.", changed,
+                                moved if len({p["what"] for p in changed}) == 1 else None,
+                                ["An approved raise, a new role or grade, a change of hours, or part-month pay for a joiner."], cites))
+    return findings, lookalikes
+
+
+def _gross_pay_moves(
+    current: _People, earlier: _People, pairs: list[tuple[str, str]], currency: str, minimum: Decimal, limit_pct: Decimal,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Gross pay varies with hours and bonuses, so only a large move in one person's gross pay is raised."""
+    findings: list[dict[str, Any]] = []
+    coverage: list[dict[str, Any]] = []
+    for ekey, other in pairs:
+        now_pay, before_pay = ([_gross_pay(row) for row in rows] for rows in (current[ekey], earlier[other]))
+        if None in now_pay or None in before_pay:
+            coverage.append({"kind": "payroll_comparison_incomplete", "detail": "Confirm employee identity and pay in both periods before comparing pay."})
+            continue
+        cur_gross, pri_gross = (sum((value for value in side if value is not None), Decimal("0")) for side in (now_pay, before_pay))
+        if pri_gross <= 0:
+            continue
+        delta = cur_gross - pri_gross
+        pct = (abs(delta) / pri_gross) * Decimal("100")
+        if abs(delta) < minimum or pct < limit_pct:
+            continue
+        rows = [make_citation(row, "Earlier register") for row in earlier[other]]
+        if delta > 0:
+            findings.append({
+                "kind": "payroll_mom_variance_outlier",
+                "status": "unexplained_anomaly",
+                "severity": "medium",
+                "employee_key": ekey,
+                "currency": currency,
+                "excess_amount": fmt_report_amount(delta, currency),
+                "calculation": (
+                    f"Employee {ekey} gross pay jumped +{quantize_money(pct)}% "
+                    f"({fmt_report_amount(pri_gross, currency)} -> {fmt_report_amount(cur_gross, currency)}, +{fmt_report_amount(delta, currency)})."
+                ),
+                "innocent_alternatives": ["Annual appraisal increment, sales commission, or approved joining/retention bonus."],
+                "citations": [make_citation(row, f"+{quantize_money(pct)}% MoM pay jump") for row in current[ekey]] + rows,
+            })
+        else:
+            findings.append({
+                "kind": "payroll_pay_decrease",
+                "status": "unexplained_anomaly",
+                "severity": "medium",
+                "employee_key": ekey,
+                "currency": currency,
+                "excess_amount": fmt_report_amount(-delta, currency),
+                "calculation": (
+                    f"Confirm the approved change for {_person_label(current[ekey], ekey)}: gross pay was {fmt_report_amount(pri_gross, currency)} "
+                    f"and is now {fmt_report_amount(cur_gross, currency)}, {quantize_money(pct)}% lower."
+                ),
+                "innocent_alternatives": ["Unpaid leave, fewer hours, a bonus in the earlier month, part-month pay for a leaver, or a change of role."],
+                "citations": [make_citation(row, "This register") for row in current[ekey]] + rows,
+            })
+    return findings, coverage
+
+
 def check_payroll_reconciliation(
     payroll_register: list[dict[str, Any]],
     *,
@@ -118,7 +346,8 @@ def check_payroll_reconciliation(
         for field in ("net_pay", "net_salary", "payable_amount", "paid_amount", "gross_pay", "gross_salary",
                       "ctc", "salary", "total_earnings", "gross_earnings", "total_deductions", "fnf_payout", "notice_shortfall_amount", "notice_recovery_due",
                       "salary_advance_balance", "advance_due", "unreturned_assets_value", "asset_recovery_due",
-                      "recovery_deducted", "recoveries", "allowance", "overtime", "reimbursement"):
+                      "recovery_deducted", "recoveries", "allowance", "overtime", "reimbursement",
+                      *(name for names in _FIXED_PAY_FIELDS.values() for name in names)):
             if field in record:
                 require_amount_currency(record[field], currency, field)
     if mom_min_currency and mom_min_currency.upper() != currency:
@@ -193,7 +422,11 @@ def check_payroll_reconciliation(
                          "citations": [make_citation(row) for row in missing_net[:5]]})
 
     # 1. Repeated entries for the same payroll component.
+    by_month: dict[tuple[str, tuple[str, ...]], list[dict[str, Any]]] = defaultdict(list)
     for ekey, erows in sorted(reg_by_key.items()):
+        for row in erows:
+            by_month[ekey, _pay_month(row)].append(row)
+    for (ekey, _month), erows in by_month.items():
         if len(erows) < 2:
             continue
         for field in ("overtime", "allowance", "reimbursement"):
@@ -219,11 +452,15 @@ def check_payroll_reconciliation(
         if ekey == "NAME:":
             continue
         same_pay: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
+        paid_on = sorted({day for row in erows if (day := _pay_day(row))})
+        apart = [(b - a).days for a, b in zip(paid_on, paid_on[1:])]
+        weekly = len(paid_on) == len(erows) > 1 and min(apart) >= 6 and max(apart) - min(apart) <= 2 and max(apart) <= 17
         for row in erows:
             net_value, gross_value = _net_pay(row), _gross_pay(row)
             # A stated period decides. Without one, different pay dates are separate pay runs.
-            pay_period = next((stated for fields in (_PAY_PERIOD_FIELDS, _PAY_DATE_FIELDS)
-                               if any(stated := tuple(str(row.get(field) or "").strip().lower() for field in fields))), ())
+            pay_period = _pay_period(row)
+            if weekly:  # Weekly or fortnightly pay in a register that names the month.
+                pay_period = (*pay_period, str(_pay_day(row)))
             if net_value is not None and net_value > 0:
                 same_pay[(net_value, gross_value, pay_period)].append(row)
         for (net_value, _, _), repeats in same_pay.items():
@@ -338,48 +575,35 @@ def check_payroll_reconciliation(
     else:
         coverage.append({"kind": "bank_payments_missing", "detail": "Get the salary bank export to check who was paid and how much."})
 
-    # 3. Month-over-Month Payroll Variance
-    if prior_payroll is not None and mom_min_amount is not None:
-        prior_by_key: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
-        missing_pay: set[str] = set()
+    # 3. This register against an earlier one
+    if prior_payroll:
+        earlier_by_key: _People = defaultdict(list)
         for prow in prior_payroll:
-            prior_amount = _gross_pay(prow)
-            if prior_amount is None:
-                missing_pay.add(_emp_key(prow))
-            else:
-                prior_by_key[_emp_key(prow)] += prior_amount
-        for ekey, reg_rows in sorted(reg_by_key.items()):
-            current = [_gross_pay(r) for r in reg_rows]
-            if ekey in missing_pay or None in current or ekey == "NAME:":
-                coverage.append({"kind": "payroll_comparison_incomplete", "detail": "Confirm employee identity and pay in both periods before comparing pay."})
-                continue
-            cur_gross = sum((value for value in current if value is not None), Decimal("0"))
-            pri_gross = prior_by_key.get(ekey, Decimal("0"))
-            if pri_gross > Decimal("0"):
-                delta = cur_gross - pri_gross
-                pct = (abs(delta) / pri_gross) * Decimal("100")
-                if delta >= mom_min_amount and pct >= mom_spike_pct:
-                    findings.append({
-                        "kind": "payroll_mom_variance_outlier",
-                        "status": "unexplained_anomaly",
-                        "severity": "medium",
-                        "employee_key": ekey,
-                        "currency": currency,
-                        "excess_amount": fmt_report_amount(delta, currency),
-                        "calculation": (
-                            f"Employee {ekey} gross pay jumped +{quantize_money(pct)}% "
-                            f"({fmt_report_amount(pri_gross, currency)} -> {fmt_report_amount(cur_gross, currency)}, +{fmt_report_amount(delta, currency)})."
-                        ),
-                        "innocent_alternatives": ["Annual appraisal increment, sales commission, or approved joining/retention bonus."],
-                        "citations": [make_citation(reg_rows[0], f"+{quantize_money(pct)}% MoM pay jump")],
-                    })
+            earlier_by_key[_emp_key(prow)].append(prow)
+        pairs, added, gone = _pair_people(reg_by_key, earlier_by_key) if payroll_register else ([], [], [])
+        if "NAME:" in reg_by_key or "NAME:" in earlier_by_key:
+            coverage.append({"kind": "payroll_comparison_incomplete", "detail": "Confirm employee identity and pay in both periods before comparing pay."})
+        if pairs:
+            changes, settled_leavers = _register_changes(reg_by_key, earlier_by_key, pairs, added, gone, fnf_settlements or [], currency, tolerance)
+            findings.extend(changes)
+            lookalikes.extend(settled_leavers)
+        elif added and gone:
+            coverage.append({"kind": "payroll_registers_not_comparable",
+                             "detail": "No person could be matched between the two registers. Check that both cover the same company and use the same employee numbers or names."})
+        if mom_min_amount is None:
+            coverage.append({
+                "kind": "payroll_variance_threshold_missing",
+                "detail": f"Supply an approved salary variance amount in {currency} with --mom-min-amount to compare each person's gross pay. "
+                          "Joiners, leavers and fixed pay were compared.",
+            })
+        else:
+            moves, unread = _gross_pay_moves(reg_by_key, earlier_by_key, pairs, currency, mom_min_amount, mom_spike_pct)
+            findings.extend(moves)
+            coverage.extend(unread)
     elif prior_payroll is None:
-        coverage.append({"kind": "prior_payroll_missing", "detail": "No --prior-payroll provided; MoM employee salary variance skipped."})
+        coverage.append({"kind": "prior_payroll_missing", "detail": "No --prior-payroll provided. Joiners, leavers and pay changes were not checked."})
     else:
-        coverage.append({
-            "kind": "payroll_variance_threshold_missing",
-            "detail": f"Supply an approved salary variance amount in {currency} with --mom-min-amount.",
-        })
+        coverage.append({"kind": "prior_payroll_empty", "detail": "The earlier payroll register has no rows, so joiners, leavers and pay changes were not checked."})
 
     # 4. Statutory Payroll Tie-Out (EPF / ESIC / PT / TDS)
     if statutory_challans is not None and indian_statutory_scope:

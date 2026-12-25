@@ -2,6 +2,8 @@
 
 FinDet combines deterministic AP/GST reconciliation with 2024–2026 forensic fraud detection (`verify_checks.py vendors` and `verify_checks.py forensics`). **A mathematical flag never proves fraud on its own:** every alert carries `evidence_confidence`, `citations`, `alternative_explanations`, and automatic lookalike exclusions.
 
+For a first look at raw exports start with [suspicious payments](department-reviews.md#suspicious-payments), which needs no mapping. If money may just have been sent to the wrong account, or someone inside may be involved, go to [when it looks serious](../playbooks/operational-fraud.md#when-it-looks-serious). This page covers the deeper checks on mapped files.
+
 ## 1. Fraud Taxonomy -> FinDet Checks -> False-Positive Guardrails
 
 | Fraud Pattern (ACFE / SMB) | FinDet Command & Finding `kind` | Built-in False-Positive Guardrail | Inocuous Lookalikes to Verify |

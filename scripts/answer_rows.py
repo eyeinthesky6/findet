@@ -60,7 +60,9 @@ def runs_on(header: str, headers: Sequence[str]) -> bool:
     others = [words(h) for h in headers if h != header]
     if any(re.search(r"\bdue\b", h, re.I) for h in others):
         return False
-    moves = any(re.search(r"withdraw|debit|paid out|money out", h, re.I) for h in others)
+    moves = any(re.search(r"withdraw|debit|paid out|money out", h, re.I) for h in others) or (
+        # A customer or supplier statement: what was billed and what was paid, each in its own column.
+        any(re.search(r"\bcharges?\b", h, re.I) for h in others) and any(re.search(r"\b(?:payments?|receipts?|credits?)\b", h, re.I) for h in others))
     return moves or not any(re.search(r"\b(?:invoice|bill)\b", h, re.I) for h in others)
 
 
@@ -145,9 +147,11 @@ def _group_lines(headers: Sequence[str], rows: Sequence[Row]) -> list[int]:
     for debits, credits_ in sides[:end]:
         upto.append(upto[-1] + debits - credits_)
     following: list[int | None] = [None] * end  # Where the next group starts when a group line stands here.
+    nearest = {upto[end]: end}  # The first later place, by running total, where the rest can be split into groups.
     for i in range(end - 2, -1, -1):
-        own = upto[i + 1] - upto[i]
-        following[i] = next((j for j in range(i + 2, end + 1) if upto[j] - upto[i + 1] == own and (j == end or following[j] is not None)), None)
+        if i + 2 < end and following[i + 2] is not None:
+            nearest[upto[i + 2]] = i + 2
+        following[i] = nearest.get(upto[i + 1] * 2 - upto[i])
     groups, at = [], 0
     while at < end:
         after = following[at]
@@ -184,7 +188,8 @@ def fill_entries(headers: Sequence[str], rows: Sequence[Row]) -> tuple[list[Row]
     agree = [e for e in long if sum((number(rows[i].get(debit)) or Decimal(0)) - (number(rows[i].get(credit)) or Decimal(0)) for i in e) == 0]
     if len(long) < 2 or len(agree) * 20 < len(long) * 19:
         return list(rows), []
-    once = [h for h in headers if h not in (debit, credit) and not any(_text(rows[i], h) for e in long for i in e[1:]) and any(_text(rows[e[0]], h) for e in long)]
+    amounts = {debit, credit, *amount_columns(headers, rows)}  # An amount written once for the whole entry stays on its own line.
+    once = [h for h in headers if h not in amounts and not any(_text(rows[i], h) for e in long for i in e[1:]) and any(_text(rows[e[0]], h) for e in long)]
     filled = list(rows)
     for entry in long:
         first = {h: rows[entry[0]].get(h) for h in once}

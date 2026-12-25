@@ -9,7 +9,7 @@ Work from the records. Answer the owner's question first. Use this list to check
 4. What can these records not show? Say what is known, worked out, assumed or missing.
 5. What should the owner do next, by when, and what does waiting cost? Take dates from the company's calendar, contracts or bills.
 6. Has the owner set a rule or made a decision earlier ("from now on")? Save it with `remember` in their words, and follow it later.
-7. Have I described unusual items as things to check, without accusing anyone?
+7. Did I test for suspicious payments, say what was tested and what could not be, and describe what I found as things to check, without accusing anyone?
 
 **By topic**
 - How are we doing (CFO): Did we make or lose money? How much of the cash is really ours after money held for others and taxes? What changed, and what one thing matters most?
@@ -19,7 +19,7 @@ Work from the records. Answer the owner's question first. Use this list to check
 - Money owed to us (receivables): Who owes what, how late, is it disputed, and are receipts under the right customer? List everyone asked about.
 - Payroll: Do pay, days, overtime and deductions follow the stated rules? What is owed to staff and to the authorities?
 - Tax and filings: Which period, what amount, what date, and which claims lack support? What must the adviser confirm?
-- CA/CS coordination: Which decision, filing or reply is due? Who has authority and what proves approval or submission?
+- Accountant and company secretary (ca-cs): Which filing, notice, licence, approval or reply is due or missing? Who has authority, and what proves it was approved or submitted? Do the books follow it?
 - Prices and contracts (commercial): What does each customer, product or contract earn after its own costs? Are we billing what the contract says?
 - Analysis: Is the comparison like for like? What explains the change, and what else could?
 - Planning: What are the assumptions? What if the main one is worse? Compare with actual results.

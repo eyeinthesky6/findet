@@ -2,6 +2,8 @@
 
 Start from the founder's question, the people who own the process, and the records that could resolve it. A vendor award might need the signed quote from Drive, the approval from an authorized shared mailbox, the purchase order and invoice from the ERP, and an independent goods or service acceptance. Start with the smallest useful set.
 
+**Contents:** [Find the next source](#find-the-next-source) · [Connect to company systems](#connect-to-company-systems) · [Save and resume retrievals](#save-and-resume-retrievals) · [Use other tools for analysis and discovery](#use-other-tools-for-analysis-and-discovery) · [Research the company and generate scenarios](#research-the-company-and-generate-scenarios) · [Keep the pattern catalog useful](#keep-the-pattern-catalog-useful)
+
 ## Find the next source
 
 Check the [company resource directory](company-resources.md) for the relevant report, internal site or responsible team. Reuse a saved locator only after confirming current access. Where useful, remember the source of an authorized retrieval for next time. Keep live records in their own systems.

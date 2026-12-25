@@ -2,6 +2,8 @@
 
 Open the section for the current decision. Keep evidence, approval and reporting requirements in the [main skill](../SKILL.md) in force.
 
+**Contents:** [Choose the scope](#choose-the-scope) · [Bank and card records](#bank-and-card-records) · [Find and connect records](#find-and-connect-records) · [Investigate operating risks and costs](#investigate-operating-risks-and-costs) · [Map and challenge the evidence](#map-and-challenge-the-evidence) · [Repairs and feedback](#repairs-and-feedback)
+
 ## Choose the scope
 
 Treat a greeting or a request for capabilities as a chance to offer a short overview. Treat a broad finance question as work to start. Reuse the authorized case, company context and available sources, then run the first check that can produce a useful answer. When the company is known, public material can orient the investigation. Ask one focused question if identity, access or evidence is missing. Follow the [first-use playbook](first-use.md) for partial records, starter trackers, and the optional one-time product feedback choice.

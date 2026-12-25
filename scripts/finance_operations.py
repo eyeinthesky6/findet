@@ -742,6 +742,14 @@ class FinanceOperations:
                                     "last_checked_at": {role: r["last_checked_at"] for role, r in old["roles"].items()
                                                         if r["last_checked_at"]}}
                     view["department_history"] = progress
+            elif latest:
+                # A checked answer from an ordinary folder carries no department sign-off.
+                view["department_history"] = {
+                    "status": "not_tracked", "period": active["period"], "roles": {},
+                    "next": "This case has no monthly department history. For a broad review, compare the role "
+                            "catalog with the available records and run supported checks. Do not infer coverage "
+                            "or dates from a checked answer.",
+                }
             result["handoff"]["revision"] = stable_hash([
                 result["handoff"]["revision"], active["case_id"], topics, latest, view.get("department_history"),
                 [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])

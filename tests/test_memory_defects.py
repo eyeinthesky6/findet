@@ -275,6 +275,10 @@ def test_next_continues_the_latest_month_of_one_business_and_shows_what_is_overd
     cases.upsert_task_record(_case(home, "example-traders-2026-06"), task_id="rent", title="Pay rent", status="pending", due_at="2026-08-05T09:00:00+05:30")
     view = FinanceOperations(home / "ws").context(brief=True)
     assert view["workspace_memory"]["active_case"]["period"] == "2026-07"
+    assert view["handoff"]["latest_checked_answer"]
+    history = view["handoff"]["department_history"]
+    assert history["status"] == "not_tracked" and history["period"] == "2026-07"
+    assert history["roles"] == {} and "run supported checks" in history["next"]
     assert [(i["id"], i["due"]) for i in view["handoff"]["items"]] == [("rent", True)]
     # A second business is still a question for the owner, with the newest month and the open work beside each name.
     assert _ask(home, "2026-07.csv", business="Oak Forge Ltd")["passed"]

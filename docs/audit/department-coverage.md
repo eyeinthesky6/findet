@@ -11,7 +11,7 @@ Keep one installed FinDet skill. Put the investigation decision before the first
 - The [role catalog](../../scripts/finance_department.py) had 14 roles. The short owner checklist omitted CA/CS as a separate topic. Preview showed available inputs without saying which role used them recently. Shared work such as profitability could leave a second perspective unexamined.
 - The [investigation workflow](../../playbooks/connected-evidence-and-public-research.md) and [fraud catalog](../../references/acfe-fraud-tree.json) already covered public leads and ordinary explanations. A broad review needed a direct route to both.
 
-There were 26 playbooks and 12 Markdown references. They load separately. The main opportunity was in the always-read guide, which fell from 30,785 to 28,020 UTF-8 bytes with LF endings, including the new resume instructions. Detailed PDF and table instructions moved to [first use](../../playbooks/first-use.md#inspect-documents-and-compare-tables). Byte counts measure instruction size only. No inference about model accuracy, latency or actual host usage follows from this count.
+There were 26 playbooks and 12 Markdown references. They load separately. The always-read guide fell from 30,785 to 28,020 UTF-8 bytes with LF endings at `2e9b63d`. After integration and the [Saffron trial](2026-12-25-saffron.md) it measured 28,187 bytes. Detailed PDF and table instructions moved to [first use](../../playbooks/first-use.md#inspect-documents-and-compare-tables). Byte counts measure instruction size only. No inference about model accuracy, latency or actual host usage follows from this count.
 
 ## What other packages do well
 

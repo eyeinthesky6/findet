@@ -48,7 +48,7 @@ If a step fails, finish the others and say what is missing. Ask first only when 
 
 ## Review departments and suspicious transactions
 
-On resume read `handoff.department_history` from `finance_operations.py next --brief`. Check what ran, what failed and what is due. Use `finance_department.py history --case-dir <case> --role <role>` for individual checks. A prior month or a recent run of one check cannot clear a whole department.
+On resume read `handoff.department_history` from `finance_operations.py next --brief`. If `not_tracked`, review supported roles from the records and disclose gaps. Otherwise use `finance_department.py history --case-dir <case> --role <role>` for individual checks. A prior month or a recent run of one check cannot clear a whole department.
 
 On a broad review or authorized refresh, [check all roles](playbooks/finance-department.md#check-coverage-and-investigate-gaps). Run due checks supported by the records. For a mapped India monthly case use `finance_department.py coverage --case-dir <case> --plan <plan.json>` then add `--run-due`. Else use the same role questions and applicable local checks. Keep a narrow question narrow. Status and previews stay read-only.
 

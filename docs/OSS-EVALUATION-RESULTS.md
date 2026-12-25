@@ -5,6 +5,10 @@
 
 ---
 
+## Saffron owner simulation · 25 December 2026
+
+Three fresh sessions using integrated build `8a9cecf` independently found the simulated excess payment, beneficiary change, missing approval, underbilling and post-exit payment. All three ordinary owner cases lacked department receipts. The [trial and restart results](audit/2026-12-25-saffron.md) record the difference between checked answers and department coverage, the subsequent handoff correction and its limits.
+
 ## Business Bench · 17 December 2026
 
 Keep the simulator for development only. In the [first founder trial](audit/2026-12-17_business-bench.md), FinDet matched the reference on all 202 document decisions and preserved earlier work. Three weekend checklist dates used inbox arrival instead of the reference invoice date. The trial also exposed a workspace setup failure and six internal review retries. Repeat on a fresh seed before drawing broader conclusions.

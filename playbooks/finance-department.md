@@ -70,6 +70,8 @@ For another jurisdiction, a folder without a case or an unmapped export, use the
 
 ### What ran last and what needs another look
 
+A folder answer can have a checked result without a department run. When the handoff says `not_tracked`, treat department dates as unknown. On a broad review, compare available records with the role catalog, test relevant leads and record which evidence supports or limits the answer. For a new eligible monthly case use the setup above when the company, scope and private store are confirmed. Preserve the existing case. Never infer a role sign-off from an answer or start another case to bypass an error.
+
 Read `handoff.department_history` in `finance_operations.py next --brief` for an India monthly case. The handoff separates the active period from the most recent indexed earlier department case in the same company, entity, currency, jurisdiction, registration and store. Use the earlier dates as context only. A role can have one completed check and several missing ones.
 
 Use `finance_department.py history --case-dir <case> --role controls` for details even without a plan. Omit the role for all departments. Each check shows the latest attempt, its state and receipt when available. A failed retry retains the earlier `last_checked_at` and supporting receipt. A completed check can still require follow-up. A role's summary shows its latest completed check and earliest scheduled review. Dates are UTC. `never_run` means no recorded department attempt for that check in this case.

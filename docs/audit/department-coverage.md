@@ -81,6 +81,12 @@ The [three-month blind owner trial](2026-12-25-saffron.md) found that ordinary f
 
 Review intervals are opt-in through the existing approved host schedule. A defect hold applies to one workstream in its case. Shared case integrity, approval and report review remain mandatory. A broken shared store can prevent saving the whole review. A targeted rerun proves that the tool produced a reviewed receipt. The receiving agent must still verify that the reported business error was actually corrected.
 
+### What survives an ordinary folder review
+
+The [investigation view](../../scripts/investigation_history.py) now reconstructs individual native checks and quick-answer calculations from the selected case journal. The [restart tests](../../tests/test_investigation_history.py) use sales and payments for two companies and separate months. They check that changed payments reopen the right investigation, an altered result loses credit, open hypotheses survive, unseen checks remain visible and reading history leaves the journal unchanged. This extends the original trial without rescoring it.
+
+For each saved native check FinDet records the input hashes, input fields and case identity alongside the existing result hash. Older entries without that evidence stay unverified. The brief handoff reuses current source checks and provides counts. Use the [full investigation history](../../playbooks/finance-department.md#resume-an-investigation) to locate evidence and follow-up work. The list covers the selected case and registered evidence only. An unregistered file, a private conversation, a no-save analysis or work done outside FinDet cannot establish completion. A scoped plan remains necessary to decide which coordinated checks are due.
+
 ## Where the team can improve the business
 
 The biggest weakness is going from a reliable observation to a better operating decision. Five roles share profitability. A single calculation can support a CFO, Commercial, Analytics, Planning and Strategy discussion. It cannot establish whether changing a price, retaining a cohort or opening a channel will pay. [Built-in proposals](../../scripts/finance_decisions.py) cover business-line losses, dashboard differences, collections, liquidity and budget review. Other decisions depend more heavily on the host.

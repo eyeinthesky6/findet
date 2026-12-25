@@ -14,9 +14,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from case_manager import CaseError, _read_jsonl, append_journal_entry, read_json
+from case_manager import CaseError, _read_jsonl, append_journal_entry, read_json, resolve_case_store_settings
 import finance_review
 from discover import inspect_sources
+from investigation_history import investigations
 from finance_decisions import FinanceDecisions, evidence_status
 from jurisdictions import SUPPORTED_JURISDICTIONS
 from finance_close import EXPLICIT_MODULES, ON_DEMAND, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check, authorized_case_file, open_repairs
@@ -875,8 +876,18 @@ def main(argv: list[str] | None = None) -> int:
                                              "summary": f"{args.role} requested repair of {args.module}."})
             result = {"repair_first": [issue]}
         elif args.command == "history":
-            close = FinanceClose(args.case_dir)
-            result = department_history(close.case, close.company, close.scope, brief=args.brief, roles=args.role)
+            case = workspace_output_path(args.case_dir)
+            manifest = read_json(case / "evidence-manifest.json")
+            meta = manifest["case_meta"]
+            tracked = bool(meta.get("review_scope") and resolve_case_store_settings(manifest)[0])
+            if tracked:
+                close = FinanceClose(case)
+                result = department_history(close.case, close.company, close.scope, brief=args.brief, roles=args.role)
+            else:
+                result = {"status": "not_tracked", "period": meta["period"], "roles": {},
+                          "next": "Confirm scope before crediting a monthly department review."}
+            if not args.role or not tracked:
+                result["investigations"] = investigations(case, brief=args.brief)
         elif args.command == "coverage":
             close = FinanceClose(args.case_dir, args.plan)
             overrides = review_intervals(args.review_every)

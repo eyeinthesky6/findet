@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Investigation history for ordinary and scoped cases
+
+On `feat/department-coverage` from `f5cf2d4` reuse the case journal, evidence manifest, review events and handoff. Bind native checks to their original inputs, surface missing checks and open investigations on restart, and keep individual work separate from department sign-off. Test changed sources, damaged output, isolation and read-only retrieval. Preserve unverified older records without inventing historical evidence.
+
 ## Company-specific review timing
 
 On `feat/department-coverage` from `a36c31b` reuse recurring interval parsing and saved check receipts. Guide agents to choose review frequency from company risk and data availability, test mixed intervals after restart and preserve existing scheduling approvals.

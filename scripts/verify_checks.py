@@ -53,7 +53,7 @@ _SCRIPTS_DIR = Path(__file__).resolve().parent
 if str(_SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS_DIR))
 
-from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, read_check_receipt, read_json, require_case_task, resolve_case_store_settings, resolve_prior_finance_case
+from case_manager import CaseError, _read_jsonl, append_journal_entry, check_safe_private_dir, investigation_binding, read_check_receipt, read_json, require_case_task, resolve_case_store_settings, resolve_prior_finance_case
 from finmath import FINDET_VERSION, FinDataError, atomic_write_text, first_supplied, load_json_object, load_records, make_check_result, make_citation, parse_date, parse_decimal, protect_inputs, sha256_file, workspace_output_path
 from founder_report import latest_bank_close_runs
 from incidents import evidence_source_index
@@ -1588,7 +1588,7 @@ def _require_distinct_inputs(*inputs: str) -> None:
             prior.append(path)
 
 
-def _collect_input_paths(args: argparse.Namespace) -> list[str]:
+def _collect_input_paths(args: argparse.Namespace, fields: list[str] | None = None) -> list[str]:
     path_attrs = (
         "input", "invoices", "payments", "vendors", "vendor_changes", "employees",
         "inflows", "journals", "purchase_orders", "goods_receipts", "invoice_lines", "po_lines",
@@ -1617,6 +1617,8 @@ def _collect_input_paths(args: argparse.Namespace) -> list[str]:
     for attr in path_attrs:
         val = getattr(args, attr, "")
         if val:
+            if fields is not None:
+                fields.append(attr)
             values = val if isinstance(val, (list, tuple)) else [val]
             resolved.extend(str(Path(path).expanduser().resolve()) for path in values)
     recipe_val = getattr(args, "recipe", "")
@@ -1739,7 +1741,8 @@ def main(argv: list[str] | None = None) -> int:
         if hasattr(args, "tolerance") and parse_decimal(args.tolerance, "tolerance") < 0:
             raise FinDataError("Tolerance must be nonnegative.")
         task_id = require_case_task(args.case_dir, args.task_id)
-        input_paths = _collect_input_paths(args)
+        fields: list[str] = []
+        input_paths = _collect_input_paths(args, fields)
         out_path = workspace_output_path(args.out, args.case_dir) if args.out else None
         if out_path is not None:
             protect_inputs(out_path, input_paths)
@@ -1777,6 +1780,13 @@ def main(argv: list[str] | None = None) -> int:
                             max_stdout_findings=args.max_stdout_findings,
                         )
                         return 0
+        # A plain folder has no check cache. Keep the input versions alongside the output receipt.
+        versions: dict[str, str] = {}
+        binding = ""
+        if args.case_dir and out_path is not None:
+            manifest = read_json(Path(args.case_dir).expanduser() / "evidence-manifest.json")
+            binding = investigation_binding(manifest)
+            versions = cache_ctx[3] if cache_ctx else {p: sha256_file(Path(p)) for p in input_paths if Path(p).is_file()}
         result = _run_scoped_command(args) if args.scope_json else _run_command(args)
         if args.command == "bank-close" or (args.command == "operational-review" and args.evidence_packet):
             original_inputs = result["original_evidence_files"]
@@ -1823,6 +1833,9 @@ def main(argv: list[str] | None = None) -> int:
                     **({"task_id": task_id} if task_id else {}),
                     "tool": f"verify_checks.py {args.command}",
                     "inputs": input_paths,
+                    "input_fields": fields,
+                    **({"input_sha256": [versions.get(p) for p in input_paths], "case_binding": binding}
+                       if binding else {}),
                     "parameters": result.get("parameters", {}),
                     "outputs": {
                         "findings_count": len(result.get("findings", [])),

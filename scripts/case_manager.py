@@ -663,6 +663,14 @@ def moved_case_file(case_dir: Path, recorded: str | Path) -> Path:
     return path
 
 
+def investigation_binding(manifest: dict[str, Any]) -> str:
+    """Tie check history to a business and scope without copying its name into each event."""
+    meta = manifest["case_meta"]
+    fields = [manifest["case_id"], manifest.get("company_id"), meta.get("business"),
+              meta.get("period"), meta.get("review_scope")]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
+
+
 def read_check_receipt(path: str, case_dir: str, check: str) -> tuple[dict[str, Any], dict[str, str]]:
     """Read a saved check result and, for a case, check its recorded output hash."""
     receipt = Path(path).expanduser().resolve()

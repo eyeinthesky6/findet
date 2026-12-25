@@ -35,6 +35,7 @@ from case_manager import (
 from checks import CASH_TIMING_REVISION
 from finance_close import EXPLICIT_MODULES, TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
+from investigation_history import investigations
 from finance_department import OBJECTIVES, ROLES, department, department_history, inquiry_fields, question_arguments, review_intervals, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
@@ -718,7 +719,8 @@ class FinanceOperations:
             active = next((r for r in directory if self.root / r["path"] == Path(selected_case["case_dir"])), None)
             if active is None:
                 raise FinDataError("The approved case is missing from this scope. Recover its index before continuing.")
-            result["handoff"] = handoff(self.root, directory, active, offset, recover=recover)
+            source_hashes: dict[Path, str] = {}
+            result["handoff"] = handoff(self.root, directory, active, offset, recover=recover, source_hashes=source_hashes)
             view = result["handoff"]
             latest = latest_checked_answer(self.root, active["path"])
             answer_scope = latest.pop("answer_scope", None) if latest else None
@@ -788,7 +790,7 @@ class FinanceOperations:
                                     "last_checked_at": {role: r["last_checked_at"] for role, r in old["roles"].items()
                                                         if r["last_checked_at"]}}
                     view["department_history"] = progress
-            elif latest:
+            else:
                 # A checked answer from an ordinary folder carries no department sign-off.
                 view["department_history"] = {
                     "status": "not_tracked", "period": active["period"], "roles": {},
@@ -796,6 +798,9 @@ class FinanceOperations:
                             "catalog with the available records and run supported checks. Do not infer coverage "
                             "or dates from a checked answer. Check for a measurable improvement even in a clean month.",
                 }
+            if "department_history" in view:
+                view["department_history"]["investigations"] = investigations(
+                    _local(self.root / active["path"], self.root), brief=True, cache=source_hashes)
             result["handoff"]["revision"] = stable_hash([
                 result["handoff"]["revision"], active["case_id"], topics, latest, view.get("department_history"),
                 [(w["workflow_id"], w["host"]["state"], w["last_work"]) for w in workflows]])

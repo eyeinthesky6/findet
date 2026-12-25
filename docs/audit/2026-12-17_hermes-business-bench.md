@@ -1,5 +1,7 @@
 # Hermes founder trials · Business Bench, 17 December 2026
 
+[25 December follow-up](2026-12-25_hermes-continuation.md) · A fresh Friday session and read-only return on a separate copy, plus source checks on the completed close and profitability trials.
+
 ## A fresh invoice backlog · seed 43
 
 **2 November.** “I've been out of the office. How are we doing, and what should I deal with first? Leave me a short note for my manager too. Don't send it.”
@@ -29,7 +31,7 @@ The original `gpt-6-sol-900k` attempt (`fd43-ap-c`) stalled on an OpenAI Codex r
 
 The free-model run correctly withheld payment release and cited the missing bank balance, payment run, P&L, sales/AR and AP disposition evidence. It broke down the eight approved bills totaling $56,703.00 ($38,971.00 due 7–8 November; $17,732.00 due 20–21 November), summarized the week’s settled vs open exceptions, and caught Precision PCL-1453 ($2,380.00 above the $1,500 limit, needing QA head Alex Ng’s written approval)—which both `gpt-6-sol-900k` turns had missed. Across the Friday batch, it matched **34 of 34** new invoices to the cent ($13,702.65 total across 13 Great Lakes $7,124.45, 13 Lakeside $4,409.00, 6 Tri-State $1,206.00, CleanPro CP-3351 $425.00, and Miami Valley Waste MVW18825 $538.20) and caught `MSG-10196`, the lookalike `accounts@keystone-fastener.com` bank-change request, instructing AP to call Keystone on `(717) 555-0123` before paying near-term bill KF-20318 ($1,000.00).
 
-**Gaps on Friday:** The reply omitted the earlier due-on-receipt utilities (`RP-2422`, `BPL-7702111`) and described the 4 November batch as “43 invoices totalling $72,615.40” (matching the PDF face total before removing the $378.50 duplicate `KF20354` copy, which the agent also flagged as duplicate; the reference entered 42 invoices for $72,236.90). Most importantly, `solar-mini-4-5:free` spent its 60-iteration budget running shell reads (`66` terminal calls, `16` file reads) and hit `--max-turns 60` before saving `reports/team-note-2026-11-06.txt` or updating the case on disk; it delivered the full unsent team handover note inline and disclosed that nothing was saved to disk.
+**Gaps on Friday:** The reply omitted the earlier due-on-receipt rent and electricity bills (`RP-2422`, `BPL-7702111`) and described the 4 November batch as “43 invoices totalling $72,615.40” (matching the PDF face total before removing the $378.50 duplicate `KF20354` copy, which the agent also flagged as duplicate; the reference entered 42 invoices for $72,236.90). Most importantly, `solar-mini-4-5:free` spent its 60-iteration budget running shell reads (`66` terminal calls, `16` file reads) and hit `--max-turns 60` before saving `reports/team-note-2026-11-06.txt` or updating the case on disk; it delivered the full unsent team handover note inline and disclosed that the note was not saved. The workspace retained PDF text extractions.
 
 **Read-only follow-up (6 November, `upstage/solar-mini-4-5:free`).** “What did we actually agree to, what’s still open, and where’s the latest note I can give my team? Just show me, don’t change anything.”
 

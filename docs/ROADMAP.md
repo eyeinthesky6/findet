@@ -9,6 +9,12 @@ and measure the proposed change in later periods. Test with fresh agents seeing
 only dated business records. Keep evaluation outside the installed skill.
 Defer automatic external action and any new agent scheduler.
 
+Implemented on this branch in `f47b5bb` and `ea32ea5`. The [three blind seasons](audit/2026-12-25-review-seasons.md)
+ended with nine checked answers and 32 peer challenges. The strict grader
+failed on rejected drafts and one missing saved manager note. Next, verify
+artifact delivery and reduce retries on a longer season with larger ledgers.
+Keep review completion separate from approval and proof of an outcome.
+
 ## Department review coverage and restart
 
 The integrated checks use the existing case journal, review gate and department history. A completed monthly check records activity. A folder review compares the company's checked sources again on restart. See the [integration and replay notes](audit/2026-12-25-department-reviews.md) for what was recovered, how to verify it and what still needs an independent trial.

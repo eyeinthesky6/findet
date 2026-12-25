@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import date
 from decimal import Decimal
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -36,6 +37,7 @@ _DRIVERS = (
     "revenue_delta_pct", "cut_opex_pct", "new_hire_monthly_cost",
     "collect_ar_amount", "defer_ap_amount", "capital_cash_outlay", "one_off_cost",
 )
+_SALES_DRIVERS = {"volume_delta_pct", "price_delta_pct", "extra_collection_months"}
 _BASELINE_FIELDS = ("opening_cash", "monthly_revenue", "monthly_direct_costs", "monthly_operating_expenses")
 _SUPPORTED_BASELINE_KEYS = frozenset(("currency", *_BASELINE_FIELDS))
 
@@ -62,6 +64,60 @@ def _similar_to_supported(key: str) -> str | None:
     return best[1] if best[0] >= 0.75 else None
 
 
+def _sales_schedule(baseline: dict[str, Any], months: int, drivers: dict[str, Decimal]) -> list[dict[str, Any]]:
+    """Earn sales on delivery, collect only at the stated lag, retain the unpaid tail."""
+    try:
+        start = date.fromisoformat(str(baseline["start_month"]) + "-01")
+    except (KeyError, ValueError) as exc:
+        raise FinDataError("Give the first forecast month as start_month YYYY-MM.") from exc
+    if start.isoformat()[:7] != baseline["start_month"] or start.year + (start.month + months - 2) // 12 > 9999:
+        raise FinDataError("Use calendar months in YYYY-MM format within the supported date range.")
+    prior = baseline.get("prior_receipts")
+    if not isinstance(prior, list) or len(prior) != months:
+        raise FinDataError("List expected collections from earlier sales for each month in prior_receipts. State zeros explicitly.")
+    plan = baseline["sales_plan"]
+    if not isinstance(plan, list) or not plan:
+        raise FinDataError("Supply at least one sales stream.")
+    extra = drivers.get("extra_collection_months", Decimal(0))
+    if not 0 <= extra <= 36 or extra != int(extra):
+        raise FinDataError("extra_collection_months must be a whole number from 0 to 36.")
+    rows: list[dict[str, Any]] = []
+    for i, amount in enumerate(prior):
+        old = _dec(amount, "prior_receipts")
+        if old < 0:
+            raise FinDataError("Prior receipts cannot be negative.")
+        year, month = divmod(start.month - 1 + i, 12)
+        rows.append({"period": date(start.year + year, month + 1, 1).isoformat()[:7], "prior": old,
+                     "receipts": Decimal(0), "sales": Decimal(0), "cost": Decimal(0)})
+    names: set[str] = set()
+    for item in plan:
+        if not isinstance(item, dict) or set(item) != {"name", "units", "price", "unit_cost", "lag_months", "basis"}:
+            raise FinDataError("Each sales stream needs name, units, price, unit_cost, lag_months and basis.")
+        name = item["name"]
+        if not isinstance(name, str) or not name.strip() or name.strip().casefold() in names:
+            raise FinDataError("Give each sales stream a distinct name.")
+        names.add(name.strip().casefold())
+        if not isinstance(item["basis"], str) or not item["basis"].strip():
+            raise FinDataError("Name the evidence or explicit assumption behind each stream.")
+        if not isinstance(item["units"], list) or len(item["units"]) != months:
+            raise FinDataError("Provide one delivered quantity for each month in units.")
+        price, cost, lag = (_dec(item[k], k) for k in ("price", "unit_cost", "lag_months"))
+        if min(price, cost, lag) < 0 or lag > 36 or lag != int(lag):
+            raise FinDataError("Use nonnegative price and unit cost and a whole lag_months from 0 to 36.")
+        for i, quantity in enumerate(item["units"]):
+            units = _dec(quantity, "units")
+            if units < 0:
+                raise FinDataError("Delivered units cannot be negative.")
+            units *= 1 + drivers.get("volume_delta_pct", Decimal(0)) / 100
+            revenue = units * price * (1 + drivers.get("price_delta_pct", Decimal(0)) / 100)
+            rows[i]["sales"] += revenue
+            rows[i]["cost"] += units * cost
+            collection = i + int(lag + extra)
+            if collection < months:
+                rows[collection]["receipts"] += revenue
+    return rows
+
+
 def project(
     baseline: dict[str, Any], months: int, drivers: dict[str, Decimal]
 ) -> tuple[list[dict[str, str]], list[Decimal], list[Decimal]]:
@@ -70,13 +126,14 @@ def project(
     Callers must sum exact_profits and read exact_cash_ends for cumulative
     statistics; do not sum from the rounded string fields in rows.
     """
-    revenue0 = _dec(baseline["monthly_revenue"], "monthly_revenue")
+    schedule = _sales_schedule(baseline, months, drivers) if "sales_plan" in baseline else []
+    revenue0 = Decimal(0) if schedule else _dec(baseline["monthly_revenue"], "monthly_revenue")
     if revenue0 < Decimal("0"):
         raise FinDataError(
             "monthly_revenue in baseline must be zero or positive; "
             "negative revenue is not a valid baseline."
         )
-    direct0 = _dec(baseline["monthly_direct_costs"], "monthly_direct_costs")
+    direct0 = Decimal(0) if schedule else _dec(baseline["monthly_direct_costs"], "monthly_direct_costs")
     opex0 = _dec(baseline["monthly_operating_expenses"], "monthly_operating_expenses")
     cash = _dec(baseline["opening_cash"], "opening_cash")
     revenue = revenue0 * (Decimal("1") + drivers.get("revenue_delta_pct", Decimal("0")) / Decimal("100"))
@@ -89,18 +146,27 @@ def project(
     rows: list[dict[str, str]] = []
     exact_profits: list[Decimal] = []
     exact_cash_ends: list[Decimal] = []
+    uncollected = Decimal(0)
     for m in range(1, months + 1):
         one_off = drivers.get("one_off_cost", Decimal("0")) if m == 1 else Decimal("0")
         capex = drivers.get("capital_cash_outlay", Decimal("0")) if m == 1 else Decimal("0")
         collect = drivers.get("collect_ar_amount", Decimal("0")) if m == 1 else Decimal("0")
         defer_catchup = drivers.get("defer_ap_amount", Decimal("0")) if m == 2 else Decimal("0")
         defer_relief = drivers.get("defer_ap_amount", Decimal("0")) if m == 1 else Decimal("0")
+        details: dict[str, str] = {}
+        if schedule:
+            current = schedule[m - 1]
+            revenue, direct = current["sales"], current["cost"]
+            uncollected += revenue - current["receipts"]
+            collect = current["prior"] + current["receipts"]
+            details = {"period": current["period"], "cash_collected": _money(collect),
+                       "prior_receipts": _money(current["prior"]), "uncollected_new_sales": _money(uncollected)}
         profit = revenue - direct - opex - one_off
-        cash = cash + profit + collect + defer_relief - defer_catchup - capex
+        cash = cash + profit + collect + defer_relief - defer_catchup - capex - (revenue if schedule else Decimal(0))
         exact_profits.append(profit)
         exact_cash_ends.append(cash)
         rows.append({
-            "month": str(m), "revenue": _money(revenue), "direct_costs": _money(direct),
+            **details, "month": str(m), "revenue": _money(revenue), "direct_costs": _money(direct),
             "operating_expenses": _money(opex), "profit": _money(profit), "cash_end": _money(cash),
         })
     return rows, exact_profits, exact_cash_ends
@@ -112,24 +178,31 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
     currency = str(baseline.get("currency") or "").upper()
     if len(currency) != 3 or not currency.isalpha():
         raise FinDataError("Baseline must include a three-letter currency code (for example INR).")
-    for field in _BASELINE_FIELDS:
+    scheduled = "sales_plan" in baseline
+    required = ("opening_cash", "monthly_operating_expenses") if scheduled else _BASELINE_FIELDS
+    if scheduled and baseline.keys() - {"currency", *required, "start_month", "prior_receipts", "sales_plan"}:
+        raise FinDataError("Use only sales_plan, start_month, prior_receipts, opening_cash, currency and monthly_operating_expenses.")
+    if not scheduled and baseline.keys() & {"start_month", "prior_receipts"}:
+        raise FinDataError("A scheduled baseline needs sales_plan.")
+    for field in required:
         if field not in baseline:
             raise FinDataError(f"Baseline is missing required field '{field}'.")
         _dec(baseline[field], field)
     # Refuse unknown keys that look like typos of supported ones, to catch misspelled fields.
-    for key in sorted(set(baseline) - _SUPPORTED_BASELINE_KEYS):
+    for key in sorted(set(baseline) - _SUPPORTED_BASELINE_KEYS) if not scheduled else []:
         match = _similar_to_supported(key)
         if match:
             raise FinDataError(
                 f"Unknown baseline key {key!r} looks like a typo of {match!r}. "
                 f"Supported keys: {', '.join(sorted(_SUPPORTED_BASELINE_KEYS))}."
             )
-    if not 1 <= months <= 36:
+    if type(months) is not int or not 1 <= months <= 36:
         raise FinDataError("months must be between 1 and 36.")
     names: set[str] = set()
     parsed: list[tuple[str, dict[str, Decimal]]] = []
+    allowed = (set(_DRIVERS) - {"revenue_delta_pct", "collect_ar_amount"}) | _SALES_DRIVERS if scheduled else set(_DRIVERS)
     for raw in scenarios:
-        if not isinstance(raw, dict) or raw.keys() - {"name", *_DRIVERS}:
+        if not isinstance(raw, dict) or raw.keys() - {"name", *allowed}:
             raise FinDataError("Each scenario needs a name and supported drivers only.")
         name = str(raw.get("name") or "").strip()
         if not name or name in names:
@@ -140,11 +213,11 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
             if key == "name":
                 continue
             dec = _dec(value, key)
-            if key == "revenue_delta_pct" and dec < Decimal("-100"):
-                raise FinDataError("revenue_delta_pct must be greater than -100.")
+            if key in {"revenue_delta_pct", "volume_delta_pct", "price_delta_pct"} and dec < Decimal("-100"):
+                raise FinDataError(f"{key} must be at least -100.")
             if key == "cut_opex_pct" and dec > Decimal("100"):
                 raise FinDataError("cut_opex_pct must not exceed 100.")
-            if key != "revenue_delta_pct" and dec < 0:
+            if key not in {"revenue_delta_pct", "volume_delta_pct", "price_delta_pct"} and dec < 0:
                 raise FinDataError(f"{key} must be nonnegative.")
             drivers[key] = dec
         # defer_ap_amount requires at least 2 months: month 1 gives relief, month 2 is the
@@ -186,13 +259,19 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
             "first_negative_cash_month": str(first_neg_month) if first_neg_month is not None else None,
         })
     # Build assumption list; add zero-revenue note when applicable.
-    revenue0_check = _dec(baseline["monthly_revenue"], "monthly_revenue")
+    revenue0_check = None if scheduled else _dec(baseline["monthly_revenue"], "monthly_revenue")
     assumptions = [
         "Direct costs change in proportion to revenue; opex is flat except cut_opex_pct and new hires.",
         "collect_ar_amount is received in month 1; defer_ap_amount is deferred from month 1 to month 2.",
         "Capital outlay hits cash (not profit) in month 1; depreciation, financing and tax are outside this model.",
         "Baseline figures must come from validated case facts; this tool does not verify them.",
     ]
+    if scheduled:
+        assumptions[:2] = [
+            "Forecast only. Delivered units earn revenue at the stated price. Direct costs are paid on delivery.",
+            "New sales collect in full after the stated lag plus scenario delay. Prior receipts follow their own schedule.",
+            "Operating expenses are paid monthly. AP deferral moves cash outflow from month one to month two.",
+        ]
     if revenue0_check == Decimal("0"):
         assumptions.insert(0,
             "Pre-revenue baseline (monthly_revenue = 0): direct costs cannot be scaled "
@@ -201,6 +280,7 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
             "if direct costs are volume-driven, supply a positive revenue baseline instead.")
     return {
         "currency": currency, "months": months,
+        **({"forecast_inputs": baseline, "status": "illustrative_forecast"} if scheduled else {}),
         "baseline": base_rows,
         "baseline_profit_total": _money(base_profit_total),
         "scenarios": scenario_results,
@@ -210,7 +290,7 @@ def run_scenarios(baseline: dict[str, Any], scenarios: list[dict[str, Any]], mon
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--baseline", required=True, help="Baseline JSON: currency, opening_cash, monthly_revenue, monthly_direct_costs, monthly_operating_expenses")
+    p.add_argument("--baseline", required=True, help="Baseline JSON using flat monthly amounts or sales_plan with start_month and prior_receipts")
     p.add_argument("--scenarios", required=True, help="JSON list of {name, drivers...} scenarios")
     p.add_argument("--months", type=int, default=3)
     p.add_argument("--out", default="")

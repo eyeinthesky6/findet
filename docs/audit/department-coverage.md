@@ -4,6 +4,56 @@
 
 Keep one installed FinDet skill. Put the investigation decision before the first answer, give every role a concrete test and make missing checks visible on return. Fourteen separate installations would duplicate evidence, permissions and follow-up state.
 
+## Specialist upgrades and remaining proof
+
+**25 December 2026.** Keep one installed FinDet skill. The company owns its books and authority. FinDet reads authorized exports, investigates gaps, checks calculations, prepares options and follows up. [TallyPrime exports](https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/export-data-in-tally/) are a possible input. Keep voucher entry, bookkeeping, payroll execution, portal submissions and payments in the responsible systems. Easier can use the same skill through an authorized host in future. No second package, shared credentials or new access was introduced.
+
+### What earlier research missed
+
+Commit `b805f1d` recorded external finance and close references on 23 November. By 16 December, `2b4162e` already recorded [Open Money approval routing](https://github.com/bankopen/finance-skills/blob/8cbec39ce6c121c8d91cd637e8e09f2ba812e5f4/approval-routing/SKILL.md) and [Anthropic's month-end agent](https://github.com/anthropics/financial-services/blob/18162e3e891fc005e5e44523e392e73a1a202da8/plugins/agent-plugins/month-end-closer/agents/month-end-closer.md). We had used design ideas for shared context and handoffs. The [comparison record](../OSS-EVALUATION-RESULTS.md) and the [blind seasons](2026-12-25-review-seasons.md) answer different questions. A source comparison cannot prove that the installed skill finishes the work. One season missed the separately requested file even though the owner answer passed.
+
+For each future specialist change, identify the existing owner, a competing implementation, the evidence it needs, a failure that should stop the conclusion and an unseen case with a later outcome. Record what was actually run. Recheck the upstream source, maintenance state and license before importing any implementation.
+
+### Integration choice
+
+| Option | Decision and effort |
+| --- | --- |
+| Adapt methods in the existing catalog, playbooks and checks | Adopted. Original instructions and local calculations. One evidence register, workspace, approval policy and installation. No additional provider, subscription or runtime dependency. |
+| Install entire plugins alongside FinDet | Defer. Each host would have to resolve overlapping triggers, role ownership, context, permissions, upgrades and case history. Use an isolated development comparison first. |
+| Copy or depend on upstream code | No code or skill text copied. The [Anthropic plugins](https://github.com/anthropics/knowledge-work-plugins) and [Financial Services](https://github.com/anthropics/financial-services) use Apache 2.0. [Open Money](https://github.com/bankopen/finance-skills) and [Finic](https://github.com/finic-ai/fraud-investigation-skills) use MIT. Pin and inspect each file, license, notices and dependencies before any redistribution. Treat Open Money's draft examples as test ideas. Keep statutory decisions tied to period-specific sources. |
+| Add an ERP, tax engine or a second forecasting platform | Defer. Compare exported synthetic cases with [India Compliance](https://docs.indiacompliance.app/docs/gst-reports/gst_ims), [GSTR-wala](https://github.com/quantavil/gstr-wala) and [openfpa](https://github.com/JeffBrines/openfpa) in development. Keep their state, credentials, actions and dependencies outside the installed skill. No live sandbox or comparative accuracy trial was run here. |
+
+### What each role must show
+
+Every row gained an operational work product, a reason to pause and a peer question in the [catalog](../../references/role-questions.json). The unfinished review displays the active guidance. **Guidance** directs what the agent must investigate. **Check** denotes software validation for the specific part named. A checked exchange verifies structure and cited records. It cannot certify the truth of the reasoning or supply an independent human reviewer.
+
+| Role | External benchmark | Delivered in this increment | Next blind acceptance case |
+| --- | --- | --- | --- |
+| CFO | [CFO Advisor](https://github.com/alirezarezvani/claude-skills/tree/main/c-level-advisor/skills/cfo-advisor) | Check common placeholder decisions. Guidance ranks cash exposure, reversibility, dispute and stop condition. | A profitable expansion causes a missed payroll. Explain which obligation binds and what would change the choice. |
+| Controller | [Close package](https://github.com/anthropics/financial-services/blob/main/plugins/agent-plugins/month-end-closer/agents/month-end-closer.md) | Guidance for opening-to-close reconciliation, exceptions and proposed adjustments. | A late credit changes the month. Reopen the affected tie and preserve the remainder. |
+| Treasury | [Three-statement model](https://github.com/anthropics/financial-services/blob/main/plugins/vertical-plugins/financial-analysis/skills/3-statement-model/SKILL.md) | Check monthly collections and unpaid sales. Guidance separates available balances and dated obligations. | Show a mid-month shortfall hidden by a positive month-end balance using dated evidence. |
+| Payables | [Open Money](https://github.com/bankopen/finance-skills/tree/main/approval-routing) | Guidance on acceptance, previous settlement, cumulative authority and trusted callbacks. | Split requests around an approval limit, a valid exception and a changed beneficiary. Hold affected items only. |
+| Receivables | [Small-business close](https://github.com/anthropics/knowledge-work-plugins/blob/main/small-business/skills/close-month/SKILL.md) | Guidance to roll balances and separate disputes, unapplied receipts, reversals and promises. | Resolve a net payout containing fees and a refund without double-counting the invoice. |
+| Payroll | [Finic linkage](https://github.com/finic-ai/fraud-investigation-skills/blob/main/references/linkage-attributes.md) | Check follow-up measurement consistency. Guidance ties gross-to-net changes to returns and retries. | Explain a legitimate shared account and prevent a duplicate retry after late settlement. |
+| Tax | [India Compliance IMS](https://docs.indiacompliance.app/docs/gst-reports/gst_ims) | Guidance distinguishes book, portal, amendment and eligibility evidence. | An amended document shifts period. Keep treatment open until applicable evidence arrives. No portal changes. |
+| CA and CS | [Open Money](https://github.com/bankopen/finance-skills) | Guidance separates signer, submission, acceptance and subsequent corrections. | A filed return is rejected. Preserve both versions and reopen the responsible follow-up. |
+| Commercial | [CFO Advisor](https://github.com/alirezarezvani/claude-skills/tree/main/c-level-advisor/skills/cfo-advisor) | Check price versus volume sensitivity. Guidance separates discounts, terms and avoidable costs. | A large contract loses contribution after rebates and support. Show the minimum viable quote. |
+| Analytics | [Anthropic Finance](https://github.com/anthropics/knowledge-work-plugins/tree/main/finance) | Guidance on volume, price, mix, new items and unexplained residuals. | Tie the full bridge including discontinued products. Separate allocations from removable cost. |
+| Planning | [openfpa](https://github.com/JeffBrines/openfpa) and [integrated financial models](https://github.com/anthropics/financial-services/blob/main/plugins/vertical-plugins/financial-analysis/skills/3-statement-model/SKILL.md) | Check units, prices, direct costs, late collections, carried sales and scenario cash. | Freeze assumptions, reveal actuals a month later and attribute the miss. Integrated statements remain a gap. |
+| Strategy | [CFO Advisor](https://github.com/alirezarezvani/claude-skills/tree/main/c-level-advisor/skills/cfo-advisor) | Guidance covers business model, capacity, break-even, trial and exit terms. | High demand exceeds the delivery bottleneck. Recommend a bounded pilot or decline with reasons. |
+| Controls | [Process documentation](https://github.com/anthropics/knowledge-work-plugins/blob/main/operations/skills/process-doc/SKILL.md), [audit support](https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/skills/audit-support/SKILL.md) and Finic | Check private SOP structure, source linkage, version retention and distinct test descriptions. | A later batch bypasses an approved check. Trace actual operation, exceptions and owner, then measure impact. |
+| Finance systems | [TallyPrime](https://help.tallysolutions.com/tally-prime/data-exchange-tally-prime/export-data-in-tally/) | Guidance ties source to report by population, value, keys, unit and freshness. | One page disappears while totals look plausible. Isolate affected results and request the missing slice. |
+
+### How to verify and recover
+
+Local checks on the upgrade from `5e664ab` passed 338 focused tests and six subtests across the review, process, replay, instructions and installation paths. A separate final scenario run passed 14 tests including a new check of 5,294 monthly balances over 150 synthetic plans. These runs overlap. No fresh blind season has been credited to this upgrade.
+
+- Run the [SOP example](../../playbooks/process-discovery.md#draft-and-test-a-procedure) and [projection example](../../playbooks/cfo-cashflow-runway.md#model-the-business-before-projecting-revenue). The latter earns INR 480 over three months. A one-month delay turns INR 180 ending cash into a shortfall of INR 120. These are illustrative assumptions.
+- Reproduce with `python -m pytest -q tests/test_review_cycle.py tests/test_finance_review.py tests/test_scenario_plan.py tests/test_finance_department.py`. The copied installation must expose all 14 sets of checks and reproduce the forecast. A missing file, currency-only exchange, obvious non-response or unrelated payroll outcome must fail. A simple alias of the same measure must pass.
+- Existing flat scenarios remain valid. Earlier reviews without a measurement definition stay historical. Recheck the supporting calculation before using them for an outcome. An explicit missing measurement keeps work open. File preservation proves retention, never professional review, approval, execution or effectiveness.
+- To roll back the package, restore the previous matched scripts, references and playbooks through the installer. Keep the workspace and preserved drafts. An older engine cannot evaluate scheduled sales or enforce the new review checks. Do not treat its success as equivalent.
+- Next run the cases above as blind, month-by-month founder questions under the [simulation protocol](../FOUNDER-SIMULATIONS.md). Keep labels, graders and future evidence separate. Require the actual saved deliverable, checked numbers, explicit holds and a remeasurement or documented open item. Never repair the trial agent's answer during scoring.
+
 ## What could slip through
 
 - The [entry guide](../../SKILL.md) named investigations but omitted fraud and suspicious transactions from its description. The folder profiler directed the agent to prepare an answer. A checked answer could still omit an entire line of inquiry.

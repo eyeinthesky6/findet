@@ -15,6 +15,7 @@ import department_reviews
 import quick_answer
 import review_cycle
 import suspicious_leads
+from finmath import FinDataError
 from test_finance_close import _case, _collection_inputs, _profitability_inputs, _run, _write
 
 Row = dict[str, Any]
@@ -214,3 +215,85 @@ def test_batches_continue_without_repeating_failed_work(tmp_path: Path, monkeypa
     assert result["roles"]["payroll"]["gaps"] and not result["next_batch"]
     assert not _run(*args)["runs"]
     assert "cfo" not in department_reviews.state(tmp_path)["reviewed"]
+
+@pytest.mark.parametrize("issue", ["placeholder", "no_reply", "currency_only", "unrelated_metric"])
+def test_substantive_exchange(request_data: Row, issue: str) -> None:
+    data = work()
+    if issue == "placeholder":
+        data["cfo"]["rulings"] = ["Not reviewed."]
+    if issue == "no_reply":
+        data["challenges"][0]["response"] = "Still investigating."
+    if issue == "currency_only":
+        data["roles"]["treasury"]["files"].append("company.csv")
+        data["challenges"][0].update(file="company.csv", reply_file="company.csv")
+    if issue == "unrelated_metric":
+        data["strategy"]["metric"] = "Days outstanding"
+    result = quick_answer.run_unsaved({**request_data, "review": data})
+    assert not result["passed"]
+    assert {"treasury", "payroll", "cfo"} <= set(result["review"]["role_checks"])
+
+
+def test_natural_decision_requests() -> None:
+    assert review_cycle.scope({"question": "Review our finances end to end and find risks."}) == "full"
+    for question in ("Can we close the books?", "Should we hire two developers?", "Can we make payroll?",
+                     "Is it safe to pay the new bank account?"):
+        assert review_cycle.scope({"question": question}) == "decision"
+
+
+@pytest.mark.parametrize("ask", ["Leave me a short note for the manager.",
+                                 "Leave me something the team can use to keep this under control."])
+def test_requested_work_is_part_of_the_review(request_data: Row, ask: str) -> None:
+    result = quick_answer.run_unsaved({**request_data, "review": work(), "question": request_data["question"] + " " + ask})
+    assert not result["passed"] and "deliverables" in str(result["review"]["remaining"])
+
+
+def test_private_note_must_be_preserved_before_signoff(request_data: Row, tmp_path: Path) -> None:
+    request_data["question"] += " Also save a separate manager note."
+    data = work()
+    request_data["review"] = data
+    assert not quick_answer.run_unsaved(request_data)["passed"]
+    preview = quick_answer.run({**request_data, "answer": ""})
+    case = Path(preview["case_dir"])
+    data["deliverables"] = {"Manager note": "../escape.md"}
+    with pytest.raises(FinDataError):
+        quick_answer.run(request_data)
+    data["deliverables"] = {"Manager note": "note.md"}
+    assert not quick_answer.run(request_data)["passed"]
+    note = case / "working" / "deliverables" / "note.md"
+    note.parent.mkdir(exist_ok=True)
+    note.write_text("  ")
+    assert not quick_answer.run(request_data)["passed"]
+    note.write_text("Manager draft. Trace the bank batch before paying.")
+    result = quick_answer.run(request_data)
+    assert result["passed"], result
+    kept = result["review"]["preserved"]["Manager note"]
+    assert kept["status"] == "private_unchecked" and kept["evidence"]
+    note.write_text("Edited")
+    assert (case / kept["file"]).read_text().startswith("Manager draft")
+    root = tmp_path / "workspace"
+    assert review_cycle.handoff(root, "Asha Traders")["reviews"][0]["status"] == "complete"
+    (case / kept["file"]).write_text("Modified private copy")
+    assert review_cycle.handoff(root, "Asha Traders")["reviews"][0]["status"] == "recheck_sources"
+
+
+@pytest.mark.parametrize("change", ["different_label", "different_column", "different_filter"])
+def test_other_amount_cannot_discharge_payroll_review(request_data: Row, tmp_path: Path, change: str) -> None:
+    ref = quick_answer.run({**request_data, "review": work()})["review"]["key"]
+    august = Path(request_data["records"]) / "payroll_2026-08.csv"
+    august.write_text("Date,Emp_Code,Gross_Pay,Travel_Allowance\n2026-08-01,E07,30000,800\n2026-08-01,E08,25000,400\n")
+    data = work()
+    data["roles"]["payroll"]["files"].append(august.name)
+    data["strategy"]["due"] = "2026-09-01"
+    item = request_data["figures"][0]
+    item["from"] = august.name
+    if change == "different_column":
+        item["sum"] = "Travel_Allowance"
+    if change == "different_filter":
+        item["where"] = {"Emp_Code": "E07"}
+    request_data["figures"].append({"label": "Travel", "from": august.name, "sum": "Travel_Allowance"})
+    label = "Travel" if change == "different_label" else "Gross pay"
+    data["outcomes"] = {ref: {"figure": label, "assessment": "Different amount"}}
+    result = quick_answer.run({**request_data, "period": "2026-08", "review": data,
+                               "answer": request_data["answer"].replace("July", "August")})
+    assert not result["passed"] and "same measure" in str(result["review"]["remaining"])
+    assert ref in review_cycle.handoff(tmp_path / "workspace", "Asha Traders")["verify_outcomes"]

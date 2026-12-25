@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import json
 import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -208,3 +209,56 @@ def test_finish_blocks_ungrounded_deliverables_and_archives_legacy_reports(tmp_p
     import hashlib
     digest = hashlib.sha256(legacy.read_bytes()).hexdigest()
     assert (case / "reports" / "history" / f"{digest}.txt").is_file()
+
+
+def test_procedure_draft_keeps_evidence_and_separates_adoption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    case, _ = _save(tmp_path, monkeypatch)
+    evidence = json.loads((case / "evidence-manifest.json").read_text())["evidence"][0]["evidence_id"]
+    spec = {
+        "process": "Supplier payments",
+        "version": "1",
+        "owner": "Controller",
+        "observed": "Register row 3 has different book and payment amounts.",
+        "gap": "Possible partial settlement or missing credit.",
+        "trigger": "Before approving a batch",
+        "steps": [
+            {
+                "role": "Payables",
+                "action": "Match invoice to acceptance and prior payments.",
+                "proof": "the signed match and payment reference."
+            },
+            {
+                "role": "Controller",
+                "action": "Review exceptions before release.",
+                "proof": "the dated decision."
+            }
+        ],
+        "exception": "Pause unmatched lines and refer them to the Controller.",
+        "approval": "Owner to confirm limits and alternate approver.",
+        "normal_test": "Replay a matched line and inspect the retained proof.",
+        "exception_test": "Replay a duplicate and verify the second release stops.",
+        "measure": "Unmatched amount per batch. Baseline pending full export.",
+        "review": "Controller to retest after the next two batches."
+    }
+    source = case / "working" / "procedure.json"
+    source.write_text(json.dumps(spec))
+    cmd: tuple[str, ...] = ("finance_review.py", "draft-sop", "--case-dir", str(case), "--file", str(source))
+    assert _run(*cmd, expected=1)["error"]
+    assert _run(*cmd, "--evidence", "foreign", expected=1)["error"]
+    cmd += ("--evidence", evidence)
+    first = _run(*cmd)
+    assert first["status"] == "private_unchecked" and first["evidence"] == [evidence]
+    saved = (case / first["file"]).read_text(encoding="utf-8")
+    assert "DRAFT FOR REVIEW ONLY" in saved and "duplicate" in saved
+    assert first == _run(*cmd)
+    (case / first["origin"]).write_text("Edits")
+    assert _run(*cmd, expected=1)["error"]
+    spec["version"] = "2"
+    source.write_text(json.dumps(spec))
+    assert _run(*cmd)["file"] != first["file"]
+    assert (case / first["file"]).read_text(encoding="utf-8") == saved
+    spec["steps"] = [{"role": "Controller"}]
+    source.write_text(json.dumps(spec))
+    assert "proof" in _run(*cmd, expected=1)["error"]
+    (tmp_path / "register.csv").write_text("changed")
+    assert "changed" in _run(*cmd, expected=1)["error"]

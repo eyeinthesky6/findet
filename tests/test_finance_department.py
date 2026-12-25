@@ -181,6 +181,18 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Pa
     listing = _run(str(script), "catalog")["roles"]
     roles = _run(str(script), "catalog", *[s for key in listing for s in ("--role", key)])["roles"]
     assert roles.keys() == listing.keys()
+    for field in ("workpaper", "hold_if", "peer_check"):
+        assert len({r["review_guidance"][field] for r in roles.values()}) == len(roles)
+    baseline = tmp_path / "plan.json"
+    baseline.write_text(json.dumps({"opening_cash": "100", "currency": "INR", "monthly_operating_expenses": "20",
+                                   "start_month": "2026-12", "prior_receipts": [0, 0, 0],
+                                   "sales_plan": [{"name": "Jobs", "basis": "Owner estimate", "units": [2, 3, 4],
+                                                   "price": "100", "unit_cost": "40", "lag_months": 1}]}))
+    stress = tmp_path / "stress.json"
+    stress.write_text('[{"name":"Slow","extra_collection_months":1}]')
+    report = _run(str(script.with_name("scenario_plan.py")), "--baseline", baseline, "--scenarios", stress)
+    assert report["baseline"][-1]["cash_end"] == "180.00"
+    assert report["scenarios"][0]["months"][-1]["cash_end"] == "-120.00"
     for key, detail in roles.items():
         assert detail["owner_question"] == listing[key]["owner_question"]
         assert all(detail["review_guidance"][k] for k in (

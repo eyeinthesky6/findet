@@ -58,6 +58,47 @@ Use existing findings, hypotheses and case tasks to keep distinct conclusions av
 - **Process.** Trace the actual steps and responsible roles. Compare them with the applicable policy or a clearly labelled proposed practice. Record where the process failed, what evidence was checked, confidence, why it matters and what remains unknown. A missing export alone cannot prove a bypass. Track a material weakness even when the payment reconciles.
 - **Proposed fix.** Start with the simplest change that would improve the financial outcome. If an existing check already works, retain it. Use [company history](company-history.md) to record the recommendation and retrieve the owner's decision on a later review. If documentation would help, offer a short procedure. When requested, draft the steps, roles, proof, exceptions, review frequency, version and success measure. Leave unknown thresholds for the owner. Test what actually happened after adoption. Obtain separate authority before enabling automation.
 
+## Draft and test a procedure
+
+Start with the actual workflow. Trace a normal transaction and a failure or override from request to outcome. Record roles, elapsed time, systems, independent approvals and evidence locations. Distinguish what someone described from what records demonstrate. Where possible, measure the population, exception rate and value exposed. Never extrapolate a convenience sample.
+
+Write the smallest useful proposed change. Keep the current rule, unknowns and owner decisions visible. Use roles and local references in place of personal details. A team member should be able to walk through the procedure and know when to stop. Include the accountable owner, who performs each step, who must be consulted on exceptions, and who needs the result.
+
+For an evidence-backed draft, use the existing case and registered evidence IDs. Write one private JSON file directly in `working` with the following shape. Replace every example with this company's facts, explicit unknowns or clearly marked proposals.
+
+```json
+{
+  "process": "Supplier payments",
+  "version": "1",
+  "owner": "Controller",
+  "observed": "Register row 3 has different book and payment amounts.",
+  "gap": "Possible partial settlement or missing credit.",
+  "trigger": "Before approving a batch",
+  "steps": [
+    {
+      "role": "Payables",
+      "action": "Match invoice to acceptance and prior payments.",
+      "proof": "the signed match and payment reference."
+    },
+    {
+      "role": "Controller",
+      "action": "Review exceptions before release.",
+      "proof": "the dated decision."
+    }
+  ],
+  "exception": "Pause unmatched lines and refer them to the Controller.",
+  "approval": "Owner to confirm limits and alternate approver.",
+  "normal_test": "Replay a matched line and inspect the retained proof.",
+  "exception_test": "Replay a duplicate and verify the second release stops.",
+  "measure": "Unmatched amount per batch. Baseline pending full export.",
+  "review": "Controller to retest after the next two batches."
+}
+```
+
+Run `finance_review.py draft-sop --case-dir <case> --file working/procedure.json --evidence <id> [<id> ...]`. Read the resulting text. Check every step against the evidence and confirm that the two tests describe distinct paths. A proposed test has no observed result until someone runs it. For a full review include the basename from `origin` in `review.deliverables`. Keep it private. Never send, activate or mark it approved on the strength of a draft.
+
+Use `finance_review.py show --case-dir <case> --kind work` to recover versions. Record approval separately in company history. After adoption, inspect later transactions for bypass, rework, false stops and actual reduction in losses or delay. Reopen the design if the control costs more than the risk warrants.
+
 ## 3. Minimum Viable Truth & Simple/Guided/Advanced Rendering
 
 - **Minimum Viable Truth:** Determine the smallest evidence needed for the active decision (e.g., bank + open AR/AP suffices for immediate liquidity even before full month-end close). Degrade claim precision automatically when inputs are stale or missing (`verified` / `derived` / `forecast` / `assumption` / `stale` / `unknown`).

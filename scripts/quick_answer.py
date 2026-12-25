@@ -260,6 +260,8 @@ def run(request: Row) -> Row:
             if preview_case and not answer.strip() and (cycle["reopened"] or set(request["review"]) - {"scope"} or not cycle["work"]["roles"]):
                 cases.append_journal_entry(preview_case, cycle)
                 about_rules["progress_saved"] = True
+            if preview_case:
+                about_rules["case_dir"] = str(preview_case)
             about_rules["review"] = review_cycle.describe(cycle)
         return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
                 "before_you_answer": _questions(), **({"answer_must": needs} if needs else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
@@ -301,6 +303,8 @@ def run(request: Row) -> Row:
             sha256_file(records / name) != digest for name, digest in cycle["hashes"].items()):
         cycle["status"] = "in_progress"
         cycle["remaining"].append("The evidence changed during the review. Reopen it before signing off.")
+    if cycle and cycle["status"] == "ready":
+        review_cycle.preserve(cycle, case, sources)
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
     working = workspace_write_path(case / "working" / f"answer-{key}.json", within=case)
@@ -373,6 +377,7 @@ def run_unsaved(request: Row) -> Row:
                 os.environ["FINDET_WORKSPACE"] = earlier
     result.pop("saved_file", None)
     result.pop("progress_saved", None)
+    result.pop("case_dir", None)
     if result.get("passed"):
         result |= {"saved": False, "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is, "
                    "and add that nothing was saved."}

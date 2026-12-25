@@ -89,18 +89,18 @@ ROLES = {
                       "A measured change alone cannot establish a cause or the savings achievable by exiting a business line."),
     "planning": Role("Financial planning and analysis", "Compare budgets, business-line returns and forecast assumptions.",
                      ("cash", "budget", "profitability", "working_capital", "forecast"), ("cfo-cashflow-runway.md", "monthly-founder-review.md"),
-                     ("finance_plan.py",)),
+                     ("finance_plan.py", "scenario_plan.py")),
     "strategy": Role("Corporate strategy", "Compare growth, capital allocation and exit choices with the owner's priorities.",
                      ("profitability", "working_capital", "forecast", "asset_continuity"),
                      ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
-                     ("finance_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
+                     ("finance_plan.py", "scenario_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
     "controls": Role("Internal controls and investigation", "Investigate suspicious transactions, fraud risks, leakage and control gaps. Test ordinary explanations and track remediation.",
                      ("supplier_controls", "procurement", "forensics", "bank_patterns", "operational_controls", "asset_continuity",
                       "register", "discrepancies", "completeness"),
                      ("process-discovery.md", "hypothesis-driven-investigation.md", "operational-fraud.md",
                       "connected-evidence-and-public-research.md"),
                      ("verify_checks.py forensics", "verify_checks.py custom-rules", "verify_checks.py check-delta", "propose_hypotheses.py", "money_map.py",
-                      "verify_checks.py operational-review", "finance_decisions.py propose")),
+                      "verify_checks.py operational-review", "finance_review.py draft-sop", "finance_decisions.py propose")),
     "finance-systems": Role("Finance systems and reporting", "Find how finance information flows and check reports against original records.",
                             ("dashboard_review",), ("company-resources.md", "connected-evidence-and-public-research.md", "process-discovery.md"),
                             ("discover.py inspect", "discover.py compare", "map_table.py inspect", "map_table.py map", "profile_manager.py show",
@@ -109,7 +109,8 @@ ROLES = {
 }
 
 
-ACTION_FIELDS = ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
+SPECIALIST_FIELDS = ("workpaper", "hold_if", "peer_check")
+ACTION_FIELDS = (*SPECIALIST_FIELDS, "owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
 
 
 @dataclass(frozen=True)

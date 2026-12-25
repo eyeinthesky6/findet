@@ -14,7 +14,7 @@ import suspicious_leads
 from answer_wording import asks_overall
 from finance_close import open_repairs
 from finance_decisions import FinanceDecisions
-from finance_department import ROLES, catalog
+from finance_department import ROLES, SPECIALIST_FIELDS, catalog
 from finmath import FinDataError, sha256_file
 from state_store import stable_hash
 
@@ -24,7 +24,13 @@ FULL = re.compile(r"\b(?:(?:all|every|each|whole|entire)\s+(?:finance\s+)?depart
                   r"(?:full|complete|comprehensive|company.wide|end.to.end)\s+(?:(?:business|financial|finance|department)\s+)?review"
                   r"|review (?:the )?(?:whole|entire) (?:business|company)|(?:month.end|monthly|quarterly|annual) "
                   r"(?:(?:business|financial|finance) )?(?:review|close))\b", re.I)
-DECISION = re.compile(r"\b(?:should (?:we|i)|can (?:we|i) afford to|do we)\s+(?:expand|borrow|acquire|invest|"
+OUTPUT = re.compile(r"\b(?:save|prepare|write|create|leave|draft|produce)\s+(?:me\s+)?(?:a |an |the )?"
+                    r"(?:(?:separate |standalone |private |draft )+(?:[\w-]+ ){0,3}(?:note|memo|report|sop|procedure|model|forecast|workbook)"
+                    r"|(?:short |brief |reusable )?(?:(?:manager|team) )?(?:note|memo|sop|procedure|checklist|worksheet)"
+                    r"|something (?:my |the |our )?(?:team|manager|staff) can (?:keep |re)?use)\b", re.I)
+PLACEHOLDER = re.compile(r"(?:still investigating|to decide|not (?:yet )?reviewed|under review|to be (?:decided|confirmed|determined)|"
+                         r"pending review|no response|will check|todo|tbd|n/?a)[.! ]*", re.I)
+DECISION = re.compile(r"\b(?:should (?:we|i)|can (?:we|i)(?: afford to)?|do we|is it safe to)\s+(?:expand|borrow|acquire|invest|hire|make payroll|pay (?:the )?new (?:bank|account|beneficiary)|"
                       r"close the (?:month|books)|release (?:the )?(?:payments?|payroll)|buy the business)\b", re.I)
 
 
@@ -32,11 +38,13 @@ def scope(request: Row) -> str:
     question = request["question"]
     if "review" in request and not isinstance(request["review"], dict):
         raise FinDataError("Write review as an object. See references/full-review.md.")
+    if re.search(r"\breview\b.{0,60}\b(?:finances|company|business)\b.{0,45}\b(?:end.to.end|in full)\b", question, re.I):
+        return "full"
     if FULL.search(question) or asks_overall(question) or re.search(
             r"\b(?:where do we stand(?! (?:on|with|regarding))|(?:new|latest) records\b.*\b(?:changed|doing))\b",
             question, re.I):
         return "full"
-    if DECISION.search(question) and "review" not in request:
+    if (DECISION.search(question) or OUTPUT.search(question)) and "review" not in request:
         return "decision"
     if "review" not in request:
         return ""
@@ -51,17 +59,27 @@ def history(root: Path, business: str) -> dict[str, Row]:
     latest: dict[str, Row] = {}
     if not business.strip():
         return latest
-    for _, entry in departments._entries(root, business):
+    locations = {}
+    for case, entry in departments._entries(root, business):
         if entry.get("action") == ACTION and entry.get("key"):
             key = entry["key"]
             if entry["timestamp"] >= latest.get(key, {}).get("timestamp", ""):
                 latest[key] = entry
+                locations[key] = case
+    for key, entry in latest.items():
+        if entry["status"] == "complete" and entry.get("preserved"):
+            case = locations[key]
+            manifest = cases.read_json(case / "evidence-manifest.json")
+            if any(finance_review.locate(case, item, manifest)["status"] != "private_unchecked"
+                   for item in entry["preserved"].values()):
+                entry.update(status="recheck_sources", remaining=["Recheck the preserved deliverable and supporting sources."])
     return latest
 
 
 def pending(latest: dict[str, Row]) -> dict[str, Row]:
     measured = {key for row in latest.values() if row["status"] == "complete"
-                for key, item in row["work"].get("outcomes", {}).items() if item.get("figure")}
+                for key, item in row["work"].get("outcomes", {}).items() if item.get("figure") and item.get("definition")
+                and item["definition"] == latest.get(key, {}).get("work", {}).get("strategy", {}).get("definition")}
     return {k: {"period": e["period"], "currency": e["currency"], **e["work"]["strategy"]}
             for k, e in latest.items() if e["status"] == "complete" and k not in measured}
 
@@ -97,7 +115,38 @@ def inventory(records: Path) -> tuple[dict[str, str], dict[str, list[str]], dict
 
 
 def words(item: Row, *keys: str) -> bool:
-    return all(isinstance(item.get(k), str) and len(item[k].strip().split()) >= 2 for k in keys)
+    return all(isinstance(item.get(k), str) and len(item[k].strip().split()) >= 2
+               and not PLACEHOLDER.fullmatch(" ".join(item[k].split())) for k in keys)
+
+
+def definition(item: Row, known: dict[str, Row], request: Row) -> str:
+    """Compare measurement recipes across periods, allowing a simple display alias."""
+    uses = item.get("uses", [])
+    if len(uses) == 1 and item.get("calc") == uses[0]:
+        return definition(known[uses[0]], known, request)
+    spec = next((f for f in request.get("figures", []) if isinstance(f, dict) and f.get("label") == item["label"]), {})
+    recipe = {k: v for k, v in spec.items() if k not in {"from", "label", "why", "date_column"}}
+    return stable_hash([item["label"].strip().casefold(), item["kind"], item.get("measure"), item.get("taken"),
+                        item.get("calc"), recipe, [definition(known[name], known, request) for name in uses]])
+
+
+def preserve(cycle: Row, case: Path, sources: list[Row]) -> None:
+    """Bind private outputs to this review and its evidence before allowing sign-off."""
+    files = cycle["work"]["deliverables"]
+    if not files:
+        return
+    with cases.dir_lock(case):
+        manifest = cases.read_json(case / "evidence-manifest.json")
+        for purpose, name in files.items():
+            path = finance_review._local(case, case / "working" / "deliverables" / name)
+            if not path.is_file() or not path.stat().st_size or (path.suffix.lower() in {".txt", ".md"} and not path.read_bytes().strip()):
+                cycle["remaining"].append(f"Save {purpose} in working/deliverables/{name}")
+                cycle["status"] = "in_progress"
+                continue
+            receipt = finance_review.keep(case, manifest, path, purpose, [s["evidence_id"] for s in sources])
+            if receipt["status"] != "private_unchecked":
+                raise FinDataError("Recheck the preserved file and sources before completing the review.")
+            cycle.setdefault("preserved", {})[purpose] = receipt
 
 
 def dated(item: Row, period: str) -> bool:
@@ -111,7 +160,7 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
     """Validate the cumulative work. Recommendations are always supplied afresh."""
     mode = scope(request)
     update = request.get("review", {})
-    if not isinstance(update, dict) or set(update) - {"scope", "roles", "leads", "challenges", "strategy", "cfo", "outcomes"}:
+    if not isinstance(update, dict) or set(update) - {"scope", "roles", "leads", "challenges", "strategy", "cfo", "outcomes", "deliverables"}:
         raise FinDataError("See references/full-review.md for the review fields.")
     period = str(request["period"])
     currency = str(request["currency"]).upper()
@@ -130,6 +179,15 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
         if not isinstance(data, dict) or any(not isinstance(item, dict) for item in data.values()):
             raise FinDataError(f"Write review.{field} as an object of named entries.")
         work[field] = {**prior.get(field, {}), **data}
+    files_requested = update.get("deliverables", prior.get("deliverables", {}))
+    if (not isinstance(files_requested, dict) or any(
+            not purpose.strip() or not isinstance(name, str) or not name.strip() or name.startswith((".", "~"))
+            or any(c in name for c in "/\\:") or Path(name).name != name for purpose, name in files_requested.items())
+            or len({n.casefold() for n in files_requested.values()}) != len(files_requested)):
+        raise FinDataError("Map each review.deliverables purpose to a distinct plain filename inside working/deliverables.")
+    work["deliverables"] = files_requested
+    if (OUTPUT.search(request["question"]) and not files_requested) or prior.get("deliverables", {}).keys() - files_requested.keys():
+        remaining.append("List the separate output in review.deliverables and save it in the case under working/deliverables")
     roles = work["roles"]
     if set(roles) - (set(ROLES) - {"cfo"}):
         raise FinDataError("Use department names from the catalog. Put CFO judgment in review.cfo.")
@@ -193,6 +251,8 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
         a, b = x.get("from"), x.get("to")
         if (not isinstance(a, str) or not isinstance(b, str) or a == b or a not in checked or b not in checked or x.get("file") not in checked[a]
                 or x.get("reply_file") not in checked[b] or not words(x, "question", "response")
+                or (x["file"] == x["reply_file"] == request.get("currency_from") and len(hashes) > 1)
+                or (mapped.get(a) and x["file"] not in mapped[a] and mapped.get(b) and x["reply_file"] not in mapped[b])
                 or x["question"].strip() == x["response"].strip() or x.get("result") not in ("upheld", "revised", "disputed")):
             remaining.append(f"Repair challenge {i + 1} with two checked roles, their evidence, question, response and result")
         else:
@@ -203,37 +263,41 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
     strategy = update.get("strategy", {} if changed else prior.get("strategy", {}))
     if not isinstance(strategy, dict):
         raise FinDataError("Write review.strategy as an object.")
+    strategy = dict(strategy)
     work["strategy"] = strategy
     baseline = known.get(str(strategy.get("baseline", "")))
-    if (not words(strategy, "gap", "do_nothing", "trial", "downside") or not strategy.get("metric")
+    if (not words(strategy, "gap", "do_nothing", "trial", "downside") or not isinstance(strategy.get("metric"), str)
+            or strategy["metric"].strip().casefold() != str(strategy.get("baseline")).strip().casefold()
             or not strategy.get("owner") or not dated(strategy, period) or not baseline
             or strategy["do_nothing"] == strategy["trial"]):
-        remaining.append("Compare doing nothing with a reversible trial, using a checked baseline, owner, metric and due date")
+        remaining.append("Compare doing nothing with a reversible trial, using a checked baseline, owner, same metric label and due date")
     elif baseline:
-        strategy.update(value=baseline["result"], kind=baseline["kind"])
+        strategy.update(value=baseline["result"], kind=baseline["kind"], definition=definition(baseline, known, request))
     # An earlier draft of this same answer cannot discharge its own follow-up on retry.
     others = {k: row for k, row in latest.items() if k != key and row["period"][-7:] <= period[-7:]}
     due = {k: v for k, v in pending(others).items() if v["period"][-7:] < period[:7] and v["due"][:7] <= period[-7:]}
     for ref, earlier in due.items():
-        outcome = work["outcomes"].get(ref, {})
+        outcome = dict(work["outcomes"].get(ref, {}))
         actual = known.get(str(outcome.get("figure", "")))
         if (actual and currency == earlier["currency"] and currency not in ("NOT STATED", "UNKNOWN") and words(outcome, "assessment")
-                and actual["kind"] == earlier.get("kind", actual["kind"])
+                and definition(actual, known, request) == earlier.get("definition")
                 and any(f in hashes and latest[ref]["hashes"].get(f) != hashes[f]
                         for leaf in figures._leaves(actual, known)
                         if any(period[:7] <= m <= period[-7:] for m in figures._own_months(leaf))
                         for f in _sources(leaf, records))):
-            outcome.update(actual=actual["result"], baseline=earlier["value"], metric=earlier["metric"])
+            work["outcomes"][ref] = outcome
+            outcome.update(definition=earlier["definition"], actual=actual["result"], baseline=earlier["value"], metric=earlier["metric"])
         elif words(outcome, "missing"):
             work["outcomes"][ref] = {"missing": outcome["missing"]}
         else:
-            remaining.append(f"Check the outcome of {ref} against later evidence or state what is still missing")
+            remaining.append(f"Check the outcome of {ref} using the same measure and filters in later evidence or state what is still missing")
     work["outcomes"] = {k: v for k, v in work["outcomes"].items() if k in due}
     cfo = update.get("cfo", {})
     if conflicts and (not isinstance(cfo, dict) or not isinstance(cfo.get("options"), dict)
                       or any(not words(cfo["options"], ref) for ref in conflicts)):
         remaining.append("Compare each disputed option with finance_decisions.py compare and rule on each ID in cfo.options")
     if (not isinstance(cfo, dict) or not words(cfo, "recommendation", "why", "assumption", "reverse_if")
+            or len({cfo[k].strip().casefold() for k in ("why", "assumption", "reverse_if")}) != 3
             or cfo["recommendation"] not in str(request.get("answer", ""))
             or not isinstance(cfo.get("rulings"), list) or len(cfo["rulings"]) != len(exchanges)
             or not all(words({"r": r}, "r") for r in cfo["rulings"])):
@@ -257,10 +321,15 @@ def describe(entry: Row) -> Row:
     result["not_assessed"] = [n for n in ROLES if n != "cfo" and n not in entry["work"]["roles"]]
     result["complete"] = entry["status"] == "complete"
     if result["complete"]:
-        result.update(recommendation=entry["work"]["cfo"]["recommendation"], follow_up=entry["work"]["strategy"],
+        result.update(preserved=entry.get("preserved", {}), recommendation=entry["work"]["cfo"]["recommendation"], follow_up=entry["work"]["strategy"],
                       outcomes=entry["work"]["outcomes"], execution_authorized=False)
     else:
         roles = catalog([])["roles"]
+        active = set(entry["work"]["roles"]) | {"cfo"}
+        if entry["scope"] == "full":
+            active.update(entry["mapped"])
+        result["role_checks"] = {k: {f: role["review_guidance"][f] for f in SPECIALIST_FIELDS}
+                                 for k, role in catalog(sorted(active))["roles"].items()}
         result.update(files=entry["mapped"], unmapped=entry["unmapped"], leads=entry["leads"], outcomes_due=entry["due"],
                       questions={k: v["owner_question"] for k, v in roles.items() if k != "cfo"},
                       progress=entry["work"], guide="references/full-review.md")

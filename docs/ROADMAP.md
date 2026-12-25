@@ -1,5 +1,16 @@
 # Execution plan and gates
 
+## Specialist depth and consolidation
+
+Continue `feat/complete-finance-review` from `5e664ab`. Keep one FinDet skill,
+existing department catalog, process packs, case journal, financial checks and
+scenario engine. Adapt specialist methods to the current roles, close the
+known review and follow-up gaps, connect process findings to draft procedures
+and add explicit sales and collection drivers. Preserve the flat scenario
+interface. Compare external systems in development. Defer new dependencies,
+posting, filing, live connectors and a second installation in Easier.
+The [role-by-role record](audit/department-coverage.md#specialist-upgrades-and-remaining-proof) separates working checks from specialist guidance. Next test the upgraded package on fresh blind cases, including the requested private file, a bypassed control and delayed customer payments.
+
 ## Complete the review and test it blind
 
 On `feat/complete-finance-review`, reuse the department catalog, file inventory,

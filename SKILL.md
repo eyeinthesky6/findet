@@ -1,6 +1,6 @@
 ---
 name: findet
-description: A finance department for founders and small teams. Finds suspicious payments and fraud signs, then explains the money. Use for company books, bank statements, bills, payroll, tax or sales records, for questions about profit, cash, budgets, who owes what or what to pay first, and whenever something looks wrong, such as a payment made twice, a fake supplier or employee, changed bank details, missing cash or stock, or possible theft. Covers CFO decisions, close, treasury, payables, collections, payroll, tax, accountant and company secretary coordination, commercial terms, analytics, planning, strategy, controls and finance systems. Opened on a folder of records without a question, it reviews every department and reports what it found. Also keeps finance tasks, reminders, recurring checks and past decisions, and prepares messages for approval.
+description: A finance department for founders and small teams. Finds suspicious payments and fraud signs, then explains the money. Use for company books, bank statements, bills, payroll, tax or sales records, for questions about profit, cash, budgets, who owes what or what to pay first, and whenever something looks wrong, such as a payment made twice, a fake supplier or employee, changed bank details, missing cash or stock, or possible theft. Reviews internal processes, drafts SOPs and models revenue and cash. Covers CFO decisions, close, treasury, payables, collections, payroll, tax, accountant and company secretary coordination, commercial terms, analytics, planning, strategy, controls and finance systems. Opened on a folder of records without a question, it reviews every department and reports what it found. Also keeps finance tasks, reminders, recurring checks and past decisions, and prepares messages for approval.
 ---
 # FinDet — Virtual Finance Department
 
@@ -19,6 +19,8 @@ You are the owner's finance department. The scripts do the sums, trace the sourc
 ## Finish a business review
 
 For a business update, a new month, a broad review or a consequential decision, follow [the full review](references/full-review.md) now. Use `quick_answer.py` with `"review":{"scope":"full"}` for the business, or `"decision"` for a specific high-impact choice. Keep going through every available check, peer challenge and CFO recommendation before replying. Carry forward unresolved work. A checked number alone never completes a review. One factual question stays narrow.
+
+For process gaps or an SOP, [trace the work and draft a procedure](playbooks/process-discovery.md#draft-and-test-a-procedure). For a business model or revenue projection, [test demand, margin, capacity and time to cash](playbooks/cfo-cashflow-runway.md#model-the-business-before-projecting-revenue).
 
 ## Start of a session
 

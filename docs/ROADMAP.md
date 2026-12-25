@@ -1,5 +1,28 @@
 # Execution plan and gates
 
+## Tax evidence and future filing boundary
+
+On `feat/complete-finance-review` from `4a909d3`, keep tax and compliance records available
+for investigation. Reuse statutory checks, the existing practitioner-review status
+and case evidence. Carry their limits through quick answers, close reports and
+adviser handoffs. Test matched records, discrepancies, incomplete evidence and
+denied filing actions. Keep all submission functionality out of the current release.
+
+Before any future filing feature, isolate third-party code and test it offline
+with synthetic records. A qualified Chartered Accountant (CA) must independently
+review the entire implementation for each supported jurisdiction, registration,
+form, period and version. Include source mappings, current rules and effective
+dates, exemptions, eligibility, calculations, rounding, amendments, validation,
+rejection, duplicate submission, receipt reconciliation and recovery. Record
+the evidence, unresolved exceptions and signed scope. Changes invalidate the
+affected review. Require the appropriate local practitioner where applicable.
+
+Enabling filing requires a separate product decision and implementation review.
+Require CA review of the exact return and supporting evidence, plus the authorized
+signer's explicit approval for that version and destination, before any future
+submission. Any changed input or payload requires fresh review. No approval,
+configuration setting or scheduled task enables filing in this release.
+
 ## Specialist depth and consolidation
 
 Continue `feat/complete-finance-review` from `5e664ab`. Keep one FinDet skill,

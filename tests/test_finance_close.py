@@ -488,6 +488,9 @@ def test_india_plan_dispatches_operations_controller_tax_and_budget_modules(tmp_
     assert output["report"]["status"] == "reviewed", output["report"]["review"].get("errors")
     assert "1 exact" in output["modules"]["supplier_payments"]["answer"]
     assert "1 exact" in output["modules"]["purchase_gst"]["answer"]
+    assert output["tax_review"]["purpose"] == "investigation_only"
+    assert output["tax_review"]["filing_enabled"] is False
+    assert output["tax_review"]["note"] in review
     assert "1 payroll" in review and "1 bank payout" in review
     assert "Review queue" in review and "INR" in review
     assert "1 trial" not in review and "2 trial" in review

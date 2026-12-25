@@ -23,6 +23,7 @@ import case_manager as cases
 import department_reviews
 import review_cycle
 import tax_position as tax
+from checks.statutory_common import TAX_REVIEW_NOTE, tax_review_scope
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
@@ -246,6 +247,8 @@ def run(request: Row) -> Row:
         about_rules["rule_not_saved"] = (
             f"The owner said '{words}', which sounds like a standing rule, and nothing was saved. Add \"remember\": {{\"short name\": \"the owner's exact words\"}}"
             + (". Use the name of a saved rule to replace it." if rules else "."))
+    if tax.asks_tax(question):
+        about_rules["tax_review"] = tax_review_scope()
     if position:
         about_rules["tax_check"] = [*position.facts, *(f"{detail} This ready figure is left out." for detail in failed.values())]
     elif tax.asks_tax(question):
@@ -269,6 +272,8 @@ def run(request: Row) -> Row:
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
     if not root:
         raise FinDataError("Say where private work may be saved: add --workspace with its full path. For a first review add --no-save, which runs every check and keeps nothing.")
+    if position and TAX_REVIEW_NOTE not in answer:
+        answer = answer.rstrip() + "\n\n" + TAX_REVIEW_NOTE
     text, unknown, placed = figures.render(answer, known, currency)
     notes += figures.naming_notes(found, text, placed)
     split = {f["split"]: [x["label"] for x in found if x.get("split") == f["split"] and x["result"] not in ("0", "0.00")] for f in found if f.get("split")}

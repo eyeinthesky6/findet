@@ -18,6 +18,8 @@ Read `continuation.next` on the agenda, case resume and task updates. It priorit
 - Reopen the agenda for a saved brief. Refresh stale evidence and check the decision before using it. A ready step allows preparation. External execution always requires the applicable authority.
 - After each material result, update the same task and follow the returned continuation. If an unchanged item cannot advance, record the blocker once. Neither a reminder nor a repeated status check counts as progress. When only a future event remains, use an existing approved host trigger or save a clear restart point. Tell the owner when no background check is active.
 
+A reminder can request filing evidence or prompt a CA review. Never schedule, submit or delegate a filing or portal change through a task. Owner approval for an adviser message covers only that message.
+
 Check the premise inside the message too. If filing, sending or payment is uncertain, use conditional wording. For example, “Which export covers June? If you have filed already, please point me to the acknowledgement.” Avoid suggesting that a step happened just because it was due.
 
 For an email draft, give the wording in plain text immediately. Put the record or decision and the request in the subject. Use two to four short lines. Ask for one thing, explain why and give a real deadline or a proposed check time. Do not invent urgency, assume attachments, include unverified amounts or search for an address just to draft. Check evidence of prior resolution. Only open the delivery workflow for an actual send request. Verify the final content, destination, account and approval before sending.

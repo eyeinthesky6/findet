@@ -4,6 +4,16 @@ FinDet keeps universal financial and operational checks (`duplicates`, `matching
 
 ---
 
+## Investigation only
+
+Use tax records to investigate a business problem. Compare the books, supplier or customer documents, delivery records, bank settlements, portal exports, prior returns and later amendments. Check entity, registration, currency, period, document version and coverage first. A difference may reflect timing, a missing export, a reversal or a duplicate. Seek independent evidence before attributing intent or loss.
+
+Give the owner the supported difference, cash potentially exposed, what remains uncertain and the next check. Separate the register calculation from any final liability or recoverable credit. Distinguish calendar dates from verified legal deadlines. A matching record or a completed finance review cannot establish compliance.
+
+For the Chartered Accountant (CA) or appropriate local practitioner, prepare a private exception list with references to the original and amended records, calculation, assumptions, unanswered questions and possible impact. Keep unresolved matters open. Check later corrections, acknowledgements, rejections and settlements against the exact case. A filing receipt can document somebody else's action.
+
+FinDet has no filing authority. Do not generate submission-ready returns, sign, certify, file, amend, upload or take portal actions, including accepting or rejecting invoices. Never route these through email, automation, a browser, another agent or a third-party plugin. This applies even when the owner requests filing or a CA has reviewed the case. Continue the investigation and prepare a private handoff. Sending the handoff separately requires the owner's approval.
+
 ## 1. Entity & Jurisdiction Resolution Rules
 
 1. **Resolve the scope before applying a statutory rule.** Confirm the legal entity, jurisdiction, period and currency. Verify the legal form, tax registration, reporting basis or identifiers when the selected rule depends on them. Use the accounting platform as a source clue when it helps find or interpret a report.

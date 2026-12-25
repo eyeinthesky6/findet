@@ -109,12 +109,12 @@
   },
   "tax": {
     "workpaper": "Reconcile books to the applicable register and portal snapshot by document, period and amendment. For India, separate GST credit exceptions, IMS actions and withholding differences.",
-    "hold_if": "Leave treatment open without jurisdiction, effective rule, current source and eligibility evidence. Keep proposed portal actions in a review queue.",
+    "hold_if": "Keep eligibility and final treatment for practitioner review. Never file, certify, amend or change portal records, even with approval.",
     "peer_check": "Ask Payables for amended invoices and the adviser for the applicable rule and period before treating any credit as usable.",
     "pattern_test": "Trace unmatched credits through supplier amendments, portal period and filing. In India check IMS status and the latest GSTR-2B before treating a gap as lost credit.",
     "handoff": "Prepare the practitioner's exception list by entity, registration and period. Include the original document, latest amendment, unresolved decision and any verified deadline. Share only supported cash implications with Treasury.",
     "decision_test": "Has a later amendment corrected the precise discrepancy? Separate the vendor's statement, the portal record, the filed return and actual payment. Do not infer eligibility or recommend filing from a match alone.",
-    "goal": "Meet applicable deadlines and preserve supported claims and credits.",
+    "goal": "Find tax discrepancies, evidence gaps and possible cash exposure for practitioner review.",
     "tradeoff": "Separate time-critical duties from disputed positions that need practitioner review.",
     "question": "What could affect an upcoming filing, cash obligation or available credit?",
     "investigate": "Confirm entity, jurisdiction, registration and period. Trace invoices and amendments through books, returns, acknowledgements and payment evidence.",
@@ -145,7 +145,7 @@
   },
   "ca-cs": {
     "workpaper": "Build an entity-specific obligation calendar with source, effective date, dependency, signer, adviser question, submission reference and acceptance status.",
-    "hold_if": "Leave completion open if applicability, signing authority, filing acknowledgement or required acceptance cannot be confirmed.",
+    "hold_if": "Keep status unresolved without applicability, signing authority and appropriate evidence of acceptance. Track filings by others. Never sign or submit.",
     "peer_check": "Ask Tax and Controller to tie the submitted version to approved numbers and verify any subsequent rejection or correction.",
     "pattern_test": "Compare the decision date, delegated powers, signed minutes and filing receipt. Check later amendments and distinguish a draft from actual approval.",
     "goal": "Get the right accounting and governance evidence to the responsible adviser before a commitment or deadline.",

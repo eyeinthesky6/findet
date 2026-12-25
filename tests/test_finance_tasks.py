@@ -41,6 +41,13 @@ def _draft(case: Path, task: str = "send") -> dict[str, Any]:
                                                            "subject": "Acceptance", "body": "Please confirm receipt."}))
 
 
+@pytest.mark.parametrize("operation", ["file-return", "amend-return", "submit-tax", "accept-ims"])
+def test_owner_approval_cannot_activate_tax_filing(case: Path, operation: str) -> None:
+    _task(case, "review")
+    ref = _approve(case, {"task_id": "review", "operation": operation})
+    assert "Unknown action" in _tasks(case, "claim", "--approval-ref", ref, expected=2)["error"]
+
+
 def test_wrong_case_board_cannot_accept_new_tasks(case: Path) -> None:
     _task(case, "original")
     board = case / "tasks.json"

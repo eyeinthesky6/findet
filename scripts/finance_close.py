@@ -26,6 +26,7 @@ from case_manager import (
     CaseError, _read_jsonl, append_journal_entry, build_parser as case_parser, check_safe_private_dir, cmd_add_evidence,
     forecast_bank_receipt, read_check_receipt, read_json, resolve_case_store_settings,
 )
+from checks.statutory_common import TAX_REVIEW_NOTE, tax_review_scope
 from finance_decisions import FinanceDecisions, cash_review_key
 from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, sha256_file, workspace_output_path
 from founder_report import render_founder_overview
@@ -917,6 +918,9 @@ class FinanceClose:
         pack: dict[str, Any] = {"status": "running", "scope": self.scope, "company_id": self.company,
                                "file": str(output), "modules": {}, "task_errors": {}, "pending_workstreams": requested.copy()}
 
+        if any(name in TAX_COUNTRIES for name in requested):
+            pack["tax_review"] = tax_review_scope()
+
         def checkpoint() -> None:
             atomic_write_text(output, json.dumps(pack, ensure_ascii=False, indent=2) + "\n")
 
@@ -1077,6 +1081,8 @@ def render_management_pack(pack: dict[str, Any], overview: str = "") -> str:
              f"{cell(pack['scope']['entity_id'])} · {cell(pack['scope']['currency'])}", "",
              "Ready for finance review." if pack["status"] == "ready_for_finance_review" else "The close has open work.", ""]
     brief = pack["cfo_brief"]
+    if pack.get("tax_review") or any(name in TAX_COUNTRIES for name in pack["modules"]):
+        lines.extend([TAX_REVIEW_NOTE, ""])
     if pack["scope"].get("registration_id"):
         lines.extend([f"Filing registration · {cell(pack['scope']['registration_id'])}", ""])
     for name, item in pack["modules"].items():

@@ -1,6 +1,6 @@
 # FinDet — Virtual Finance Department
 
-Ask a finance question and start with one record you already have. FinDet helps founders and finance teams understand cash, reconcile payments, review payroll and taxes, and work through the monthly close. It shows what the records support, proposes the next action, and saves the work so the next session can pick it up.
+Ask a finance question and start with one record you already have. FinDet helps founders and finance teams understand cash, reconcile payments, review payroll and investigate tax discrepancies, and work through the monthly close. It shows what the records support, proposes the next action, and saves the work so the next session can pick it up. FinDet can prepare questions and supporting evidence for your accountant. It cannot certify compliance, file returns or change tax portal records.
 
 [![Python 3.11–3.13](https://img.shields.io/badge/python-3.11--3.13-blue.svg)](https://www.python.org/downloads/)
 [![Agent Skills for Claude Code and Codex](https://img.shields.io/badge/agent%20skills-Claude%20Code%20%26%20Codex-blueviolet.svg)](SKILL.md)

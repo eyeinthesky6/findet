@@ -1780,7 +1780,7 @@ def review_case_deliverables(
         draft_digest = hashlib.sha256(draft_bytes).hexdigest() if finish else ""
         saved_figures = [doc for doc in working_json_docs if doc.get("check") == ANSWER_FIGURES]
         if edited := [doc for doc in saved_figures if doc not in journaled_analysis_docs]:
-            requests = [doc["request"] if isinstance(doc.get("request"), dict) else {} for doc in edited[:3]]
+            requests: list[dict[str, Any]] = [doc["request"] if isinstance(doc.get("request"), dict) else {} for doc in edited[:3]]
             asked = "; ".join(f"'{str(request.get('question') or 'not readable')[:120]}'" for request in requests)
             _add_issue(errors, "figures_changed", f"A saved figures file was edited after it was checked. Run quick_answer.py again for the question {asked}.")
         # Two questions can have the same answer text. The latest run says which question this one belongs to.

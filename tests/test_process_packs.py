@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import SCRIPTS, _case, _run, _scope, _write
 

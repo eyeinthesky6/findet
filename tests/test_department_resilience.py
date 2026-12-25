@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import SCRIPTS, _case, _collection_inputs, _run, _scope, _write
 

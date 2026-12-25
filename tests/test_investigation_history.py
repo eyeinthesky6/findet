@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-import pytest
+from pytest_support import pytest
 
 from test_finance_close import _case, _run, _scope, _write
 

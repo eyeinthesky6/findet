@@ -17,6 +17,12 @@ To repeat, run `discover.py profile --input "<records>"` and `department_reviews
 
 The regression tests exercise changed and removed records, partial reviews, other companies, rejected answers, dated rules, and independent evidence. Start with `tests/test_suspicious_and_departments.py`, `tests/test_department_runs.py`, `tests/test_department_checks.py`, `tests/test_department_defects_two.py`, `tests/test_country_rules.py`, `tests/test_owner_review_defects.py` and `tests/test_full_audit_regressions.py`.
 
+## Additional trial findings
+
+The follow-up uses the same company and review tools. It distinguishes an individual bill from a claim about the whole period, reads dates from a quoted letter, and directs unconfirmed supplier bank changes to payables. The subtotal check asks about a possible omission only when the same rows explain the differences in multiple columns. Confirm the intended scope of the total before making a correction.
+
+See `tests/test_trial_findings.py` for both legitimate cases and cases the reviewer must reject. The table scan cache lasts for one review. A later review reads the records again. The command guide and fraud references describe the matching rules used by the checks.
+
 ## Remaining acceptance
 
 Give a fresh agent an ordinary founder question and only the records available for that month. Resume with later records and grade the saved work independently. Check whether it follows each material lead, preserves earlier findings, involves the CFO when evidence changes a decision and records actual outcomes. Do not supply the expected findings or complete missed work for the agent.

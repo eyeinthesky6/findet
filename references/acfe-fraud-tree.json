@@ -340,7 +340,7 @@
         "weekend_disbursement_cluster"
       ],
       "built_in_lookalike_guards": [
-        "Round-trip flow excludes explicit bank bounces, chargebacks, refunds, and deposit returns; uncorroborated same-amount inflows remain low-confidence anomalies.",
+        "Round-trip checks exclude explicit bank bounces, chargebacks, refunds and deposit returns. A similar amount alone cannot link a receipt to a payment.",
         "Weekend cluster requires >= 3 non-automated weekend transfers totaling >= --weekend-min-total within 30 days, filtering card autopay and NACH/ECS."
       ],
       "required_corroboration": [

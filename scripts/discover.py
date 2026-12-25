@@ -418,6 +418,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
     known = sorted(m for m, n in held.items() if n * 2 > max(held.values()))
     as_at = date(int(known[-1][:4]), int(known[-1][5:]), calendar.monthrange(int(known[-1][:4]), int(known[-1][5:]))[1]) if known else None
     look: list[str] = record_leads.missing_months(beside)
+    wrong_totals: list[str] = []
     for path in paths:
         name = path.relative_to(root).as_posix()
         try:
@@ -496,6 +497,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
         found_here = [*record_leads.repeated_documents(headers, kept), *record_leads.missing_numbers(headers, kept),
                       *record_leads.far_from_budget(headers, kept), *record_leads.same_amount_twice(headers, kept, {} if orders else days_of),
                       *record_leads.broken_balances(headers, kept, days_of), *record_leads.new_payee_account(headers, kept, days_of), *record_leads.unequal_sides(headers, rows)]
+        wrong_totals += [f"{name}: {text}" for text in record_leads.short_totals(headers, rows)]
         due = next((h for h in headers if re.search(r"\bdue\b", answer_rows.words(h), re.I)), "")
         days_due = {int(r["_source_row"]): d for r in kept if due and (d := figures.cell_date(r.get(due), order or usual))}
         # A column named 'Due' can also hold an amount.
@@ -526,7 +528,7 @@ def profile_folder(folder: Path, *, links: int = 12) -> dict[str, Any]:
     suspicious = suspicious_leads.review(tables)
     departments = department_reviews.records_by_department(
         [(t.name, t.headers) for t in tables], [p.relative_to(root).as_posix() for p in beside if p not in covered])
-    leads = [f"{d.text} {trace.text if trace else 'Check whether both should show the same amount, and which is right.'}" for d, trace in figures.differences(root)]
+    leads = wrong_totals + [f"{d.text} {trace.text if trace else 'Check whether both should show the same amount, and which is right.'}" for d, trace in figures.differences(root)]
     shortened = _shorten(files)
     return {"folder": str(root),
             "if_no_question_was_asked": "Do the first review now. Check every applicable role and investigate suspicious transactions even when totals match. See 'Opened without a question' in SKILL.md.",

@@ -13,7 +13,7 @@ import html
 import json
 import re
 import zipfile
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
@@ -45,6 +45,7 @@ from answer_rows import (
     title_unit,
     total_lines,
     words,
+    table_scans,
     trace_difference,
     unit_factor,
 )
@@ -80,7 +81,7 @@ from answer_wording import (
     sum_problems,
     topics,
 )
-from due_dates import dates_in, due_dates, joined
+from due_dates import country_rules, dates_in, due_dates, joined
 from finmath import (
     CURRENCY_CODE_PATTERN,
     FinDataError,
@@ -98,7 +99,7 @@ KINDS = ("amount", "count", "percent", "date")
 Row = dict[str, Any]
 # The date is in the records, but the words beside it match no record. No record contradicts it, so the agent is told and decides.
 # What a sentence means is for the agent to judge. These point at the place to look and refuse nothing.
-_ADVICE = frozenset({"date_beside_other_words", "month_beside_other_words", "name_beside_other_words", "written_in_records", "shown_elsewhere", "assumption_said_nearby"})
+_ADVICE = frozenset({"date_beside_other_words", "month_beside_other_words", "name_beside_other_words", "written_in_records", "shown_elsewhere", "assumption_said_nearby", "part_of_period"})
 _KEYS = {"label", "from", "sheet", "sum", "count", "column", "row", "where", "by", "calc", "assume", "why", "rule",
          "value", "kind", "decimals", "date_order", "gap", "months", "unit", "keep_rows", "quote", "page", "line"}
 # Unpaid leave in a payroll register is not an open list of bills.
@@ -114,7 +115,7 @@ _MONTH_FIRST = re.compile(rf"([A-Za-z]{{3}})[a-z]*\.?\s+(\d{{1,2}}),?\s+(\d{{4}}
 _WORD_NUMBERS = {w: i for i, w in enumerate(
     ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"], 1)}
 # Unit conversions only. Any other number is a figure and needs its own source.
-_CALENDAR_NUMBERS = {Fraction(n) for n in (1, 2, 7, 12, 24, 28, 29, 30, 31, 52, 60, 100, 365, 366)}
+_CALENDAR_NUMBERS = {Fraction(n) for n in (1, 2, 7, 12, 24, 28, 29, 30, 31, 52, 60, 100, 365, 366, 1000)}
 _ASSUMED = re.compile(r"\bassum|\bestimat|\bsuppos|\bforecast|\bexpect|\bif\b", re.I)
 _CHANGE = re.compile(r"\b(?:gr[eo]w\w*|r[io]se\w*|risen|f[ae]ll\w*|drop\w*|increas\w*|decreas\w*|declin\w*|chang\w*|up|down)\b", re.I)
 # Balances, prices and limits hold at a date. They are not totals for a period.
@@ -164,7 +165,13 @@ def real_file(path: Path) -> Path:
 
 
 def _sha(path: Path) -> str:
-    return sha256_file(real_file(path))
+    """The fingerprint of the bytes. Within one calculation or review a file is read once."""
+    path, seen = real_file(path), _LOOK.get()
+    if seen is None:
+        return sha256_file(path)
+    if (key := ("bytes", path)) not in seen:
+        seen[key] = sha256_file(path)
+    return str(seen[key])
 
 
 class Layout(NamedTuple):
@@ -232,7 +239,7 @@ def file_totals(path: Path) -> TotalLines:
     return _total_lines(str(path), _sha(path))
 
 
-_LOOK: ContextVar[dict[Path, Any] | None] = ContextVar("one_look", default=None)
+_LOOK: ContextVar[dict[Any, Any] | None] = ContextVar("one_look", default=None)
 
 
 @contextmanager
@@ -242,9 +249,11 @@ def _one_look() -> Iterator[None]:
         yield
         return
     token = _LOOK.set({})
+    scan_token = table_scans.set(OrderedDict())
     try:
         yield
     finally:
+        table_scans.reset(scan_token)
         _LOOK.reset(token)
 
 
@@ -838,6 +847,11 @@ def _quoted_value(item: Row, quote: str, source: str, currency: str, order: str,
     stated = str(item.get("value") if item.get("value") is not None else "").strip()
     if item.get("kind") == "date":
         days = {d for _, _, d in dates_in(quote, year=year, order=order)}
+        if not days:
+            written = [m[0] for m in _NUMERIC_DATE.finditer(quote)]
+            way = order or date_order(written)
+            ways = [way] if way else ["dmy", "mdy"] if stated else []
+            days = {d for text in written for w in ways if (d := cell_date(text, w))}
         said = {d for _, _, d in dates_in(stated, year=year, order=order)} or ({d} if (d := cell_date(stated, order)) else set())
         if not stated and len(days) == 1 or len(said) == 1 and said <= days:
             return {"value": next(iter(said or days)), "kind": "date"}
@@ -1667,6 +1681,11 @@ def _named_month_problem(entry: Row, leaves: list[Row], sentence: str, beside: M
     return f"comes from {month_words(own)}, not {month_words(beside.months)}. Correct the month beside the amount, or use the records for that month."
 
 
+def _single_document(entry: Row) -> bool:
+    return entry.get("row_count") == 1 and bool(re.search(
+        r"\b(?:bill|invoice|order|receipt|deposit)[_ #.-]*(?:no|number|id|ref)\b", str(entry.get("chosen_by", "")), re.I))
+
+
 def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str], period: str, sentence: str, span: tuple[int, int],
                    alone: bool = False) -> str:
     """Compare the months behind a figure with the month or period the sentence gives it."""
@@ -1688,6 +1707,10 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
         named_refs = [r for r in refs if not r.is_date]
         if found := _named_month_problem(entry, leaves, sentence, attached_months(sentence, *span, named_refs), named_refs, alone):
             return found
+    if entry.get("taken") == "cell" and _single_document(entry) and len(months) > 1:
+        own = _own_months(entry)
+        if own and own < set(months) and (not beside or beside.is_range or claimed_span(sentence)):
+            return f"covers {month_words(own)} only."
     covered = _covered(entry, by_label) if len(months) > 1 or claimed_span(sentence) or beside and beside.is_range else {}
     if not covered or entry.get("assumed"):
         return ""
@@ -1706,6 +1729,20 @@ def _month_problem(entry: Row, by_label: dict[str, Row], periods: dict[str, str]
         return (f"covers {month_words(held) or 'different months for each part'}, but not {month_words(missing)}. Add the missing records, "
                 "name only the months covered, or say in the same sentence which months are missing.")
     return ""
+
+
+def _picked_part(entry: Row, by_label: dict[str, Row], period: str, sentence: str, span: tuple[int, int]) -> str:
+    """The months of rows that were picked on purpose, such as one bill, when the sentence claims no period for them. Otherwise nothing."""
+    months, leaves = months_in(period), [leaf for leaf in _leaves(entry, by_label) if "path" in leaf]
+    own = {m for leaf in leaves for m in _own_months(leaf)}
+    refs = [r for r in fit_years(month_refs(sentence, months), own, months) if not r.is_date]
+    named = {m for r in refs if not r.is_range for m in r.months}
+    beside = attached_months(sentence, *span, refs)
+    if (len(months) < 2 or not own or not own <= set(months) or claimed_span(sentence) or any(r.is_range for r in refs)
+            or beside and not own <= named
+            or not all(_single_document(leaf) or (leaf.get("chosen_by") and own <= named) for leaf in leaves)):
+        return ""
+    return month_words(own)
 
 
 def _month_unsure(entry: Row, by_label: dict[str, Row], periods: dict[str, str], period: str, sentence: str, span: tuple[int, int]) -> bool:
@@ -1761,8 +1798,9 @@ def naming_notes(figures: list[Row], text: str, placed: list[tuple[int, int, str
     for start, _, label in placed:
         sentence = next(s for at, s in reversed(parts) if at <= start)
         if by_label[label]["kind"] != "date" and not label_words(label) & label_words(sentence):
-            notes.append(f"{label}: no word of this name is in the sentence that uses it. Check that the sentence says what the figure is.")
-    return notes
+            notes.append(label)
+    names = ", ".join(dict.fromkeys(notes))
+    return [f"{names}: no word of this name is in the sentence that uses it. Check that the sentence says what the figure is."] if notes else []
 
 
 @_one_look()
@@ -1819,6 +1857,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
             used.append({"raw": m[0], "same": chosen(m.start(), m.end(), same), "span": m.span()})
             left[m.start():m.end()] = " " * (m.end() - m.start())
     used = sorted((u for u in used if u["same"]), key=lambda u: u["span"][0])
+    parts_only: dict[str, str] = {}
     for index, item in enumerate(used):
         raw, same, (start, end) = item["raw"], item["same"], item["span"]
         offset, sentence = place(start)
@@ -1828,7 +1867,9 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
         at = (start - offset, end - offset)
         name = same[0]["label"]
         months_wrong = [_month_problem(f, by_label, periods, doc["period"], sentence, at, not beside) for f in same]
-        if all(months_wrong) and not any(_document_named(f, by_label, sentence, at, months) for f in same):
+        if all(months_wrong) and (picked := _picked_part(same[0], by_label, doc["period"], sentence, at)):
+            parts_only[name] = picked
+        elif all(months_wrong) and not any(_document_named(f, by_label, sentence, at, months) for f in same):
             unsure = any(_month_unsure(f, by_label, periods, doc["period"], sentence, at) for f in same)
             issues.append({"kind": "month_beside_other_words" if unsure else "wrong_month", "raw": raw, "detail": f"'{raw}' ({name}) {months_wrong[0]}"})
         if all(f.get("assumed") for f in same) and not _ASSUMED.search(sentence):
@@ -1849,6 +1890,9 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
             issues.append({"kind": "share_upside_down", "raw": raw, "detail":
                            f"'{raw}' ({name}) is not a share of {shares[0]}. It divides by {', '.join(same[0]['below'])}. Turn the division round, "
                            "or change the sentence."})
+    if parts_only:
+        issues.append({"kind": "part_of_period", "detail": "These amounts come from part of the period: "
+                       + "; ".join(f"{name} ({held})" for name, held in parts_only.items()) + ". Name the month where the owner needs it."})
     outside = [i for i in issues if i["kind"] == "wrong_month"]
     if len(outside) > 2 and (named := sorted({m for i in outside for m in re.findall(r"\b\d{4}-(?:0[1-9]|1[0-2])\b", i["detail"])})) and len(named) > 1:
         issues.append({"kind": "period_too_short", "detail": f"{len(outside)} amounts come from other months. If the question covers them all, set \"period\": "
@@ -1874,7 +1918,7 @@ def review(doc: Row, manifest: Row, text: str, mentions: list[Row]) -> tuple[lis
     for m in re.finditer(r"\b(?:rows?|lines?)\s+\d{1,5}(?:\s*(?:,|and|to|&|-)\s*\d{1,5})*\b", text, re.I):
         if all(1 <= int(n) <= longest for n in re.findall(r"\d+", m[0])):
             left[m.start():m.end()] = " " * len(m[0])
-    issues.extend(_mask_written(text, left, mentions, Path(request["records"]), months))
+    issues.extend(_mask_written(text, left, mentions, Path(request["records"]), months, request.get("country", "")))
     for start, _, label in placed:
         # The name or code that a listed row starts with, such as 'Room 4'.
         name = label.partition(" / ")[2]
@@ -2182,7 +2226,7 @@ def _said(m: re.Match[str], side: str) -> str:
     return f"{m['before']} {m['n']}" if side == "before" else f"{m['n']}{'' if side == 'unit' else ' '}{m[side].strip()}"
 
 
-def _mask_written(text: str, left: list[str], mentions: list[Row], root: Path, months: list[str]) -> list[Row]:
+def _mask_written(text: str, left: list[str], mentions: list[Row], root: Path, months: list[str], country: str = "") -> list[Row]:
     """Accept a number that a record in the folder gives with the same word or unit, and show the agent where it stands."""
     notes: list[Row] = []
     year = int(months[-1][:4]) if months else None
@@ -2197,9 +2241,15 @@ def _mask_written(text: str, left: list[str], mentions: list[Row], root: Path, m
     taken = [m["span"] for m in mentions] + [(a, b) for a, b, _ in dates]
     wanted = {k: m for k, m in _written_keys(text).items() if "".join(left[m.start("n"):m.end("n")]).strip()
               and not any(a < m.end("n") and m.start("n") < b for a, b in taken)}
-    if not wanted:
-        return notes
     done: set[int] = set()
+    official = {str(line["number"]) for line in country_rules(country).get("helplines", [])}
+    for m in wanted.values():
+        prefix = text[max(0, m.start("n") - 60):m.start("n")]
+        if m["n"] in official and re.search(r"\b(?:helpline|hotline|call|dial|phone)(?:\s+(?:on|at|number))?\s*[:#-]?\s*$", prefix, re.I):
+            left[m.start("n"):m.end("n")] = " " * len(m["n"])
+            done.add(m.start("n"))
+    if len(done) == len({m.start("n") for m in wanted.values()}):
+        return notes
     for name, line in _written_lines(root):
         if len(done) == len({m.start("n") for m in wanted.values()}):
             break
@@ -2251,6 +2301,8 @@ def _document_named(f: Row, by_label: dict[str, Row], sentence: str, span: tuple
         return False
     own = {m for leaf in leaves for m in _own_months(leaf)}
     refs = [r for r in month_refs(sentence, months) if not r.is_date]
+    if claimed_span(sentence) or any(r.is_range for r in refs):
+        return False
     if _ASSUMED.search(sentence) and any(set(r.months) & own for r in refs):
         return True
     beside = attached_months(sentence, *span, refs)

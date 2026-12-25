@@ -107,6 +107,13 @@ For earlier decisions use `finance_memory.py recall --case-dir <case> --brief --
 
 ## Read the results of a check
 
+- For a monthly check, include the full authorized orders, goods receipts, approvals and bank changes. Supported checks can use earlier evidence. `earlier_months` counts those rows. Keep them separate from the current month's activity.
+- If you see `supporting_file_not_used`, explain which question remains open and which records would answer it.
+- Before relying on changed bank details, prepare a verification call using a supplier number known before the change. Contact the supplier only with authority.
+- If the latest run no longer reports a finding, check what changed. Keep it open until evidence confirms the outcome.
+- For `tax-crossfile`, use `--einvoice yes` or `--einvoice no` when the records establish applicability. Otherwise provide `--highest-yearly-turnover` if known, or leave the question open.
+- For Indian provident fund and state insurance, use `verify_checks.py india-payroll --payroll-register "<file>"`. Supply `--period YYYY-MM` when the rows omit the pay month.
+
 - `columns_not_recognised` means that part was not checked. Run the `map_table.py` command it shows, confirm the columns and rerun.
 - `probable_matches`, `suggested_matches` and "probably the same bill under another number" are suggestions. Compare the original bill or ask the customer. The item stays open until then.
 - Map more payroll columns when the register has them: basic pay, hourly rate, paid days, joining and leaving dates. With last month's register the check also names people added, missing or paid differently.

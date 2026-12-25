@@ -6,7 +6,7 @@
   "disclaimer": "Strictly India-focused forensic pattern taxonomy grounded in ICAI FAIS 410/510, SA 240, Companies Act 2013 Sec 143(12), CGST Act, and Income-tax Act 1961. Markers guide independent corroboration and never establish legal intent.",
   "pattern_tiers": {
     "active_concealment_or_siphoning_indicator": {
-      "label": "Active Concealment / Siphoning Indicator",
+      "label": "Pattern that can hide a payment",
       "objective_criteria": "Structural track-covering, threshold smurfing, rapid pass-through fund drain, quarter-end reversal washing, category drift, identity overlap, or >=3 distinct check kinds across >=2 check families converging on one counterparty.",
       "does_not_assert": "Personal culpability or legal mens rea (evaluate under ICAI FAIS 510 & Companies Act Sec 143(12) only after independent corroboration)."
     },
@@ -77,7 +77,7 @@
     },
     {
       "id": "pass_through_layering_and_siphoning",
-      "title": "High-Velocity Pass-Through Layering & Rapid Siphoning",
+      "title": "Money passed on soon after it arrived",
       "pattern_tier": "active_concealment_or_siphoning_indicator",
       "india_regulatory_context": [
         "ICAI FAIS 410/510 fund-trail tracing",

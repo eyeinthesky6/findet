@@ -211,7 +211,9 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
         remaining.append("Compare doing nothing with a reversible trial, using a checked baseline, owner, metric and due date")
     elif baseline:
         strategy.update(value=baseline["result"], kind=baseline["kind"])
-    due = {k: v for k, v in pending(latest).items() if v["period"][-7:] < period[:7] and v["due"][:7] <= period[-7:]}
+    # An earlier draft of this same answer cannot discharge its own follow-up on retry.
+    others = {k: row for k, row in latest.items() if k != key and row["period"][-7:] <= period[-7:]}
+    due = {k: v for k, v in pending(others).items() if v["period"][-7:] < period[:7] and v["due"][:7] <= period[-7:]}
     for ref, earlier in due.items():
         outcome = work["outcomes"].get(ref, {})
         actual = known.get(str(outcome.get("figure", "")))

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -127,6 +129,9 @@ def test_measure_only_later_evidence_and_keep_unknowns_open(request_data: Row, t
     assert result["passed"], result.get("fix_all_of_these")
     assert result["review"]["outcomes"][ref]["actual"] == "55000.00"
     assert ref not in review_cycle.handoff(root, "Asha Traders")["verify_outcomes"]
+    retry = quick_answer.run({**request_data, "review": review})
+    assert retry["passed"] and retry["review"]["outcomes"] == result["review"]["outcomes"]
+    assert ref not in review_cycle.handoff(root, "Asha Traders")["verify_outcomes"]
 
 
 def test_unresolved_lead_and_stale_peer_reply_prevent_final(request_data: Row, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -175,6 +180,23 @@ def test_evaluator_refuses_changed_sources_or_missing_peer_reply(request_data: R
     assert not inspect_firm(tmp_path, originals)["reviews"]["2026-07"]["challenge_evidence"]
     (folder / "bank.csv").write_text("Changed source")
     assert inspect_firm(tmp_path, originals)["changed_originals"] == ["bank.csv"]
+
+
+def test_duplicate_workspace_prefix_recovers_only_the_missing_alias(request_data: Row, tmp_path: Path) -> None:
+    assert quick_answer.run({**request_data, "review": work()})["passed"]
+    root = tmp_path / "workspace"
+    db = root / ".findet-memory" / "index.sqlite3"
+    with closing(sqlite3.connect(db)) as conn, conn:
+        name, case_id = conn.execute("SELECT path,case_id FROM cases").fetchone()
+        conn.execute("INSERT INTO cases SELECT 'workspace/' || path,case_id,company_id,business,period,store,scope,created_at FROM cases")
+    before = db.read_bytes()
+    args = ("finance_operations.py", "next", "--brief", "--case-id", case_id)
+    result = _run(*args)
+    assert result["index_status"] == "temporary_from_journal"
+    assert result["handoff"]["department_history"]["owner_review"]["reviews"][0]["status"] == "complete"
+    assert db.read_bytes() == before
+    (root / "workspace" / name).mkdir(parents=True)
+    assert "Select one indexed case" in _run(*args, expected=2)["error"]
 
 
 def test_batches_continue_without_repeating_failed_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -94,6 +94,37 @@ def _owner_key(row: dict[str, Any]) -> tuple[Any, ...]:
     return ("business", company_name_key(business), folder.parent.as_posix())
 
 
+def _duplicate_workspace_prefix(root: Path, directory: list[dict[str, Any]]) -> list[Path]:
+    """Rebuild only an exact missing alias of an ordinary case after a workspace move."""
+    if len({r["case_id"] for r in directory}) == len(directory):
+        return []
+    paths = {r["path"]: r for r in directory}
+    canonical = []
+    for row in directory:
+        if row["company_id"] or row["store"] or row["scope"]:
+            return []
+        name = row["path"]
+        relative = PurePosixPath(name)
+        if relative.parent.as_posix() in ("findet-cases", ".findet-cases"):
+            canonical.append(_local(root / name, root))
+            continue
+        original = name.removeprefix(root.name + "/")
+        if (name == original or original not in paths or paths[original] != {**row, "path": original}
+                or PurePosixPath(original).parent.as_posix() not in ("findet-cases", ".findet-cases")):
+            return []
+        alias = _local(root / name, root)
+        try:
+            alias.lstat()
+        except FileNotFoundError:
+            continue
+        return []  # A second real directory must remain ambiguous.
+    if len(canonical) == len(directory) or set(canonical) != set(default_cases(root)):
+        return []
+    if len({_owner_key(paths[p.relative_to(root).as_posix()]) for p in canonical}) != 1:
+        return []
+    return canonical
+
+
 def _open_work(root: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
     """How much is still open for one business, so that an overdue task is seen before the choice is made."""
     tasks = []
@@ -608,6 +639,10 @@ class FinanceOperations:
         if offset < 0 or (workflow and case_id):
             raise FinDataError("Use a nonnegative offset and either a case or a workflow.")
         directory = case_directory(self.root, company_id)
+        if not (recover or workflow or company_id) and (originals := _duplicate_workspace_prefix(self.root, directory)):
+            with journal_view(self.root, originals):
+                restored = self.context(case_id=case_id, offset=offset, brief=brief, focus=focus, topic_offset=topic_offset)
+            return {**restored, "index_status": "temporary_from_journal"}
         if not (workflow or company_id or case_id):
             indexed = {self.root / row["path"] for row in directory}
             if any(case not in indexed for case in default_cases(self.root)):

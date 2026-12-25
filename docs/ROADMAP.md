@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Company-specific review timing
+
+On `feat/department-coverage` from `a36c31b` reuse recurring interval parsing and saved check receipts. Guide agents to choose review frequency from company risk and data availability, test mixed intervals after restart and preserve existing scheduling approvals.
+
 ## Progressive department reviews and business improvements
 
 On `feat/department-coverage` from `4025a90` extend the existing coverage scan and receipts to resume bounded batches, include the native bank-pattern review, and separate opportunities from check dates. Reuse scoped company memory for proposals and outcomes, preserve old approvals and test restarts, empty inputs, defects and company boundaries. Leave actual business changes with the authorized owner.

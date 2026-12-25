@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from uuid import uuid4
@@ -522,7 +523,18 @@ def _saved_output(path: str, digest: str, root: Path) -> Path:
     return target
 
 
+def review_intervals(values: list[str]) -> dict[str, int]:
+    intervals = {}
+    for raw in values:
+        name, _, days = raw.partition("=")
+        if name in intervals or not re.fullmatch("[0-9]{1,4}", days):
+            raise FinDataError("Use one --review-every NAME=DAYS per interval.")
+        intervals[name] = int(days)
+    return intervals
+
+
 def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int | None = None,
+                   overrides: dict[str, int] | None = None,
                    keys: dict[str, list[str]] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Keep the latest attempt and last intact check separately for each role and stream."""
     now = datetime.now(timezone.utc)
@@ -568,7 +580,7 @@ def _check_history(case: Path, company: str, scope: dict[str, Any], *, days: int
                        or review.get("warnings") or doc.get("task_errors"))
         for name in names:
             roles = [key for key, role in doc["roles"].items() if key in ROLES and name in role["workstreams"]]
-            interval = days if days is not None else doc.get("review_days", {}).get(name, 30)
+            interval = (overrides or {}).get(name, days if days is not None else doc.get("review_days", {}).get(name, 30))
             current: dict[str, Any] = {**attempt, "receipt": str(path), "roles": roles, "review_days": interval}
             latest.setdefault(name, current)
             for role in roles:
@@ -711,16 +723,22 @@ def department_history(case: Path, company: str, scope: dict[str, Any], *,
                      "Check coverage with the current plan for changed evidence and work still due.")}
 
 
-def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
+def coverage(close: FinanceClose, days: int | None, overrides: dict[str, int] | None = None) -> dict[str, Any]:
     """Inspect every role, but execute only checks with a confirmed plan on request."""
     if days is not None and not 1 <= days <= (datetime.max.date() - datetime.now(timezone.utc).date()).days:
         raise FinDataError("Choose a positive review interval in days.")
+    overrides = overrides or {}
+    if days is not None and overrides:
+        raise FinDataError("Choose either a common --days interval or individual --review-every checks.")
+    for name, interval in overrides.items():
+        if name not in close.modules or not 1 <= interval <= 3650:
+            raise FinDataError("Choose a mapped check and 1 to 3650 days for --review-every CHECK=DAYS.")
     close.review_keys = {}
     items: dict[str, Any] = {}
     for name in WORKSTREAMS:
         planned_cash = items.get("cash", {}).get("status") == "inputs_present"
         items[name] = close.assess_workstream(name, preview=True, planned_cash=planned_cash)
-    latest, history = _check_history(close.case, close.company, close.scope, days=days, keys=close.review_keys)
+    latest, history = _check_history(close.case, close.company, close.scope, days=days, overrides=overrides, keys=close.review_keys)
     due: set[str] = set()
     roles: dict[str, Any] = {}
     for name, item in items.items():
@@ -767,9 +785,13 @@ def coverage(close: FinanceClose, days: int | None) -> dict[str, Any]:
         items["bank_patterns"].update(confirm_inputs_from=["cash.bank_statements"],
                                      next_check="Confirm scoped posted rows, sign convention and return coverage separately.")
     intervals = {name: items[name].get("review_days", days or 30) for name in close.modules}
+    intervals.update(overrides)
     values = set(intervals.values())
     return {"company_id": close.company, "scope": close.scope, "roles": roles, "review_days": intervals,
             "days": next(iter(values), days or 30) if len(values) <= 1 else None,
+            "interval_guidance": ("Use 30 days only as a fallback. Set --review-every CHECK=DAYS to fit the business cycle, "
+                                  "data freshness, financial health, owner priorities and task criticality. "
+                                  "Review urgent changes now. This does not schedule work."),
             "improvements": _improvements(close.case, roles, checks=items),
             "repair_first": sorted(name for name, item in latest.items() if item["state"] == "repair_first"),
             "run_modules": close.workstreams(list(due)) if due else [], "workstreams": items}
@@ -807,7 +829,9 @@ def main(argv: list[str] | None = None) -> int:
     scan = sub.add_parser("coverage", help="Find checks due across roles for one scoped monthly case.")
     scan.add_argument("--case-dir", type=Path, required=True)
     scan.add_argument("--plan", type=Path, required=True)
-    scan.add_argument("--days", type=int, help="Review interval for this run. Defaults to the saved interval or 30 days.")
+    scan.add_argument("--days", type=int, help="Override all intervals for this review. Otherwise use saved intervals or 30 days.")
+    scan.add_argument("--review-every", action="append", default=[], metavar="CHECK=DAYS",
+                      help="Set a mapped check's interval by risk and data availability. Repeat for other checks.")
     scan.add_argument("--batch-size", type=int, help="Limit due checks in this pass, plus any required cash check.")
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
     history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
@@ -855,14 +879,15 @@ def main(argv: list[str] | None = None) -> int:
             result = department_history(close.case, close.company, close.scope, brief=args.brief, roles=args.role)
         elif args.command == "coverage":
             close = FinanceClose(args.case_dir, args.plan)
-            result = coverage(close, args.days)
+            overrides = review_intervals(args.review_every)
+            result = coverage(close, args.days, overrides)
             batch = result["run_modules"] if args.batch_size is None else _batch(result, args.batch_size)
             result["next_batch"] = batch
             if args.run_due and batch:
                 intervals = {name: result["review_days"][name] for name in batch}
                 executed = department(close, [], batch, preview=False, review_days=intervals)
                 result["run"] = _receipt_index(executed)
-                after = coverage(FinanceClose(args.case_dir, args.plan), args.days)
+                after = coverage(FinanceClose(args.case_dir, args.plan), args.days, overrides)
                 result["remaining"] = after["run_modules"]
                 result["next_batch"] = after["run_modules"] if args.batch_size is None else _batch(after, args.batch_size)
                 result["improvements"] = after["improvements"]

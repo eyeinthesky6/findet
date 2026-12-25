@@ -128,3 +128,27 @@ def test_copy_install_loads_cards_independently(tmp_path: Path) -> None:
     roles = _run(script, "catalog", "--role", "treasury", "--role", "planning")["roles"]
     assert roles["treasury"]["example_hypothesis"] is None
     assert roles["planning"]["example_hypothesis"] == ideas["planning"]
+
+
+def test_company_intervals_are_selective_and_survive_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    period = "2026-04"
+    case = _case(tmp_path, period)
+    plan = _write(tmp_path / "plan.json", {"modules": {
+        "collections": {"inputs": _collection_inputs(tmp_path, period)},
+        "profitability": {"inputs": _profitability_inputs(tmp_path, period)},
+    }})
+    args = ("finance_department.py", "coverage", "--case-dir", case, "--plan", plan)
+    mixed = ("--review-every", "collections=3", "--review-every", "profitability=90")
+    preview = _run(*args, *mixed)
+    assert preview["days"] is None and "financial health" in preview["interval_guidance"]
+    assert _run(*args)["days"] == 30
+    assert not _run(*args, *mixed, "--run-due")["remaining"]
+    saved = {"collections": 3, "profitability": 90}
+    assert _run(*args)["review_days"] == saved
+    fast = _run(*args, "--review-every", "collections=1")
+    assert fast["review_days"] == {**saved, "collections": 1}
+    assert fast["workstreams"]["collections"]["next_due_at"] < _run(*args)["workstreams"]["collections"]["next_due_at"]
+    assert _run(*args)["review_days"] == saved
+    for bad in [("--days", "7"), ("--review-every", "payroll=5"), ("--review-every", "collections=1")]:
+        assert "error" in _run(*args, *mixed, *bad, expected=2)

@@ -35,7 +35,7 @@ from case_manager import (
 from checks import CASH_TIMING_REVISION
 from finance_close import EXPLICIT_MODULES, TAX_COUNTRIES, WORKSTREAMS, FinanceClose, _object, _only_keys, _period_bounds, _run
 from finance_decisions import FinanceDecisions
-from finance_department import OBJECTIVES, ROLES, department, department_history, inquiry_fields, question_arguments, selected_checks
+from finance_department import OBJECTIVES, ROLES, department, department_history, inquiry_fields, question_arguments, review_intervals, selected_checks
 from finmath import FinDataError, atomic_write_text, configured_workspace, sha256_file, workspace_write_path
 from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
@@ -123,16 +123,6 @@ def _selected(roles: list[str], modules: list[str]) -> set[str]:
     if roles and set(modules) - workstreams:
         raise FinDataError("Choose workstreams belonging to the approved roles.")
     return set(modules) or (workstreams or set(WORKSTREAMS)) - EXPLICIT_MODULES.keys()
-
-
-def _review_intervals(values: list[str]) -> dict[str, int]:
-    intervals = {}
-    for raw in values:
-        name, _, days = raw.partition("=")
-        if name in intervals or not re.fullmatch("[0-9]{1,4}", days):
-            raise FinDataError("Use one --review-every ROLE=DAYS or WORKSTREAM=DAYS per interval.")
-        intervals[name] = int(days)
-    return intervals
 
 
 def _review_days(intervals: dict[str, int], roles: list[str], modules: list[str], country: str) -> dict[str, int]:
@@ -1187,7 +1177,8 @@ def main(argv: list[str] | None = None) -> int:
     proposal.add_argument("--objective", choices=tuple(OBJECTIVES), action="append", default=[])
     question_arguments(proposal)
     proposal.add_argument("--reuse-plan", action="store_true", help="Include the anchor month's relative input mapping in the approval.")
-    proposal.add_argument("--review-every", action="append", default=[], metavar="ROLE_OR_MODULE=DAYS")
+    proposal.add_argument("--review-every", action="append", default=[], metavar="ROLE_OR_MODULE=DAYS",
+                          help="Propose intervals based on company risk, fresh data and owner priorities. Requires approval.")
     proposal.add_argument("--interval-minutes", type=int, required=True)
     proposal.add_argument("--on-change", action="store_true", help="Also check after approved local exports arrive.")
     enroll = sub.add_parser("enroll", help="Enable a workflow using its case's matching user approval.")
@@ -1237,7 +1228,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "prepare":
             result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes,
                                  args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)),
-                                 _review_intervals(args.review_every))
+                                 review_intervals(args.review_every))
         elif args.command == "enroll":
             result = operations.enroll(args.case_dir, args.approval_ref)
         elif args.command == "pause":

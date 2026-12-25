@@ -28,7 +28,7 @@ from case_manager import (
 )
 from checks.gst_reconcile import load_gstr2b_records
 from finance_decisions import FinanceDecisions, cash_review_key
-from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, workspace_output_path
+from finmath import FinDataError, atomic_write_text, fmt_report_amount, load_records, parse_decimal, sha256_file, workspace_output_path
 from founder_report import render_founder_overview
 from incidents import active_finding
 from jurisdictions import normalize_review_scope, review_scope_match
@@ -359,6 +359,7 @@ class FinanceClose:
         self.write_args = ["--allow-non-private-dir"] if meta.get("allow_non_private_dir") else []
         self.receipts: dict[str, Path] = {}
         self.completed: dict[str, Path] = {}
+        self.review_keys: dict[str, list[str]] | None = None
 
     def draft_outlook(self, snapshot: str | None) -> dict[str, Any]:
         if not snapshot:
@@ -483,7 +484,7 @@ class FinanceClose:
         # A register alone supports salary arithmetic. The payroll check keeps disbursement open.
         missing = [key for key in spec.required if key not in raw_files]
         register_only = name == "payroll" and missing == ["bank_payments"]
-        if missing and (preview or not register_only):
+        if missing and (not register_only or (preview and self.review_keys is None)):
             return {"status": "waiting_for_evidence", "missing": missing}
         files = self._files(raw_files, spec.required + spec.optional)
         options = _object(config.get("options", {}), f"{name} options")
@@ -529,11 +530,22 @@ class FinanceClose:
                 self._require_rows(files["open_invoices"][0])
             flags.extend(("--cash-register", str(self.completed["cash"])))
             use_scoped_command = False
-        if name == "forecast" and not using_register and not files:
-            if preview and planned_cash:
-                return {"status": "depends_on", "workstream": "cash"}
+        depends_on_cash = preview and planned_cash and name == "forecast" and "input" not in files
+        if name == "forecast" and not using_register and not files and not depends_on_cash:
             return {"status": "waiting_for_evidence", "any_of": ["cash", "input", "open_invoices"]}
+        if self.review_keys is not None:
+            # Bind each account's settings and authorized source bytes before execution.
+            sources = {field: [(str(path), sha256_file(path)) for path in paths] for field, paths in files.items()}
+            binding: list[Any] = [config, sources]
+            if name == "controller" or (name == "forecast" and "input" not in files):
+                binding.append(self.review_keys.get("cash", []))
+            digest = hashlib.sha256(json.dumps(binding, sort_keys=True, default=str).encode()).hexdigest()
+            self.review_keys.setdefault(name, []).append(digest)
         if preview:
+            if depends_on_cash:
+                return {"status": "depends_on", "workstream": "cash"}
+            if register_only:
+                return {"status": "waiting_for_evidence", "missing": missing, "partial_check": "payroll_register"}
             return {"status": "inputs_present"}
         if use_scoped_command:
             flags.extend(("--scope-json", json.dumps({**scope, **periods})))

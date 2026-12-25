@@ -19,9 +19,10 @@ Work from the records. Answer the owner's question first. Use this list to check
 - Money owed to us (receivables): Who owes what, how late, is it disputed, and are receipts under the right customer? List everyone asked about.
 - Payroll: Do pay, days, overtime and deductions follow the stated rules? What is owed to staff and to the authorities?
 - Tax and filings: Which period, what amount, what date, and which claims lack support? What must the adviser confirm?
+- CA/CS coordination: Which decision, filing or reply is due? Who has authority and what proves approval or submission?
 - Prices and contracts (commercial): What does each customer, product or contract earn after its own costs? Are we billing what the contract says?
 - Analysis: Is the comparison like for like? What explains the change, and what else could?
 - Planning: What are the assumptions? What if the main one is worse? Compare with actual results.
 - Big choices (strategy): What are the options, including doing nothing? Cost, cash effect, risk, and what would change the advice?
-- Controls: Who can create, approve and pay? What got through, and what simple check would stop it?
+- Controls and investigation: Who can create, approve and pay? Which money movements still look unusual after matching? Check splits, changes of beneficiary, unexpected reversals and shared accounts against ordinary explanations and independent proof. What would prevent a repeat?
 - Finance systems: Do the exports agree with each other? What is missing, retyped or out of date?

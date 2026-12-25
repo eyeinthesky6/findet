@@ -1,5 +1,7 @@
 # FinDet CLI Decision & Routing Guide
 
+For a broad India monthly review, `finance_department.py coverage --case-dir <case> --plan <plan.json>` shows all roles, mapped checks due and evidence gaps. Add `--days <days>` to set recency. Add `--run-due` only for an authorized run of the mapped checks. Read the [coverage workflow](../playbooks/finance-department.md#check-coverage-and-investigate-gaps) for other jurisdictions and unmapped records.
+
 For grouped counts, comparisons and private follow-ups use [transaction review](../playbooks/transaction-review.md). Run `transaction_review.py --help` to inspect the available operations.
 
 For a disputed recommendation or process change, [compare decisions and prepare an evidence-linked proposal](../playbooks/company-history.md#save-useful-financial-knowledge). Use `finance_decisions.py compare` for the latest position and `finance_memory.py note --kind proposal` with ordered steps for a text document.

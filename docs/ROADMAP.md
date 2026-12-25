@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Department coverage and suspicious transactions
+
+On `feat/department-coverage` from `d9f8189`, reuse the role catalog, case journal, close runner and investigation playbooks. Show due, incomplete and unavailable checks per role. Test a first review, changed evidence, a fresh process and a suspicious payment alongside an ordinary explanation. Preserve historical receipts and recheck work without a verifiable input history. Keep company rules private. Leave scheduled scopes and external actions under their existing approvals. See the [package comparison](audit/department-coverage.md).
+
 ## Owner outcomes and repeatability
 
 The [Business Bench founder trial](audit/2026-12-17_business-bench.md) on `codex/finance-simulator-plan` tested FinDet `fa3e980`. Codex played the founder across three invoice deliveries and a read-only return. Repeat on an unseen seed with private storage from the start, explicit date sources and measured retries. Keep simulators in [development only](FOUNDER-SIMULATIONS.md).

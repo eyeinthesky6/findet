@@ -182,7 +182,10 @@ def test_a_first_review_needs_no_workspace_and_keeps_nothing(tmp_path: Path, mon
     monkeypatch.delenv("FINDET_WORKSPACE", raising=False)
     records = tmp_path / "records"
     workbook(records / "Sales.xlsx", {"Sales": TITLES + SALES})
-    assert "first review" in discover.profile_folder(records)["if_no_question_was_asked"]
+    profile = discover.profile_folder(records)
+    assert "first review" in profile["if_no_question_was_asked"]
+    assert "suspicious transactions" in profile["if_no_question_was_asked"]
+    assert profile["next"].index("finance-department.md") < profile["next"].index("quick_answer.py")
     assert finance_operations.main(["next", "--brief"]) == 0
     assert "Do not ask for a workspace first" in json.loads(capsys.readouterr().out)["next"]
     assert finance_operations.main(["next", "--advance"]) != 0

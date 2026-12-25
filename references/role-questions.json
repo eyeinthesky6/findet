@@ -1,5 +1,6 @@
 {
   "cfo": {
+    "pattern_test": "Reconcile spendable cash to restricted funds, overdue obligations and post-close reversals. Check timing before relying on a temporary balance.",
     "handoff": "Bring together what each option protects, who disagrees, the owner's conditions and the earliest decision date. Give the affected teams one next step each. Escalate only the trade-off that needs the owner.",
     "decision_test": "Would the recommendation survive a lost order or a late receipt? If the constraint clears, explain whether to proceed now and what flexibility the owner gives up.",
     "goal": "Allocate scarce cash and attention to the owner's priorities while meeting binding obligations.",
@@ -14,6 +15,7 @@
     "verify_outcome": "Revisit the choice when written terms or a bank posting changes the position. Check the commitment was met."
   },
   "controller": {
+    "pattern_test": "Trace late manual journals and early reversals to preparer, approval and the next period. Check routine accruals against their schedule.",
     "handoff": "Give the owner a usable result for the unaffected business and a short adjustment schedule for disputed items. Tell Planning which margin or trend could change and Treasury which receipts are restricted.",
     "decision_test": "For an advance, check who owes whom, refund terms and performance by cutoff. Test a later delivery or reversal before treating the receipt as earned or proposing another adjustment.",
     "goal": "Give management reliable results in time for the decision.",
@@ -28,6 +30,7 @@
     "verify_outcome": "Check the approved adjustment, next reversal and updated statement against the source. Preserve both versions."
   },
   "treasury": {
+    "pattern_test": "Match rapid onward transfers to beneficiary history, purpose and bank settlement. Separate own-account sweeps, refunds and reversals.",
     "handoff": "Give the owner a dated funding choice and fallback. Ask Receivables for actual clearing dates and Payables for agreed terms. Tell Strategy exactly when a commitment becomes affordable.",
     "decision_test": "Could the facility actually fund the payment before cutoff? Check unused drawing power, conditions, fees, value date and restrictions. Show the cost of waiting when cover is already secure.",
     "goal": "Cover commitments when due while keeping funds available for worthwhile growth.",
@@ -42,6 +45,7 @@
     "verify_outcome": "Verify usable funds and actual settlement. Escalate before the cutoff if cover is still missing."
   },
   "payables": {
+    "pattern_test": "Group near-duplicate bills and payments split below the company's approval limit. Check instalments, independent delivery and changed beneficiary details.",
     "handoff": "Give the buyer an itemized list of accepted, pending and credited quantities. Confirm amended terms and supply consequences before suggesting any hold. Tell Treasury what is still payable and when.",
     "decision_test": "Would a partial receipt, corrected rate, credit note, advance or later bank reversal change the balance? Verify the supplier allocation before seeking repayment. Never recover an offset twice.",
     "goal": "Pay the right obligations once, on agreed terms, and protect continuity of supply.",
@@ -56,6 +60,7 @@
     "verify_outcome": "Match refund to the bank or applied credit to the next invoice and ledger. Avoid recovering the same item twice."
   },
   "receivables": {
+    "pattern_test": "Trace late allocations and credits across customers to remittance and bank dates. Rule out pooled deposits before escalating possible lapping.",
     "handoff": "Tell Sales which acceptance or deduction is blocking payment. Give Accounts an allocation note when money is already in the bank and tell Treasury which forecast receipt to remove.",
     "decision_test": "Can the buyer pay now, and have they already paid for a different invoice? Separate unapplied cash, valid deductions and disputes. Ask for remittance detail before chasing a possibly settled bill.",
     "goal": "Turn earned sales into timely cash while preserving viable customer relationships.",
@@ -70,6 +75,7 @@
     "verify_outcome": "Confirm buyer acceptance, posting and invoice allocation separately. Update treasury on the actual clearing date."
   },
   "payroll": {
+    "pattern_test": "Compare shared accounts and payments after exit with the HR roster, approved final settlements and bank debits. Check legitimate joint accounts.",
     "handoff": "Privately give payroll the unresolved employee references and last bank result. Give Treasury only the funding exposure and timing. Give staff a clear next update without disclosing another person's pay.",
     "decision_test": "Did each intended person receive the right amount once? Trace an accepted batch through returns, split credits and later reissues. Check deductions against remittance evidence separately.",
     "goal": "Get each person the correct pay on time with a traceable, private resolution of exceptions.",
@@ -84,6 +90,7 @@
     "verify_outcome": "Require actual settlement or completed agreed recovery, updated register and confidential employee confirmation. A reissue approval alone is insufficient. Retest the next run."
   },
   "tax": {
+    "pattern_test": "Trace unmatched credits through supplier amendments, portal period and filing. In India check IMS status and the latest GSTR-2B before treating a gap as lost credit.",
     "handoff": "Prepare the practitioner's exception list by entity, registration and period. Include the original document, latest amendment, unresolved decision and any verified deadline. Share only supported cash implications with Treasury.",
     "decision_test": "Has a later amendment corrected the precise discrepancy? Separate the vendor's statement, the portal record, the filed return and actual payment. Do not infer eligibility or recommend filing from a match alone.",
     "goal": "Meet applicable deadlines and preserve supported claims and credits.",
@@ -98,6 +105,7 @@
     "verify_outcome": "Verify corrected document, portal reflection, reviewer disposition and where relevant the filing or payment acknowledgement."
   },
   "planning": {
+    "pattern_test": "Compare successive forecast revisions with the original budget and actual commitments. Separate postponed invoices from durable savings.",
     "handoff": "Give the owner the assumption that changes the decision and a feasible trial. Tell Strategy what demand must hold up and Treasury when the extra cash will be needed. Preserve the agreed budget for comparison.",
     "decision_test": "Reconcile the change to price, mix, usage, capacity and timing where data permits. Leave unexplained movement visible. Compare recurring demand with seasonal work before adding permanent cost.",
     "goal": "Test the economics, capacity and cash assumptions behind the operating plan.",
@@ -112,6 +120,7 @@
     "verify_outcome": "Compare realized contribution and cash with the assumptions. Recommend continue, adjust or stop with the new evidence."
   },
   "ca-cs": {
+    "pattern_test": "Compare the decision date, delegated powers, signed minutes and filing receipt. Check later amendments and distinguish a draft from actual approval.",
     "goal": "Get the right accounting and governance evidence to the responsible adviser before a commitment or deadline.",
     "tradeoff": "Keep ordinary work moving while reserving professional conclusions and consequential actions for authorized people.",
     "question": "What can we safely do now, what needs our CA or company secretary, and what is due first?",
@@ -126,6 +135,7 @@
     "handoff": "Give the owner the affected decision, who can resolve it and when to follow up. Track each reviewer separately. Refer unresolved conflicts to the CFO with the owner's constraints."
   },
   "commercial": {
+    "pattern_test": "Match repeated rebates, waived charges and credits to effective terms, delivery and settlement. Check volume tiers and amendments before estimating leakage.",
     "goal": "Protect the margin and cash actually earned under customer and supplier agreements.",
     "tradeoff": "Preserve supply and customer relationships while protecting notice windows and supported claims.",
     "question": "Did we receive the price, rebate, service credit or renewal terms we agreed, and what can we still change?",
@@ -140,6 +150,7 @@
     "handoff": "Give the CFO one recommendation, the strongest counterargument and the actual cutoff. Flag any superseded chase and update only the affected expected cash."
   },
   "analytics": {
+    "pattern_test": "Locate sudden shifts in returns or margin by outlet, product and channel. Retest within comparable groups and check changes in mix or coding.",
     "goal": "Show which customers, products or operating choices change profit and cash, and what to try next.",
     "tradeoff": "Balance contribution, cash timing, scarce capacity and customer retention. Keep unproven causes visible.",
     "question": "Which part of the business is helping or hurting us, what changed and which action could improve it?",
@@ -154,6 +165,7 @@
     "handoff": "Give the operating owner the smallest test and the CFO the downside and decision date. Keep the original plan intact and mark proposed savings as conditional."
   },
   "strategy": {
+    "pattern_test": "Stress reported growth against related-party sales, concentration and cash collected after period end. Test seasonality and costs that survive an exit.",
     "handoff": "Give the CFO a preferred route and a real alternative, the next irreversible commitment, what opportunity expires and the owner's non-negotiable conditions. Ask Treasury to check usable cover and Planning to challenge demand.",
     "decision_test": "If the opportunity expires, what is actually lost? If the downside is funded and demand is contracted, test whether moving now beats a pilot. If exclusivity blocks a priority, prepare terms to renegotiate.",
     "goal": "Choose where to grow, invest, partner or exit given the owner's aims and the company's constraints.",
@@ -168,6 +180,7 @@
     "verify_outcome": "Compare realized contribution, cash and capacity with the assumptions and alternatives at the agreed review point."
   },
   "controls": {
+    "pattern_test": "Test suspicious transactions even when totals reconcile. Trace payee changes, shared accounts, unusual journals and rapid transfers to independent records. Check legitimate exceptions and missing logs.",
     "handoff": "Give the process owner a low-friction control trial, an exception route and proof to retain. Ask the Controller to compare recurrence and delay on equivalent transactions before recommending adoption.",
     "decision_test": "Could an existing independent check already cover the risk? Verify what actually operated. Compare the cost of the proposed check with the harm and delays it might prevent or introduce.",
     "goal": "Prevent material errors and leakage with checks the team can sustain.",
@@ -182,6 +195,7 @@
     "verify_outcome": "Sample the next occurrence for named approval and independent proof. Reopen if the control exists only on paper."
   },
   "finance-systems": {
+    "pattern_test": "Reconcile source counts, stable IDs and totals across exports. Test missing dates, duplicate imports, edited mappings and refresh cutoffs before attributing intent.",
     "handoff": "Give the report owner the disputed calculation, source version and test for a corrected refresh. Tell affected teams which decisions to revisit and which unaffected figures they can still use.",
     "decision_test": "Trace one changed record through the source, mapping, filters, refresh and report. Check the next refresh and an unaffected period. A matching total alone cannot rule out offsetting errors.",
     "goal": "Keep decision-critical information current, traceable and usable at a sustainable cost.",

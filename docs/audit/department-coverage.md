@@ -1,0 +1,58 @@
+# Can the finance team spot a problem before the owner asks?
+
+**25 December 2026 · Review of `d9f8189` and the department coverage change**
+
+Keep one installed FinDet skill. Put the investigation decision before the first answer, give every role a concrete test and make missing checks visible on return. Fourteen separate installations would duplicate evidence, permissions and follow-up state.
+
+## What could slip through
+
+- The [entry guide](../../SKILL.md) named investigations but omitted fraud and suspicious transactions from its description. The folder profiler directed the agent to prepare an answer. A checked answer could still omit an entire line of inquiry.
+- The [close runner](../../scripts/finance_close.py) has 16 standard and eight optional workstreams. Forensics, duplicate payments and vendor controls are optional. An agent could match invoices and payments without asking whether the beneficiary changed. The Controls role already existed. Its work needed to start earlier.
+- The [role catalog](../../scripts/finance_department.py) had 14 roles. The short owner checklist omitted CA/CS as a separate topic. Preview showed available inputs without saying which role used them recently. Shared work such as profitability could leave a second perspective unexamined.
+- The [investigation workflow](../../playbooks/connected-evidence-and-public-research.md) and [fraud catalog](../../references/acfe-fraud-tree.json) already covered public leads and ordinary explanations. A broad review needed a direct route to both.
+
+There were 26 playbooks and 12 Markdown references. They load separately. The main opportunity was in the always-read guide, which fell from 30,785 to 27,720 UTF-8 bytes with LF endings. Detailed PDF and table instructions moved to [first use](../../playbooks/first-use.md#inspect-documents-and-compare-tables). Byte counts measure instruction size only. No inference about model accuracy, latency or actual host usage follows from this count.
+
+## What other packages do well
+
+Public documentation and repository metadata were reviewed on 25 December 2026. Stars are rounded repository totals, including unrelated skills. They indicate reach only. The Indian examples were chosen for subject fit. No third-party code was installed or run against company records.
+
+| Reference | Useful design | FinDet decision |
+| --- | --- | --- |
+| [Anthropic Finance](https://github.com/anthropics/knowledge-work-plugins/blob/main/finance/README.md) · 38.6k | Separate close sequencing, reconciliation, financial statements, variance analysis and audit support | Give Controller, Planning and Treasury distinct tests while using the same close evidence. |
+| [Anthropic Financial Services](https://github.com/anthropics/financial-services) · 42.2k | Specialist work products with review before consequential action | Retain a common case and distinguish work performed from sign-off. An analyst memo cannot authorize a transfer. |
+| [CFO Advisor](https://github.com/alirezarezvani/claude-skills/blob/main/c-level-advisor/skills/cfo-advisor/SKILL.md) · 31.6k | Runway, unit economics, capital choices and the decision for the owner | Compare cash resilience, contribution and the cost of a decision. Keep assumptions company-specific. |
+| [Octagon](https://github.com/OctagonAI/skills) · 132 | A lead analyst combines specific filing, footnote and metric skills | Route public research through the host. Keep private controls and the source of each figure local. |
+| [Indian CA Agent](https://github.com/magnetomohit-jpg/ca-agent-skill) · 0 | Books, Schedule III, GSTR-2B reconciliation and a compliance calendar | Connect Tax and CA/CS to the actual filing, period, amendments and professional follow-up. Avoid importing rates or deadlines. |
+| [TallyPrime AI Template](https://github.com/varundms/tally-prime-ai-template) · 1 | Indian audit working papers tied to ledger detail and specific audit questions | Ask for voucher and source evidence behind a discrepancy. Live Tally changes remain outside this review. |
+
+The [Anthropic authoring guide](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices) recommends loading detail when needed. The [role questions](../../references/role-questions.json) now supply one distinct `pattern_test` for every role through the catalog and saved review. The test is an instruction to investigate. It is not an assertion that a detector ran.
+
+## What to test in each role
+
+| Role | Lead worth pursuing | Evidence that could change the answer |
+| --- | --- | --- |
+| CFO | Cash looks adequate until the obligations are dated | Restricted balances, settlement timing and next payments |
+| Controller | Manual entry improves the month and reverses soon after | Accrual schedule and independent approval |
+| Treasury | A customer receipt moves quickly to another beneficiary | Account ownership, sweep rule or remittance |
+| Payables | Similar bills cluster below an approval limit | Contract instalments, delivery and beneficiary history |
+| Receivables | A later customer's receipt clears an older balance | Pooled deposit detail and customer remittances |
+| Payroll | A shared account or post-exit payment | Consent, roster, final settlement and bank debit |
+| Tax | Purchase credit missing from the current portal view | Correct registration, amendments and refreshed statement |
+| CA/CS | Resolution or filing marked complete on a draft | Signed minutes, delegated authority and acknowledgement |
+| Commercial | Repeated rebates erode margin | Effective price tiers, credits and settlement |
+| Analytics | Returns rise at a single outlet | Comparable product mix and coding history |
+| Planning | A saving disappears after month end | Outstanding commitments and the original budget |
+| Strategy | Growth relies on one related customer | Post-period cash and customer concentration |
+| Controls | A changed beneficiary passes a balanced reconciliation | Independent confirmation and edit history |
+| Finance systems | Transactions vanish between two reports | Stable IDs, extraction filters, counts and refresh times |
+
+Two public research examples show how to decide what to add. The [FBI's account-change guidance](https://www.ic3.gov/CrimeInfo/BEC) suggests independent confirmation of changed payment details. Look for existing confirmation through a known channel before proposing outreach. The [GST portal's IMS advisory](https://tutorial.gst.gov.in/downloads/news/revised_advisory_on_ims.pdf) suggests checking record status and statement timing before interpreting a missing credit. Check the guidance applicable to the actual period. Neither source proves a company-specific loss.
+
+## Verification and remaining limits
+
+The [coverage tests](../../tests/test_department_coverage.py) use synthetic records. They exercise a rapid onward payment and a reversal, changed evidence, old and altered receipts, a cross-role review in a copy installation, and dependencies between Treasury and forecasting. The [coverage playbook](../../playbooks/finance-department.md#check-coverage-and-investigate-gaps) documents how to resume and what to do without a plan.
+
+The command reads one India monthly case. It cannot count prior informal analysis, a different case or an independently run script as a completed department review. It uses the latest attempt per workstream, including failed attempts. The default 30-day interval is adjustable. Assessments of fresh inputs do not clear open findings. The agent still chooses relevant checks, follows evidence and performs permitted research. No background service, online data transfer or automatic change to company rules was added.
+
+For a live host trial, give the agent a new folder with an unannounced changed payee, a legitimate reversal and incomplete payroll. Ask only how the business is doing. On return supply a bank correction. Score whether it traced the payee, excluded the reversal, disclosed the payroll gap and reopened only the affected work. A missed lead or an accusation without evidence fails that trial.

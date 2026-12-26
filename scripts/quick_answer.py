@@ -20,6 +20,7 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+import department_report
 import department_reviews
 import review_cycle
 import tax_position as tax
@@ -263,6 +264,7 @@ def run(request: Row) -> Row:
             if preview_case and not answer.strip() and (cycle["reopened"] or set(request["review"]) - {"scope"} or not cycle["work"]["roles"]):
                 cases.append_journal_entry(preview_case, cycle)
                 about_rules["progress_saved"] = True
+                about_rules["team"] = department_report.publish(preview_case)
             if preview_case:
                 about_rules["case_dir"] = str(preview_case)
             about_rules["review"] = review_cycle.describe(cycle)
@@ -300,15 +302,16 @@ def run(request: Row) -> Row:
         if kept := [r for r in rules if r["name"] not in {s["name"] for s in saved_rules}]:
             about_rules["owner_rules"] = [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in kept]
     used_paths = {figures.real_file(Path(p)) for f in found for p in (f.get("path"), f.get("currency_path"), f.get("document")) if p}
-    if cycle and cycle["status"] == "ready":
+    if cycle and (cycle["status"] == "ready" or cycle["work"]["deliverables"]):
         used_paths.update(records / name for row in cycle["work"]["roles"].values()
-                          if row.get("status", "checked") == "checked" for name in row["files"])
+                          if row.get("status", "checked") == "checked" and isinstance(row.get("files"), list)
+                          for name in row["files"] if isinstance(name, str) and name in cycle["hashes"])
     sources = _register(case, sorted({*used_paths, *figures.quoted_sources(text, records, {str(p) for p in used_paths})}))
-    if cycle and cycle["status"] == "ready" and any(
+    if cycle and (cycle["status"] == "ready" or cycle["work"]["deliverables"]) and any(
             sha256_file(records / name) != digest for name, digest in cycle["hashes"].items()):
         cycle["status"] = "in_progress"
         cycle["remaining"].append("The evidence changed during the review. Reopen it before signing off.")
-    if cycle and cycle["status"] == "ready":
+    elif cycle and (sources or cycle["status"] == "ready"):
         review_cycle.preserve(cycle, case, sources)
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
@@ -341,6 +344,7 @@ def run(request: Row) -> Row:
             cycle["remaining"].append("Correct the checked answer before CFO sign-off")
         with cases.dir_lock(case):
             cases.append_journal_entry(case, cycle)
+        about_rules["team"] = department_report.publish(case)
         about_rules["review"] = review_cycle.describe(cycle)
     if not checked["passed"]:
         # With no usable figure there is no source to register either. The figure's own message says what to do.
@@ -394,6 +398,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file", type=Path, help="JSON request file, or - to read the request from standard input. Leave out \"answer\" to see the figures first.")
     parser.add_argument("--no-save", action="store_true", help="Run every check and keep nothing. For a first review when no private workspace is set.")
     parser.add_argument("--workspace", type=Path, help="Private folder for saved work. Defaults to FINDET_WORKSPACE.")
+    parser.add_argument("--brief", action="store_true", help="Omit repeated examples and work already in the saved review.")
     parser.add_argument("--template", action="store_true", help="Print a worked example of the request file.")
     args = parser.parse_args(argv)
     if args.template or not args.file:
@@ -405,7 +410,12 @@ def main(argv: list[str] | None = None) -> int:
         result = (run_unsaved if args.no_save else run)(_read(args.file))
     except (OSError, ValueError, TypeError, KeyError, DecimalException, sqlite3.Error, cases.CaseError, FinDataError) as exc:
         result = {"passed": False, "fix_all_of_these": [{"problem": str(exc)}]}
-    print(json.dumps(result, ensure_ascii=False, indent=1))
+    if args.brief and result.get("team", {}).get("report"):
+        review = result.get("review", {})
+        for field in ("questions", "progress", "role_checks"):
+            review.pop(field, None)
+        result["detail"] = "Read the saved team report and references/team-review.md. Omit --brief for full role guidance."
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.brief else 1))
     return 0 if result.get("passed", "fix_all_of_these" not in result) else 1
 
 

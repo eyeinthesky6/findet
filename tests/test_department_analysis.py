@@ -162,12 +162,17 @@ def test_preserved_forecast_cannot_be_replaced_with_revised_plan(tmp_path: Path)
     path.write_text(json.dumps(report))
     from finmath import sha256_file
 
-    plan = {"scope": SCOPE, "forecast": path.name, "sha256": sha256_file(path),
+    plan: dict[str, Any] = {"scope": SCOPE, "forecast": path.name, "sha256": sha256_file(path),
             "rows": [{"period": "2026-09", "revenue": 290, "profit": None,
                       "cash_collected": 120, "cash_end": 30, "basis": "bank statement and books"}]}
     delta = tools.run("variance", plan, tmp_path)
     assert delta["by_month"]["2026-09"]["cash_collected"]["actual_less_expected"] == -80
     assert delta["unknown"] == ["2026-09.profit"] and delta["not_remeasured"] == ["2026-08"]
+    plan["rows"].append({"period": "2026-08", "revenue": 210, "profit": 40, "cash_collected": 10,
+                          "cash_end": 50, "basis": "ledger and bank"})
+    summary = tools.run("variance", plan, tmp_path)["observed_summary"]
+    assert summary["cash_end"]["actual"] == 30 and summary["revenue"]["actual"] == 500
+    assert summary["profit"]["actual"] is None
     path.write_text("{}")
     with pytest.raises(FinDataError, match="changed"):
         tools.run("variance", plan, tmp_path)

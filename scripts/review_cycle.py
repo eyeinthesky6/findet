@@ -162,7 +162,7 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
     """Validate the cumulative work. Recommendations are always supplied afresh."""
     mode = scope(request)
     update = request.get("review", {})
-    if not isinstance(update, dict) or set(update) - {"scope", "roles", "leads", "challenges", "strategy", "cfo", "outcomes", "deliverables"}:
+    if not isinstance(update, dict) or set(update) - {"scope", "roles", "leads", "challenges", "strategy", "cfo", "outcomes", "deliverables", "assurance"}:
         raise FinDataError("See references/full-review.md for the review fields.")
     period = str(request["period"])
     currency = str(request["currency"]).upper()
@@ -207,6 +207,12 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
         row = roles.get(name, {})
         status = row.get("status", "checked")
         files = row.get("files", [])
+        issues = row.get("issues", [])
+        if not isinstance(issues, list) or any(
+                not isinstance(item, dict) or not words(item, "finding", "next")
+                or not isinstance(item.get("locator"), str) or not item["locator"].strip()
+                or not isinstance(files, list) or item.get("file") not in files for item in issues):
+            remaining.append(f"{name}: link each issue to an examined file, locator, finding and next step")
         if not isinstance(files, list) or any(not isinstance(f, str) or f not in hashes for f in files):
             remaining.append(f"{name}: name only files in the records folder")
             continue
@@ -261,6 +267,18 @@ def prepare(request: Row, root: Path | None, records: Path, known: dict[str, Row
             remaining.append(f"Repair challenge {i + 1} with two checked roles, their evidence, question, response and result")
         else:
             challenged.update((a, b))
+    assurance = update.get("assurance", None if changed or exchanges != prior.get("challenges") else prior.get("assurance"))
+    if assurance is not None:
+        if (not isinstance(assurance, dict) or assurance.get("mode") not in ("host_peer", "self")
+                or not words(assurance, "coverage", "dissent", "resolution")
+                or not isinstance(assurance.get("open"), list)
+                or any(not isinstance(item, str) or not item.strip() for item in assurance["open"])):
+            raise FinDataError("Provide assurance mode, coverage, dissent, resolution and an open list.")
+        work["assurance"] = assurance
+        remaining.extend("Resolve the reviewer's objection: " + item for item in assurance["open"])
+    elif prior.get("assurance"):
+        remaining.append("Repeat the coverage review after changing findings or exchanges")
+        work["assurance"] = {**prior["assurance"], "open": ["Repeat coverage on the changed work"]}
     unchallenged = checked.keys() - challenged
     if not challenged or unchallenged:
         remaining.append("Challenge the findings of " + (", ".join(sorted(unchallenged)) if challenged else "at least two different departments"))
@@ -339,6 +357,8 @@ def describe(entry: Row) -> Row:
     result["not_assessed"] = _gaps(entry["work"]["roles"])
     result["excluded"] = {k: r.get("reason") for k, r in entry["work"]["roles"].items() if r.get("status") == "excluded"}
     result["complete"] = entry["status"] == "complete"
+    if entry.get("preserved") and not result["complete"]:
+        result["drafts"] = entry["preserved"]
     if result["complete"]:
         result.update(preserved=entry.get("preserved", {}), recommendation=entry["work"]["cfo"]["recommendation"], follow_up=entry["work"]["strategy"],
                       outcomes=entry["work"]["outcomes"], execution_authorized=False)

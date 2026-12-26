@@ -2,7 +2,7 @@
 
 Start with the best work already done. Inventory signed accounts, trial balances, customer and supplier lists, completed reconciliations, payroll batches, stock counts and returns. Describe the grain (what one row represents), entity, period, currency, version, missing pages, control totals and superseded copies. Check the underlying source independently. A repeated number copied between reports is one source. Keep an evidence list of what you reused, repaired, rebuilt and could not verify.
 
-Check opening plus movements against closing. Tie the bank to actual settlements, profit to sales and costs, debtors to invoicing less receipts and credits, and liabilities to the unpaid register. Verify cutoff, completeness and omitted rows even if totals agree. Use the [existing checks](cli-routing.md) when they fit. Correct only a working copy. Record the original row, old value, new value, basis and independent retest. Build only the missing schedule, then investigate residuals and challenge the most consequential alternative explanation.
+Check opening plus movements against closing. Tie the bank to actual settlements, profit to sales and costs, debtors to invoicing less receipts and credits, and liabilities to the unpaid register. Verify cutoff, completeness and omitted rows even if totals agree. Use the [existing checks](cli-routing.md) when they fit. Correct only a working copy. Record the original row, old value, new value, basis and independent retest. Ask where missing schedules are kept. Apply the [owner confirmation rule](company-books.md) before creating company files. Build only the confirmed missing schedule, then investigate residuals and challenge the most consequential alternative explanation.
 
 ## Map unfamiliar records
 

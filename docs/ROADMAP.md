@@ -1,5 +1,21 @@
 # Execution plan and gates
 
+## One finance team and durable company work
+
+Extend `feat/complete-finance-review` from `18b9397`. Use existing company journals and
+evidence checks for one running report. Add two read-only specialist assignments and
+an independent coverage review through host delegation when permitted. Give each role
+a focused procedure with pinned sources and preserve unfinished work across decisions.
+Before establishing any new owner register, find existing sources and ask the owner.
+Prove an optional Excel path on synthetic double-entry records, including safe failure,
+updates and reconciliation. Keep filing, posting, downloads and external sends disabled by default.
+
+[Integration evidence](audit/2026-12-26-finance-team.md) covers the role procedures, live
+delegation exercise, guidance-only comparison and workbook checks. Next verify that an
+uncoached host chooses the right review size, preserves peer disagreement, reuses an
+owner-edited workbook and revisits the original outcome across later months. Keep
+ordinary questions narrow and measure model cost independently of shell duration.
+
 ## Department proof and mapped investigations
 
 Continue `feat/complete-finance-review` from `a2f3ec1`. Reuse original file readers,

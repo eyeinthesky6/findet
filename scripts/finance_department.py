@@ -245,6 +245,9 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
             detail["review_guidance"] = {field: guidance[key][field] for field in (
                 "investigate", "pattern_test", "challenge", "follow_up", *ACTION_FIELDS)}
             detail["playbooks"] = ["playbooks/" + name for name in role.playbooks]
+            detail["team_review"] = "references/team-review.md"
+            if key in {"controller", "planning", "finance-systems"}:
+                detail["owner_books"] = "references/company-books.md"
             detail["native_tools"] = (*role.tools, "department_analysis.py " + WORKPAPERS[key])
             if key in {"planning", "treasury"}:
                 detail["native_tools"] += ("department_analysis.py loan",)
@@ -641,6 +644,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                          "outputs": {"out_file": str(receipt), "out_sha256": sha256_file(receipt),
                                                      "management_pack": result.get("management_pack"),
                                                      "close_receipt": result.get("close_receipt")}})
+        from department_report import publish
+        result["team"] = publish(close.case)
     return result
 
 

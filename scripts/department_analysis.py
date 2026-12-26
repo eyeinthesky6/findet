@@ -342,6 +342,18 @@ def timeline(plan: Row) -> Row:
     return {"items": results, "limit": "Check that a replacement covers the same item. Cancellation here refers to the retry. No certification or filing."}
 
 
+def _period_lines(months: dict[str, Row], field: str) -> dict[str, Decimal | None]:
+    """Adapted from OpenFPA extract_lines (MIT, see references/third-party-finance.md)."""
+    # Closing cash is a stock. Flows must include every reported month, even when unknown.
+    periods = sorted(months)
+    selected = periods[-1:] if field == "cash_end" else periods
+    summary: dict[str, Decimal | None] = {}
+    for key in ("expected", "actual", "actual_less_expected"):
+        values = [months[p][field][key] for p in selected]
+        summary[key] = None if None in values else sum(values, Decimal(0))
+    return summary
+
+
 def variance(plan: Row, root: Path) -> Row:
     """Compare later evidence to a preserved forecast without re-estimating it."""
     exact_keys(plan, "scope forecast sha256 rows")
@@ -367,7 +379,9 @@ def variance(plan: Row, root: Path) -> Row:
             changes[key] = {"expected": expected, "actual": actual,
                             "actual_less_expected": actual - expected if actual is not None else None}
         result[period] = changes
-    return {"by_month": result, "not_remeasured": sorted(months.keys() - result.keys()),
+    return {"by_month": result, "observed_periods": sorted(result),
+            "observed_summary": {f: _period_lines(result, f) for f in fields.split()} if result else {},
+            "not_remeasured": sorted(months.keys() - result.keys()),
             "unknown": [f"{period}.{key}" for period, row in result.items() for key, item in row.items() if item["actual"] is None],
             "limit": "Compare like-for-like scopes and recognition policies. Differences do not establish cause."}
 

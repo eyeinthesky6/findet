@@ -359,3 +359,71 @@ def test_recover_due_work_from_journals_without_expanding_a_selected_case(
     assert len(selected) == 1
     with workspace_memory.journal_view(root, selected):
         assert not review_cycle.history(root, "Asha Traders")
+
+
+def test_team_report_keeps_scope_drafts_and_independent_objections(request_data: Row) -> None:
+    data = work()
+    request_data["review"] = data
+    preview = quick_answer.run({**request_data, "answer": ""})
+    case = Path(preview["case_dir"])
+    note = case / "working" / "deliverables" / "hand.md"
+    note.parent.mkdir(exist_ok=True)
+    note.write_text("Trace payroll before any release.")
+    data["deliverables"] = {"Manager draft": note.name}
+    data["assurance"] = {"mode": "host_peer", "coverage": "Bank and register tested",
+                         "dissent": "Settlement still unclear", "resolution": "Obtain trace",
+                         "open": ["No batch evidence"]}
+    stopped = quick_answer.run(request_data)
+    assert not stopped["passed"] and stopped["team"]["open_full_reviews"]
+    assert (case / stopped["review"]["drafts"]["Manager draft"]["file"]).read_text() == note.read_text()
+    narrowed = quick_answer.run({**request_data, "question": "Can I release payroll?",
+                                 "review": {**work(), "scope": "decision"}})
+    assert narrowed["passed"] and narrowed["team"]["open_full_reviews"] == [stopped["review"]["key"]]
+    report = Path(narrowed["team"]["report"]).read_text(encoding="utf8")
+    assert all(x in report for x in ("No batch evidence", "Manager draft", "Decision only", "Full review", "payroll_register.csv"))
+    data["assurance"]["open"] = []
+    data["assurance"]["resolution"] = "Hold until settlement is proven"
+    final = quick_answer.run(request_data)
+    assert final["passed"] and not final["team"]["open_full_reviews"]
+    data.pop("assurance")
+    data["roles"]["payroll"]["finding"] = "Changed gross amount interpretation"
+    assert not quick_answer.run(request_data)["passed"]
+
+
+def test_issue_must_name_a_checked_source_and_remain_in_the_report(request_data: Row) -> None:
+    data = work()
+    request_data["review"] = data
+    issue = {"file": "invented.csv", "locator": "E07", "finding": "Settlement needs tracing",
+             "next": "Find a bank reference"}
+    data["roles"]["payroll"]["issues"] = [issue]
+    assert not quick_answer.run(request_data)["passed"]
+    issue["file"] = "payroll_register.csv"
+    result = quick_answer.run(request_data)
+    assert result["passed"]
+    assert issue["finding"] in Path(result["team"]["report"]).read_text(encoding="utf8")
+
+
+def test_compact_output_keeps_blockers_and_file_needs(request_data: Row, tmp_path: Path,
+                                                      capsys: pytest.CaptureFixture[str]) -> None:
+    req = tmp_path / "request.json"
+    data = work()
+    data["roles"]["tax"] = {"status": "blocked", "reason": "Missing tax exports", "owner": "Accountant", "due": "2026-08-15"}
+    req.write_text(json.dumps({**request_data, "answer": "", "review": data}))
+    for flag in ([], ["--brief"]):
+        quick_answer.main(["--file", str(req), *flag])
+        out = json.loads(capsys.readouterr().out)
+        assert out["review"]["blocked"]["tax"] == "Missing tax exports"
+        assert out["review"]["files"] and Path(out["team"]["report"]).is_file()
+        assert ("role_checks" in out["review"]) == (not flag)
+
+
+def test_saved_report_includes_standalone_notes_only_for_this_company(request_data: Row) -> None:
+    preview = quick_answer.run({**request_data, "review": work(), "answer": ""})
+    case = Path(preview["case_dir"])
+    records = Path(request_data["records"])
+    separate = department_reviews.save(case, {"payroll": "Recheck departing staff"}, records)
+    assert separate["reviewed"] == ["payroll"]
+    other = quick_answer.run({**request_data, "business": "Other concern", "review": work()})
+    assert "Recheck departing staff" not in Path(other["team"]["report"]).read_text(encoding="utf8")
+    same = quick_answer.run({**request_data, "review": work()})
+    assert "Recheck departing staff" in Path(same["team"]["report"]).read_text(encoding="utf8")

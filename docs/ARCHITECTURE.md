@@ -14,6 +14,8 @@ Use the [command guide](../references/cli-routing.md) for arguments and the [evi
 
 ### Finance skills
 
+[Team review](../references/team-review.md) groups specialist work into two read-only assignments with a horizontal coverage reviewer where the host permits. The lead remains the single writer and CFO decision owner. [Department reports](../scripts/department_report.py) project the original journals into the active case's private `working/department-report.md`. This snapshot includes accessible earlier reviews and separate runs for the same company. Consult the newest snapshot and original records. Earlier snapshots can go stale. A narrow decision cannot mark the broader review complete. Agent claims about peer independence and source interpretation still need verification.
+
 Use `finance_department.py catalog --brief` to compare the goals of fourteen roles. Commercial finance traces agreed terms through performance, billing and settlement. Corporate strategy examines alternatives for growth and capital allocation. Analytics traces operating drivers. Planning tests the assumptions. Treasury checks funding dates and availability. CA/CS coordination prepares questions on accounting and corporate authority. The [specialist guide](../playbooks/finance-department.md#when-to-involve-a-specialist) explains evidence limits and follow-up. The [CFO office](../playbooks/financial-inquiry.md#resolve-competing-objectives) weighs conflicts against the owner's direction. These perspectives share the existing checks and one case. [Host helpers](../playbooks/financial-inquiry.md#keep-the-work-small) can examine independent questions with read-only access.
 
 | User's question | Where to start | What the agent does |
@@ -24,6 +26,8 @@ Use `finance_department.py catalog --brief` to compare the goals of fourteen rol
 | What should I do today? | [From finding to action](../playbooks/from-finding-to-action.md) | Recommend the simplest useful step, explain the alternative and prepare the conversation, proposal or follow-up with [finance_tasks.py](../scripts/finance_tasks.py) `brief`. Name the owner and the evidence that would settle it. |
 
 ### Financial tools
+
+[Existing books first](../references/company-books.md) describes the owner confirmation and retention boundary. [Company books](../scripts/company_books.py) offers optional spreadsheet staging, creation and read-only journal checks. This is separate from the existing case workbook export. The [source register and parallel trial](audit/2026-12-26-finance-team.md) identify the actual licensed material included.
 
 [Transaction review](../playbooks/transaction-review.md) connects [agent-selected calculations](../scripts/transaction_claims.py) to [case work](../scripts/transaction_review.py). Original file hashes, filters, selected measures and periods are replayed before delivery. The journal owns the calculation, SQLite indexes reviewed questions, and the existing taskboard owns open work and private drafts. The repository's `tests/test_transaction_review.py` covers restarts, source changes, follow-ups and unsupported claims.
 

@@ -96,6 +96,9 @@ def save(case: Path, departments: dict[str, str], records: Path, used: Iterable[
             "action": ACTION, "tool": "department_reviews.py", "department": role, "found": found, "records_folder": str(records.resolve()),
             "summary": f"Reviewed {ROLES[role].title}.", "records": {str(p.relative_to(records.resolve())): sha256_file(p) for p in sorted(covered)}})
         done.append(role)
+    if done:
+        from department_report import publish
+        publish(case)
     return {"reviewed": done, **({"not_saved": refused} if refused else {})}
 
 

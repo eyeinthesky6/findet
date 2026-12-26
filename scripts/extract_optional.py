@@ -389,7 +389,7 @@ def _collect_batch_pdfs(raw_inputs: list[str], *, recursive: bool, max_files: in
     return found
 
 
-_CHECKPOINT_VERSION = 2
+_CHECKPOINT_VERSION = 3
 
 
 _BILL_RE = re.compile(r"\b(?:invoice|bill|remit)", re.IGNORECASE)
@@ -598,6 +598,9 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "mode": mode,
             "line_count": len(lines),
             "table_row_count": len(tables_out),
+            "pages_without_text": sorted(set(range(1, int(extracted["page_count"]) + 1))
+                                         - {p for p, _, value in extracted["line_rows"] if value.strip()}),
+            "interpretation": "Unverified extraction. Flags, date hints, invoice and beneficiary fields are suggestions.",
             "first_line": lines[0][:160] if lines else "",
             "signal_flags": detect_pdf_signal_flags(full_text),
             **_bill_bank_details(lines, full_text),
@@ -634,6 +637,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             doc["signal_flags"] = [*doc["signal_flags"], "bank_account_differs"]
 
     summary: dict[str, Any] = {
+        "pages_needing_visual_review": [{"file": doc["source_file"], "pages": doc.get("pages_without_text") or "all"}
+                                        for doc in documents if doc.get("pages_without_text") or doc["status"] != "ok"],
         "files_total": len(pdfs),
         "files_selected": len(selected_pdfs),
         "ok_count": ok_count,
@@ -715,7 +720,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "status": "extracted_pdf_batch",
         "out_file": str(out_path),
         **summary,
-        "coverage": "Verify column mapping, units, signs and exceptions against individual PDFs before relying on batch extracts.",
+        "coverage": "Verify column mapping, units, signs and exceptions against individual PDFs before relying on batch extracts. "
+                    "Date hints, flags and normalized invoice fields are suggestions. A page with text can still contain unread images.",
     }
     if index_only_defaulted:
         res["tip"] = (

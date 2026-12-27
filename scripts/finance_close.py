@@ -908,7 +908,7 @@ class FinanceClose:
                                         "inputs": [str(path) for paths in brief_inputs.values() for path in paths],
                                         "outputs": {"out_file": str(output), "snapshot_version": result["snapshot_version"]}})
         return {"status": "needs_review" if pending or result["limitations"] or result["actions"] else "checked",
-                "file": str(output), "markdown": str(brief), "actions": result["actions"][:3],
+                "file": str(output), "markdown": str(brief), "actions": result["actions"],
                 "snapshot_version": result["snapshot_version"], "next_input": pending[0] if pending else result["next_smallest_input"]}
 
     def run(self, selected: list[str], *, include_brief: bool = True) -> dict[str, Any]:

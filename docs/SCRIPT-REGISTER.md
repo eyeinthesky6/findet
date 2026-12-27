@@ -41,7 +41,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [answer_rows.py](../scripts/answer_rows.py) | 445 | `number` | Review | For a checked table, separate reported totals, units and ledger rows to avoid counting subtotals twice. Confirm inferred meaning. |
 | [answer_wording.py](../scripts/answer_wording.py) | 708 | `sentences` | Review | Flag mismatched dates, amounts or payment claims in a checked draft. Heuristics cannot approve its meaning. |
 | [case_manager.py](../scripts/case_manager.py) | 4,558 | `accusatory_term` | Case | Preserve identifiers, evidence and case transitions so interrupted work can resume without a second case. |
-| [cfo_brief.py](../scripts/cfo_brief.py) | 1,579 | `build_cfo_brief` | Case | Rebuild a saved brief with fact lineage when a founder returns to an earlier decision. |
+| [cfo_brief.py](../scripts/cfo_brief.py) | 1,582 | `build_cfo_brief` | Case | Rebuild a saved brief with fact lineage when a founder returns to an earlier decision. |
 | [company_books.py](../scripts/company_books.py) | 333 | `literal` | Check | Build or recheck an owner-confirmed starter workbook when no books exist. Never replace a maintained ledger. |
 | [department_analysis.py](../scripts/department_analysis.py) | 443 | `require` | Check | Execute explicitly mapped comparisons, schedules and scenario calculations at scale while preserving unmatched rows. |
 | [department_report.py](../scripts/department_report.py) | 119 | `publish` | Case | Combine saved departmental journals into one readable snapshot so earlier dissent and blocked work survive handoffs. |
@@ -90,7 +90,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [security_guard.py](../scripts/security_guard.py) | 576 | `SecurityGuardError` | Support | Enforce offline boundaries, safe paths and integrity checks consistently in executable workflows. |
 | [self_update.py](../scripts/self_update.py) | 415 | `UpdateError` | Support | Apply owner-enabled release updates and rollback only to supported direct copies. |
 | [skill_package.py](../scripts/skill_package.py) | 125 | `dependency_command` | Support | Keep install and release file inventories aligned and prevent trial material leaking into the toolkit. |
-| [state_store.py](../scripts/state_store.py) | 3,079 | `stable_hash` | Case | Preserve existing SQLite records and migrations so case history survives host and version changes. |
+| [state_store.py](../scripts/state_store.py) | 3,080 | `stable_hash` | Case | Preserve existing SQLite records and migrations so case history survives host and version changes. |
 | [statement_claims.py](../scripts/statement_claims.py) | 393 | `Comparison` | Check | Rebuild statement comparisons from dated evidence independently of a drafted explanation. |
 | [statement_review.py](../scripts/statement_review.py) | 550 | `preview` | Case | Preview and save reproducible statement comparisons with their exact source scope. |
 | [suspicious_leads.py](../scripts/suspicious_leads.py) | 839 | `Table` | Review | Scan raw transactions for specific payment red flags missed by general reconciliation. Investigate false positives. |

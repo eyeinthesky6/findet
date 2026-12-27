@@ -25,6 +25,20 @@ Additional adaptations at the same revisions cover [Open Money intercompany and 
 
 The Open Money and Finic revisions and MIT notices follow. The OpenFPA attribution concerns the separate historical toolkit only. The portable skill contains no OpenFPA code.
 
+## Department procedures and handoffs
+
+The following parts of [department reviews](department-reviews.md) adapt the pinned revisions above and below. FinDet uses the method with the owner's actual policy and source evidence. The agent selects the appropriate test. No upstream agents, connectors, threshold defaults or filing actions run here.
+
+| Source procedure | Adaptation in FinDet |
+| --- | --- |
+| Open Money `close-readiness-scorecard`, `accruals-prepaids` | [Controller](department-reviews.md#controller) checks estimate roll-forward, double recognition and what still prevents closing. |
+| Open Money `13-week-cash-forecast` | [Treasury](department-reviews.md#treasury) tests the intraweek low. [Planning](department-reviews.md#planning) preserves the prior forecast and explains misses. |
+| Open Money `duplicate-invoice-detector`, `approval-routing` | [Payables](department-reviews.md#payables) groups one obligation across invoices. [Controls](department-reviews.md#controls) checks the effective delegation. FinDet independently requires actual bank proof before calling a duplicate paid. |
+| Open Money `audit-trail-pack`, Anthropic Finance `reconciliation` | [CA and CS](department-reviews.md#ca-cs) tracks partial evidence by request. [Tax](department-reviews.md#tax), [payroll](department-reviews.md#payroll) and [collections](department-reviews.md#receivables) carry the unresolved difference to independent settlement evidence. |
+| Finic `hunting.md`, `linkage-attributes.md` and Anthropic Finance `audit-support` | [Controls](department-reviews.md#controls) tests concentration against ordinary activity and retests the original population separately from new links. |
+| Anthropic Private Equity `unit-economics`, `value-creation-plan` and Finance `variance-analysis` | [Commercial](department-reviews.md#commercial) compares displaced work. [Analytics](department-reviews.md#analytics) separates losses from expansion. [Strategy](department-reviews.md#strategy) sets a measurable hurdle. The [CFO](department-reviews.md#cfo) weighs value, liquidity and authority separately. |
+| Anthropic Financial Analysis `audit-xls` | [Finance systems](department-reviews.md#finance-systems) checks formula continuity, boundaries, hardcoded values and affected decisions. |
+
 ## [bankopen/finance-skills](https://github.com/bankopen/finance-skills/tree/8cbec39ce6c121c8d91cd637e8e09f2ba812e5f4)
 
 Revision `8cbec39ce6c121c8d91cd637e8e09f2ba812e5f4`. Edited selections of ten SKILL.md procedures in finance-procedures.md, named after their upstream folders.

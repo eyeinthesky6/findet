@@ -41,7 +41,7 @@ For a difficult comparison use [analytical procedures](references/fieldwork.md#a
 
 ## Finish a business review
 
-For a broad review, follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO weighs the findings and explains the recommendation.
+For a broad review, use the [department procedures](references/department-reviews.md) that fit the business. Follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO weighs all findings before shortening the answer. A tool's first suggestion or the largest amount may miss the urgent decision. When the owner returns, compare the previous recommendation with the observed outcome and keep unresolved items open.
 
 ## Choose the starting point
 

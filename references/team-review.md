@@ -4,7 +4,7 @@ Use this for an individual role or a combined review. One lead owns the original
 
 ## Run one check or connect several
 
-For a repeatable check use the role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.
+For each substantive assignment open the relevant role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.
 
 For each material gap, inspect the available evidence and alternatives first. When using an objective review, consider all `evidence_gaps`. Choose the question that changes the decision. If the answer is already in the records, continue. Otherwise ask whoever knows for the smallest missing fact, explain its effect and continue independent work. Keep any message as an unsent draft until authorized.
 
@@ -67,4 +67,4 @@ For unexplained losses start with [the investigation](investigation-and-controls
 
 ## One report
 
-Use the [review note](review-note.md) or the managed case report if applicable. Compare every original finding to the consolidated report. Return missing evidence to its analyst. The CFO makes the final recommendation. Separate affordability, expected value and authority. If a benefit or control objection could change the answer, put it in the owner’s recommendation even when the arithmetic passes. Include who needs to act, the deadline, and the evidence that will confirm the outcome.
+Use the [review note](review-note.md) or the managed case report if applicable. Compare every original finding to the consolidated report. Return missing evidence to its analyst. The [CFO](department-reviews.md#cfo) reviews the complete issue list, including prior commitments, blocked evidence and smaller time-critical matters. The CFO makes the final recommendation. Separate affordability, expected value and authority. If a benefit or control objection could change the answer, put it in the owner’s recommendation even when the arithmetic passes. Include who needs to act, the deadline, and the evidence that will confirm the outcome.

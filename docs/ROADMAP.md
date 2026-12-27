@@ -1,5 +1,15 @@
 # Execution plan and gates
 
+## Department review and blind comparison
+
+On `feat/department-evidence` from `ef703cf`, extend the existing 14 role procedures
+with source tests, cross-checks and evidence of outcomes. Adapt pinned upstream
+methods and retain the original notices. Keep deterministic calculations, company
+history, approval and filing restrictions. Remove premature limits on handoffs.
+Compare a fixed skill snapshot with an unaided agent in isolated monthly sessions
+using identical dated records, questions and permissions. Score original answers
+and saved work before any revisions to the skill.
+
 ## One skill on the existing finance tools
 
 [Integration and verification](audit/2026-12-26-original-integration.md) on `feat/complete-finance-review` at `976959a` retains the original cases and tools at `53b2aeb` and integrates the useful procedures and fixes from `recovery/skill-first` at `47382e7`. Use the existing case journal and SQLite for ongoing work. Earlier numbered notes are read-only. The Windows checks passed 438 tests and 10 subtests. Keep filing disabled.

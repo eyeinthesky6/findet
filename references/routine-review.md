@@ -1,6 +1,6 @@
 # A routine owner review
 
-Use existing work first. Keep [managed work and formal checks](checked-work.md) on their original path. For ordinary updates the steps here and the main skill suffice unless an issue needs specialist attention.
+Use existing work first. This page covers routine analysis, saving and restart. For a managed case or a required formal check follow the main skill's separate route.
 
 ## Start or return
 

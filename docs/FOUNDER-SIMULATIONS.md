@@ -28,6 +28,8 @@ Begin with the first question. These are examples, not a script to send all at o
 
 Leave room for FinDet to ask questions. Record the first useful answer and every interruption. If I have to point out an issue, mark it as prompted. Never credit it as independent discovery.
 
+For successive periods use the [point-in-time and walk-forward protocol](WALK-FORWARD.md). Keep a separate evidence cutoff and outcome date for every decision.
+
 ## Trial order
 
 | Candidate and source | Use in development | Limit or decision |

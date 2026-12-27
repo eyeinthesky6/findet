@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Point-in-time and walk-forward reviews
+
+On `feat/department-evidence` from `2b8f362`, shorten routine routing and keep full specialist depth available. Reuse the same private notes, programs and evidence gates. Freeze evidence and decisions by availability date, check subsequent outcomes and compare fresh-process returns against same-date cold starts. Keep live public research separate from historical evidence. Preserve all trial arms independently outside runtime.
+
 ## Discover how the company works
 
 On `feat/department-evidence`, [36 blind monthly reviews](audit/2026-12-27-business-discovery.md) scored 39/48 for business discovery at `fa45bdb`, 42/48 for prior FinDet at `ad814a2` and 39/48 for AI alone. All approaches retrieved earlier work. `0a59823` clarified ambiguous settlements and when to use the preserved specialist examples. Next test this revision on larger records with changed terms, partial history and permitted live research. Measure cost and decision quality before removing any capability.

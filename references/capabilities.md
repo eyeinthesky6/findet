@@ -47,3 +47,31 @@ Choose the row closest to the question. Read its linked financial procedure. Use
 ## Finish and return
 
 Return a result, its source and period, the strongest challenge, unresolved risk and next proof to [one report](team-review.md#one-report). Keep each material finding visible there, including urgent issues omitted from a short summary. For [checked work](checked-work.md) follow the existing verification steps. Reopen the actual saved file and compare it with the decision, amounts, alternatives and limits in the reply. A saved draft establishes neither delivery nor verification. [Follow through](checked-work.md#follow-through) on the next visit.
+
+## Decision table
+
+Choose one starting point. Follow the last column when a finding changes another decision. For a calculation, [find its arguments](cli-routing.md) or [use the workpaper](department-analysis.md). With the right inputs, run the relevant check or verify equivalent work. Naming a tool or reading help does not count. For managed reviews follow [checked work](checked-work.md#full-checked-review).
+
+| Owner's question | Start here | If evidence conflicts | Then check |
+| --- | --- | --- | --- |
+| How is my business doing? | [Team review](team-review.md) | [Open risks](department-reviews.md#suspicious-payments) | [CFO decision](team-review.md#one-report) and a date to recheck it. |
+| How do we compare? | [Competitor research](competitor-research.md) | [Test the comparison](competitor-research.md#check-each-measure) | [Try a practice](operator-practices.md) against our own results. |
+| Can I trust the accounts? | [Books and close](books-and-close.md) | [Close and bank tests](tests-cash.md) | Ask treasury to verify the closing cash. |
+| Where did the money go? | [Statements and costs](statements-and-costs.md) | [Receipts and settlement](tests-revenue.md) | Trace unusual payments to approvals and delivery. |
+| What should I pay or collect? | [Cash, bills and payroll](payments-and-people.md) | [Accountant evidence](tests-tax.md) | Check actual settlement before revising cash. |
+| Are we losing money in the process? | [Operations](operations.md) | [Purchasing and delivery](tests-operations.md) | Test a corrective [SOP](investigation-and-controls.md#test-the-control-and-draft-the-sop) on later work. |
+| Is growth profitable? Can we invest? | [Planning and strategy](performance-and-strategy.md) | [Retention and payback](tests-performance.md) | Ask treasury about the lowest cash balance and strategy about the return. |
+| What looks suspicious? What should we change? | [Investigation and controls](investigation-and-controls.md) | [Control testing](tests-investigation.md) | Preserve contradictory evidence and test the rest of the affected records. |
+| Are the records complete? | [Fieldwork](fieldwork.md) | [Source limitations](tests-scope.md) | Reopen dependent findings when the source changes. |
+| We keep everything in Excel. Can you help? | [Existing books](books-and-close.md) | [Source extraction](ocr-and-document-extraction.md) | Confirm the gap before [creating books](company-books.md). |
+| What happened last time? | [Work history](continuity.md#what-ran-last) | [Interrupted work](continuity.md#resume-after-interruption) | Check the actual outcome. Status alone is read-only. |
+
+For managed work, [locate the existing case and last attempt](continuity.md#choose-the-record-once) first. For a department request, [run the relevant check or connect several](team-review.md#run-one-check-or-connect-several). When a review continues across tasks, record [what ran, when and with what result](continuity.md#what-ran-last) in the approved history. On return read this alongside the latest summary. A request for status is read-only.
+
+Use [specialist procedures](finance-procedures.md) or [staff interviews](softer-aspects-and-practitioner-inquiry.md) when they will resolve a question. See [sources and licences](third-party-finance.md).
+
+## Short recommendations
+
+A short answer still gives the decision, the binding uncertainty and one useful next check. For outside comparisons explain why the firms fit. Where only examples exist, leave the market position unknown and base the action on company evidence. When a limit matters, show the margin above or below it for the owner's original proposal and the recommended alternative. For spending, separate cash available, expected return and authority. When payment timing or incremental demand can change the decision, check the alternatives with the [dated cash and investment calculations](department-analysis.md#decision-calculations) or equivalent work already available. If a plan file cannot be created, the same calculators accept an in-memory plan. If a working folder rejects writes, stay within the authorized scope. Continue read-only checks without repeated write probes. Keep any incomplete verification explicit. Separate total capacity from extra paid demand. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
+
+For grouped transactions with incomplete approval, use factual wording such as “The two requests concern one job. Together they require director approval, which I couldn’t verify. Hold the order and check the original request.” Never suggest a deliberate split, evasion or an attempt to bypass approval from amounts, timing or missing sign-off alone, even tentatively. Identify suspicious patterns explicitly and ask for the independent evidence that would resolve them.

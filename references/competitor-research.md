@@ -8,6 +8,10 @@ Start with the unknown that could change the owner's decision. Extract the compa
 
 Use the public search safeguards below. Look first for the relevant primary source, such as the issuing body, published methodology, authoritative documentation or the original study. Check scope, jurisdiction, version and effective date. Compare contested interpretations with an independent source. Preserve the link, passage or table, retrieval date, limitations and refresh trigger with the private decision. Industry practice can suggest a check. Only applicable company evidence establishes its terms. If offline, distinguish supplied reference material from independently verified sources. Do not invent benchmarks. Escalate consequential regulatory interpretations for professional review. Filing stays disabled.
 
+## Evidence available at the decision date
+
+For each material comparison open the underlying release. Record the publisher, publication or revision date, measurement period, URL and location, unit and exclusions. Check whether this version was public by the cutoff. A prior measurement period alone is insufficient. Exclude undated or later revisions from historical claims unless an archived edition supports them. If browsing is unavailable say so. When a comparable figure fails, explain the mismatch and give the internal decision without it. Recheck on a new release or material change.
+
 ## Define the decision first
 
 - Write down the choice and what market evidence could change it. Example: if apparent weak sales per site disappear for mature sites, fix the opening period before cutting prices. Establish our baseline and internal alternative first. Use the records to identify who buys, what they pay for, how it is delivered, geography, stage and scale. Label inferences.

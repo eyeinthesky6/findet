@@ -2,7 +2,7 @@
 
 ## Point-in-time and walk-forward reviews
 
-On `feat/department-evidence` from `2b8f362`, shorten routine routing and keep full specialist depth available. Reuse the same private notes, programs and evidence gates. Freeze evidence and decisions by availability date, check subsequent outcomes and compare fresh-process returns against same-date cold starts. Keep live public research separate from historical evidence. Preserve all trial arms independently outside runtime.
+On `feat/department-evidence`, use the [walk-forward protocol](WALK-FORWARD.md). [Six months and live research](audit/2026-12-27-walk-forward.md) compared `32bda06`, `2b8f362` and AI alone. All delivered 72/72 requested details. The streamlined skill saved 14% time and 20% uncached input over prior FinDet. `b6349d9` retains the tested instructions. Next test months seven to twelve with unprompted risks, changing deal terms, independently confirmed closures and out-of-sample seasonality. Score false closure and disputed commitment language separately.
 
 ## Discover how the company works
 

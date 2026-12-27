@@ -7,7 +7,7 @@ description: Help a business owner discover missed revenue, avoidable costs, cas
 
 ## Start of a session
 
-Start with the owner's decision in their language. Use the information already available. Read only the section needed for the next decision. For existing cases, scheduled work, formal verification or consequential action, resume [checked work](references/checked-work.md) with its approvals, exact wording and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate a case. State blocks and keep new observations provisional.
+Start with the owner's decision in their language. Use the information already available. For a first trial, review only the agreed records. Keep originals unchanged. Ask for the smallest missing input only when it affects the decision. Read only the section needed for the next decision. For existing cases, scheduled work, formal verification or consequential action, resume [checked work](references/checked-work.md) with its approvals, exact wording and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate a case. State blocks and keep new observations provisional.
 
 ## Routine reviews
 
@@ -25,7 +25,7 @@ Test the most consequential unasked question. For a broad review scan the role n
 
 ## Answer an ordinary question
 
-Use sufficient facts directly. A single fact needs its source and calculation. No setup for a self-contained question. For advice distinguish cash, incremental demand, return and authority. Compare the original and alternative against the binding limit. Use [dated calculations](references/department-analysis.md#decision-calculations) or checked equivalent work when timing matters.
+Use sufficient facts directly. A single fact needs its source and calculation. No setup for a self-contained question. Before advising, compare the agreement, amendments and correspondence. If a proposal may already bind the owner, show the economics separately, state what conflicts, check acceptance and cancellation terms and give a safe next step for each interpretation. Do not assume the owner can still decline. For advice distinguish cash, incremental demand, return and authority. Compare the original and alternative against the binding limit. Use [dated calculations](references/department-analysis.md#decision-calculations) or checked equivalent work when timing matters.
 
 ## Choose the starting point
 
@@ -41,6 +41,6 @@ Resume [history](references/continuity.md) including unfinished steps and unsent
 
 ## Check the answer before delivery
 
-Use only evidence available by the decision date. Keep later corrections separate. Lead with the decision, amount, source, actual period, risk, next owner, deadline and proof of success. Recompute material figures exactly with locator, currency, units, accounting basis and formula. Separate verified, derived, forecast, stale and unknown. Never extrapolate a partial period as a complete result. Keep suspicious activity visible. Missing sign-off, grouping or timing alone cannot imply intent. Seek independent corroboration.
+Use only evidence available by the decision date. Keep later corrections separate. Lead with the decision, amount, source, actual period, risk, next owner, deadline and proof of success. Recompute material figures exactly with locator, currency, units, accounting basis and formula. Separate verified, derived, forecast, stale and unknown. Name the missing costs before drawing conclusions about profit. Do not treat contribution as net profit or an invoice as spendable cash. Never extrapolate a partial period as a complete result. Keep suspicious activity visible. Missing sign-off, grouping or timing alone cannot imply intent. Seek independent corroboration.
 
 Keep work in draft. Never recommend releasing payments or closing without bank evidence. External actions require separate scoped authority and verified destinations. Storage alone proves neither action nor verification. Claim only evidenced outcomes and passed checks. Never certify compliance, sign, file, amend, submit or change portal records, even with approval. Updates and feedback require opt-in.

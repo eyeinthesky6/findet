@@ -242,6 +242,16 @@ about it, and in what order.
     "order": 21,
     "engine_revision": 10,
     "detect": "Repeat the folder review. Check the rows behind a suspected omission before changing a budget. Check the period behind each total and confirm ambiguous dates against their source."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "The supervised trial distinguishes disputed commitments, missing settlement evidence and incomplete profit measures in founder recommendations.",
+    "affects": "Open decisions, payment follow-ups and routine review notes. No calculation engine change.",
+    "action": "verify",
+    "release": "1.6.2-rc.1",
+    "order": 22,
+    "engine_revision": 10,
+    "detect": "Before acting on older advice, check acceptance and cancellation terms, reconcile the specific balance with bank evidence and verify the costs included. Keep the prior answer and record any changed decision separately."
   }
 ]
 ```

@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Supervised founder trial
+
+On `feat/department-evidence` from `3d0f7fb`, keep one private skill and the existing company history. Strengthen disputed commitments, stale closures, incomplete cash evidence and first-use guidance. Exercise the local candidate independently with fresh synthetic records before involving a founder. Evaluate DuckDB and existing monthly staging for dated evidence outside runtime. Defer external distribution, automatic actions and changes to any shared installation.
+
 ## Point-in-time and walk-forward reviews
 
 On `feat/department-evidence`, use the [walk-forward protocol](WALK-FORWARD.md). [Six months and live research](audit/2026-12-27-walk-forward.md) compared `32bda06`, `2b8f362` and AI alone. All delivered 72/72 requested details. The streamlined skill saved 14% time and 20% uncached input over prior FinDet. `b6349d9` retains the tested instructions. Next test months seven to twelve with unprompted risks, changing deal terms, independently confirmed closures and out-of-sample seasonality. Score false closure and disputed commitment language separately.

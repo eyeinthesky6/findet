@@ -25,7 +25,7 @@ For a returning company, an interruption or a request to remember, open [continu
 
 ## Short recommendations
 
-A short answer still gives the decision, the amount left above or below the limit, the binding uncertainty and one useful next check. For spending, separate cash available, expected return and authority. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
+A short answer still gives the decision, the amount left above or below the limit, the binding uncertainty and one useful next check. For spending, separate cash available, expected return and authority. When payment timing or incremental demand can change the decision, check the alternatives with the [dated cash and investment calculations](references/department-analysis.md#decision-calculations) or equivalent work already available. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
 
 For grouped transactions with incomplete approval, use factual wording such as “The two requests concern one job. Together they require director approval, which I couldn’t verify. Hold the order and check the original request.” Never suggest a deliberate split, evasion or an attempt to bypass approval from amounts, timing or missing sign-off alone, even tentatively. Identify suspicious patterns explicitly and ask for the independent evidence that would resolve them.
 
@@ -41,7 +41,7 @@ For a difficult comparison use [analytical procedures](references/fieldwork.md#a
 
 ## Finish a business review
 
-For a broad review, use the [department procedures](references/department-reviews.md) that fit the business. Follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO weighs all findings before shortening the answer. A tool's first suggestion or the largest amount may miss the urgent decision. When the owner returns, compare the previous recommendation with the observed outcome and keep unresolved items open.
+For a broad review, use the [department procedures](references/department-reviews.md) that fit the business. Follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO checks [coverage and objections](references/team-review.md) before shortening the answer, including material findings outside the original question. A tool's first suggestion or the largest amount may miss the urgent decision. When the owner returns, compare the previous recommendation with the observed outcome and keep unresolved items open.
 
 ## Choose the starting point
 

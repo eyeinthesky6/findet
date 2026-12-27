@@ -27,6 +27,12 @@ The optional controls are independent population totals. Differences are left le
 
 ## Decision calculations
 
+**Can we commit?** If the dates matter, run `ladder` for waiting and for each real option. Compare the lowest usable balance with the owner's floor, even if cash never goes negative. If new business must pay for the investment, pair it with `pilot` over the recovery period. Count only additional paying units after substitutions, free work and duplicates. Compare the actual result with the original hurdle on return. Use a verified equivalent schedule or model where one exists.
+
+**Is growth healthy?** Start with distinct billable events and customers. Compare the same opening customers before adding newcomers. Use `bridge` for contribution when units, prices, costs and independent totals exist. With fees alone, reconcile the revenue change by customer directly. Never invent zero costs to fit the calculator.
+
+**Did the money arrive?** Use `timeline` to order a return and reissue when several events could count the same obligation twice. Verify the actual beneficiary and authority separately. Use `approvals` for a documented cumulative limit. A callback or signatory rule needs the original policy and proof it was followed.
+
 Use `department_analysis.py <job> --plan <private.json>`. Include the same four scope fields, using the currency as unit. Use decimal strings or integers. The agent supplies the facts and source locations. Keep originals, plan and output together as working evidence. Recheck inputs and any owner-facing numbers against their sources through the ordinary answer checks.
 
 | Job | Plan in addition to scope | Check before recommending |

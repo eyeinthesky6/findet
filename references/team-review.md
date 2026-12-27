@@ -10,7 +10,7 @@ For each material gap, inspect the available evidence and alternatives first. Wh
 
 Start with the owner's question. Pick the row below for the job and open its linked procedure. A department can answer independently. Hand another department just the source references, scope, units, verified result, unresolved difference and question it needs. Give a new analyst the original sources without conclusions when you need an independent check. Check whether each input is current before using it. Keep evidence and advice separate.
 
-Use the owner's working tools, a calculation you can verify, or these [optional workpapers](department-analysis.md) individually. The task names here are examples. Combine only the steps needed.
+Reuse a reliable existing calculation. When timing, several linked records or scenarios could reverse a decision, use the matching [workpaper](department-analysis.md#decision-calculations) below unless an equivalent check already covers it. Save the inputs and result with the work. Reading help or listing roles does not perform a check. If a tool does not fit, use another verifiable method and record the material limitation. Simple facts need no extra run.
 
 | Starting point | Work that can run at the same time | Result another department needs |
 | --- | --- | --- |
@@ -22,6 +22,8 @@ Use the owner's working tools, a calculation you can verify, or these [optional 
 | Analytics and strategy | Reconcile the margin movement with `bridge`. Use `pilot` for incremental economics, alternative capacity and break-even. | Give the CFO a downside, a reversible option and the constraint. Reconcile funding against treasury before recommending expansion. |
 
 When a source changes, reopen affected work and trace every dependent recommendation. Preserve unrelated completed checks. For instance a returned receipt changes collections, cash, the purchase recommendation and the CFO decision. It does not by itself erase earned revenue.
+
+Before the CFO shortens the answer, compare the owner's decision with the alternatives actually tested. Include the constraint on the option they asked about even when another option wins. For a business review, challenge headline growth with the original customers' results. Distinguish a corrected entry from collection, and receipt of evidence from clearance of an exception. Match every open item to the next person who can act.
 
 For authorized ongoing reviews, the lead keeps the [work log](continuity.md#what-ran-last) beside the report. Record actual task results as they arrive, including failures and handoffs. Before stopping, compare the requested work with what actually ran. Continue all unblocked work. A gap, dispute or unanswered material objection stays visible to the CFO. A partial answer can still recommend a safe interim action.
 

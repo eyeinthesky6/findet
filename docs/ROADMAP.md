@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Matching tools to departmental work
+
+Continue on `feat/department-evidence` from `c8d9192`. Compare actual tool use with the tasks and misses. Keep the existing calculators, checks, history and full review. Reuse the full review's explicit finding and file selection for individual checks. Test mixed sources, changes on return and existing callers. Move the choice of evidence and the point at which to use each calculator into the skill. Defer removals and changes to filing or approval.
+
 ## Department review and blind comparison
 
 On `feat/department-evidence`, [the department upgrades](DEPARTMENT-UPGRADES.md) at `092087d` extend 14 procedures and preserve all eligible decisions and material adverse budget items in the CFO handoff. [Two blind three-month trials](audit/2026-12-27-paired-departments.md) scored 29/36 versus 26/36 for AI alone with 4.1 times the total session time. Next, check each department finding against its actual source across periods, reduce answer retries without losing verification and repeat with reliable editor access. Filing stays disabled.

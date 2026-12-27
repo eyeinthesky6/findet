@@ -365,7 +365,11 @@ def run(request: Row, *, brief: bool = False) -> Row:
         reviewed = [n for n, row in cycle["work"]["roles"].items() if row.get("status", "checked") == "checked"]
         about_rules["departments"] = {"reviewed": [*reviewed, "cfo"]}
     elif request.get("departments"):
-        about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, used_paths)
+        primary = {records / name for label in used for leaf in figures._leaves(known[label], known)
+                   for name in review_cycle.figure_sources(leaf, records)}
+        about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, primary)
+        if about_rules["departments"].get("not_saved"):
+            notes.append("See departments.not_saved. Use the finding and files format in references/answer-request.md before claiming coverage.")
     return {**about_rules, "passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
 

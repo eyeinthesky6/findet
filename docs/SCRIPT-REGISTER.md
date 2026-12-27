@@ -45,7 +45,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [company_books.py](../scripts/company_books.py) | 333 | `literal` | Check | Build or recheck an owner-confirmed starter workbook when no books exist. Never replace a maintained ledger. |
 | [department_analysis.py](../scripts/department_analysis.py) | 443 | `require` | Check | Execute explicitly mapped comparisons, schedules and scenario calculations at scale while preserving unmatched rows. |
 | [department_report.py](../scripts/department_report.py) | 119 | `publish` | Case | Combine saved departmental journals into one readable snapshot so earlier dissent and blocked work survive handoffs. |
-| [department_reviews.py](../scripts/department_reviews.py) | 232 | `records_by_department` | Case | Track which departments actually examined the current evidence, including missing or changed sources. |
+| [department_reviews.py](../scripts/department_reviews.py) | 257 | `records_by_department` | Case | Track which departments actually examined the current evidence, including missing or changed sources. |
 | [discover.py](../scripts/discover.py) | 1,114 | `profile_folder` | Input | Profile unfamiliar folders and normalize a specified layout. Confirm all proposed field meanings with examples. |
 | [document_evidence.py](../scripts/document_evidence.py) | 51 | `read_document_lines` | Input | Provide stable locators in text documents so a reviewer can find the exact supporting passage. |
 | [due_dates.py](../scripts/due_dates.py) | 218 | `month_number` | Check | Look up dated obligations from a supplied rules file. Escalate missing applicability rather than guessing a deadline. |
@@ -82,7 +82,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [process_packs.py](../scripts/process_packs.py) | 163 | `catalog` | Review | Retrieve trade-specific prompts against the company's declared operating model. Never infer industry from a label. |
 | [profile_manager.py](../scripts/profile_manager.py) | 540 | `load_profile` | Case | Preserve existing company mappings and declarative checks across periods with controlled updates. |
 | [propose_hypotheses.py](../scripts/propose_hypotheses.py) | 188 | `propose_hypotheses` | Review | Replay the existing neutral hypothesis list on forensic cases. Treat suggestions as prompts for contrary evidence. |
-| [quick_answer.py](../scripts/quick_answer.py) | 423 | `run` | Case | Validate and save an explicitly checked answer using the existing request format. Ordinary questions need no wrapper. |
+| [quick_answer.py](../scripts/quick_answer.py) | 427 | `run` | Case | Validate and save an explicitly checked answer using the existing request format. Ordinary questions need no wrapper. |
 | [record_leads.py](../scripts/record_leads.py) | 574 | `repeated_documents` | Review | Screen large collections for rows that warrant attention. A suggestion cannot substitute for a confirmed finding. |
 | [review_cycle.py](../scripts/review_cycle.py) | 374 | `scope` | Case | Persist departmental challenges and CFO rulings so a saved decision can be reopened with the objections intact. |
 | [review_report.py](../scripts/review_report.py) | 2,279 | `calculations_outside_scope` | Case | Block unsupported formal report text before delivery. A failed review stays blocked. |

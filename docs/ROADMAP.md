@@ -2,7 +2,7 @@
 
 ## Supervised founder trial
 
-On `feat/department-evidence` from `3d0f7fb`, keep one private skill and the existing company history. Strengthen disputed commitments, stale closures, incomplete cash evidence and first-use guidance. Exercise the local candidate independently with fresh synthetic records before involving a founder. Evaluate DuckDB and existing monthly staging for dated evidence outside runtime. Defer external distribution, automatic actions and changes to any shared installation.
+On `feat/department-evidence`, the [supervised trial](audit/2026-12-27-supervised-trial.md) exercised `44963cf` and `c937860` in nine fresh sessions. Use the [founder guide](FOUNDER-TRIAL.md) with the isolated `1.6.2-rc.2` copy. Next confirm the owner can check the recommendation, resume with a second export and verify a real outcome. Track omitted conflicts and failed saves. Keep [dated comparisons](WALK-FORWARD.md#reuse-the-evaluation-tools) outside the skill. No external distribution, automatic actions or shared installation changes.
 
 ## Point-in-time and walk-forward reviews
 

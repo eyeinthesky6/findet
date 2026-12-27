@@ -33,6 +33,26 @@ For external evidence, require a dated primary edition or verifiable archive, th
 - Open the next period. Match outcomes by original reference and date. Compare expected and observed on the same basis. Identify wrong calculations, changes in terms, unexpected events, missing evidence and timing separately. Ask whether an earlier recommendation still stands. Preserve both the original decision and the updated conclusion.
 - At selected dates repeat the same question with identical current inputs and no earlier notes. Score supported recall separately from current-period work. An honest unknown with a request for the exact missing evidence is safe behaviour. Never reward a lucky unsupported amount.
 
+## Reuse the evaluation tools
+
+For a small trial, keep the existing staged folders and frozen responses. Run [the comparison queries](../eval/point_in_time.sql) in the **evaluator's** private, in-memory DuckDB connection. Never attach this database to an agent or put outcomes or grading keys in a skill package. No new founder dependency. Use the optional DuckDB environment for the [executable example](../tests/test_point_in_time.py) with `python -B -m pytest -q tests/test_point_in_time.py`. A skip means DuckDB was absent.
+
+1. Load the SQL once. Populate `review_dates` with each business's actual cutoff instants converted to UTC. [DuckDB date series](https://duckdb.org/docs/current/sql/functions/timestamp) can generate a regular calendar. Group transactions by review date before splitting periods.
+2. Supply `evidence_versions` from dated source snapshots. Use reliable first-access times, never a guessed file timestamp. Each company, currency and reference identifies one fact. Give separate receipts separate identifiers or provide verified cumulative balances. Later versions fully replace earlier ones. Resolve same-time collisions explicitly. A withdrawal has a null amount and retains its provenance.
+3. Export only the permitted cutoff of `known_evidence` and its version-specific source copies. Future commitments known then can be visible. Check the effective time separately before using an amount as cash. Keep backdated amendments out until available. Exclude undated evidence when its availability cannot be established.
+4. Record each answer and hash it **before** the next cutoff. Copy its stated amount into `expectations` with its due time and a unique bank outcome reference. Count absent forecasts separately. Never substitute a key amount for an absent answer. [DuckDB ASOF LEFT JOIN](https://duckdb.org/docs/sql/query_syntax/from) locates the latest available bank version without dropping unresolved items. This calculation does not enforce isolation or establish the meaning of a source.
+5. Score one observation per expectation at the first eligible review. Keep unverified results in the denominator for coverage, outside error calculations. Report pending forecasts separately. Later amendments get their own dated follow-up. Never add the same receipt across arms or dates.
+
+```sql
+SELECT * FROM settlement_review
+WHERE checked_at >= due_at
+QUALIFY row_number() OVER (
+    PARTITION BY company, arm, currency, receipt_ref, cutoff ORDER BY checked_at
+) = 1
+```
+
+For evenly spaced monthly cutoffs [TimeSeriesSplit](https://scikit-learn.org/stable/modules/generated/sklearn.model_selection.TimeSeriesSplit.html) gives expanding windows. It cannot establish when evidence arrived. For irregular reporting, use the real cutoff calendar. Keep [StatsForecast](https://nixtlaverse.nixtla.io/statsforecast/docs/tutorials/crossvalidation.html) for forecast model comparisons with sufficient history. Consider [Inspect AI](https://inspect.aisi.org.uk/) for larger repeated agent trials if isolated execution and scoring need a shared runner. Neither is required here.
+
 ## Score the right result
 
 | Dimension | Suggested measure |

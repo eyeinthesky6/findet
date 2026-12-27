@@ -6,6 +6,10 @@ FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-te
 
 ---
 
+### If a reader fails
+
+Use an available page-aware reader or view the original pages. For an authorized private output folder, use `python -B "<SKILL_DIR>/scripts/extract_optional.py" pdf-extract --input "<original.pdf>" --out "<private>/statement-rows.json"` with the approved folder as `FINDET_WORKSPACE`. Pick a distinct output for each source and revision. Read the returned page count, gaps and rows. A missing command is a reader problem. Raw PDF strings may include hidden, superseded or unrelated amounts. Never use them to establish a transaction. If page access fails, identify the unread scope, request the smallest usable export and continue independent checks. In a read-only session use a permitted in-memory reader or page view without creating files.
+
 ### Check what was actually read
 
 Compare expected files, pages, sheets and rows with the results. For a batch, read `coverage_status`, `pages_needing_visual_review`, skipped counts and the per-file errors. For a single PDF inspect `pages_without_rows`. A reader can return successfully with an unread page. An index is for screening, a subset covers only selected records, and even a page with text may contain an unread image. Check the original or an independent control total. List unresolved locations and affected amounts in the same review.

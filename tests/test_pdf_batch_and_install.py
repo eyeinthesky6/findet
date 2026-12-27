@@ -7,6 +7,7 @@ import csv
 import importlib.util
 import json
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -30,7 +31,7 @@ import paired_inquiry  # noqa: E402
 import pdf_access  # noqa: E402
 
 
-def _build_minimal_pdf(lines: list[str], *, blank_tail: bool = False) -> bytes:
+def _build_minimal_pdf(lines: list[str], *, blank_tail: bool = False, compressed: bool = False) -> bytes:
     stream_cmds = ["BT", "/F1 10 Tf", "72 720 Td"]
     for idx, line in enumerate(lines):
         esc = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -39,11 +40,14 @@ def _build_minimal_pdf(lines: list[str], *, blank_tail: bool = False) -> bytes:
         stream_cmds.append(f"({esc}) Tj")
     stream_cmds.append("ET")
     stream_bytes = ("\n".join(stream_cmds) + "\n").encode("latin-1") if lines else b""
+    if compressed:
+        stream_bytes = zlib.compress(stream_bytes)
+    stream_filter = b"/Filter /FlateDecode " if compressed else b""
     objs = [
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
         b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
         b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
-        b"4 0 obj\n<< /Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
+        b"4 0 obj\n<< " + stream_filter + b"/Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
         b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     ]
     if blank_tail:
@@ -507,7 +511,8 @@ def test_batch_resume_honors_requested_output_and_source(tmp_path: Path, monkeyp
 def test_mixed_pages_remain_incomplete_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
     pdf = tmp_path / "statement.pdf"
-    pdf.write_bytes(_build_minimal_pdf(["Ledger S15", "Credit USD 800"], blank_tail=True))
+    pdf.write_bytes(_build_minimal_pdf(["Ledger S15", "Credit USD 800"], blank_tail=True, compressed=True))
+    assert b"S15" not in pdf.read_bytes()
     out = tmp_path / "batch.json"
     args = extract_optional.build_parser().parse_args([
         "pdf-batch", "--input", str(pdf), "--out", str(out), "--allow-non-private-dir",

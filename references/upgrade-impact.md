@@ -292,6 +292,16 @@ about it, and in what order.
     "order": 26,
     "engine_revision": 11,
     "detect": "Compare prior extracts with their original files and pages. Re-extract affected inputs into a fresh output without changed-since, verify omitted evidence and revisit dependent decisions. Keep the old report."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Require page-aware PDF evidence when a preferred reader is unavailable.",
+    "affects": "Reviews that relied on raw PDF streams or metadata after a reader failed.",
+    "action": "verify",
+    "release": "1.6.2-rc.6",
+    "order": 27,
+    "engine_revision": 11,
+    "detect": "Recheck the affected pages with a page-aware reader or original view. Flag unsupported amounts until confirmed."
   }
 ]
 ```

@@ -72,6 +72,8 @@ def test_installed_matches_financial_workpapers(tmp_path: Path) -> None:
     routes = re.findall(r"\]\((model-[a-z-]+\.md)\)", index)
     assert set(routes) == {p.name for p in (ROOT / "references").glob("model-*.md")}
     assert routes and len(set(routes)) == len(routes)
+    entry = (installed.parent / "SKILL.md").read_text(encoding="utf-8")
+    assert all(f"(references/{name})" in entry for name in routes)
     for name in routes:
         text = (references / name).read_text(encoding="utf-8")
         assert text == (ROOT / "references" / name).read_text(encoding="utf-8")

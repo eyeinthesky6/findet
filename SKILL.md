@@ -13,7 +13,18 @@ For a simple question go directly to [the starting point](#choose-the-starting-p
 
 ## Opened without a question
 
-A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. Trace how each material stream earns and collects money. Open the relevant [business model procedures](references/business-models.md) and test the risks they suggest. After inspecting the activity, read the `proactive_check` lines with their role names in the [question bank](references/role-questions.json) before preparing a review. [Investigate what fits](references/department-reviews.md#find-unasked-questions) even when nobody owns that job. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
+A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. [Trace a real transaction](#investigate-the-activity) before preparing a report. Then read the `proactive_check` lines with their role names in the [question bank](references/role-questions.json) before preparing a review. [Investigate what fits](references/department-reviews.md#find-unasked-questions) even when nobody owns that job. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
+
+## Investigate the activity
+
+For a company review, inspect the owner's records first. Before reading detailed team instructions or building a review request, open the short procedure below for each material activity you actually find. Use its test on the records. Start with the independent source most likely to reveal something absent from the accounts.
+
+- [Services and repairs](references/model-services.md) from acceptance, [construction](references/model-construction.md) from measured work, [healthcare](references/model-healthcare.md) from completed encounters.
+- [Manufacturing](references/model-manufacturing.md) from physical yield, [distribution](references/model-distribution.md) from delivered lines, [logistics](references/model-logistics.md) from actual load movements.
+- [Retail](references/model-retail.md) from stock and returns, [restaurants](references/model-restaurant.md) from tickets and portions, [marketplaces](references/model-marketplace.md) from orders through settlement.
+- [Subscriptions](references/model-subscriptions.md) from eligible customers or usage. For mixed or uncertain models [separate the streams](references/business-models.md) before combining results.
+
+Carry the tested event, exception and what would change the decision into the department review. Load only applicable sections. An index alone cannot test a transaction. On return, retain earlier unresolved events and check them against new evidence before repeating completed work.
 
 ## Answer an ordinary question
 
@@ -33,7 +44,7 @@ For grouped transactions with incomplete approval, use factual wording such as �
 
 ## Decide what to investigate
 
-Confirm the company, period, units and cash dates. Never infer country from currency. Test the ordinary explanation and seek evidence that could disprove your view. Look for what the owner may have missed. During a business review, select the [business model](references/business-models.md) from actual activity, including secondary income streams. Follow each material mismatch or opportunity through the [department questions](references/department-reviews.md#find-unasked-questions). When outside evidence could change the advice, start [competitor research](references/competitor-research.md) within the permitted scope.
+Confirm the company, period, units and cash dates. Never infer country from currency. Test the ordinary explanation and seek evidence that could disprove your view. Look for what the owner may have missed. For business reviews [use the applicable procedure](#investigate-the-activity). Follow each material mismatch or opportunity through the [department questions](references/department-reviews.md#find-unasked-questions). When outside evidence could change the advice, start [competitor research](references/competitor-research.md) within the permitted scope.
 
 - Ask what should have happened given the agreement, activity, normal pattern or plan. Compare with what was delivered, billed, recorded and settled. Look in both directions. A perfectly reconciled ledger can omit a whole sale.
 - Check the strongest competing explanation, including timing, changed terms, refunds or a bad comparison. Seek independent evidence and test the rest of the affected records. Distinguish potential exposure, confirmed loss, avoidable cost and actual recovery. Count each event once.

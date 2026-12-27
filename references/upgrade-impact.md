@@ -252,6 +252,16 @@ about it, and in what order.
     "order": 22,
     "engine_revision": 10,
     "detect": "Before acting on older advice, check acceptance and cancellation terms, reconcile the specific balance with bank evidence and verify the costs included. Keep the prior answer and record any changed decision separately."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Keep disputed acceptance open and return a copyable continuation if a requested save fails.",
+    "affects": "Founder recommendations on disputed work and recovery after interrupted note saves.",
+    "action": "verify",
+    "release": "1.6.2-rc.2",
+    "order": 23,
+    "engine_revision": 10,
+    "detect": "Verify the last saved revision before assuming continuity. Confirm the executed agreement and exit rights before relying on older cancellation advice."
   }
 ]
 ```

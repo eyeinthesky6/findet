@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Investigate by business model
+
+Continue `feat/department-evidence` from `e18ea4e`. Route by the evidenced revenue stream, reuse the four process packs, licensed methods and role questions, and keep existing department and case ownership. Fix restricted Windows temporary reviews without changing permissions. Check the installed skill and matched, independent multi-month trials against the same model working alone. Keep trial material outside the distribution.
+
 ## Proactive questions and competitor research
 
 On `feat/department-evidence`, [four founder trials](audit/2026-12-27-proactive-review.md) through `217d1e4` tested [department questions](../references/department-reviews.md#find-unasked-questions) and [competitor research](../references/competitor-research.md). The read-only studio review caught lost contribution. Verify the revised renewal and break-even questions on a returning company and reproduce the Windows temporary write failure before claiming reliable checked completion.

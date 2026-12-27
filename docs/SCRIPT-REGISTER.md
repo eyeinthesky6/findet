@@ -82,7 +82,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [process_packs.py](../scripts/process_packs.py) | 163 | `catalog` | Review | Retrieve trade-specific prompts against the company's declared operating model. Never infer industry from a label. |
 | [profile_manager.py](../scripts/profile_manager.py) | 540 | `load_profile` | Case | Preserve existing company mappings and declarative checks across periods with controlled updates. |
 | [propose_hypotheses.py](../scripts/propose_hypotheses.py) | 188 | `propose_hypotheses` | Review | Replay the existing neutral hypothesis list on forensic cases. Treat suggestions as prompts for contrary evidence. |
-| [quick_answer.py](../scripts/quick_answer.py) | 427 | `run` | Case | Validate and save an explicitly checked answer using the existing request format. Ordinary questions need no wrapper. |
+| [quick_answer.py](../scripts/quick_answer.py) | 456 | `run` | Case | Validate and save an explicitly checked answer or isolate a disposable review inside an approved private Windows workspace. Ordinary questions need no wrapper. |
 | [record_leads.py](../scripts/record_leads.py) | 574 | `repeated_documents` | Review | Screen large collections for rows that warrant attention. A suggestion cannot substitute for a confirmed finding. |
 | [review_cycle.py](../scripts/review_cycle.py) | 374 | `scope` | Case | Persist departmental challenges and CFO rulings so a saved decision can be reopened with the objections intact. |
 | [review_report.py](../scripts/review_report.py) | 2,279 | `calculations_outside_scope` | Case | Block unsupported formal report text before delivery. A failed review stays blocked. |

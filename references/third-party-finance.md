@@ -39,6 +39,42 @@ The following parts of [department reviews](department-reviews.md) adapt the pin
 | Anthropic Private Equity `unit-economics`, `value-creation-plan` and Finance `variance-analysis` | [Commercial](department-reviews.md#commercial) compares displaced work. [Analytics](department-reviews.md#analytics) separates losses from expansion. [Strategy](department-reviews.md#strategy) sets a measurable hurdle. The [CFO](department-reviews.md#cfo) weighs value, liquidity and authority separately. |
 | Anthropic Financial Analysis `audit-xls` | [Finance systems](department-reviews.md#finance-systems) checks formula continuity, boundaries, hardcoded values and affected decisions. |
 
+## Business model procedures
+
+[Investigation index](business-models.md). The procedures adapt selected methods, change examples and tests, and leave all access and action decisions with the host and owner. No upstream connector or client data is required.
+
+- [Anthropic small business month-end prep](https://github.com/anthropics/knowledge-work-plugins/blob/main/small-business/skills/month-end-prep/SKILL.md), file revision `6eaef1246dd01eaed428eb7516d554ed2d6a5dbe`, Apache 2.0 below. Adapted processor-to-bank reconciliation, coverage of empty exports and source fallbacks for [marketplaces](model-marketplace.md) and [food service](model-restaurant.md). Combine with [Stripe payout definitions](https://docs.stripe.com/reports/payout-reconciliation) when applicable. Preserve failed, manual and pending transfers separately.
+- [Miron Briley's menu engineer](https://github.com/miron-tech/restaurant-claude-skills/blob/main/.claudeskills/menu-engineer-SKILL.md), file revision `3dab840457da1fa47bf9240dc94c697c1bcc37f0`. Adapted mix versus contribution in [restaurants](model-restaurant.md), adding capacity and waste tests. No fixed target uplift. MIT notice below.
+- Reuse the previously credited Anthropic variance, Open Money three-way match, close and duplicate controls, and Finic alternative explanations with the [existing process packs](../playbooks/process-reviews.md#choose-the-comparison). For [service work](model-services.md), [manufacturing](model-manufacturing.md) and [distribution](model-distribution.md) see ERPNext [invoicing from time](https://docs.frappe.io/erpnext/sales-invoice-from-timesheet), [scrap and process loss](https://docs.frappe.io/erpnext/scrap-management) and [pricing rules](https://docs.frappe.io/erpnext/pricing-rule). For [retail](model-retail.md) compare [Shopify inventory metrics](https://help.shopify.com/en/manual/reports-and-analytics/shopify-reports/report-types/default-reports/inventory-reports) with the seller's stock definitions.
+- [Subscriptions](model-subscriptions.md) draw on [RevenueCat cohort eligibility](https://www.revenuecat.com/docs/dashboard-and-metrics/charts/subscription-retention-chart) and [Stripe asynchronous metering](https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api). Check actual platform semantics and buyer terms.
+- For [construction](model-construction.md) compare [AIA progress payment guidance](https://help.aiacontracts.com/hc/en-us/articles/1500009308242-Instructions-G702-1992-Application-and-Certificate-for-Payment) with local contract terms. For [claims](model-healthcare.md) consult the applicable payer's documentation. Use [fleet utilization guidance](https://afdc.energy.gov/conserve/rightsizing) to inform [logistics](model-logistics.md). These are research references. Local agreements and rules govern.
+
+### Menu engineer notice
+
+```text
+MIT License
+
+Copyright (c) 2026 Miron Briley
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## [bankopen/finance-skills](https://github.com/bankopen/finance-skills/tree/8cbec39ce6c121c8d91cd637e8e09f2ba812e5f4)
 
 Revision `8cbec39ce6c121c8d91cd637e8e09f2ba812e5f4`. Edited selections of ten SKILL.md procedures in finance-procedures.md, named after their upstream folders.
@@ -119,7 +155,7 @@ SOFTWARE.
 
 ## Apache License for adapted Anthropic materials
 
-The Anthropic Finance, Financial Analysis and Private Equity adaptations in this package are modified from the sources listed above. See [knowledge-work-plugins licence](https://github.com/anthropics/knowledge-work-plugins/blob/cda82fc853026cda5cfac488ea6d931cf5c89859/LICENSE) and [financial-services licence](https://github.com/anthropics/financial-services/blob/18162e3e891fc005e5e44523e392e73a1a202da8/LICENSE). The following licence text applies to the upstream materials.
+The Anthropic Small Business, Finance, Financial Analysis and Private Equity adaptations in this package are modified from the sources listed above. See [knowledge-work-plugins licence](https://github.com/anthropics/knowledge-work-plugins/blob/cda82fc853026cda5cfac488ea6d931cf5c89859/LICENSE) and [financial-services licence](https://github.com/anthropics/financial-services/blob/18162e3e891fc005e5e44523e392e73a1a202da8/LICENSE). The following licence text applies to the upstream materials.
 
 ```text
                                  Apache License

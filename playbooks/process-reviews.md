@@ -2,6 +2,8 @@
 
 Choose by how work happens. A retailer can have store sales, marketplace payouts and a workshop. Model each separately. Keep the common fraud screens and departmental coverage active. A review pack supplies questions and evidence requirements. It cannot establish a fact, grant access, change a rule or authorize an action.
 
+First open the [business model procedures](../references/business-models.md) that fit the work. The checks below cover only parts of the investigation.
+
 ## Find and use a pack
 
 1. Start with the [business flows](hypothesis-driven-investigation.md#generate-and-test-hypotheses). Use `propose_hypotheses.py --list-packs` or filter with `--workflow billing`. A model-based run lists `available_packs` for each workflow. Pick only activities supported by the business records. A narrow `--check-kind` lookup stays focused on that finding.

@@ -6,6 +6,6 @@
 - Reconcile loaded and empty distance to vehicle movement and fuel use. Test opening fuel plus purchases less closing fuel against usage. Normalize for vehicle, load, terrain and idling. A fuel card entry alone cannot establish use on a trip. Use [fleet checks](operations.md#test-assets-fleet-and-energy) to resolve conflicting logs.
 - Compare route revenue after fuel, tolls, avoidable driver time, handling and subcontract costs across the full round trip. Compare available paid alternatives per constrained vehicle-day. Avoid assigning a profitable outbound trip all the benefits of a shared backhaul.
 
-Give [commercial](department-reviews.md#commercial) the minimum workable rate and [controls](department-reviews.md#controls) any unresolved delivery or charge conflicts. Before adding a vehicle, test pairing or scheduling on similar routes. Check late deliveries, empty kilometres and actual contribution next cycle.
+Give [commercial](department-reviews.md#commercial) the minimum workable rate and [controls](department-reviews.md#controls) any unresolved delivery or charge conflicts. Before adding a vehicle, test pairing or scheduling on similar routes. If a charge is missed, test whether the control checks the fee lines as well as the presence of an invoice. On return, show what was billed, what actually cleared and the size of the fresh sample before judging effectiveness. Check late deliveries, empty kilometres and actual contribution next cycle.
 
 Return the result, contrary evidence and next check to the [company review](business-models.md).

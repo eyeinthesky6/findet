@@ -24,7 +24,7 @@ For a company review, inspect the owner's records first. Before reading detailed
 - [Retail](references/model-retail.md) from stock and returns, [restaurants](references/model-restaurant.md) from tickets and portions, [marketplaces](references/model-marketplace.md) from orders through settlement.
 - [Subscriptions](references/model-subscriptions.md) from eligible customers or usage. For mixed or uncertain models [separate the streams](references/business-models.md) before combining results.
 
-Carry the tested event, exception and what would change the decision into the department review. Load only applicable sections. An index alone cannot test a transaction. On return, retain earlier unresolved events and check them against new evidence before repeating completed work.
+Carry the tested event, exception and what would change the decision into the department review. Use targeted reads for the relevant roles and sections. Avoid listing the whole package or rereading full guides when a lookup will do. An index alone cannot test a transaction. On return, retain earlier unresolved events and check them against new evidence before repeating completed work.
 
 ## Answer an ordinary question
 

@@ -26,7 +26,7 @@ from finance_close import (
     EXPLICIT_MODULES, ON_DEMAND, RUN_WHEN_SUPPLIED, TAX_COUNTRIES, WORKSTREAMS, CaseInputMissing, FinanceClose, _next_check,
     authorized_case_file, open_repairs,
 )
-from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, workspace_output_path
+from finmath import ENGINE_TAG, FinDataError, atomic_write_text, sha256_file, skill_reference, workspace_output_path
 
 
 @dataclass(frozen=True)
@@ -37,79 +37,25 @@ class Role:
     playbooks: tuple[str, ...]
     tools: tuple[str, ...] = ()
     review_limit: str = ""
+    owner_books: str = ""
+    record_hint: str = ""
+    example_record: str = ""
 
 
-ROLES = {
-    "cfo": Role("Chief financial officer", "Prioritize performance, liquidity and decisions for management.",
-                ("cash", "controller", "budget", "profitability", "working_capital", "forecast"),
-                ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
-                ("cfo_brief.py", "case_manager.py inbox", "case_manager.py set-goal", "finance_decisions.py list", "finance_decisions.py record")),
-    "controller": Role("Financial controller", "Close the books and trace balances to independent evidence.",
-                       ("bank_to_books", "cash", "controller", "inventory", "asset_continuity"),
-                       ("controller-audit.md", "money-map.md"), ("review_report.py",)),
-    "treasury": Role("Treasury", "Reconcile the bank, review liquidity and investigate cash at risk.",
-                     ("bank_to_books", "cash", "working_capital", "forecast", "expense_channels", "bank_patterns"),
-                     ("cfo-cashflow-runway.md", "financial-inquiry.md", "general-leakage-triage.md"),
-                     ("verify_checks.py bank-activity", "verify_checks.py bank-patterns", "verify_checks.py cross-border-transfers",
-                      "verify_checks.py bank-review", "verify_checks.py spend-summary")),
-    "payables": Role("Accounts payable and spend", "Verify obligations, approvals, vendors and payments.",
-                     ("supplier_payments", "supplier_controls", "duplicate_payments", "vendor_controls", "procurement", "expense_channels",
-                      "discrepancies", "completeness"),
-                     ("vendor-payments.md", "expense-heads-and-cost-projects.md"),
-                     ("verify_checks.py completeness", "verify_checks.py discrepancies", "verify_checks.py invoice-forensics",
-                      "case_manager.py reassess-payout", "case_manager.py reassess-supplier-credit")),
-    "receivables": Role("Billing, credit and collections", "Trace sales to invoices, allocations and bank receipts.",
-                        ("collections", "customer_controls", "working_capital", "register"), ("revenue-receivables.md",), ("verify_checks.py register",)),
-    "payroll": Role("Payroll review", "Check approved payroll and final settlements against bank outflows.",
-                    ("payroll",), ("controller-audit.md",)),
-    "tax": Role("Tax and compliance", "Reconcile scoped statutory records and prepare the review queue.",
-                tuple(TAX_COUNTRIES), ("gst-itc-reconciliation.md",),
-                ("verify_checks.py jurisdiction-plan", "verify_checks.py in-discover", "verify_checks.py statutory-audit",
-                 "verify_checks.py uk-discover", "verify_checks.py uk-audit", "verify_checks.py uae-discover", "verify_checks.py uae-audit",
-                 "verify_checks.py us-discover", "verify_checks.py us-audit")),
-    "ca-cs": Role("CA/CS coordination and corporate governance",
-                  "Prepare accounting and governance questions for the appropriate practitioner and track replies.",
-                  ("controller", "bank_to_books", *TAX_COUNTRIES),
-                  ("finance-department.md", "controller-audit.md", "gst-itc-reconciliation.md", "tasks-and-workflows.md"),
-                  ("finance_tasks.py brief", "finance_tasks.py agenda", "finance_memory.py recall", "finance_resources.py find"),
-                  "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off."),
-    "commercial": Role("Commercial finance and contract performance",
-                       "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
-                       ("supplier_payments", "collections", "working_capital", "profitability", "procurement", "delivery_billing", "marketplace",
-                        "discrepancies"),
-                       ("finance-department.md", "vendor-payments.md", "revenue-receivables.md", "from-finding-to-action.md"),
-                       ("case_manager.py reassess-supplier-credit", "finance_tasks.py brief", "finance_decisions.py propose",
-                        "finance_decisions.py record", "state_store.py value-summary"),
-                       "Confirm the effective agreement and amendments separately. A claim, credit note or promise alone cannot prove settlement."),
-    "analytics": Role("Business and financial analytics",
-                      "Explain changes in contribution and cash using operating records and test a practical intervention.",
-                      ("profitability", "working_capital", "budget", "dashboard_review"),
-                      ("finance-department.md", "monthly-founder-review.md", "financial-inquiry.md", "analysis-options.md"),
-                      ("finance_tasks.py brief", "finance_decisions.py propose", "finance_memory.py recall", "map_table.py inspect"),
-                      "A measured change alone cannot establish a cause or the savings achievable by exiting a business line."),
-    "planning": Role("Financial planning and analysis", "Compare budgets, business-line returns and forecast assumptions.",
-                     ("cash", "budget", "profitability", "working_capital", "forecast"), ("cfo-cashflow-runway.md", "monthly-founder-review.md"),
-                     ("finance_plan.py",)),
-    "strategy": Role("Corporate strategy", "Compare growth, capital allocation and exit choices with the owner's priorities.",
-                     ("profitability", "working_capital", "forecast", "asset_continuity"),
-                     ("financial-inquiry.md", "monthly-founder-review.md", "cfo-cashflow-runway.md"),
-                     ("finance_plan.py", "finance_memory.py recall", "finance_memory.py note", "cfo_brief.py")),
-    "controls": Role("Internal controls and investigation", "Investigate suspicious transactions, fraud risks, leakage and control gaps. Test ordinary explanations and track remediation.",
-                     ("supplier_controls", "procurement", "forensics", "bank_patterns", "operational_controls", "asset_continuity",
-                      "register", "discrepancies", "completeness"),
-                     ("process-discovery.md", "hypothesis-driven-investigation.md", "operational-fraud.md",
-                      "connected-evidence-and-public-research.md"),
-                     ("verify_checks.py forensics", "verify_checks.py custom-rules", "verify_checks.py check-delta", "propose_hypotheses.py", "money_map.py",
-                      "verify_checks.py operational-review", "finance_decisions.py propose")),
-    "finance-systems": Role("Finance systems and reporting", "Find how finance information flows and check reports against original records.",
-                            ("dashboard_review",), ("company-resources.md", "connected-evidence-and-public-research.md", "process-discovery.md"),
-                            ("discover.py inspect", "discover.py compare", "map_table.py inspect", "map_table.py map", "profile_manager.py show",
-                             "case_manager.py control-context", "finance_decisions.py propose", "finance_tracker.py prepare", "finance_tracker.py append",
-                             "finance_resources.py find", "finance_resources.py save", "finance_resources.py dashboard")),
-}
+def _directory() -> dict[str, Role]:
+    roles = {}
+    for key, card in skill_reference("department-directory").items():
+        streams = tuple(s for name in card["workstreams"] for s in (TAX_COUNTRIES if name == "@tax" else (name,)))
+        roles[key] = Role(card["title"], card["purpose"], streams, tuple(card["playbooks"]),
+                          tuple(card["tools"]), card["review_limit"], card.get("owner_books", ""),
+                          card.get("record_hint", ""), card.get("example_record", ""))
+    return roles
 
 
-ACTION_FIELDS = ("owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
+ROLES = _directory()
+
+SPECIALIST_FIELDS = ("workpaper", "hold_if", "peer_check")
+ACTION_FIELDS = (*SPECIALIST_FIELDS, "owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
 
 
 @dataclass(frozen=True)
@@ -173,12 +119,13 @@ def objective_review(questions: dict[str, Objective], result: dict[str, Any]) ->
             if result["status"] != "preview" and name not in result.get("task_errors", {}):
                 review["task_id"] = "finance-close-" + name
             if inputs:
-                field = inputs[0].replace("_", " ")
-                review["next_input"] = field
-                scope = result["scope"]
-                review["internal_draft"] = (f"Subject · {field.capitalize()} for {scope['period']}\n\n"
-                                            f"Please share or confirm the {field} for {scope['entity_id']} "
-                                            f"for {scope['period']} so we can check this question.\n{obj.question}")
+                review["next_input"] = inputs[0].replace("_", " ")
+            missing = [
+                {field: item[field] for field in ("workstream", "missing", "any_of") if item.get(field)}
+                for item in gaps if item.get("missing") or item.get("any_of")
+            ]
+            if missing:
+                review["evidence_gaps"] = missing
         answers[key] = review
     return answers
 
@@ -238,7 +185,12 @@ def catalog(roles: list[str], *, brief: bool = False) -> dict[str, Any]:
             detail["review_guidance"] = {field: guidance[key][field] for field in (
                 "investigate", "pattern_test", "challenge", "follow_up", *ACTION_FIELDS)}
             detail["playbooks"] = ["playbooks/" + name for name in role.playbooks]
+            detail["team_review"] = "references/team-review.md"
+            detail["procedure"] = f"references/department-reviews.md#{key}"
+            if role.owner_books:
+                detail["owner_books"] = role.owner_books
             detail["native_tools"] = role.tools
+
             detail["example_hypothesis"] = ideas.get(key)
             detail["inputs"] = {name: {"required": WORKSTREAMS[name].required, "optional": WORKSTREAMS[name].optional,
                                       **({"one_of": WORKSTREAMS[name].one_of} if WORKSTREAMS[name].one_of else {}),
@@ -620,6 +572,7 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                          "review_events": leads, "defects": defects, "verified_repair": verified,
                                          "objectives": result.get("objectives", {}),
                                          "workstreams": list(workstreams),
+                                         "roles_requested": roles,
                                          "roles_run": [key for key in role_ids if any(
                                              name in workstreams and _gave_result(workstreams[name]) for name in ROLES[key].workstreams)],
                                          "check_status": {name: item["status"] for name, item in workstreams.items()},
@@ -629,6 +582,8 @@ def department(close: FinanceClose, roles: list[str], selected: list[str], *, pr
                                          "outputs": {"out_file": str(receipt), "out_sha256": sha256_file(receipt),
                                                      "management_pack": result.get("management_pack"),
                                                      "close_receipt": result.get("close_receipt")}})
+        from department_report import publish
+        result["team"] = publish(close.case)
     return result
 
 
@@ -993,6 +948,7 @@ def main(argv: list[str] | None = None) -> int:
     scan.add_argument("--review-every", action="append", default=[], metavar="CHECK=DAYS",
                       help="Set a mapped check's interval by risk and data availability. Repeat for other checks.")
     scan.add_argument("--batch-size", type=int, help="Limit due checks in this pass, plus any required cash check.")
+    scan.add_argument("--until-blocked", action="store_true", help="Run every runnable batch once and report gaps and unresolved checks.")
     scan.add_argument("--run-due", action="store_true", help="Run the listed mapped checks once and return a receipt index.")
     history = sub.add_parser("history", help="Show the latest attempts, completed checks and next review dates without a plan.")
     history.add_argument("--case-dir", type=Path, required=True)
@@ -1058,8 +1014,24 @@ def main(argv: list[str] | None = None) -> int:
             overrides = review_intervals(args.review_every)
             result = coverage(close, args.days, overrides)
             batch = result["run_modules"] if args.batch_size is None else _batch(result, args.batch_size)
+            if args.until_blocked and args.batch_size is None:
+                batch = _batch(result, 3)
             result["next_batch"] = batch
-            if args.run_due and batch:
+            if args.until_blocked:
+                runs = []
+                attempted: set[str] = set()
+                while batch:
+                    intervals = {name: result["review_days"][name] for name in batch}
+                    runs.append(_receipt_index(department(close, [], batch, preview=False, review_days=intervals)))
+                    attempted.update(batch)
+                    close = FinanceClose(args.case_dir, args.plan)
+                    result = coverage(close, args.days, overrides)
+                    available = [name for name in result["run_modules"] if name not in attempted]
+                    batch = _batch({**result, "run_modules": available}, args.batch_size or 3)
+                result.update(runs=runs, next_batch=[], still_due=result["run_modules"],
+                              remaining=result["run_modules"], review_complete=False,
+                              next="Resolve outstanding checks and gaps. Then challenge findings and finish the CFO review with quick_answer.py.")
+            elif args.run_due and batch:
                 intervals = {name: result["review_days"][name] for name in batch}
                 executed = department(close, [], batch, preview=False, review_days=intervals)
                 result["run"] = _receipt_index(executed)

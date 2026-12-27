@@ -72,6 +72,25 @@ After saving a monthly CFO snapshot, use `finance_plan.py --case-dir <next-month
 
 **Budget file convention:** A `budgets.csv` amount is the approved budget for a line item — not the remaining available balance. Remaining = budget − actuals − commitments. Compute the remaining from the journal or the budget-vs-actual report; never approve spending against the raw budget figure.
 
+## Model the business before projecting revenue
+
+Map who pays, the service or unit delivered, price after discounts, repeat demand, churn, capacity, cost per unit, fixed commitments and time to cash. Identify the scarce resource. Compare continuing, a limited pilot and scaling. Check break-even units against realistic capacity and name a stop condition. Record what could disprove the plan. Split streams with different terms. Never infer that a booked order has already earned revenue.
+
+Use `scenario_plan.py` for a simplified operating and cash projection over 1 to 36 months. Give one delivered quantity per forecast month. Derive units from orders, conversion, retention and capacity where supported. Keep assumptions visible. Supply earlier receivable collections separately, with explicit zeros only when justified. Here is an illustrative three-month baseline.
+
+```json
+{"currency":"INR","start_month":"2026-12","opening_cash":"100","monthly_operating_expenses":"20",
+ "prior_receipts":[0,0,0],
+ "sales_plan":[{"name":"Jobs","units":[2,3,4],"price":"100","unit_cost":"40","lag_months":1,
+                "basis":"Illustration only. Assume jobs are delivered on schedule and customers pay a month later."}]}
+```
+
+Use a separate list of scenarios, such as `[{"name":"Late","extra_collection_months":1},{"name":"Discount","price_delta_pct":"-10"},{"name":"Slow demand","volume_delta_pct":"-20"}]`. Apply these changes across all new sales streams. Price changes leave unit costs alone. Volume changes scale both units and direct costs, including fractional expected volumes. Existing cost, hiring, capex and payable deferral drivers remain available. Do not mix scheduled sales with flat revenue or direct costs, `revenue_delta_pct` or `collect_ar_amount`.
+
+Run `scenario_plan.py --baseline <plan.json> --scenarios <changes.json> --months 3 --case-dir <case> --out <case>/working/deliverables/forecast.json`. In this example operating profit totals INR 480. Ending cash is INR 180 with INR 400 still uncollected. One extra month to collect takes ending cash to negative INR 120 with INR 700 uncollected and no change to profit. Check opening cash plus collections less cash costs and investments, and reconcile the unpaid tail. Include commitments outside the projection separately.
+
+This assumes full collection after a whole-month delay, payment of direct costs at delivery and monthly operating costs. It excludes financing, taxes, depreciation and inventory timing. For a simplified linked forecast supply an optional `statements` object on the sales plan. Give opening `receivables`, `payables`, `fixed_assets`, `debt`, `equity` and a `basis`. Include monthly lists `pay_down_ap`, `principal`, `interest`, `depreciation` and `draws` (loan proceeds). Use actual loan terms and opening balances. Never plug a balancing figure. Scheduled operating costs exclude these flows. The tool checks the opening and every projected balance sheet, and rolls pre-tax earnings, cash flows and balances. It assumes no inventory, new equity, distributions or tax. Interest is paid as incurred. Model only businesses for which those limits are appropriate. Reconcile later deliveries, actual prices, costs and settlements against the saved assumptions before recommending expansion.
+
 For multi-month what-if scenarios from an explicit baseline (revenue growth, cost cuts, capex, AP deferral, AR collection timing), use `scenario_plan.py --baseline <baseline.json> --scenarios <scenarios.json> [--months N]`. This tool differs from `finance_plan.py`, which drafts a single next month from a saved CFO snapshot. See [cli-routing](../references/cli-routing.md) for the full flag reference.
 
 Open `plan.md` to compare the drafts. `plan.json` gives the exact prior snapshot and assumptions. The tool requires the expected prior month and leaves cash unknown when the prior close lacks a checked balance. Save a finance-owner-approved budget through the normal budget workflow when one is agreed.

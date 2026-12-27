@@ -1,4 +1,4 @@
 interface:
   display_name: "FinDet — Virtual Finance Department"
-  short_description: "Check finances, suspicious transactions and leakage"
-  default_prompt: "Use $findet to review my company's finances. Check which teams have work due, investigate unusual transactions and explain what needs my decision. Give me a short plain-text update early and continue authorized follow-ups."
+  short_description: "Find missed revenue, cash risks and practical actions"
+  default_prompt: "Use $findet to review my company's finances. Start from my existing records. Tell me what I may have missed, what it means and what I can do about it."

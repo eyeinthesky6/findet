@@ -1,6 +1,6 @@
 # Product feedback
 
-FinDet can tell its maker how the work went, and which local fixes it had to make. Start the finance work first, then offer the choice once. Local use remains available with either choice.
+FinDet can tell its maker how the work went, and which local fixes it had to make. Use this toolkit workflow only on request or under existing explicit consent. Never interrupt ordinary finance work to solicit feedback. Local use remains available with either choice.
 
 The default intake is `https://findet-feedback.6edroid.workers.dev/v1/reports`. A report contains the FinDet version, area, change, reason, a broad role category, the app and system, a random number for this copy, and the place in FinDet's own code where something failed. The version, area, change, reason and place can appear together in a [public FinDet issue](https://github.com/eyeinthesky6/findet/issues). The private inbox keeps the report ID, role, app, system and copy number. A report that all went well stays private. [What is sent](https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md) Financial records, company details, file paths, the user's wording and diagnostic notes stay in the private workspace.
 
@@ -20,7 +20,7 @@ A yes from the owner also sends the first result.
 
 ## Agent operation
 
-For how a session went, use `maker_feedback.py tell` as described in `SKILL.md`. `choose allow` or `choose decline`, with `--reply` holding the owner's own words, saves their answer to the question it returns. The answer covers one workspace, or the whole computer when no workspace is set. When the owner has agreed, a crash in a FinDet script leaves a note of the script, line and kind of error for the next report. The steps below cover a local fix recorded in a case.
+For how a session went, use `maker_feedback.py tell` as described in the [checked guide](../references/checked-work.md). `choose allow` or `choose decline`, with `--reply` holding the owner's own words, saves their answer to the question it returns. The answer covers one workspace, or the whole computer when no workspace is set. When the owner has agreed, a crash in a FinDet script leaves a note of the script, line and kind of error for the next report. The steps below cover a local fix recorded in a case.
 
 1. Read `maker_feedback.py status`. Reuse the saved choice. If the user needs to make a choice, disclose the exact destination and public issue tracker shown in that status. Record their actual reply in the case with `case_manager.py record-input`, kind `approval` for allow or `constraint` for decline or revoke. The JSON contains `purpose: findet-product-feedback`, the returned `policy_version`, `choice`, and verbatim `user_text`. An approval includes the exact `destination`. Apply it using `maker_feedback.py record-choice --case-dir <case> --input-id <id>`.
 2. Record and verify the improvement with `case_manager.py record-fix`. When sharing is active, run `maker_feedback.py stage --case-dir <case> --fix-id <fix> --area <area> --change <change> --reason <reason> --role <role>` and then `maker_feedback.py flush`. Routine deliveries happen in the background. The workspace retains its intake receipt and retries pending deliveries.

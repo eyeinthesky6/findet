@@ -2395,7 +2395,9 @@ def overall_needs(root: Path) -> list[str]:
         how = (f". Sum {columns[3]} less {columns[2]} over every income and cost account in {books[0].name}, including depreciation and interest, "
                "and call the figure 'Net result'. Write 'profit' or 'loss' in the answer." if columns else f", worked out from {books[0].name}.")
     else:
-        how = ". There is no ledger or trial balance in the folder, so say that you cannot tell and why."
+        how = (". No ledger or trial balance was identified. Recompute any finished management result first. "
+               "Report what the statement supports and explain why final net profit cannot be confirmed. "
+               "If no usable result exists, say what is missing.")
     cash = ("Say how much of the bank balance is really the owner's: subtract " + ", ".join(held[:4]) + ", which the business holds for others.") if held else (
         "Give the bank balance, less any money held for others.")
     corrected = [f"{trace.text} If that is an income or cost account, also give the profit or loss after correcting it." for _, trace in differences(root) if trace]

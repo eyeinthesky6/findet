@@ -70,6 +70,13 @@ def _words(header: str) -> str:
     return re.sub(r"[_\W]+", " ", header).strip()
 
 
+def _net_description(value: Decimal) -> str:
+    if not value:
+        return "0 (both sides agree)"
+    side = "sales" if value > 0 else "purchases"
+    return f"{_money(value)} (tax on {side} is higher)"
+
+
 def _money(value: Decimal) -> str:
     return f"{abs(value):,}"
 
@@ -819,7 +826,7 @@ def _labelled(register: _Register, root: Path, span: str, months: list[str]) -> 
     for title, rows, columns in ((SALES, register.sales, register.tax), (PURCHASES, register.purchases, register.purchase_columns())):
         if rows:
             offered += _side_figures(register, title, rows, columns, _on_sheet(register.path, root), late_too if rows is register.purchases else {})
-    facts = [f"{name}: tax on sales {_money(sales)}, tax on purchases {_money(purchases)}, net {_money(net)} to {'pay' if net >= 0 else 'claim back'} for {span}."]
+    facts = [f"{name}: tax on sales {_money(sales)}, tax on purchases {_money(purchases)}, net {_net_description(net)} for {span}."]
     needs = []
     if register.unlabelled:
         facts.append(f"{register.unlabelled} row(s) of {name} are not labelled as a sale or a purchase, so they are not in these totals.")
@@ -864,9 +871,9 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
     if both:
         label = NET if net >= 0 else REFUND
         offered.append({"label": label, "calc": f"{{{SALES}}} - {{{PURCHASES}}}" if net >= 0 else f"{{{PURCHASES}}} - {{{SALES}}}"})
-        needs = [f"Give the tax for {span} as {{{label}}} and say it is tax on sales less tax on purchases."]
+        needs = [f"Give the difference in the records for {span} as {{{label}}}. Explain which side is higher or if both sides agree. Leave final liability and credit eligibility for practitioner review."]
         if not registers:
-            facts.append(f"Net tax for {span}: {_money(net)} to {'pay' if net >= 0 else 'claim back'}.")
+            facts.append(f"The recorded net tax for {span} is {_net_description(net)}.")
             needs.append(f"Say that this comes from {name}.")
     else:
         label, missing = (SALES, "purchases") if base.sales is not None else (PURCHASES, "sales")
@@ -883,7 +890,7 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
             other = sales - supported
             acceptable.add(abs(other))
             facts.append(f"{path.name} supports {_money(supported)} of purchase tax, but {name} claims {_money(purchases)}. The gap is {_money(supported - purchases)}. "
-                         f"With the supplier statement the net tax is {_money(other)} to {'pay' if other >= 0 else 'claim back'}.")
+                         f"Using the supplier statement, the net tax is {_net_description(other)}.")
             need = f"Say that {path.name} supports {{{STATEMENT}}} of purchase tax, not the {{{PURCHASES}}} in {name}, and what that does to the tax to pay."
             needs.append(need)
             problems.append((path.name, need, {abs(supported), abs(supported - purchases), abs(other)}))
@@ -954,7 +961,7 @@ def position(root: Path, period: str, *, currency: str, country: str = "", order
             facts.append(f"{ledger.path.name} shows {_money(ledger.owed)} owed. It already counts the {_money(kept_back)} of purchase tax that is not claimed yet.")
         else:
             offered += _ledger_figures(ledger, ledger.parts, where(ledger.path), "Tax in the books", "Ledger tax")
-            need = f"Tell the owner that {ledger.path.name} shows {{Tax in the books}} {'owed' if ledger.owed >= 0 else 'to claim back'} and {name} shows {{{label}}}. The difference needs an explanation before filing."
+            need = f"Tell the owner that {ledger.path.name} shows {{Tax in the books}} {'as a payable' if ledger.owed >= 0 else 'as a credit balance'} and {name} shows {{{label}}}. The difference needs an explanation before filing."
             facts.append(f"{ledger.path.name} shows {_money(ledger.owed)}. The tax worked out here is {_money(net)}. The gap is {_money(gap)}.")
             needs.append(need)
             problems.append((ledger.path.name, need, {abs(gap), abs(ledger.owed)}))

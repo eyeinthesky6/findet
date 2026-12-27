@@ -8,6 +8,7 @@ import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from pytest_support import pytest
@@ -413,3 +414,28 @@ def test_progressive_period_window_index_only_and_changed_since(
     assert res2["ok_count"] == 1
     inc_rows = [json.loads(line) for line in inc_out.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert [r["source_file"] for r in inc_rows] == ["new_fri.pdf"]
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_partial_page_and_invoice_suggestions_are_explicit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("FINDET_WORKSPACE", str(ws))
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    (inbox / "bill.pdf").write_bytes(_build_minimal_pdf(["Invoice INV-1", "Total USD 12.50"]))
+    reader = pdf_access.extract_digital_pdf_content
+
+    def with_unread_page(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        result = reader(*args, **kwargs)
+        result["page_count"] = 2
+        return result
+
+    monkeypatch.setattr(extract_optional, "extract_digital_pdf_content", with_unread_page)
+    out = ws / "batch.jsonl"
+    args = extract_optional.build_parser().parse_args(["pdf-batch", "--input", str(inbox), "--out", str(out),
+                                                        "--mode", "invoices", "--allow-non-private-dir"])
+    rc, summary = extract_optional.cmd_pdf_batch(args)
+    assert rc == 0 and summary["pages_needing_visual_review"] == [{"file": "bill.pdf", "pages": [2]}]
+    doc = json.loads(out.read_text(encoding="utf8"))
+    assert doc["invoice"] and "Unverified" in doc["interpretation"]

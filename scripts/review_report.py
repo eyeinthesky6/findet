@@ -1794,6 +1794,9 @@ def review_case_deliverables(
         # Two questions can have the same answer text. The latest run says which question this one belongs to.
         saved_run: dict[str, Any] = next((e for e in reversed(journal) if e.get("tool") == "quick_answer.py"
                                           and e.get("answer_hash") == draft_digest and isinstance(e.get("owner_question"), dict)), {})
+        if finish and saved_run.get("review_ready") is False:
+            _add_issue(errors, "review_incomplete", "The review is unfinished. Continue review.remaining in references/full-review.md. "
+                       "If only blockers remain, state the missing evidence and next owner. Do not repeat an unchanged request.")
         asked_last = saved_run["owner_question"].get("question") if saved_run else None
         figures_doc = next((doc for doc in saved_figures if doc in journaled_analysis_docs
                             and doc.get("answer_sha256") == draft_digest and doc["request"]["question"] == asked_last), None)

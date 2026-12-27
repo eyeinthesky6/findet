@@ -20,8 +20,11 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+import department_report
 import department_reviews
+import review_cycle
 import tax_position as tax
+from checks.statutory_common import TAX_REVIEW_NOTE, tax_review_scope
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
 from finmath import FinDataError, atomic_write_bytes, configured_workspace, sha256_file, workspace_write_path
@@ -31,7 +34,7 @@ from security_guard import validate_safe_input_file
 from state_store import stable_hash
 
 Row = dict[str, Any]
-_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember", "country", "differences", "departments"}
+_KEYS = {"question", "business", "period", "currency", "records", "figures", "answer", "case_dir", "date_order", "currency_from", "remember", "country", "differences", "departments", "review"}
 EXAMPLE: Row = {
     "question": "What did July's payroll cost us, and what is still to pay?",
     "business": "Example Traders", "period": "2026-07", "currency": "INR",
@@ -197,7 +200,7 @@ def _fix_list(errors: list[Row]) -> list[Row]:
     return list(result.values())
 
 
-def run(request: Row) -> Row:
+def run(request: Row, *, brief: bool = False) -> Row:
     if setup := _setup_problems(request):
         return {"passed": False, "fix_all_of_these": [{"problem": p} for p in setup], "example": "quick_answer.py --template"}
     records = Path(str(request["records"])).expanduser().resolve()
@@ -245,19 +248,34 @@ def run(request: Row) -> Row:
         about_rules["rule_not_saved"] = (
             f"The owner said '{words}', which sounds like a standing rule, and nothing was saved. Add \"remember\": {{\"short name\": \"the owner's exact words\"}}"
             + (". Use the name of a saved rule to replace it." if rules else "."))
+    if tax.asks_tax(question):
+        about_rules["tax_review"] = tax_review_scope()
     if position:
         about_rules["tax_check"] = [*position.facts, *(f"{detail} This ready figure is left out." for detail in failed.values())]
     elif tax.asks_tax(question):
         about_rules["tax_check"] = ["No register, sales list, purchase list or day book in this folder shows tax for this period, so the tax was not worked out. Say what is missing."]
     needs = [*(figures.overall_needs(records) if asks_overall(question) else []), *(position.needs if position else [])]
     answer = str(request.get("answer") or "")
+    mode = review_cycle.scope(request)
     if not answer.strip() or _is_placeholder(answer):
+        if mode:
+            preview_case = _case(request, root, records) if root and request.get("review") else None
+            cycle = review_cycle.prepare(request, root, records, known, preview_case)
+            if preview_case and not answer.strip() and (cycle["reopened"] or set(request["review"]) - {"scope"} or not cycle["work"]["roles"]):
+                cases.append_journal_entry(preview_case, cycle)
+                about_rules["progress_saved"] = True
+                about_rules["team"] = department_report.publish(preview_case)
+            if preview_case:
+                about_rules["case_dir"] = str(preview_case)
+            about_rules["review"] = review_cycle.describe(cycle, brief=brief and bool(about_rules.get("team")))
         return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
                 "before_you_answer": _questions(), **({"answer_must": needs} if needs else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
                 "next": "Add \"answer\" with these names in braces, such as {" + (next(iter(shown), "Name")) + "}, and run this again."}
     if not root:
         raise FinDataError("Say where private work may be saved: add --workspace with its full path. For a first review add --no-save, which runs every check and keeps nothing.")
+    if position and TAX_REVIEW_NOTE not in answer:
+        answer = answer.rstrip() + "\n\n" + TAX_REVIEW_NOTE
     text, unknown, placed = figures.render(answer, known, currency)
     notes += figures.naming_notes(found, text, placed)
     split = {f["split"]: [x["label"] for x in found if x.get("split") == f["split"] and x["result"] not in ("0", "0.00")] for f in found if f.get("split")}
@@ -276,6 +294,7 @@ def run(request: Row) -> Row:
                          f"Names available: {', '.join(shown) or 'none'}."})
     notes += _internal_wording(text)
     case = _case(request, root, records)
+    cycle = review_cycle.prepare(request, root, records, known, case) if mode else {}
     if remember and not rule_faults:
         saved_rules = remember_rules(case, root, remember, "" if currency == figures.UNSTATED else currency)
         about_rules["remembered"] = [{k: r[k] for k in ("name", "rule", "said_on", "case", "status", "replaces") if k in r} for r in saved_rules]
@@ -283,7 +302,17 @@ def run(request: Row) -> Row:
         if kept := [r for r in rules if r["name"] not in {s["name"] for s in saved_rules}]:
             about_rules["owner_rules"] = [{k: r[k] for k in ("name", "rule", "said_on", "case")} for r in kept]
     used_paths = {figures.real_file(Path(p)) for f in found for p in (f.get("path"), f.get("currency_path"), f.get("document")) if p}
+    if cycle and (cycle["status"] == "ready" or cycle["work"]["deliverables"]):
+        used_paths.update(records / name for row in cycle["work"]["roles"].values()
+                          if row.get("status", "checked") == "checked" and isinstance(row.get("files"), list)
+                          for name in row["files"] if isinstance(name, str) and name in cycle["hashes"])
     sources = _register(case, sorted({*used_paths, *figures.quoted_sources(text, records, {str(p) for p in used_paths})}))
+    if cycle and (cycle["status"] == "ready" or cycle["work"]["deliverables"]) and any(
+            sha256_file(records / name) != digest for name, digest in cycle["hashes"].items()):
+        cycle["status"] = "in_progress"
+        cycle["remaining"].append("The evidence changed during the review. Reopen it before signing off.")
+    elif cycle and (sources or cycle["status"] == "ready"):
+        review_cycle.preserve(cycle, case, sources)
     raw = text.encode()
     key = stable_hash([asked["question"], str(request["period"])])[:16]
     working = workspace_write_path(case / "working" / f"answer-{key}.json", within=case)
@@ -298,21 +327,44 @@ def run(request: Row) -> Row:
         cases.append_journal_entry(case, {
             "action": "analysis", "tool": "quick_answer.py", "summary": f"Calculated {len(found)} figures for an owner answer.",
             "evidence_ids": [s["evidence_id"] for s in sources], "evidence_hashes": {s["evidence_id"]: s["sha256"] for s in sources},
+            **({"review_key": cycle["key"], "review_ready": cycle["status"] == "ready"} if cycle else {}),
             "owner_question": {"question": asked["question"]}, "answer_hash": doc["answer_sha256"],
             "outputs": {"out_file": str(working), "out_sha256": sha256_file(working)}})
     checked = review_case_deliverables(case_dir=case, summary_file=str(draft), finish=True, allow_open_tasks=True,
                                        earlier_problems=problems)
     notes += [w["detail"] for w in checked.get("warnings", []) if w.get("advice")]
+    if cycle:
+        cycle["answer_hash"] = doc["answer_sha256"]
+        if checked["passed"]:
+            cycle["status"] = "complete"
+            cycle["display_figures"] = {label.casefold(): value for label, value in shown.items()}
+            cycle["work"]["cfo"]["owner_recommendation"] = figures.render(
+                cycle["work"]["cfo"]["recommendation"], known, currency)[0]
+        elif cycle["status"] == "ready":
+            cycle["status"] = "in_progress"
+            cycle["remaining"].append("Correct the checked answer before CFO sign-off")
+        with cases.dir_lock(case):
+            cases.append_journal_entry(case, cycle)
+        about_rules["team"] = department_report.publish(case)
+        about_rules["review"] = review_cycle.describe(cycle, brief=brief and bool(about_rules.get("team")))
     if not checked["passed"]:
         # With no usable figure there is no source to register either. The figure's own message says what to do.
         faults = [e for e in checked["errors"] if e["kind"] != "empty_owner_evidence"] or checked["errors"]
+        if cycle:
+            about_rules["figures_passed"] = all(e["kind"] == "review_incomplete" for e in checked["errors"])
+        if cycle and cycle["blocked"] and not cycle["remaining"]:
+            return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(faults), "working": working_shown,
+                    "next": "Report the specific blockers, responsible people and dates. Resume when the evidence changes."}
         return {**about_rules, "passed": False, "fix_all_of_these": _fix_list(faults), "figures": shown, "working": working_shown,
                 **({"check": notes} if notes else {}), "next": "Change the request file for every point above, then run the same command once more."}
     with cases.dir_lock(case):
         asked_before = cases.record_user_input(case, kind="request", text=asked["question"], request_key="answer-" + key)
         cases.upsert_task_record(case, task_id="answer-" + key, title=asked["question"][:180], status="done",
                                  request_ref=asked_before["id"], handling="agent", outcome=text[:1000])
-    if request.get("departments"):
+    if cycle:
+        reviewed = [n for n, row in cycle["work"]["roles"].items() if row.get("status", "checked") == "checked"]
+        about_rules["departments"] = {"reviewed": [*reviewed, "cfo"]}
+    elif request.get("departments"):
         about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, used_paths)
     return {**about_rules, "passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
@@ -334,6 +386,9 @@ def run_unsaved(request: Row) -> Row:
             else:
                 os.environ["FINDET_WORKSPACE"] = earlier
     result.pop("saved_file", None)
+    result.pop("progress_saved", None)
+    result.pop("case_dir", None)
+    result.pop("team", None)
     if result.get("passed"):
         result |= {"saved": False, "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is, "
                    "and add that nothing was saved."}
@@ -345,6 +400,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--file", type=Path, help="JSON request file, or - to read the request from standard input. Leave out \"answer\" to see the figures first.")
     parser.add_argument("--no-save", action="store_true", help="Run every check and keep nothing. For a first review when no private workspace is set.")
     parser.add_argument("--workspace", type=Path, help="Private folder for saved work. Defaults to FINDET_WORKSPACE.")
+    parser.add_argument("--brief", action="store_true", help="Omit repeated examples and work already in the saved review.")
     parser.add_argument("--template", action="store_true", help="Print a worked example of the request file.")
     args = parser.parse_args(argv)
     if args.template or not args.file:
@@ -353,10 +409,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.workspace and not os.environ.get("FINDET_WORKSPACE"):
         os.environ["FINDET_WORKSPACE"] = str(args.workspace.expanduser().resolve())
     try:
-        result = (run_unsaved if args.no_save else run)(_read(args.file))
+        request = _read(args.file)
+        result = run_unsaved(request) if args.no_save else run(request, brief=args.brief)
     except (OSError, ValueError, TypeError, KeyError, DecimalException, sqlite3.Error, cases.CaseError, FinDataError) as exc:
         result = {"passed": False, "fix_all_of_these": [{"problem": str(exc)}]}
-    print(json.dumps(result, ensure_ascii=False, indent=1))
+    if args.brief and result.get("team", {}).get("report"):
+        result["detail"] = "Read the saved team report and references/team-review.md. Omit --brief for full role guidance."
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.brief else 1))
     return 0 if result.get("passed", "fix_all_of_these" not in result) else 1
 
 

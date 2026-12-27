@@ -15,6 +15,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from department_report import entries, publish
 from finance_department import ROLES as ROLES
 from finmath import FinDataError, configured_workspace, sha256_file
 
@@ -22,38 +23,23 @@ ACTION = "department_review"
 OVERDUE_DAYS = 31
 GUIDE = "references/department-reviews.md"
 
-# The words in a file name, its sheet and its headings that show whose record it is.
-_RECORDS: dict[str, tuple[str, str]] = {
-    "controller": (r"trial balance|day ?book|ledger|journal|balance sheet|profit (?:and|&) loss|\bp ?& ?l\b|chart of accounts|stock|inventory|fixed asset|asset register|depreciation", "a trial balance, day book or ledger"),
-    "treasury": (r"\bbank|cash ?book|statement of account|\bloan|overdraft|credit card|petty cash|cash count|term deposit", "bank statements"),
-    "payables": (r"purchase|supplier|vendor|creditor|payable|goods receipt|\bgrn\b|expense claim|reimburse|\bbills?\b", "a purchase register, supplier list or payment list"),
-    "receivables": (r"\bsales|customer|debtor|receivable|credit note|receipts? register|collection|settlement|invoice register|subscription", "sales, customer receipts or an open customer list"),
-    "payroll": (r"payroll|salar|wages|attendance|employee|timesheet|staff|leave register", "a pay register and attendance"),
-    "tax": (r"\bgst|\bvat\b|\btds\b|\btax|gstr|withholding|filing|challan", "tax returns, registers or payment receipts"),
-    "ca-cs": (r"board|minutes|compliance|statutory|\bnotice|\broc\b|share ?holder|director|audit|certificate|licen[cs]e|resolution", "board minutes, licences, notices or a filing calendar"),
-    "commercial": (r"price|contract|agreement|rate ?card|quotation|\bquote|purchase order|sales order|costing|recipe|discount|scheme|lease", "contracts, price lists or orders"),
-    "analytics": (r"dashboard|\bmis\b|\bkpi|day summary|orders|production|sales register|units|usage|metrics", "sales by product or day, or an operating report"),
-    "planning": (r"budget|forecast|\bplan\b|target|projection", "a budget or forecast"),
-    "controls": (r"change log|approv|authori[sz]|released by|entered by|physical|\bcount\b|access|user list", "records that show who approved, released or counted"),
-    "finance-systems": (r"dashboard|\bmis\b|report|export|summary", "a report or dashboard and the records behind it"),
-    "strategy": (r"budget|board|minutes|plan|expansion|proposal|investment|valuation|cap table", "the owner's goals, a plan or board papers"),
-}
-
 
 def _names(name: str, headings: Iterable[str] = ()) -> str:
     return re.sub(r"[_\-/#.]+", " ", f"{name} {' '.join(headings)}")
 
 
 def _belongs(role: str, text: str) -> bool:
-    pattern = _RECORDS[role][0]
+    pattern = ROLES[role].record_hint
     return bool(re.search(rf"(?<![A-Za-z])(?:{pattern})", text, re.I))
 
 
 def records_by_department(tables: Iterable[tuple[str, Sequence[str]]], others: Iterable[str] = ()) -> dict[str, list[str]]:
-    """The records that each department can start from. The CFO view needs books or a bank record and rests on the others."""
+    """Suggest starting points only. Evidence and the agent determine what each file means."""
     known = [(name.split("#")[0], name, _names("", headings)) for name, headings in tables] + [(name, name, "") for name in others]
     found: dict[str, list[str]] = {}
-    for role in _RECORDS:
+    for role, card in ROLES.items():
+        if not card.record_hint:
+            continue
         # The file's own name says most, then its folder. Headings decide only when neither does,
         # because nearly every table has a column with a supplier or a tax in it.
         own = ([file for file, name, _ in known if _belongs(role, _names(name.rpartition("/")[2]))]
@@ -96,6 +82,8 @@ def save(case: Path, departments: dict[str, str], records: Path, used: Iterable[
             "action": ACTION, "tool": "department_reviews.py", "department": role, "found": found, "records_folder": str(records.resolve()),
             "summary": f"Reviewed {ROLES[role].title}.", "records": {str(p.relative_to(records.resolve())): sha256_file(p) for p in sorted(covered)}})
         done.append(role)
+    if done:
+        publish(case)
     return {"reviewed": done, **({"not_saved": refused} if refused else {})}
 
 
@@ -114,38 +102,25 @@ def _folder(root: Path) -> tuple[list[tuple[str, Sequence[str]]], list[str]]:
     return tables, others
 
 
-def _entries(root: Path, business: str) -> list[tuple[Path, dict[str, Any]]]:
-    from case_manager import same_company
-    from workspace_memory import case_directory
-
-    found = []
-    for row in case_directory(root):
-        if not business.strip() or not same_company(str(row["business"] or ""), business):
-            continue
-        log = root / row["path"] / "investigation-log.jsonl"
-        if not log.is_file():
-            continue
-        for line in log.read_text(encoding="utf-8").splitlines():
-            if ACTION in line or "finance_department.py" in line:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(entry, dict):
-                    found.append((log.parent, entry))
-    return found
-
-
 def last_reviews(root: Path | None, business: str = "", *, today: date | None = None, folder: Path | None = None) -> dict[str, dict[str, Any]]:
     """The latest review of each department, from every saved case of the business."""
     latest: dict[str, dict[str, Any]] = {}
-    for _, entry in _entries(root, business) if root else []:
+    for _, entry in entries(root, business) if root else []:
         when = str(entry.get("timestamp") or "")
         try:
             reviewed_on = date.fromisoformat(when[:10])
         except ValueError:
             continue
         if reviewed_on > (today or date.today()):
+            continue
+        if entry.get("action") == "department_review_cycle" and entry.get("status") == "complete":
+            if folder is not None and Path(entry["folder"]) != folder:
+                continue
+            work = entry["work"]
+            for name, row in {**work["roles"], "cfo": {"finding": work["cfo"].get("owner_recommendation", work["cfo"]["recommendation"]), "files": list(entry["hashes"])}}.items():
+                if row.get("status", "checked") == "checked" and when >= latest.get(name, {}).get("when", ""):
+                    latest[name] = {"when": when, "found": row["finding"], "folder": entry["folder"],
+                                    "records": {file: entry["hashes"][file] for file in row["files"]}}
             continue
         if entry.get("action") == ACTION and entry.get("found") and isinstance(entry.get("records"), dict):
             if folder is not None and Path(entry.get("records_folder") or "") != folder:
@@ -156,7 +131,10 @@ def last_reviews(root: Path | None, business: str = "", *, today: date | None = 
             names = entry.get("roles_run")
             if not isinstance(names, list):
                 continue
-            reviewed = dict.fromkeys((n for n in names if isinstance(n, str)), str(entry.get("summary") or ""))
+            # A shared workstream does not establish which department answered its questions.
+            selected = entry.get("roles_requested") or (names if len(names) == 1 else [])
+            reviewed = dict.fromkeys((n for n in names if isinstance(n, str) and n in selected and n != "cfo"),
+                                     str(entry.get("summary") or ""))
         else:
             continue
         for name, found in reviewed.items():
@@ -186,6 +164,7 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
 
     tables, others = _folder(records)
     own = records_by_department(tables, others)
+    inventory = {n.split("#")[0] for n, _ in tables} | set(others)
     pass_result = suspicious_leads.review(suspicious_leads.tables_in(records, figures.all_tables(records)))
     latest = last_reviews(root, business, today=today, folder=records)
     waiting, recent = [], []
@@ -197,6 +176,8 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
         changed: list[str] = []
         if review:
             before = {k.replace("\\", "/"): v for k, v in review["records"].items()}
+            # Content can identify a role even if a generic export name cannot.
+            files.update(k for k in before if k in inventory)
             changed = sorted((set(before) - files) | {n for n in files if before.get(n) != sha256_file(records / n)})
         when = review["when"][:10] if review else ""
         days = (today - date.fromisoformat(when)).days if when else None
@@ -205,11 +186,12 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
             recent.append(f"{name}: {when}")
             continue
         leads = [lead["check"] for lead in pass_result["found"] if lead["for"] == name]
-        waiting.append({"department": name, "title": role.title, "why": why, "records": own.get(name, [])[:8],
+        waiting.append({"department": name, "title": role.title, "why": why, "records": sorted(files)[:8],
                         **({"records_left_out": len(files) - 8} if len(files) > 8 else {}),
                         **({"leads": leads} if leads else {}), **({"last_time": {"on": when, "found": review["found"]}} if review else {}),
                         "guide": f"{GUIDE}#{name}"})
-    missing = {name: _RECORDS[name][1] for name in ROLES if name not in own and name in _RECORDS}
+    missing = {name: role.example_record for name, role in ROLES.items() if name not in own and role.example_record
+               and not inventory.intersection(latest.get(name, {}).get("records", {}))}
     return {"due": waiting, **({"recently_reviewed": recent} if recent else {}), **({"no_records_for": missing} if missing else {}),
             "tested_for_suspicious_payments": pass_result["tested"], "not_tested_needs": pass_result["not_tested_needs"],
             "next": f"Within the scope the owner authorized, review each department under \"due\" now, without asking which one. Read its part of {GUIDE}, settle its leads against the rows, and answer its questions from the records. "

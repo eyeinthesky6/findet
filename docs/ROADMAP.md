@@ -1,5 +1,93 @@
 # Execution plan and gates
 
+## One skill on the existing finance tools
+
+[Integration and verification](audit/2026-12-26-original-integration.md) on `feat/complete-finance-review` at `976959a` retains the original cases and tools at `53b2aeb` and integrates the useful procedures and fixes from `recovery/skill-first` at `47382e7`. Use the existing case journal and SQLite for ongoing work. Earlier numbered notes are read-only. The Windows checks passed 438 tests and 10 subtests. Keep filing disabled.
+
+Before changing another financial decision, inspect its [procedure](PROCEDURE-MAP.md), callers, effect on prior cases and failure tests. Move judgment to the skill and keep independently verifiable safeguards. A new blind comparison should measure whether the agent notices unfamiliar risks, challenges its own interpretation and verifies outcomes after restart. Previous trial reports below apply to the revisions they tested.
+
+## One finance team and durable company work
+
+Extend `feat/complete-finance-review` from `18b9397`. Use existing company journals and
+evidence checks for one running report. Add two read-only specialist assignments and
+an independent coverage review through host delegation when permitted. Give each role
+a focused procedure with pinned sources and preserve unfinished work across decisions.
+Before establishing any new owner register, find existing sources and ask the owner.
+Prove an optional Excel path on synthetic double-entry records, including safe failure,
+updates and reconciliation. Keep filing, posting, downloads and external sends disabled by default.
+
+[Integration evidence](audit/2026-12-26-finance-team.md) covers the role procedures, live
+delegation exercise, guidance-only comparison and workbook checks. Next verify that an
+uncoached host chooses the right review size, preserves peer disagreement, reuses an
+owner-edited workbook and revisits the original outcome across later months. Keep
+ordinary questions narrow and measure model cost independently of shell duration.
+
+## Department proof and mapped investigations
+
+Continue `feat/complete-finance-review` from `a2f3ec1`. Reuse original file readers,
+the existing case and control checks, scenario engine, restricted DuckDB runner
+and copied skill. Test finished accounts before rebuilding, expose unread rows
+and challenge competing mappings. Add reusable department calculations with
+source references, liquidity and model checks. Compare the frozen prior skill,
+the new package and an unaided agent on synthetic records. Keep trials outside
+the installation, stage only the current month and preserve actual failures.
+Keep filing disabled. Retain existing checks until replacement parity is proven.
+
+Tested through `664d689` on this branch. See the [blind results and per-role gaps](audit/2026-12-26-department-trials.md)
+and [tool comparison](OSS-EVALUATION-RESULTS.md#finished-accounts-and-departmental-tools-26-december-2026).
+Next keep a blocked full review and its drafts visible when a narrower answer succeeds.
+Test correction evidence, actual outcomes and forecast errors on a fresh company.
+Keep DuckDB and financial maths optional pending evidence of a default-install advantage.
+
+## Tax evidence and future filing boundary
+
+On `feat/complete-finance-review` from `4a909d3`, keep tax and compliance records available
+for investigation. Reuse statutory checks, the existing practitioner-review status
+and case evidence. Carry their limits through quick answers, close reports and
+adviser handoffs. Test matched records, discrepancies, incomplete evidence and
+denied filing actions. Keep all submission functionality out of the current release.
+
+Before any future filing feature, isolate third-party code and test it offline
+with synthetic records. A qualified Chartered Accountant (CA) must independently
+review the entire implementation for each supported jurisdiction, registration,
+form, period and version. Include source mappings, current rules and effective
+dates, exemptions, eligibility, calculations, rounding, amendments, validation,
+rejection, duplicate submission, receipt reconciliation and recovery. Record
+the evidence, unresolved exceptions and signed scope. Changes invalidate the
+affected review. Require the appropriate local practitioner where applicable.
+
+Enabling filing requires a separate product decision and implementation review.
+Require CA review of the exact return and supporting evidence, plus the authorized
+signer's explicit approval for that version and destination, before any future
+submission. Any changed input or payload requires fresh review. No approval,
+configuration setting or scheduled task enables filing in this release.
+
+## Specialist depth and consolidation
+
+Continue `feat/complete-finance-review` from `5e664ab`. Keep one FinDet skill,
+existing department catalog, process packs, case journal, financial checks and
+scenario engine. Adapt specialist methods to the current roles, close the
+known review and follow-up gaps, connect process findings to draft procedures
+and add explicit sales and collection drivers. Preserve the flat scenario
+interface. Compare external systems in development. Defer new dependencies,
+posting, filing, live connectors and a second installation in Easier.
+The [role-by-role record](audit/department-coverage.md#specialist-upgrades-and-remaining-proof) separates working checks from specialist guidance. Next test the upgraded package on fresh blind cases, including the requested private file, a bypassed control and delayed customer payments.
+
+## Complete the review and test it blind
+
+On `feat/complete-finance-review`, reuse the department catalog, file inventory,
+case journal, checked answers and follow-up tasks. Drain runnable batches, preserve
+unfinished work, require evidence of challenge and CFO judgment for full reviews,
+and measure the proposed change in later periods. Test with fresh agents seeing
+only dated business records. Keep evaluation outside the installed skill.
+Defer automatic external action and any new agent scheduler.
+
+Implemented on this branch in `f47b5bb` and `ea32ea5`. The [three blind seasons](audit/2026-12-25-review-seasons.md)
+ended with nine checked answers and 32 peer challenges. The strict grader
+failed on rejected drafts and one missing saved manager note. Next, verify
+artifact delivery and reduce retries on a longer season with larger ledgers.
+Keep review completion separate from approval and proof of an outcome.
+
 ## Department review coverage and restart
 
 The integrated checks use the existing case journal, review gate and department history. A completed monthly check records activity. A folder review compares the company's checked sources again on restart. See the [integration and replay notes](audit/2026-12-25-department-reviews.md) for what was recovered, how to verify it and what still needs an independent trial.

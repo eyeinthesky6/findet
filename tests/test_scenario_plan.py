@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import random
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -236,3 +237,74 @@ def test_cli_roundtrip(tmp_path: Path) -> None:
     assert journal_path.exists()
     entries = [json.loads(line) for line in journal_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert any(e.get("tool") == "scenario_plan.py" for e in entries)
+
+
+def _streams() -> dict[str, Any]:
+    return {"currency": "INR", "opening_cash": "100", "monthly_operating_expenses": "20",
+            "start_month": "2026-12", "prior_receipts": [0, 10, 0],
+            "sales_plan": [{"name": "Jobs", "basis": "Assume steady orders", "units": [2, 3, 4],
+                            "price": "100", "unit_cost": "40", "lag_months": 1},
+                           {"name": "Cash", "basis": "Pilot", "units": [1, 0, 0],
+                            "price": "10", "unit_cost": "5", "lag_months": 0}]}
+
+
+def test_sales_plan_distinguishes_price_volume_profit_receipts_and_unpaid_tail() -> None:
+    result = scenario_plan.run_scenarios(_streams(), [{"name": "Late", "extra_collection_months": 1},
+                                                       {"name": "Price", "price_delta_pct": "-10"},
+                                                       {"name": "Units", "volume_delta_pct": "-10"}], 3)
+    rows = result["baseline"]
+    assert result["status"] == "illustrative_forecast" and result["forecast_inputs"] == _streams()
+    assert [r["period"] for r in rows] == ["2026-12", "2027-01", "2027-02"]
+    assert [r["cash_collected"] for r in rows] == ["10.00", "210.00", "300.00"]
+    assert [r["cash_end"] for r in rows] == ["5.00", "75.00", "195.00"]
+    assert rows[-1]["uncollected_new_sales"] == "400.00"
+    late, price, units = result["scenarios"]
+    assert late["months"][-1]["uncollected_new_sales"] == "700.00"
+    assert late["deltas"] == {"profit_total": "0.00", "cash_end_final": "-300.00"}
+    assert late["first_negative_cash_month"] == "1"
+    assert price["months"][0]["revenue"] == units["months"][0]["revenue"] == "189.00"
+    assert price["months"][0]["direct_costs"] == "85.00"
+    assert units["months"][0]["direct_costs"] == "76.50"
+
+
+def test_reject_double_counting_and_bad_assumptions() -> None:
+    import pytest
+
+    bad: dict[str, Any]
+    for bad in ({"monthly_revenue": "10"}, {"prior_receipts": []}, {"prior_receipts": [0, -1, 0]},
+                {"start_month": "2026-13"}, {"sales_plan": []}, {"start_month": "9999-12"}):
+        with pytest.raises(FinDataError):
+            scenario_plan.run_scenarios({**_streams(), **bad}, [{"name": "Flat"}], 3)
+    for driver in ({"revenue_delta_pct": 3}, {"collect_ar_amount": 5}, {"volume_delta_pct": -101},
+                   {"extra_collection_months": "0.5"}, {"price_delta_pct": -150}):
+        with pytest.raises(FinDataError):
+            scenario_plan.run_scenarios(_streams(), [{"name": "Bad", **driver}], 3)
+    for item in ({"basis": ""}, {"name": "cash"}, {"units": [1, 1]}, {"lag_months": "0.5"},
+                 {"price": -1}, {"units": [1, False, 0]}, {"unit_cost": -1}):
+        base = _streams()
+        base["sales_plan"][0].update(item)
+        with pytest.raises(FinDataError):
+            scenario_plan.run_scenarios(base, [{"name": "Bad"}], 3)
+
+
+def test_cumulative_collections_and_unpaid_sales_conserve_revenue() -> None:
+    """Reconcile each closing balance independently from the delivered cohorts."""
+    rng = random.Random(134)
+    for _ in range(150):
+        months = rng.randrange(1, 37)
+        prior = [rng.randrange(700) for _ in range(months)]
+        streams: list[dict[str, Any]] = [
+            {"name": f"job-{k}", "basis": "Synthetic demand", "price": rng.randrange(500),
+             "unit_cost": rng.randrange(240), "lag_months": rng.randrange(5),
+             "units": [rng.randrange(21) for _ in range(months)]} for k in range(rng.randrange(1, 6))]
+        base = {"currency": "INR", "start_month": "2026-10", "opening_cash": 1700,
+                "monthly_operating_expenses": 120, "prior_receipts": prior, "sales_plan": streams}
+        extra = rng.randrange(3)
+        result = scenario_plan.run_scenarios(base, [{"name": "Late", "extra_collection_months": extra}], months)
+        for rows, delay in ((result["baseline"], 0), (result["scenarios"][0]["months"], extra)):
+            for end, line in enumerate(rows, 1):
+                earned = sum(sum(s["units"][:end]) * s["price"] for s in streams)
+                costs = sum(sum(s["units"][:end]) * s["unit_cost"] for s in streams)
+                settled = sum(sum(s["units"][:max(0, end - s["lag_months"] - delay)]) * s["price"] for s in streams)
+                assert Decimal(line["cash_end"]) == 1700 + sum(prior[:end]) + settled - costs - 120 * end
+                assert Decimal(line["uncollected_new_sales"]) == earned - settled

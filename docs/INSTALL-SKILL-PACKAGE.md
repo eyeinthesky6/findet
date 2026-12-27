@@ -1,5 +1,7 @@
 # Install the FinDet skill from a local package
 
+The same installation supports direct questions, company history and checked work. For an older reduced copy use a fresh destination and preserve the private workspace. For a managed installation use the update and rollback process. Reading the instructions alone does not install the tools.
+
 Test access from the host that will do the work. Open the installed SKILL.md and run `python -B scripts/security_guard.py --self-audit` there after checking the source. A skill can appear in a catalog while the agent cannot read its files. Use a trusted skills directory the host can read and only trusted maintainers can modify. On Windows a fresh copy or rollback now inherits the directory's access rules. Reinstall an older unreadable copy there. Keep financial records separate and private.
 
 Reading the skill starts no service. Installation stages the files and runs local Python self-checks. During use, the host may transmit excerpts to its model provider. Core calculations and case memory run locally. External feedback requires separate consent. Install optional tools or enable a host hook, reminder or delivery only for an authorized purpose. A private workspace should be separate from the installed skill folder.
@@ -59,9 +61,9 @@ The Python installer copies a snapshot by default. Add `--with-doc-libs` at inst
 
 ### Automatic updates
 
-A copy made by `install_skill.py --copy` can update itself. The owner chooses once, with `--updates automatic|notify|off` at installation or when FinDet asks. Until then it checks nothing.
+A copy made by `install_skill.py --copy` can update itself. The owner chooses once, with `--updates automatic|notify|off` at installation or on request. Until then it checks nothing.
 
-At the start of a session the agent runs `scripts/self_update.py start`. At most once a day it downloads the short description of the newest stable release from FinDet's GitHub address. An update is installed only when all of these hold.
+For requested or enabled maintenance in a directly installed copy the agent runs `scripts/self_update.py start`. At most once a day it downloads the short description of the newest stable release from FinDet's GitHub address. An update is installed only when all of these hold.
 
 - The archive has the size and SHA-256 in that description and holds the version it claims.
 - The installed files match their install record, and the computer has a supported Python version.

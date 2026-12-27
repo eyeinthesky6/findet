@@ -5,6 +5,52 @@
 
 ---
 
+## Finished accounts and departmental tools, 26 December 2026
+
+**Keep the standard install dependency-free.** The agent chooses what the records mean and whether existing accounts can be reused. Use [the comparison and decision workpapers](../references/department-analysis.md) for mapped arithmetic and [the existing financial tools](ARCHITECTURE.md#financial-tools) for specialist checks. A fast comparison on the wrong fields is a false reassurance.
+
+### What actually ran
+
+The same [test](../tests/test_department_analysis.py) supplied three small synthetic CSV pairs with different languages, keys, column names and units. A map named the key and two measures, identified a competing field, and cited an independently inspected example. No company rule, translation dictionary or business keyword was used by the join. These were my reconstructions of the owner's examples. No private Dhanvika records were used.
+
+| Synthetic record pair | Exact Python | Restricted DuckDB 2.0.1 |
+| --- | --- | --- |
+| Workshop | 20 units difference | Same |
+| German clinic | 3 hours difference | Same |
+| Spanish transport | 90 km difference and one unmatched trip | Same |
+| Ordered substituted for accepted | Zero numerical difference, evidence hold | Same |
+| Nonexistent column | Reject map | Same |
+| Large exact values above the binary-float integer limit | Preserved a difference of 0.000002 | Same |
+
+A separate test reported every one of 18 invalid rows in 240 by original line, plus duplicate keys on the other side. No partial total was offered. The reader checks structure and numeric validity. It cannot detect an omitted page without a population control, prove a witness is independent, or recover missing source material. A broken CSV with ambiguous record boundaries stops at the first uncertain line.
+
+Median elapsed seconds on the Windows development host, three alternating runs per engine. Each side had unique eight-digit keys. Every hundredth key differed by one. This includes reading and validating both files, indexing source rows and producing the result in memory. It excludes writing the report, agent interpretation and installation. Both engines found exactly the planted differences.
+
+| Rows per side | Python | DuckDB |
+| ---: | ---: | ---: |
+| 100 | 0.0031 | 0.0294 |
+| 25,000 | 0.1726 | 0.2641 |
+| 100,000 | 0.7261 | 0.9969 |
+
+The shared reader already builds keyed data. Handing those arrays to a database for a one-to-one match adds work. This test says little about native scans, repeated queries, aggregation, Parquet or a large many-way join. Keep the existing bounded SQL path for that work. No old check was retired. Both mapped paths currently materialize inputs. Do not describe them as streaming or unlimited.
+
+### External adoption decisions
+
+| Source | Use and limit |
+| --- | --- |
+| [DuckDB](https://github.com/duckdb/duckdb) | Reuse the restricted connection, resource limits and external-access lock. Fixed SQL with bound arrays and decimal quantities. The core comparison also runs without DuckDB. |
+| [NumPy Financial](https://github.com/numpy/numpy-financial) | Reuse the library's payment function with Decimal inputs via the optional finance extra. Version 1.0.0 was tested from a development-only directory. Level payments, explicit monthly rate, principal tie and final rounding adjustment. Use the actual lender schedule when terms differ. No silent installation. |
+| [pdfplumber](https://github.com/jsvine/pdfplumber) | Keep the existing optional digital PDF reader. A synthetic three-line invoice preserved the ID, USD 250.00 and quantity 35 with page and line numbers in a local 0.11.11 run. This does not validate scan accuracy. |
+| [Docling](https://github.com/docling-project/docling) | Evaluate difficult scans separately with held-out transcriptions, private processing, model licensing and a measured error rate. No scan deployment or accuracy claim. |
+| [hledger](https://hledger.org/) | Consider a separate development verifier for agent-mapped journals when no finished books exist. No installation or import. Recheck the [GPL terms](https://github.com/hledgerorg/hledger/blob/main/LICENSE) before distribution. |
+| [StatsForecast](https://github.com/Nixtla/statsforecast) | Defer statistical fitting. Two or three observed months cannot establish seasonality or performance against a naive forecast. Keep assumptions explicit until rolling backtests are possible. |
+| [OpenFPA](https://github.com/JeffBrines/openfpa) and [Anthropic's modelling skill](https://github.com/anthropics/financial-services/blob/main/plugins/vertical-plugins/financial-analysis/skills/3-statement-model/SKILL.md) | Reuse the ideas of frozen assumptions, opening balance continuity, forecast-to-actual comparisons and linked cash checks. Avoid a second company store and workbook framework. FinDet's simplified statements are pre-tax and require explicit schedules. These other products were source comparisons only. |
+| [Open Money](https://github.com/bankopen/finance-skills/tree/main/approval-routing), [Finic](https://github.com/finic-ai/fraud-investigation-skills) and [India Compliance](https://docs.indiacompliance.app/docs/gst-reports/gst_ims) | Use effective delegation, traceable status changes and corroboration as investigation methods. No default tax treatment, live posting, compliance certification or portal mutation. [Filing stays disabled](ROADMAP.md#tax-evidence-and-future-filing-boundary). |
+
+### Reproduce and roll back
+
+Run `python -m pytest -q tests/test_department_analysis.py tests/test_scenario_plan.py`. Optional tests require the corresponding library in the selected interpreter. The [blind trial report](audit/2026-12-26-department-trials.md) records the separate end-to-end evidence. Earlier installations can continue to read the existing case format. Keep the original scripts, references and playbooks together when restoring an older release. Preserve the private case and JSON workpapers, and do not rely on an old build to enforce the new follow-up checks.
+
 ## Saffron owner simulation · 25 December 2026
 
 Three fresh sessions using integrated build `8a9cecf` independently found the simulated excess payment, beneficiary change, missing approval, underbilling and post-exit payment. All three ordinary owner cases lacked department receipts. The [trial and restart results](audit/2026-12-25-saffron.md) record the difference between checked answers and department coverage, the subsequent handoff correction and its limits.

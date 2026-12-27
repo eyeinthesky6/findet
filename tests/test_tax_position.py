@@ -82,6 +82,11 @@ def test_the_tax_is_worked_out_and_ready_to_use_in_any_country(root: Path, place
     assert any("agrees" in fact for fact in draft["tax_check"])
     result = _ask(root, place, _good(PLACES[place][1]))
     assert result["passed"], result.get("fix_all_of_these")
+    scope = draft["tax_review"]
+    assert scope == result["tax_review"] and scope["purpose"] == "investigation_only"
+    assert scope["review_status"] == "unvalidated_pending_practitioner_review"
+    assert scope["filing_enabled"] is False and scope["portal_changes_enabled"] is False
+    assert result["owner_text"].count(scope["note"]) == 1
     assert "2,000" in result["owner_text"] and "28 October 2026" in result["owner_text"]
 
 
@@ -149,7 +154,10 @@ def test_a_ready_figure_that_cannot_be_calculated_does_not_block_the_answer(root
 
 def test_more_tax_on_purchases_gives_an_amount_to_claim_back(root: Path) -> None:
     _company(root, rows=[*SALES, ("09/07/2026", "Purchases", "P-9", "Cars", 30000, 6000)], owed=0)
-    assert "3,000" in _ask(root, "KE")["figures"]["Net tax to claim back"]
+    draft = _ask(root, "KE")
+    assert "3,000" in draft["figures"]["Net tax to claim back"]
+    assert any("net 3,000 (tax on purchases is higher)" in fact for fact in draft["tax_check"])
+    assert all("to claim back" not in fact for fact in draft["tax_check"])
 
 
 def test_a_late_claim_counts_in_the_month_it_is_claimed_and_a_running_list_does_not_leak(root: Path) -> None:
@@ -240,13 +248,15 @@ def test_only_sales_tax_questions_run_the_check(root: Path) -> None:
     for question in ("How much TDS is due?", "What income tax will I pay?", "What did payroll cost?", "Is our payroll tax paid?"):
         assert not tax_position.asks_tax(question), question
     _company(root)
-    assert "tax_check" not in _ask(root, "KE", question="What came into the bank?")
+    ordinary = _ask(root, "KE", question="What came into the bank?")
+    assert "tax_check" not in ordinary and "tax_review" not in ordinary
 
 
 def test_no_register_or_two_registers_never_gives_a_tax_figure(root: Path) -> None:
     folder = _company(root)
     (folder / "tax_register_copy.csv").write_bytes((folder / "tax_register.csv").read_bytes())
     draft = _ask(root, "KE")
+    assert draft["tax_review"]["filing_enabled"] is False
     assert "More than one tax register" in draft["tax_check"][0] and "Net tax to pay" not in draft["figures"]
     for name in ("tax_register_copy.csv", "tax_register.csv"):
         (folder / name).unlink()

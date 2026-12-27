@@ -7,6 +7,7 @@ from datetime import date
 from typing import Any, NamedTuple
 
 from finmath import (
+    skill_reference,
     FinDataError,
     detect_prompt_injection_markers,
     fmt_report_amount,
@@ -28,88 +29,9 @@ class ReviewRule(NamedTuple):
     alternative: str
 
 
-RULES = {
-    "lease_authority": ReviewRule(
-        "Procurement", "Payables", "Independent facilities reviewer", "equal", "Confirm authority to lease",
-        "Obtain owner confirmation or the head lease and applicable subletting approval.",
-        "An authorized intermediary may hold the right to lease the premises.",
-    ),
-    "lease_conflict_review": ReviewRule(
-        "Procurement", "Controls", "Independent governance reviewer", "equal", "Review the lessor relationship",
-        "Obtain the conflict declaration and independent approval record for the actual payee.",
-        "A disclosed relationship may have received independent approval.",
-    ),
-    "lease_price": ReviewRule(
-        "Procurement", "Payables", "Independent facilities reviewer", "benchmark", "Compare the all-in lease price",
-        "Obtain a comparable firm quote or signed lease and normalize location, usable area, fit-out and lease terms.",
-        "Fit-out, services or lease flexibility may explain a higher price.",
-    ),
-    "delay_deduction_recovery": ReviewRule(
-        "Procurement", "Payables", "Independent procurement reviewer", "limit", "Check recovery of assessed delay deductions",
-        "Obtain signed terms, dated acceptance, approved extensions or waivers, and settlement, credit or bank records showing recovery.",
-        "A valid extension, independently approved waiver, an earlier deduction or a later credit may explain the difference.",
-    ),
-    "equipment_acceptance": ReviewRule(
-        "Procurement", "Payables", "Independent equipment custodian", "equal", "Verify the equipment delivered",
-        "Obtain independent acceptance with the installed equipment serial or agreed asset identifier.",
-        "A documented replacement may have been approved before acceptance.",
-    ),
-    "equipment_cost": ReviewRule(
-        "Procurement", "Payables", "Independent equipment custodian", "benchmark", "Compare buy and lease costs",
-        "Obtain firm buy and lease terms and compare total costs over the same planned usage and term.",
-        "An option with a higher price may include maintenance or more flexible exit terms.",
-    ),
-    "fuel_vehicle": ReviewRule(
-        "Operations", "Payables", "Independent fleet reviewer", "equal", "Verify the vehicle that received fuel",
-        "Match the fuel event to an independent vehicle record and the authorized vehicle roster for that time.",
-        "An authorized temporary vehicle may have replaced the assigned vehicle.",
-    ),
-    "charging_vehicle": ReviewRule(
-        "Operations", "Payables", "Independent fleet reviewer", "equal", "Verify the vehicle that was charged",
-        "Match the charger session to an independent vehicle record and verify authorization at that time.",
-        "An authorized shared charging session may explain the assignment.",
-    ),
-    "repair_rate": ReviewRule(
-        "Procurement", "Payables", "Independent maintenance reviewer", "limit", "Check the effective repair rate",
-        "Obtain the effective contract or approved exception for the same work, unit and tax basis.",
-        "An approved emergency rate, warranty exclusion or scope change may explain the difference.",
-    ),
-    "repair_completion": ReviewRule(
-        "Operations", "Payables", "Independent maintenance reviewer", "equal", "Verify repair completion",
-        "Obtain the job card and independent asset-level acceptance or inspection record.",
-        "The work may have been completed under another cross-referenced job card.",
-    ),
-    "payroll_eligibility": ReviewRule(
-        "Payroll", "Payroll payouts", "Independent HR reviewer", "equal", "Verify eligibility for this payout",
-        "Check dated HR status and approval for any final settlement, arrears or exception.",
-        "The payout may be an approved final settlement or arrears.",
-    ),
-    "payroll_hours": ReviewRule(
-        "Payroll", "Payroll payouts", "Independent HR reviewer", "limit", "Verify hours earned for this payout",
-        "Obtain approved time or shift records for the same worker, pay period and hours category.",
-        "An approved shift correction or retroactive overtime may explain the difference.",
-    ),
-    "payroll_rate": ReviewRule(
-        "Payroll", "Payroll payouts", "Independent HR reviewer", "limit", "Verify the approved pay rate",
-        "Obtain the dated pay approval and compare on the same pay and hours basis.",
-        "An approved promotion, rate adjustment or arrears may explain the difference.",
-    ),
-    "sales_commission": ReviewRule(
-        "Sales", "Payroll payouts", "Independent sales reviewer", "limit", "Verify commission earned",
-        "Recalculate the approved incentive using eligible orders, collections and adjustments for returns.",
-        "An approved guarantee or period adjustment may explain the difference.",
-    ),
-    "campaign_delivery": ReviewRule(
-        "Marketing", "Payables", "Independent marketing reviewer", "equal", "Verify campaign delivery",
-        "Locate the billed deliverable or placement in company-controlled campaign, platform or acceptance records.",
-        "A documented alternative placement or deliverable may have been approved.",
-    ),
-    "stock_movement": ReviewRule(
-        "Operations", "Controls", "Independent inventory reviewer", "equal", "Verify the recorded stock movement",
-        "Match the movement to independent warehouse, carrier, customer or physical-count records.",
-        "A timing difference or documented transfer may explain the record mismatch.",
-    ),
-}
+RULES = {name: ReviewRule(**card) for name, card in skill_reference("operating-tests").items()}
+if any(rule.comparison not in {"equal", "limit", "benchmark"} for rule in RULES.values()):
+    raise ValueError("Invalid comparison in operating-tests.json")
 APPROVAL_SCENARIOS = {"lease_authority", "lease_conflict_review", "payroll_eligibility"}
 
 

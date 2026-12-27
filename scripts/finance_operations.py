@@ -43,7 +43,7 @@ from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import FinDetStateStore, stable_hash
 from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, department_cases, recent, recover_index, review_topics
-from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
+from workspace_memory import earlier_notes, index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
 from transaction_claims import fact_scope
 
@@ -92,6 +92,37 @@ def _owner_key(row: dict[str, Any]) -> tuple[Any, ...]:
     if row.get("company_id") or row.get("store") or row.get("scope") or not company_name_key(business) or not monthly:
         return identity(row)
     return ("business", company_name_key(business), folder.parent.as_posix())
+
+
+def _duplicate_workspace_prefix(root: Path, directory: list[dict[str, Any]]) -> list[Path]:
+    """Rebuild only an exact missing alias of an ordinary case after a workspace move."""
+    if len({r["case_id"] for r in directory}) == len(directory):
+        return []
+    paths = {r["path"]: r for r in directory}
+    canonical = []
+    for row in directory:
+        if row["company_id"] or row["store"] or row["scope"]:
+            return []
+        name = row["path"]
+        relative = PurePosixPath(name)
+        if relative.parent.as_posix() in ("findet-cases", ".findet-cases"):
+            canonical.append(_local(root / name, root))
+            continue
+        original = name.removeprefix(root.name + "/")
+        if (name == original or original not in paths or paths[original] != {**row, "path": original}
+                or PurePosixPath(original).parent.as_posix() not in ("findet-cases", ".findet-cases")):
+            return []
+        alias = _local(root / name, root)
+        try:
+            alias.lstat()
+        except FileNotFoundError:
+            continue
+        return []  # A second real directory must remain ambiguous.
+    if len(canonical) == len(directory) or set(canonical) != set(default_cases(root)):
+        return []
+    if len({_owner_key(paths[p.relative_to(root).as_posix()]) for p in canonical}) != 1:
+        return []
+    return canonical
 
 
 def _open_work(root: Path, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -496,16 +527,20 @@ def _health(item: dict[str, Any], checks: sqlite3.Row | None) -> dict[str, Any]:
 
 
 class FinanceOperations:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, read_only: bool = False) -> None:
+        self.read_only = read_only
         self.root = root
         self.directory = _local(root / ".findet-operations", root)
         self.database = _local(self.directory / "operations.sqlite3", root)
 
     def connect(self, *, create: bool = False) -> sqlite3.Connection:
+        if create and self.read_only:
+            raise FinDataError("Cannot initialize operations during a read-only lookup.")
         if create:
             self.directory.mkdir(mode=0o700, exist_ok=True)
         path = _local(self.database, self.root)
-        location = str(path) if create else f"{path.as_uri()}?mode=rw"
+        mode = "ro" if self.read_only else "rw"
+        location = str(path) if create else f"{path.as_uri()}?mode={mode}"
         conn = sqlite3.connect(location, uri=not create, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
@@ -513,6 +548,8 @@ class FinanceOperations:
             if version > SCHEMA_VERSION:
                 raise FinDataError("Use a FinDet installation that supports this operations database version.")
             if version < SCHEMA_VERSION:
+                if self.read_only:
+                    raise FinDataError("An older operations database needs an authorized upgrade before reading.")
                 conn.executescript(SCHEMA)
         except (FinDataError, sqlite3.Error):
             conn.close()
@@ -608,6 +645,10 @@ class FinanceOperations:
         if offset < 0 or (workflow and case_id):
             raise FinDataError("Use a nonnegative offset and either a case or a workflow.")
         directory = case_directory(self.root, company_id)
+        if not (recover or workflow or company_id) and (originals := _duplicate_workspace_prefix(self.root, directory)):
+            with journal_view(self.root, originals):
+                restored = self.context(case_id=case_id, offset=offset, brief=brief, focus=focus, topic_offset=topic_offset)
+            return {**restored, "index_status": "temporary_from_journal"}
         if not (workflow or company_id or case_id):
             indexed = {self.root / row["path"] for row in directory}
             if any(case not in indexed for case in default_cases(self.root)):
@@ -802,6 +843,10 @@ class FinanceOperations:
                             "or dates from a checked answer. Check for a measurable improvement even in a clean month.",
                 }
             if "department_history" in view:
+                import review_cycle
+                stale = active["period"] if view.get("active_sources_changed") else ""
+                if cycle := review_cycle.handoff(self.root, str(active.get("business") or ""), stale_period=stale):
+                    view["department_history"]["owner_review"] = cycle
                 view["department_history"]["investigations"] = investigations(
                     _local(self.root / active["path"], self.root), brief=True, cache=source_hashes)
             result["handoff"]["revision"] = stable_hash([
@@ -811,7 +856,8 @@ class FinanceOperations:
             if brief:
                 result["workspace_memory"] = {"active_case": selected_case, "active_goals": result["handoff"].pop("active_goals"),
                                               "stale_source_count": result["handoff"].pop("stale_source_count"),
-                                              "last_run": next((r["action"] for r in memory["runs"]), None)}
+                                              "last_run": next((r["action"] for r in memory["runs"]), None),
+                                              "last_attempt": next(iter(memory["runs"]), None)}
                 result["departments"] = department_reviews.state(self.root, str((selected_case or {}).get("business") or ""))
                 result["workflows"] = [{k: w[k] for k in ("workflow_id", "enabled", "next_due_unix", "host")}
                                        for w in workflows]
@@ -1197,6 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
     pause.add_argument("--workflow-id", required=True)
     next_work = sub.add_parser("next", help="Resume from company memory and the latest saved workflow handoff.")
     next_work.add_argument("--company-id")
+    next_work.add_argument("--with-notes", action="store_true",
+                           help="Also inspect dated notes for this exact authorized company ID. Read-only.")
     next_work.add_argument("--workflow-id")
     next_work.add_argument("--case-id")
     next_work.add_argument("--focus", help="Resume a saved question by ID inside the chosen company.")
@@ -1226,6 +1274,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise FinDataError("Use the same absolute authorized workspace for the local scheduler action.")
             root = args.workspace.resolve()
             os.environ["FINDET_WORKSPACE"] = str(root)
+        if args.command == "next" and args.with_notes and (
+            not root or not args.company_id or args.workflow_id or args.case_id or args.focus or args.since
+            or args.advance or args.resume or args.recover
+        ):
+            raise FinDataError("Use --with-notes only for a read-only lookup with --company-id and a private workspace.")
         if root is None and args.command == "next" and not (args.advance or args.resume or args.workflow_id or args.focus):
             print(json.dumps({"saved_work": "none", "why": "No private workspace is set, so there is no earlier work to continue. That does not stop a review.",
                               "next": "If the user opened or named a folder of records, start the first review now with discover.py profile --input \"<folder>\". "
@@ -1233,7 +1286,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if root is None:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
-        operations = FinanceOperations(root)
+        operations = FinanceOperations(root, read_only=args.command == "next" and args.with_notes)
         if args.command == "prepare":
             result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes,
                                  args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)),
@@ -1265,6 +1318,12 @@ def main(argv: list[str] | None = None) -> int:
                 result = operations.context(args.company_id, args.workflow_id, case_id=args.case_id,
                                             offset=args.offset, brief=args.brief, recover=args.recover or args.resume,
                                             focus=args.focus, topic_offset=args.topic_offset)
+            if args.with_notes and result["status"] in {"ready", "waiting_for_first_source"}:
+                notes = earlier_notes(root, args.company_id)
+                if notes["revision"] or notes["work_revision"]:
+                    result["workspace_memory"]["earlier_notes"] = notes
+                    if result["status"] == "waiting_for_first_source":
+                        result["status"] = "notes_only"
             if args.advance:
                 progress = operations.tick(args.workflow_id)
                 result = operations.context(args.company_id, args.workflow_id, offset=args.offset, brief=args.brief,

@@ -1,5 +1,7 @@
 # ADR-009 — Self-contained skill before specialist engines
 
+Current packaging is defined by the [skill-first recovery](ROADMAP.md). One skill includes reusable verification, memory and recovery helpers. The portable subset for hosts without helpers excludes all scripts.
+
 **Status:** Accepted, 2026-11-15
 
 ## Decision

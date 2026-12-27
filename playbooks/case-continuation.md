@@ -1,5 +1,7 @@
 # Continue an existing finance case
 
+This guide covers helpers included with the full skill. Start with the [finance skill](../SKILL.md). Use the [checked workflow](../references/checked-work.md) for managed cases. Retain their verification requirements.
+
 For saved work inspect the handoff and dated drops through the business date. The latest question may differ from the original case objective. Use `latest_checked_answer`, private unsent `message` and `next_responsibility`. Before advising payment release or close require bank or settlement evidence and a passing `review_report.py --finish`. Convert cents and paise to major units. Verify `notifications` and the task reminder before reporting alert status.
 
 For consequential work use the [case review](transaction-review.md#carry-the-work-forward). Compare the owner's options and the cost of waiting. Look for omissions, overlap and evidence against the recommendation. Save the answer, requested documents and remaining actions before handing back. Use `finance_review.py show --case-dir <case>` for prior leads, judgments and private files. In Simple mode use checked `plain_figures` when available. Name both amounts in order and keep cell equations in the detailed file.

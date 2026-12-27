@@ -305,8 +305,12 @@ def test_department_names_and_findings_are_checked(given: Any) -> None:
 def test_every_department_has_a_guide_section() -> None:
     guide = (ROOT / department_reviews.GUIDE).read_text(encoding="utf-8")
     skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
-    for role in department_reviews.ROLES:
-        assert f"\n## {role}\n" in guide and f"department-reviews.md#{role})" in skill
+    routes = (ROOT / "references" / "checked-work.md").read_text(encoding="utf-8")
+    assert "references/team-review.md" in skill and "references/checked-work.md" in skill
+    for role, card in department_reviews.ROLES.items():
+        if role != "cfo":
+            assert card.record_hint and card.example_record
+        assert f"\n## {role}\n" in guide and f"department-reviews.md#{role})" in routes
     front = skill.split("---")[1]
     assert len(front.split("description: ")[1]) < 1024
     for word in ("fraud", "suspicious", "fake supplier", "changed bank details"):

@@ -14,7 +14,7 @@ from build_skill_release import ROOT, VERSION, git, release_files
 
 # Claude installs and updates a plugin, so FinDet's own updater stays out of it.
 OMITTED = {"README.md", "scripts/self_update.py", "scripts/update_transport.py"}
-SESSION_START = re.compile(r"## Start of a session\n.*?(?=^## )", re.S | re.M)
+SESSION_START = re.compile(r"^## Start of a session$", re.M)
 PLUGIN_START = """## Installed as a plugin
 
 `<SKILL_DIR>` in these instructions is `${CLAUDE_SKILL_DIR}`. Claude installs and updates this copy, so never run another FinDet installer for it. The folder name changes with each version. After an update, set up FinDet's scheduled jobs and reminders again.
@@ -25,9 +25,9 @@ PLUGIN_START = """## Installed as a plugin
 def plugin_files(version: str, ref: str) -> dict[str, bytes]:
     commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode("ascii").strip()
     skill = release_files(commit, version)
-    text, changed = SESSION_START.subn(lambda _: PLUGIN_START, skill["SKILL.md"].decode("utf-8"))
+    text, changed = SESSION_START.subn(lambda match: PLUGIN_START + match.group(), skill["SKILL.md"].decode("utf-8"))
     if changed != 1:
-        raise ValueError("SKILL.md needs one 'Start of a session' section for the plugin to replace.")
+        raise ValueError("SKILL.md needs one 'Start of a session' section for the plugin instructions.")
     skill["SKILL.md"] = text.encode()
     source = {name: git("show", f"{commit}:plugin/{name}").replace(b"\r\n", b"\n") for name in ("plugin.json", "README.md", "icon.svg")}
     manifest = {**json.loads(source["plugin.json"]), "version": version}

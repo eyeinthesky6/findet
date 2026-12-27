@@ -33,6 +33,16 @@ from finmath import (
 Row = dict[str, Any]
 
 REVIEW_STATUS = "unvalidated_pending_practitioner_review"
+TAX_REVIEW_NOTE = ("Tax figures reflect the records reviewed. Your accountant must check the tax treatment "
+                   "before use. FinDet cannot certify compliance or file returns.")
+
+
+def tax_review_scope() -> Row:
+    """A completed record comparison gives no authority to act on a tax portal."""
+    return {"purpose": "investigation_only", "review_status": REVIEW_STATUS,
+            "filing_enabled": False, "portal_changes_enabled": False, "note": TAX_REVIEW_NOTE}
+
+
 ISO_DATE = "%Y-%m-%d"
 DAY_FIRST_FORMATS = (ISO_DATE, "%d-%m-%Y", "%d/%m/%Y")
 WHOLE_FILE = "ALL"

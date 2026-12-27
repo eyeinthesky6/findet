@@ -225,6 +225,49 @@ def keep(case: Path, manifest: Row, path: Path, purpose: str, ids: list[str], ta
     return locate(case, entry, manifest)
 
 
+def draft_sop(case: Path, manifest: Row, source: Path, ids: list[str]) -> Row:
+    """Turn an agent's observed process and proposed control into a private, versioned draft."""
+    if not ids or changed(manifest):
+        raise FinDataError("Use registered evidence IDs and recheck changed sources before drafting a procedure.")
+    path = _local(case, source if source.is_absolute() else case / source)
+    if path.parent != case / "working" or path.suffix.lower() != ".json":
+        raise FinDataError("Read the procedure input from a JSON file directly under case/working.")
+    spec = cases.read_json(path)
+    fields = {"process": "Process", "version": "Draft version", "owner": "Accountable role",
+              "observed": "Observed practice and source locations", "gap": "Risk and alternative explanation",
+              "trigger": "When to start", "exception": "Stop and escalate", "approval": "Approval needed",
+              "normal_test": "Normal path test", "exception_test": "Exception path test",
+              "measure": "Follow-up measure and baseline", "review": "Who will check and when"}
+    steps = spec.get("steps") if isinstance(spec, dict) else None
+    if not isinstance(steps, list) or not steps or set(spec) != {*fields, "steps"}:
+        raise FinDataError("Supply the procedure fields and steps in playbooks/process-discovery.md.")
+    def line(value: Any) -> str:
+        if not isinstance(value, str) or not value.strip() or not value.strip().isprintable():
+            raise FinDataError("Use one nonempty line per procedure field. Mark unknowns explicitly.")
+        return value.strip()
+
+    lines = ["DRAFT FOR REVIEW ONLY", "No approval or change has been made.", "", "Evidence IDs", ", ".join(ids)]
+    for key, label in fields.items():
+        lines.extend(["", label, line(spec[key])])
+        if key == "trigger":
+            lines.extend(["", "Proposed procedure"])
+            for index, step in enumerate(steps, 1):
+                if not isinstance(step, dict) or set(step) != {"role", "action", "proof"}:
+                    raise FinDataError("Each step needs a role, action and proof to retain.")
+                lines.extend([f"{index}. {line(step['role'])} — {line(step['action'])}", f"   Keep {line(step['proof'])}"])
+    if line(spec["normal_test"]).casefold() == line(spec["exception_test"]).casefold():
+        raise FinDataError("Exercise a normal and a distinct exception path.")
+    content = ("\n".join(lines) + "\n").encode()
+    target = _local(case, case / "working" / "deliverables" / f"procedure-{stable_hash(lines)[:16]}.txt")
+    if target.exists():
+        if target.read_bytes() != content:
+            raise FinDataError("The earlier draft was edited. Preserve it and give this draft a new version.")
+    else:
+        target.parent.mkdir(exist_ok=True)
+        atomic_write_bytes(target, content)
+    return keep(case, manifest, target, "Draft procedure for " + line(spec["process"]), ids)
+
+
 def capture(case: Path, manifest: Row) -> list[Row]:
     """The designated case output folder is the only automatic host intake."""
     folder = case / "working" / "deliverables"
@@ -273,6 +316,8 @@ def run(args: argparse.Namespace) -> Row:
                 "judgment": opinion if not stale else {}, "next_offset": end if len(rows) > end else None,
                 "items": [locate(case, r, manifest) if r["type"] == "work"
                           else {**r, "in_words": in_words(r["detail"])} if isinstance(r.get("detail"), dict) else r for r in rows[args.offset:end]]}
+    if args.command == "draft-sop":
+        return draft_sop(case, manifest, args.file, ids)
     if args.command == "keep":
         if args.task and not any(t["id"] == args.task for t in cases.read_json(_local(case, case / "tasks.json"))["tasks"]):
             raise FinDataError("Choose a task from this case.")
@@ -305,7 +350,7 @@ def run(args: argparse.Namespace) -> Row:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for verb in ("show", "observe", "assess", "keep", "conclude"):
+    for verb in ("show", "observe", "assess", "keep", "draft-sop", "conclude"):
         p = sub.add_parser(verb)
         p.add_argument("--case-dir", type=Path, required=True)
         if verb == "show":
@@ -322,8 +367,9 @@ def main() -> int:
             p.add_argument("--status", choices=STATES, required=True)
         if verb in ("assess", "conclude"):
             p.add_argument("--reason", required=True)
-        if verb == "keep":
+        if verb in ("keep", "draft-sop"):
             p.add_argument("--file", required=True, type=Path)
+        if verb == "keep":
             p.add_argument("--purpose", required=True)
             p.add_argument("--task", default="")
         if verb == "conclude":

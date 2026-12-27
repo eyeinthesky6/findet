@@ -1,10 +1,10 @@
 # GSTR-2B vs. Purchase Register (ITC Reconciliation)
 
 ## Trigger
-Monthly GST Input Tax Credit (ITC) screening (typically 11th–14th of each month) to compare books (Tally, Zoho Books, Excel purchase register) against GST Portal GSTR-2B before filing GSTR-3B.
+Compare books and GSTR-2B exports to investigate GST input tax credit differences. Use the actual period and version of each record.
 
 ## Scope & CA Boundary
-FinDet automates deterministic matching, formatting normalization (`INV/001` vs `1`), GSTIN syntax validation, ₹1 rounding tolerance, and supplier follow-up lists. **Your Chartered Accountant or tax team still reviews eligibility (Section 17(5) blocked credits, RCM, IMS actions) and files GSTR-3B.**
+FinDet automates deterministic matching, formatting normalization (`INV/001` vs `1`), GSTIN syntax validation, ₹1 rounding tolerance, and supplier follow-up lists. Follow the [investigation boundary](../references/jurisdiction-packs.md#investigation-only). Keep eligibility, reversals and any proposed IMS actions for review by a Chartered Accountant. Leave filing and all portal changes to authorized people outside FinDet.
 
 ## Workflow (`"<SKILL_DIR>/scripts/verify_checks.py" gst-itc`)
 1. **Inspect inputs:**

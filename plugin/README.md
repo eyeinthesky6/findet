@@ -1,5 +1,7 @@
 # FinDet
 
+This plugin includes the skill and its reusable helpers for continuity and checked work. The agent can answer a straightforward question from the original records using its existing tools. Use Python for checked reports, saved cases and advanced imports.
+
 A finance department for founders, small businesses and small finance teams. Point it at a folder of records and it tells you what needs attention, before it asks you anything.
 
 ## Try it
@@ -20,13 +22,13 @@ It reads CSV and Excel files, and PDFs after you agree to add a reader. Each fig
 
 ## What you need
 
-Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Code. In ordinary chat, results depend on whether Claude can run Python there.
+For toolkit features use Python 3.11, 3.12 or 3.13 where Claude runs commands. FinDet works in Claude Code. In ordinary chat, results depend on available readers and calculation tools.
 
 ## Your records
 
 - FinDet's calculations run where Claude runs its commands. Your original files are not changed.
 - Claude reads parts of your records to answer you, as it does with any file you share. Anthropic's terms for your plan apply.
-- FinDet asks once whether it may tell its maker how things went. If you say no, it sends nothing. If you say yes, it sends the version, the kind of task, whether it worked, the app you use, Windows or Mac, the place in FinDet's own code where something failed, and a random number for your copy. It never sends figures, names, files or your words.
+- If you request feedback, FinDet asks whether it may tell its maker how things went. If you say no, it sends nothing. If you say yes, it sends the version, the kind of task, whether it worked, the app you use, Windows or Mac, the place in FinDet's own code where something failed, and a random number for your copy. It never sends figures, names, files or your words.
 - FinDet asks before it installs an extra file reader, sends a message or changes anything outside its own work.
 
 [Privacy](https://github.com/eyeinthesky6/findet/blob/main/docs/PRIVACY.md)

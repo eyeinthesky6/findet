@@ -10,9 +10,11 @@ For each material stream, trace a real event from evidence independent of the bo
 
 Test the interpretation on a normal event and a different or exempt one if available. Confirm keys, units, dates, coverage and totals before extending it to the full affected population. Check in both directions for missing, repeated, split and combined records. Count a shared event once across streams. Reconcile totals and keep unallocated shared costs visible. If two interpretations fit, calculate how each changes the decision. Seek the smallest decisive record or question while continuing other work.
 
+When exports overlap, distinguish the date a right arose from the dates of activity, reporting, settlement and payment. Establish whether each export contains new movements, cumulative balances or corrections. Matching names, months and amounts alone cannot establish a duplicate. Check a unique event or payout reference and the independent cash movement. If unresolved, show the effect of both interpretations, keep the common finding and withhold any disputed total or payment instruction. A numerical match can suggest a cause without proving it.
+
 ## Choose comparisons by what can go wrong
 
-Combine relevant rows. Invent a better comparison when the evidence requires it. The [worked examples](business-models.md) are optional depth for a particular difficulty. Never force a company into a category.
+Combine relevant rows. Invent a better comparison when the evidence requires it. If a material balance still fails to reconcile or an exception could reverse the advice, check the [worked examples](business-models.md) for a similar transaction. Borrow the test only if its assumptions hold. Never force a company into a category.
 
 | Observation | Investigation | Challenge before acting |
 | --- | --- | --- |

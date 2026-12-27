@@ -13,7 +13,7 @@ For a simple question go directly to [the starting point](#choose-the-starting-p
 
 ## Opened without a question
 
-A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. Use the [finance team](references/team-review.md) to cover all relevant areas. [Find questions the owner missed](references/department-reviews.md#find-unasked-questions) even when nobody owns that job. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
+A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. After inspecting the activity, read the `proactive_check` lines with their role names in the [question bank](references/role-questions.json) before preparing a review. [Investigate what fits](references/department-reviews.md#find-unasked-questions) even when nobody owns that job. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
 
 ## Answer an ordinary question
 

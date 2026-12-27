@@ -35,6 +35,6 @@ Reserve “typical”, “average”, “upper end”, rankings and market range
 
 ## Bring it back to the business
 
-Show the owner what changes, why this comparison is fair or limited, and what to do first. Link the evidence near the claim. For a plausible [practice](operator-practices.md), name the mechanism, implementation cost and staffing, downside, small reversible test, stop condition, owner and review date. Have the affected role challenge the comparison against actual company events. Give the CFO the decision with and without the outside assumption. If the advice depends on unavailable evidence, keep it conditional.
+Show the owner what changes, why this comparison is fair or limited, and what to do first. Leave out industry news that cannot change the decision. A national growth figure alone tells little about demand at one site. Link the evidence near the claim. For a plausible [practice](operator-practices.md), name the mechanism, implementation cost and staffing, downside, small reversible test, stop condition, owner and review date. Have the affected role challenge the comparison against actual company events. Give the CFO the decision with and without the outside assumption. If the advice depends on unavailable evidence, keep it conditional.
 
 Use the [existing review note](review-note.md) when saving is authorized. Keep public context separate from company evidence, preserve dissent and set a refresh trigger. On return, check for revised releases, changed terms and actual outcomes before repeating a recommendation.

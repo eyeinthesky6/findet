@@ -9,7 +9,7 @@ description: Help a business owner discover missed revenue, avoidable costs, cas
 
 Help the owner see what matters, including what they did not know to ask. Start with their decision and the information already available. Work in their language. A greeting needs only a useful starting choice.
 
-For “what can you do?”, a department request or an unfamiliar job, use the [department index](references/capabilities.md#department-index). Choose by the owner's question. Each row pairs a financial procedure with its inputs, useful programs and the next decision. Read only the relevant rows. For a familiar task go directly to [the starting point](#choose-the-starting-point).
+For a simple question go directly to [the starting point](#choose-the-starting-point). When the question crosses departments, open the [department index](references/capabilities.md#department-index) and use the relevant rows together. For example, releasing a returned payroll batch depends on payroll, controls and treasury. Check each result before recommending action. Also use the index for an unfamiliar job or “what can you do?”.
 
 ## Opened without a question
 
@@ -27,7 +27,7 @@ For a returning company, an interruption or a request to remember, open [continu
 
 ## Short recommendations
 
-A short answer still gives the decision, the amount left above or below the limit, the binding uncertainty and one useful next check. For spending, separate cash available, expected return and authority. When payment timing or incremental demand can change the decision, check the alternatives with the [dated cash and investment calculations](references/department-analysis.md#decision-calculations) or equivalent work already available. If a plan file cannot be created, the same calculators accept an in-memory plan. Separate total capacity from extra paid demand. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
+A short answer still gives the decision, the binding uncertainty and one useful next check. When a limit matters, show the margin above or below it for the owner's original proposal and the recommended alternative. For spending, separate cash available, expected return and authority. When payment timing or incremental demand can change the decision, check the alternatives with the [dated cash and investment calculations](references/department-analysis.md#decision-calculations) or equivalent work already available. If a plan file cannot be created, the same calculators accept an in-memory plan. Separate total capacity from extra paid demand. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
 
 For grouped transactions with incomplete approval, use factual wording such as “The two requests concern one job. Together they require director approval, which I couldn’t verify. Hold the order and check the original request.” Never suggest a deliberate split, evasion or an attempt to bypass approval from amounts, timing or missing sign-off alone, even tentatively. Identify suspicious patterns explicitly and ask for the independent evidence that would resolve them.
 

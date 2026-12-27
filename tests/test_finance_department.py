@@ -207,7 +207,12 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Pa
                                     "demand": 12, "basis": "assumption"}))
     pilot = _run(str(script.with_name("department_analysis.py")), "pilot", "--plan", decision)
     assert pilot["break_even_units"] == 6 and not pilot["covers_fixed_cost"] and not pilot["execution_authorized"]
-    for field in ("workpaper", "hold_if", "peer_check"):
+    for name in ("competitor-research.md", "operator-practices.md"):
+        assert (installed / "references" / name).is_file()
+    bank = json.loads((installed / "references/role-questions.json").read_text(encoding="utf-8"))
+    for name, role in roles.items():
+        assert role["review_guidance"]["proactive_check"] == bank[name]["proactive_check"]
+    for field in ("workpaper", "hold_if", "peer_check", "proactive_check"):
         assert len({r["review_guidance"][field] for r in roles.values()}) == len(roles)
     baseline = tmp_path / "plan.json"
     baseline.write_text(json.dumps({"opening_cash": "100", "currency": "INR", "monthly_operating_expenses": "20",

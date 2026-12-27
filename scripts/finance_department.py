@@ -54,7 +54,7 @@ def _directory() -> dict[str, Role]:
 
 ROLES = _directory()
 
-SPECIALIST_FIELDS = ("workpaper", "hold_if", "peer_check")
+SPECIALIST_FIELDS = ("workpaper", "hold_if", "peer_check", "proactive_check")
 ACTION_FIELDS = (*SPECIALIST_FIELDS, "owner_choice", "team_work", "prepare", "verify_outcome", "decision_test", "handoff")
 
 

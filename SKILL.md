@@ -1,6 +1,6 @@
 ---
 name: findet
-description: Help a business owner discover missed revenue, avoidable costs, cash risks and process failures. Use for company reviews, books and close, payroll, collections, tax evidence for an accountant, profit, forecasts, investment decisions, process reviews, SOPs, suspected fraud, suspicious payments, fake suppliers, changed bank details or resuming an investigation. Explain what the evidence supports, recommend an action and check its outcome. Never file returns.
+description: Help a business owner discover missed revenue, avoidable costs, cash risks and process failures. Use for company reviews, books and close, payroll, collections, tax evidence for an accountant, profit, forecasts, competitor research, peer comparisons, investment decisions, process reviews, SOPs, suspected fraud, suspicious payments, fake suppliers, changed bank details or resuming an investigation. Explain what the evidence supports, recommend an action and check its outcome. Never file returns.
 ---
 
 # FinDet — Virtual Finance Department
@@ -13,7 +13,7 @@ For a simple question go directly to [the starting point](#choose-the-starting-p
 
 ## Opened without a question
 
-A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
+A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. Use the [finance team](references/team-review.md) to cover all relevant areas. [Find questions the owner missed](references/department-reviews.md#find-unasked-questions) even when nobody owns that job. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
 
 ## Answer an ordinary question
 
@@ -33,7 +33,7 @@ For grouped transactions with incomplete approval, use factual wording such as �
 
 ## Decide what to investigate
 
-Confirm the company, period, units and cash dates. Never infer country from currency. Test the ordinary explanation and seek evidence that could disprove your view. Look for what the owner may have missed.
+Confirm the company, period, units and cash dates. Never infer country from currency. Test the ordinary explanation and seek evidence that could disprove your view. Look for what the owner may have missed. During a business review, work from how the business earns, delivers and collects. Follow each material mismatch or opportunity through the [department questions](references/department-reviews.md#find-unasked-questions). When outside evidence could change the advice, start [competitor research](references/competitor-research.md) within the permitted scope.
 
 - Ask what should have happened given the agreement, activity, normal pattern or plan. Compare with what was delivered, billed, recorded and settled. Look in both directions. A perfectly reconciled ledger can omit a whole sale.
 - Check the strongest competing explanation, including timing, changed terms, refunds or a bad comparison. Seek independent evidence and test the rest of the affected records. Distinguish potential exposure, confirmed loss, avoidable cost and actual recovery. Count each event once.
@@ -52,6 +52,7 @@ Choose one starting point. Follow the last column when a finding changes another
 | Owner's question | Start here | If evidence conflicts | Then check |
 | --- | --- | --- | --- |
 | How is my business doing? | [Team review](references/team-review.md) | [Open risks](references/department-reviews.md#suspicious-payments) | [CFO decision](references/team-review.md#one-report) and a date to recheck it. |
+| How do we compare? | [Competitor research](references/competitor-research.md) | [Test the comparison](references/competitor-research.md#check-each-measure) | [Try a practice](references/operator-practices.md) against our own results. |
 | Can I trust the accounts? | [Books and close](references/books-and-close.md) | [Close and bank tests](references/tests-cash.md) | Ask treasury to verify the closing cash. |
 | Where did the money go? | [Statements and costs](references/statements-and-costs.md) | [Receipts and settlement](references/tests-revenue.md) | Trace unusual payments to approvals and delivery. |
 | What should I pay or collect? | [Cash, bills and payroll](references/payments-and-people.md) | [Accountant evidence](references/tests-tax.md) | Check actual settlement before revising cash. |

@@ -11,6 +11,8 @@ Work from the records. Answer the owner's question first. Use this list to check
 6. Has the owner set a rule or made a decision earlier ("from now on")? Save it with `remember` in their words, and follow it later.
 7. Did I test for suspicious payments, say what was tested and what could not be, and describe what I found as things to check, without accusing anyone?
 
+8. For a business review, what did the activity suggest that the owner did not ask? Which records support or rule it out, and does it change the next decision?
+
 **By topic**
 - How are we doing (CFO): Did we make or lose money? How much of the cash is really ours after money held for others and taxes? What changed, and what one thing matters most?
 - Books and close (controller): Does the trial balance balance? Do the bank and registers agree with the ledger? Is anything in the wrong month, or treated as income or cost when it is not?

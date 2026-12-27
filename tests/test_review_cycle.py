@@ -242,6 +242,8 @@ def test_substantive_exchange(request_data: Row, issue: str) -> None:
     result = quick_answer.run_unsaved({**request_data, "review": data})
     assert not result["passed"]
     assert {"treasury", "payroll", "cfo"} <= set(result["review"]["role_checks"])
+    for checks in result["review"]["role_checks"].values():
+        assert checks["proactive_check"].strip()
 
 
 def test_natural_decision_requests() -> None:

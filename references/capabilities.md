@@ -4,6 +4,8 @@ Start with a decision or whatever record the owner has. A bank statement can sho
 
 ## Choose the work
 
+The questions below illustrate decisions. The owner can start with a folder. [Identify unasked questions](department-reviews.md#find-unasked-questions) from the business activity. Run [competitor research](competitor-research.md) independently or when pricing, productivity, terms or expansion depend on outside evidence.
+
 - **One question.** Answer from sufficient facts or use one row below. No setup for simple arithmetic. Use the owner's verified work where it fits.
 - **An unfamiliar file.** Read [the source](fieldwork.md) and inspect its totals, coverage and exceptions. For a folder use `discover.py profile`. For [PDFs and scans](ocr-and-document-extraction.md) identify unread pages and verify material values against originals. Ask about existing accounts before preparing missing ones.
 - **A company review.** Open [the team guide](team-review.md) and check cash, suspicious payments and imminent decisions first. Pursue material risks and opportunities beyond those suggested by filenames. Check [earlier work](continuity.md) before starting another case.

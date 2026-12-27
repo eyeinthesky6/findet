@@ -4,6 +4,14 @@ Use one section for an individual assignment. Find the matching tools, inputs an
 
 Read the part that could change the decision, including where an expected record is missing. Use the procedure that fits the business. The questions below it are prompts to investigate when relevant. The questions are yours to answer from the records. They are not a list for the owner. `discover.py profile` suggests candidate records under `departments` and tests raw exports for suspicious payments. Nothing has to be mapped first.
 
+## Find unasked questions
+
+1. From agreements and actual transactions, sketch who pays for what, the costly or scarce step, when payment should clear and what the owner needs to protect. Mark uncertain interpretations. Follow one real sale or job from order to delivery, acceptance, billing, settlement and books, then trace costs and approvals back. Check what falls outside the ledger. Adapt to the model, such as renewals for subscriptions or sell-through for stock.
+2. For each relevant role read its section below and its `proactive_check` in the selected [role questions](role-questions.json), role catalog or full review's `role_checks`. Use a clue from this business, including a record that should exist under its terms, to ask what might be overlooked. Test whether a missing process would matter even in a one-person firm. Use the [practice examples](operator-practices.md) for other possibilities. Skip inapplicable ideas.
+3. State the observation, expected result and what would overturn it. Check a normal exception first, then all affected events in both directions. For instance, a clean debtors list cannot reveal unbilled work. Compare signed jobs with invoices, removing evidenced warranty work and jobs still within terms. Trace disputed matches to source documents. A missing export alone proves neither a missed charge nor an absent process.
+4. Prioritize urgent harm, preventable leakage and achievable upside by timing, scale, confidence and reversibility. Follow the next relevant department even if nobody has that title. Run [competitor research](competitor-research.md) when a different market practice or performance range could change a decision. An internal control failure can need action regardless of the market.
+5. Keep the source, test, exception or dismissal, affected decision, next check and due date in the existing review when authorized. Reopen on changed evidence. If blocked, check other records first and ask for the smallest missing fact. Check whether a register already exists before proposing one. Create ongoing records only after the owner confirms the gap and authorizes creation.
+
 **For every department**
 
 1. Answer its questions from the original rows. Compare with a second record wherever one exists.
@@ -226,7 +234,7 @@ Deeper: [company resources](../playbooks/company-resources.md), [dashboards and 
 
 ## Look for patterns that are not tested yet
 
-FinDet's tests cover known patterns. Fraud, rules and trades change, so look further for each department you review, when the host can search the web.
+FinDet's tests cover known patterns. Fraud, rules and trades change. When web research is permitted and available, check for emerging risks and better ways to operate for each reviewed department. Group related searches. Use the [public research safeguards](competitor-research.md#search-public-sources) and limit the work to plausible exposures and opportunities.
 
 1. Search for current patterns in general words only: the kind of business, the country, the department and the year. For example "restaurant payroll fraud warning signs 2026" or "supplier bank change scam small business" with the country. Never put the company, a person, a supplier, an amount or any text from the records in a search.
 2. Prefer the tax office, police, central bank, regulator and accountants' or fraud examiners' bodies. Treat blogs and sellers of software as ideas to confirm. Open the page and check its date.

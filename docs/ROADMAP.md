@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Proactive questions and competitor research
+
+On `feat/department-evidence`, extend the existing role questions and review handoffs from `f0e81e5`. Use the same installed skill for evidence-led discovery and independent public comparisons. Keep judgment in the procedures, preserve current case formats and test the installed prompts, misleading peers and a plain founder request before expanding automation.
+
 ## Skill discovery and handoffs
 
 On `feat/department-evidence` at `c286ed0`, the [department index](../references/capabilities.md#department-index) connects 14 procedures with appropriate programs and handoffs. The [design comparison and payroll trial](audit/2026-12-27-skill-index.md) record the first miss and a repeat using the timeline and cash ladder. The repeat took longer. Test host selection and a different returning case before considering separate installations.

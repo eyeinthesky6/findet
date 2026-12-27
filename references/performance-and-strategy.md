@@ -28,7 +28,7 @@ Use the [cohort and payback example](tests-performance.md#did-growth-improve-the
 
 Check customer concentration in both recognized revenue and collectible balances. Compare acquisition spend with the customers it actually produced and the time required to earn that spend back in contribution. For short histories show observed payback to date. Do not extrapolate a lifetime from an immature cohort.
 
-When testing a competitive claim, define the buyer, alternatives and purchase criteria. Compare like-for-like delivered price, terms, capacity and service. Include doing it in-house. Distinguish dated quotes, customer evidence and public claims. Do not invent rival margins, market size or benchmarks. Identify one finding that would change the proposed price or market.
+Use [competitor research](competitor-research.md) when public evidence could change the advice, even without an explicit comparison request. When testing a competitive claim, define the buyer, alternatives and purchase criteria. Compare like-for-like delivered price, terms, capacity and service. Include doing it in-house. Distinguish dated quotes, customer evidence and public claims. Do not invent rival margins, market size or benchmarks. Identify one finding that would change the proposed price or market.
 
 ## Build a usable model
 

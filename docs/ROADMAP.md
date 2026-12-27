@@ -2,7 +2,7 @@
 
 ## Proactive questions and competitor research
 
-On `feat/department-evidence`, extend the existing role questions and review handoffs from `f0e81e5`. Use the same installed skill for evidence-led discovery and independent public comparisons. Keep judgment in the procedures, preserve current case formats and test the installed prompts, misleading peers and a plain founder request before expanding automation.
+On `feat/department-evidence`, [four founder trials](audit/2026-12-27-proactive-review.md) through `217d1e4` tested [department questions](../references/department-reviews.md#find-unasked-questions) and [competitor research](../references/competitor-research.md). The read-only studio review caught lost contribution. Verify the revised renewal and break-even questions on a returning company and reproduce the Windows temporary write failure before claiming reliable checked completion.
 
 ## Skill discovery and handoffs
 

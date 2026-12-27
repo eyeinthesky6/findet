@@ -171,7 +171,7 @@
     "handoff": "Give the owner the affected decision, who can resolve it and when to follow up. Track each reviewer separately. Refer unresolved conflicts to the CFO with the owner's constraints."
   },
   "commercial": {
-    "proactive_check": "If a channel grows after discounts, does each order still contribute after refunds, fulfilment, fees and rework? Compare similar orders and repeat purchases without the offer before extending it.",
+    "proactive_check": "If a channel grows after discounts, does each order still contribute after refunds, fulfilment, fees and rework? Compare similar orders. What terms break even? Test whether observed repeat purchases cover any initial loss before extending the offer.",
     "workpaper": "Trace contract price and fulfilled units through discounts, returns, rebates, fees and avoidable service costs to contribution and payment terms. Calculate a price floor at the proposed volume.",
     "hold_if": "Hold a price commitment when the expected discount, capacity, service burden or collection terms could erase the contribution.",
     "peer_check": "Ask Analytics to separate avoidable cost from allocations and Receivables to test actual payment behaviour against the quote.",
@@ -190,7 +190,7 @@
     "handoff": "Give the CFO one recommendation, the strongest counterargument and the actual cutoff. Flag any superseded chase and update only the affected expected cash."
   },
   "analytics": {
-    "proactive_check": "If customer totals grow, are new buyers masking lost regulars? Follow the prior customers through a full repurchase window, merging verified aliases and separating seasonal gaps from genuine losses.",
+    "proactive_check": "If customer totals grow, are new buyers masking lost regulars? Check the prior customers over a full buying cycle, verified aliases and seasonality. Report who did not renew this period. Require separate evidence before saying a customer left or why.",
     "workpaper": "Reconcile the total change to volume, price, product mix, returns and cost using one documented order. Show residuals, new and lost items and missing identifiers separately.",
     "hold_if": "Withhold causal attribution if the bridge fails to tie, populations changed or shared overhead is the only apparent saving.",
     "peer_check": "Ask Controller to reconcile the bridge endpoints and Commercial to check a sample of contracts behind the largest driver.",

@@ -665,7 +665,16 @@ def earlier_notes(root: Path, company: str) -> dict[str, object]:
             "revision": n, "saved_utc": saved, "period": period, "review": review, "task": task,
             "state": state, "result": detail[:240], "truncated": len(detail) > 240,
         }
-    result["tasks"] = list(reversed(current.values()))[:5]
+    # Retain recency within each group. A later success on an unrelated task
+    # must not bury a blocker or make an incomplete handoff appear complete.
+    recent = list(reversed(current.values()))
+    unfinished = [task for task in recent if task["state"] != "done"]
+    preview = unfinished[:5]
+    if len(preview) < 5:
+        preview.extend([task for task in recent if task["state"] == "done"][:5 - len(preview)])
+    result["tasks"] = preview
+    result["unfinished_count"] = len(unfinished)
+    result["unfinished_omitted"] = max(0, len(unfinished) - len(preview))
     result["task_count"] = len(current)
     return result
 

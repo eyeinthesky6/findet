@@ -101,7 +101,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [update_transport.py](../scripts/update_transport.py) | 38 | `download` | Support | Restrict downloads for an authorized update to the published release channel. |
 | [verify_checks.py](../scripts/verify_checks.py) | 2,149 | — | Check | Expose established deterministic checks through a common entry point for reproducible managed reviews. |
 | [word_documents.py](../scripts/word_documents.py) | 661 | `read_ole_streams` | Input | Read Word body text in order and identify scope limits when native extraction is insufficient. |
-| [workspace_memory.py](../scripts/workspace_memory.py) | 811 | `earlier_notes` | Case | Recover authorized case history or verify and publish one private routine note without overwriting earlier versions. |
+| [workspace_memory.py](../scripts/workspace_memory.py) | 820 | `earlier_notes` | Case | Surface pending work and omissions on resume. Verify and publish private notes without overwriting earlier versions. |
 
 ## Financial checks (47)
 

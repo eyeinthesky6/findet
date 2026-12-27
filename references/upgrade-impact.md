@@ -262,6 +262,16 @@ about it, and in what order.
     "order": 23,
     "engine_revision": 10,
     "detect": "Verify the last saved revision before assuming continuity. Confirm the executed agreement and exit rights before relying on older cancellation advice."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Show unfinished tasks first and flag omissions in the five-item handoff. Preserve disputes and changed balances in short replies.",
+    "affects": "Returning reviews, particularly older work histories and interrupted saves. Existing notes and calculations remain intact.",
+    "action": "verify",
+    "release": "1.6.2-rc.3",
+    "order": 24,
+    "engine_revision": 10,
+    "detect": "Reopen the existing history. Check for previously overlooked unfinished work and reconcile affected balances against original records before acting."
   }
 ]
 ```

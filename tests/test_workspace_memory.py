@@ -267,6 +267,41 @@ def test_shared_company_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert _run(*lookup[:-1])["workspace_memory"]["active_case"]["case_id"] == "ravi-april"
 
 
+def test_handoff_surfaces_unfinished_work_before_recent_completions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    folder = tmp_path / "Finance history" / "ravi" / "work"
+    folder.mkdir(parents=True)
+
+    def append(n: int, previous: str, rows: list[str]) -> str:
+        body = "\n".join(rows)
+        content = (f"# ravi / work / {n}\n\nPrevious: {previous}\nReview: close\nPeriod: 2026-03\n"
+                   f"Saved UTC: 2026-04-0{n}T00:00:00+00:00\n\n{body}\n").encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (folder / f"{n:08d}.md").write_bytes(content + f"\n<!-- sha256 {digest} -->\n".encode())
+        return digest
+
+    first = append(1, "none", ["blocked | F17 | Missing bank evidence",
+                              *(f"done | Work {i} | Verified" for i in range(6))])
+    cmd = ("workspace_memory.py", "note", "--company-id", "ravi")
+    notes = _run(*cmd)
+    assert notes["tasks"][0]["task"] == "F17"
+    assert len(notes["tasks"]) == 5 and notes["task_count"] == 7
+    assert notes["unfinished_count"] == 1 and notes["unfinished_omitted"] == 0
+    second = append(2, first, ["done | f17 | Bank credit received", "failed | Export | Retry",
+                               "started | Sales | Check", "deferred | Quote | Ask owner",
+                               *(f"blocked | B{i} | Awaiting evidence" for i in range(3))])
+    notes = _run("finance_operations.py", "next", "--brief", "--company-id", "ravi",
+                 "--with-notes")["workspace_memory"]["earlier_notes"]
+    assert notes["unfinished_count"] == 6 and notes["unfinished_omitted"] == 1
+    assert len(notes["tasks"]) == 5 and all(task["state"] != "done" for task in notes["tasks"])
+    append(3, second, ["done | B2 | Cleared"])
+    notes = _run(*cmd)
+    assert notes["unfinished_omitted"] == 0
+    assert notes["tasks"][-1]["task"] == "Export" and notes["tasks"][-1]["revision"] == 2
+
+
 def test_interrupted_note_save_keeps_last_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import io
 

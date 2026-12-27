@@ -2,11 +2,11 @@
 
 ## Reliable follow-up after interruptions
 
-On `feat/department-evidence` from `f877632`, reproduce an older blocked task disappearing from the five-item preview. Keep the existing history, original case and tools. Show outstanding tasks first, expose omissions and test recovery without changing old records. Check that short answers retain material disagreements, exact balances and the proof needed to close them. Retest the packaged skill with unseen, date-limited records and a failed save.
+The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md) on `feat/department-evidence` covered the original `c937860`, the preview repair `4bfd9de` and the installed candidate `ffd0cb7` (`1.6.2-rc.4`). The existing lookup now surfaces unfinished tasks and counts omitted work. The skill distinguishes a dispute from a settlement and skips saves on a read-only host. Next verify that short answers identify missing original documents, that copied handoffs retain their source and that host commands reliably exit after failed writes.
 
 ## Supervised founder trial
 
-On `feat/department-evidence`, the [supervised trial](audit/2026-12-27-supervised-trial.md) exercised `44963cf` and `c937860` in nine fresh sessions. Use the [founder guide](FOUNDER-TRIAL.md) with the isolated `1.6.2-rc.2` copy. Next confirm the owner can check the recommendation, resume with a second export and verify a real outcome. Track omitted conflicts and failed saves. Keep [dated comparisons](WALK-FORWARD.md#reuse-the-evaluation-tools) outside the skill. No external distribution, automatic actions or shared installation changes.
+On `feat/department-evidence`, the [supervised trial](audit/2026-12-27-supervised-trial.md) exercised `44963cf` and `c937860` in nine fresh sessions. Use the [founder guide](FOUNDER-TRIAL.md) with the updated isolated copy described above. Next confirm the owner can check the recommendation, resume with a second export and verify a real outcome. Track omitted conflicts and failed saves. Keep [dated comparisons](WALK-FORWARD.md#reuse-the-evaluation-tools) outside the skill. No external distribution, automatic actions or shared installation changes.
 
 ## Point-in-time and walk-forward reviews
 

@@ -41,6 +41,8 @@
       "money-map.md"
     ],
     "tools": [
+      "verify_checks.py controller",
+      "verify_checks.py bank-close",
       "review_report.py",
       "department_analysis.py compare"
     ],
@@ -66,6 +68,7 @@
       "general-leakage-triage.md"
     ],
     "tools": [
+      "verify_checks.py cfo-cashflow",
       "verify_checks.py bank-activity",
       "verify_checks.py bank-patterns",
       "verify_checks.py cross-border-transfers",
@@ -96,6 +99,7 @@
       "expense-heads-and-cost-projects.md"
     ],
     "tools": [
+      "verify_checks.py duplicates",
       "verify_checks.py completeness",
       "verify_checks.py discrepancies",
       "verify_checks.py invoice-forensics",
@@ -122,6 +126,8 @@
       "revenue-receivables.md"
     ],
     "tools": [
+      "verify_checks.py collections-close",
+      "verify_checks.py ar-close",
       "verify_checks.py register",
       "department_analysis.py compare",
       "department_analysis.py timeline"
@@ -140,6 +146,7 @@
       "controller-audit.md"
     ],
     "tools": [
+      "verify_checks.py payroll",
       "department_analysis.py timeline",
       "department_analysis.py compare"
     ],
@@ -157,6 +164,8 @@
       "gst-itc-reconciliation.md"
     ],
     "tools": [
+      "verify_checks.py gst-itc",
+      "verify_checks.py tax-crossfile",
       "verify_checks.py jurisdiction-plan",
       "verify_checks.py in-discover",
       "verify_checks.py statutory-audit",
@@ -219,6 +228,7 @@
       "from-finding-to-action.md"
     ],
     "tools": [
+      "verify_checks.py profitability",
       "case_manager.py reassess-supplier-credit",
       "finance_tasks.py brief",
       "finance_decisions.py propose",
@@ -247,6 +257,7 @@
       "analysis-options.md"
     ],
     "tools": [
+      "verify_checks.py dashboard-review",
       "finance_tasks.py brief",
       "finance_decisions.py propose",
       "finance_memory.py recall",
@@ -331,6 +342,7 @@
       "connected-evidence-and-public-research.md"
     ],
     "tools": [
+      "verify_checks.py process-gaps",
       "verify_checks.py forensics",
       "verify_checks.py custom-rules",
       "verify_checks.py check-delta",

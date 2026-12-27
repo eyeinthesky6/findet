@@ -1,6 +1,6 @@
 # Review each department
 
-Use one section for an individual assignment. For a wider review, pass the evidence, result and unresolved question to the next relevant role. See [method sources](third-party-finance.md#department-procedures-and-handoffs). Start with the [finance skill](../SKILL.md). Use the [checked workflow](checked-work.md) for managed cases. Retain their verification requirements.
+Use one section for an individual assignment. Find the matching tools, inputs and next department in the [department index](capabilities.md#department-index). For a wider review, pass the evidence, result and unresolved question to the next relevant role. See [method sources](third-party-finance.md#department-procedures-and-handoffs). Start with the [finance skill](../SKILL.md). Use the [checked workflow](checked-work.md) for managed cases. Retain their verification requirements.
 
 Read the part that could change the decision, including where an expected record is missing. Use the procedure that fits the business. The questions below it are prompts to investigate when relevant. The questions are yours to answer from the records. They are not a list for the owner. `discover.py profile` suggests candidate records under `departments` and tests raw exports for suspicious payments. Nothing has to be mapped first.
 

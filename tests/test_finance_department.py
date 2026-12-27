@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -184,6 +185,14 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Pa
     assert not (installed / "eval").exists()
     assert (installed / "references" / "department-analysis.md").exists()
     assert all(any(s.startswith("department_analysis.py ") for s in role["native_tools"]) for role in roles.values())
+    assert "references/capabilities.md#department-index" in (installed / "SKILL.md").read_text(encoding="utf-8")
+    index = (installed / "references/capabilities.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| .*?\(department-reviews\.md#([\w-]+)\).*?\| ([^|]+)\| ([^|]+)\|$", index, re.M)
+    assert sorted(name for name, _, _ in rows) == sorted(roles)
+    for name, tools, handoff in rows:
+        commands = re.findall(r"`([\w-]+\.py[^`]*)`", tools)
+        assert commands and handoff.strip(), name
+        assert set(commands) <= set(roles[name]["native_tools"]), name
     for key, role in roles.items():
         guide, heading = role["procedure"].split("#")
         assert heading == key and f"## {heading}" in (installed / guide).read_text(encoding="utf-8").splitlines()

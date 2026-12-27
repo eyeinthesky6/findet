@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Skill discovery and handoffs
+
+Continue on `feat/department-evidence` from `224f925`. Make the existing capabilities guide the job index under one skill. Connect owner questions to role procedures, actual programs and next checks. Reuse the department directory and command reference. Check that the installed guides agree with the catalog and the commands work. Preserve all case and verification paths. Defer separate installs and any new dispatcher.
+
 ## Matching tools to departmental work
 
 On `feat/department-evidence`, [the tool-use review](audit/2026-12-27-tool-use.md) traces skipped and indirect calls. At `14fc8fe` narrow reviews can select checked source files. At `c95a801` a fresh agent used the existing calculators in memory after failed file writes and saved a case. Its report missed an alternative and the agent overstated verification. Retest handoff, unchanged installation and actual verification on an unseen case before retiring any checks.

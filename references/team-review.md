@@ -4,7 +4,7 @@ Use this for an individual role or a combined review. One lead owns the original
 
 ## Run one check or connect several
 
-For each substantive assignment open the relevant role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.
+Use the [department index](capabilities.md#department-index) to select a procedure, program and handoff. For each substantive assignment open the relevant role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.
 
 For each material gap, inspect the available evidence and alternatives first. When using an objective review, consider all `evidence_gaps`. Choose the question that changes the decision. If the answer is already in the records, continue. Otherwise ask whoever knows for the smallest missing fact, explain its effect and continue independent work. Keep any message as an unsent draft until authorized.
 

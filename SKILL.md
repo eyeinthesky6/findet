@@ -1,6 +1,6 @@
 ---
 name: findet
-description: Help a business owner discover missed revenue, avoidable costs, cash risks and process failures. Use for a finance question, company review, reconciliation, month-end close, forecast, SOP or investigation of suspected fraud, a fake supplier, suspicious transactions or changed bank details. Explain what the evidence supports, recommend an action and check its outcome. Never file returns.
+description: Help a business owner discover missed revenue, avoidable costs, cash risks and process failures. Use for company reviews, books and close, payroll, collections, tax evidence for an accountant, profit, forecasts, investment decisions, process reviews, SOPs, suspected fraud, suspicious payments, fake suppliers, changed bank details or resuming an investigation. Explain what the evidence supports, recommend an action and check its outcome. Never file returns.
 ---
 
 # FinDet — Virtual Finance Department
@@ -8,6 +8,8 @@ description: Help a business owner discover missed revenue, avoidable costs, cas
 ## Start of a session
 
 Help the owner see what matters, including what they did not know to ask. Start with their decision and the information already available. Work in their language. A greeting needs only a useful starting choice.
+
+For “what can you do?”, a department request or an unfamiliar job, use the [department index](references/capabilities.md#department-index). Choose by the owner's question. Each row pairs a financial procedure with its inputs, useful programs and the next decision. Read only the relevant rows. For a familiar task go directly to [the starting point](#choose-the-starting-point).
 
 ## Opened without a question
 
@@ -45,17 +47,20 @@ For a broad review, use the [department procedures](references/department-review
 
 ## Choose the starting point
 
-Use only the relevant section. These are options, never a reading sequence.
+Choose one starting point. Follow the last column when a finding changes another decision. For a calculation, [find its arguments](references/cli-routing.md) or [use the workpaper](references/department-analysis.md). With the right inputs, run the relevant check or verify equivalent work. Naming a tool or reading help does not count. For managed reviews follow [checked work](references/checked-work.md#full-checked-review).
 
-| Owner's question | Start here | If evidence conflicts |
-| --- | --- | --- |
-| Can I trust the accounts? | [Books and close](references/books-and-close.md) | [Close and bank tests](references/tests-cash.md) |
-| Where did the money go? | [Statements and costs](references/statements-and-costs.md) | [Receipts and settlement](references/tests-revenue.md) |
-| What should I pay or collect? | [Cash, bills and payroll](references/payments-and-people.md) | [Accountant evidence](references/tests-tax.md) |
-| Are we losing money in the process? | [Operations](references/operations.md) | [Purchasing and delivery](references/tests-operations.md) |
-| Is growth profitable? Can we invest? | [Planning and strategy](references/performance-and-strategy.md) | [Retention and payback](references/tests-performance.md) |
-| What looks suspicious? What should we change? | [Investigation and controls](references/investigation-and-controls.md) | [Control testing](references/tests-investigation.md) |
-| Are the records complete? | [Fieldwork](references/fieldwork.md) | [Source limitations](references/tests-scope.md) |
+| Owner's question | Start here | If evidence conflicts | Then check |
+| --- | --- | --- | --- |
+| How is my business doing? | [Team review](references/team-review.md) | [Open risks](references/department-reviews.md#suspicious-payments) | [CFO decision](references/team-review.md#one-report) and a date to recheck it. |
+| Can I trust the accounts? | [Books and close](references/books-and-close.md) | [Close and bank tests](references/tests-cash.md) | Ask treasury to verify the closing cash. |
+| Where did the money go? | [Statements and costs](references/statements-and-costs.md) | [Receipts and settlement](references/tests-revenue.md) | Trace unusual payments to approvals and delivery. |
+| What should I pay or collect? | [Cash, bills and payroll](references/payments-and-people.md) | [Accountant evidence](references/tests-tax.md) | Check actual settlement before revising cash. |
+| Are we losing money in the process? | [Operations](references/operations.md) | [Purchasing and delivery](references/tests-operations.md) | Test a corrective [SOP](references/investigation-and-controls.md#test-the-control-and-draft-the-sop) on later work. |
+| Is growth profitable? Can we invest? | [Planning and strategy](references/performance-and-strategy.md) | [Retention and payback](references/tests-performance.md) | Ask treasury about the lowest cash balance and strategy about the return. |
+| What looks suspicious? What should we change? | [Investigation and controls](references/investigation-and-controls.md) | [Control testing](references/tests-investigation.md) | Preserve contradictory evidence and test the rest of the affected records. |
+| Are the records complete? | [Fieldwork](references/fieldwork.md) | [Source limitations](references/tests-scope.md) | Reopen dependent findings when the source changes. |
+| We keep everything in Excel. Can you help? | [Existing books](references/books-and-close.md) | [Source extraction](references/ocr-and-document-extraction.md) | Confirm the gap before [creating books](references/company-books.md). |
+| What happened last time? | [Work history](references/continuity.md#what-ran-last) | [Interrupted work](references/continuity.md#resume-after-interruption) | Check the actual outcome. Status alone is read-only. |
 
 For ongoing work, [locate the existing case and last attempt](references/continuity.md#choose-the-record-once) first. For a department request, [run the relevant check or connect several](references/team-review.md#run-one-check-or-connect-several). When a review continues across tasks, record [what ran, when and with what result](references/continuity.md#what-ran-last) in the approved history. On return read this alongside the latest summary. A request for status is read-only.
 

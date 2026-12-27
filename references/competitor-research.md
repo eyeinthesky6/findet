@@ -29,7 +29,9 @@ Pick the financial measure and the operational driver that could explain it. For
 
 Align period length, season, currency and exchange date, inflation where relevant, tax, gross versus net sales, owner labour, rent, central costs and accounting basis. Show any defensible adjustment alongside raw figures. If an important difference cannot be reconciled, drop the affected comparison. Keep other usable evidence.
 
-Report individual observations with sample size. Use a range or median only for a defensible comparable group, explaining coverage and selection bias. For published distributions keep their weighting, definitions and dates. Do not infer an industry percentile from a shortlist, or treat a gap as savings. A competitor's success alone cannot prove which practice caused it.
+Before using any number in the answer, put the local definition beside the public one. Label it **comparable**, **context only** or **unusable** for this decision. Give the reason, including material differences in size, vintage and eligible population, even in a short answer. Identify a third-party estimate as such. If definitions are missing or materially different, omit the performance gap and use an internal comparison. A named example can still suggest an experiment.
+
+Reserve “typical”, “average”, “upper end”, rankings and market ranges for a defensible distribution. Give the sample, selection limits, weighting, definitions and dates. Two individually verified examples cannot locate a business in the market. State when the market position remains unknown. Never turn a gap into savings or infer that a successful firm's practice caused its results.
 
 ## Bring it back to the business
 

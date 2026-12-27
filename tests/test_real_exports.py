@@ -273,6 +273,9 @@ def test_the_guide_starts_with_a_review_when_nothing_was_asked() -> None:
     guide = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
     section = guide.split("## Opened without a question")[1].split("\n## ")[0]
     assert guide.index("## Opened without a question") < guide.index("## Answer an ordinary question")
+    assert "before asking anything" in section and "How are we doing?" in section and ".py" not in section
+    guide = (Path(__file__).resolve().parents[1] / "references" / "checked-work.md").read_text(encoding="utf-8")
+    section = guide.split("## Full checked review")[1].split("\n## ")[0]
     for part in ("before asking anything", "discover.py profile", "--no-save", '"question": "How are we doing?"'):
         assert part in section
 

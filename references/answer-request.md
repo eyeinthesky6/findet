@@ -1,6 +1,6 @@
 # Write a request for quick_answer.py
 
-`quick_answer.py --template` prints a worked example. `SKILL.md` has the steps. This page explains each field.
+`quick_answer.py --template` prints a worked example. The [checked guide](checked-work.md#check-a-requested-answer) has the toolkit steps. This page explains each field.
 
 - "How are we doing?" needs the profit or loss from the books (or why it cannot be worked out), the cash left after money held for others, and one priority with its reason.
 - If the owner states a standing wish ("from now on ..."), add `"remember": {"cash": "<their exact words>"}`. The same name replaces an earlier rule. Never save your own suggestion.
@@ -11,7 +11,7 @@
 - In a `calc`, plain numbers are for unit changes only, such as 12 months, 100 or 1000. Any other number, such as a rate, is a figure of its own with a source, or an `assume`. To take a percentage of an amount, multiply by the percent figure and divide by 100.
 - Lines that repeat the rows above, such as "Sales Accounts" over its ledgers, are left out of sums. To use such a line, name its row in `keep_rows`.
 - For a percentage write the plain division: `{"label": "Fund share", "calc": "{Employer fund} / {Gross pay}", "kind": "percent"}`. The figure you divide by is the one after "of": "{Fund share} of gross pay".
-- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and `kind` (`amount`, `count` or `percent`), and say "assuming" beside it. Amounts from the owner use `"from": "question"` with "you said" beside them.
+- For a rate or limit written in a rule, give `row`, `value` and `"kind": "percent"`. For a judgement of yours use `assume` with `why` and `kind` (`amount`, `count` or `percent`), and say "assuming" beside it. For an owner amount use `"from": "question"` and copy the question and standing rule exactly. Identify that source in each sentence that depends on it, including derived figures. Group related results naturally, as in “At your proposed price of {Offer}, the purchase leaves {Cash left}, {Gap} below your target.” Keep measured amounts separate. For a quantity written in words, preserve the quote and verify the interpretation. If a helper cannot substantiate it, disclose the limitation. Never invent a numeric quote.
 - Use the currency the records show. If the file shows none, name a record that does in `"currency_from"` beside `"currency"`, or set `"currency": "not stated"`. Put foreign amounts in a separate request.
 - Name the month beside a figure from another month. For several, name them all or say which are missing.
 - Take every future date from the company's calendar or bills and name what is due beside it. A cell such as "Day 20 of the following month" becomes a date: `{"label": "GST due", "from": "filing_calendar.csv", "where": {"Filing": "GSTR-3B"}, "column": "Due"}`. `due_dates.py --month 2026-07 --country IN` gives the few with a recorded rule. Take the country from the records. Never work a date out from memory.

@@ -427,3 +427,44 @@ def test_saved_report_includes_standalone_notes_only_for_this_company(request_da
     assert "Recheck departing staff" not in Path(other["team"]["report"]).read_text(encoding="utf8")
     same = quick_answer.run({**request_data, "review": work()})
     assert "Recheck departing staff" in Path(same["team"]["report"]).read_text(encoding="utf8")
+
+
+def test_department_display_resolves_only_completed_figures(request_data: Row) -> None:
+    data = work()
+    data["roles"]["payroll"]["finding"] = "Gross pay {Gross pay}. Seek evidence for {missing item}."
+    result = quick_answer.run({**request_data, "review": data})
+    assert result["passed"] and result["review"]["complete"]
+    path = Path(result["team"]["report"])
+    shown = path.read_text(encoding="utf-8")
+    assert "{Gross pay}" not in shown and "50,000" in shown
+    assert "[unresolved figure: missing item]" in shown
+    assert "{Gross pay}" in (path.parents[1] / "investigation-log.jsonl").read_text(encoding="utf-8")
+    assert quick_answer.run({**request_data, "business": "Elsewhere", "review": work()})["passed"]
+    assert path.read_text(encoding="utf-8") == shown
+
+
+def test_short_review_reuses_one_report_and_preserves_next_steps(request_data: Row) -> None:
+    data = {**request_data, "review": {"scope": "full"}, "answer": ""}
+    first = quick_answer.run(data)
+    second = quick_answer.run(data, brief=True)
+    assert first["review"]["role_checks"] and "role_checks" not in second["review"]
+    assert first["team"]["report"] == second["team"]["report"]
+    for field in ("key", "leads", "files", "remaining", "blocked", "not_assessed", "outcomes_due"):
+        assert first["review"][field] == second["review"][field]
+    ephemeral = quick_answer.run_unsaved(data)
+    assert "team" not in ephemeral and "case_dir" not in ephemeral
+    assert ephemeral["review"]["role_checks"]
+
+
+def test_review_journal_rejects_redirected_log(request_data: Row) -> None:
+    import os
+
+    first = quick_answer.run({**request_data, "review": work()})
+    case = Path(first["team"]["report"]).parents[1]
+    original = case / "investigation-log.jsonl"
+    try:
+        os.link(original, case / "second-name")
+    except OSError:
+        pytest.skip("Hard links unavailable in this workspace")
+    with pytest.raises(FinDataError, match="original case journal"):
+        review_cycle.history(case.parents[1], request_data["business"])

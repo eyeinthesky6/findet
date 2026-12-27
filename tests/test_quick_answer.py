@@ -310,7 +310,7 @@ def test_template_is_accepted_by_the_reader(company: Path) -> None:
         "Emp_Code,Gross_Pay,Employer_Fund,Net_Pay\nE07,100,10,90\nE08,200,20,180\n", encoding="utf-8")
     folder.joinpath("compliance_calendar.csv").write_text("Key,Due_Date\npayroll,15/08/2026\n", encoding="utf-8")
     folder.joinpath("customer_open_items.csv").write_text("Customer,Outstanding\nA,5\nB,9\n", encoding="utf-8")
-    guide = (Path(__file__).resolve().parents[1] / "SKILL.md").read_text(encoding="utf-8")
+    guide = (Path(__file__).resolve().parents[1] / "references" / "checked-work.md").read_text(encoding="utf-8")
     examples: list[dict[str, Any]] = [quick_answer.EXAMPLE, json.loads(guide.split("```json")[1].split("```")[0])]
     for example in examples:
         result = quick_answer.run({**example, "records": str(folder)})

@@ -4,7 +4,7 @@ Work from the records. Answer the owner's question first. Use this list to check
 
 **Every answer**
 1. Which records, dates, business and currency does this cover? Does each figure use only those?
-2. Did I calculate every figure with code, and does the main one agree with a second record (bank, ledger, register, invoice)? If they differ, by how much and why?
+2. Did I verify each amount using exact arithmetic, and does the main one agree with a second record (bank, ledger, register, invoice)? If they differ, by how much and why?
 3. Are there totals counted as rows, duplicates, reversals, entries under the wrong person or account, blanks, or amounts in thousands or cents?
 4. What can these records not show? Say what is known, worked out, assumed or missing.
 5. What should the owner do next, by when, and what does waiting cost? Take dates from the company's calendar, contracts or bills.

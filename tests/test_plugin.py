@@ -31,7 +31,9 @@ def test_the_plugin_is_the_skill_without_its_updater(files: dict[str, bytes]) ->
     assert set(skill) - set(inside) == build_plugin.OMITTED
     assert all(inside[name] == skill[name] for name in inside if name != "SKILL.md")
     text = inside["SKILL.md"].decode()
-    assert "self_update" not in text and "${CLAUDE_SKILL_DIR}" in text and "maker_feedback.py" in text
+    assert "self_update" not in text and "${CLAUDE_SKILL_DIR}" in text and "maker_feedback.py" not in text
+    assert "## Start of a session" in text and "Get consent before any new disclosure" in text
+    assert b"maker_feedback.py" in inside["references/checked-work.md"]
     manifest = json.loads(files[".claude-plugin/plugin.json"])
     assert manifest["name"] == "findet" and manifest["version"] == VERSION
 

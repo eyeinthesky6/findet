@@ -184,6 +184,14 @@ def test_copy_installed_department_runs_outside_the_source_checkout(tmp_path: Pa
     assert not (installed / "eval").exists()
     assert (installed / "references" / "department-analysis.md").exists()
     assert all(any(s.startswith("department_analysis.py ") for s in role["native_tools"]) for role in roles.values())
+    for key, role in roles.items():
+        guide, heading = role["procedure"].split("#")
+        assert heading == key and f"## {heading}" in (installed / guide).read_text(encoding="utf-8").splitlines()
+        for command in role["native_tools"]:
+            assert (installed / "scripts" / command.split()[0]).is_file(), command
+    assert "department_analysis.py loan" in roles["treasury"]["native_tools"]
+    assert "department_analysis.py variance" in roles["planning"]["native_tools"]
+    assert "department_analysis.py timeline" in roles["receivables"]["native_tools"]
     decision = tmp_path / "pilot.json"
     decision.write_text(json.dumps({"scope": {"entity": "Test", "period": "2026-07", "unit": "INR", "basis": "quote"},
                                     "price": 50, "variable_cost": 30, "fixed_cost": 111, "capacity": 5,
@@ -264,3 +272,18 @@ def test_installed_specialists_return_receipts_for_their_existing_checks(tmp_pat
     assert run["workstreams"]["expense_channels"]["findings"] == 1
     assert run["report"]["status"] == "reviewed", run["report"]["review"].get("errors")
     assert "50.00" in Path(run["management_pack"]).read_text(encoding="utf-8")
+
+
+def test_objective_returns_evidence_options_without_composing_correspondence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    from finance_department import Objective, objective_review
+
+    question = Objective("Can we buy?", ("cash", "payroll"), "Check the bank", "Confirm pay dates")
+    rows = [{"workstream": "cash", "any_of": ["bank_statement", "bank_export"]},
+            {"workstream": "payroll", "missing": ["payroll_register"]}]
+    result = {"attention": rows, "status": "preview",
+              "workstreams": {k: {"status": "blocked"} for k in question.checks}}
+    review = objective_review({"purchase": question}, result)["purchase"]
+    assert review["evidence_gaps"] == rows
+    assert review["next_input"] == "bank statement"
+    assert "internal_draft" not in review

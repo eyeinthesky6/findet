@@ -860,6 +860,18 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def skill_reference(name: str) -> dict[str, Any]:
+    """Load fixed local reference data only from this installed skill."""
+    base = Path(__file__).resolve().parents[1] / "references"
+    path = base / (name + ".json")
+    if path.parent != base or path.resolve() != path:
+        raise FinDataError(f"Check the installed reference {name}.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not data:
+        raise FinDataError(f"Restore the installed reference {name}.")
+    return data
+
+
 def load_json_object(raw_arg: str) -> dict[str, Any]:
     """Load a JSON object from an inline string, file path, or @path."""
     text = raw_arg.strip()

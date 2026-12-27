@@ -147,7 +147,7 @@ def release_manifest(version: str, commit: str, archive_name: str, archive: byte
     }, ensure_ascii=False, indent=1, sort_keys=True) + "\n").encode()
 
 
-def build_release(version: str, ref: str) -> Path:
+def skill_archive(version: str, ref: str) -> bytes:
     if not VERSION.fullmatch(version):
         raise ValueError("Use a version like 1.0.0 or 1.0.0-rc.1.")
     commit = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}").decode("ascii").strip()
@@ -160,13 +160,17 @@ def build_release(version: str, ref: str) -> Path:
             entry.external_attr = (stat.S_IFREG | 0o644) << 16
             release.writestr(entry, data, compress_type=ZIP_DEFLATED)
 
+    return artifact.getvalue()
+
+
+def build_release(version: str, ref: str) -> Path:
+    archive_bytes = skill_archive(version, ref)
     dist = ROOT / "dist"
     if dist.resolve() != dist:
         raise ValueError("The release destination must be the repository's own dist directory.")
     dist.mkdir(exist_ok=True)
     archive_path = dist / f"findet-{version}.zip"
     checksum_path = dist / f"{archive_path.name}.sha256"
-    archive_bytes = artifact.getvalue()
     checksum = f"{hashlib.sha256(archive_bytes).hexdigest()}  {archive_path.name}\n".encode("ascii")
     for path, expected in ((archive_path, archive_bytes), (checksum_path, checksum)):
         if path.is_symlink() or (path.exists() and path.read_bytes() != expected):

@@ -8,13 +8,14 @@ from typing import Any
 
 import answer_figures as figures
 import case_manager as cases
+from department_report import entries
 import department_reviews as departments
 import finance_review
 import suspicious_leads
 from answer_wording import asks_overall
 from finance_close import open_repairs
 from finance_decisions import FinanceDecisions
-from finance_department import ROLES, SPECIALIST_FIELDS, catalog
+from finance_department import ROLES, SPECIALIST_FIELDS, _role_questions
 from finmath import FinDataError, sha256_file
 from state_store import stable_hash
 
@@ -60,7 +61,7 @@ def history(root: Path, business: str) -> dict[str, Row]:
     if not business.strip():
         return latest
     locations = {}
-    for case, entry in departments._entries(root, business):
+    for case, entry in entries(root, business):
         if entry.get("action") == ACTION and entry.get("key"):
             key = entry["key"]
             if entry["timestamp"] >= latest.get(key, {}).get("timestamp", ""):
@@ -111,7 +112,7 @@ def inventory(records: Path) -> tuple[dict[str, str], dict[str, list[str]], dict
         if path.resolve() != path or not path.is_relative_to(records) or not path.is_file():
             raise FinDataError(f"Check the source path for {name}.")
         hashes[name] = sha256_file(path)
-    found = suspicious_leads.review(suspicious_leads.tables_in(records, figures.all_tables(records)), each=None)
+    found = suspicious_leads.review(suspicious_leads.tables_in(records, [records / name for name, _ in tables]), each=None)
     return hashes, departments.records_by_department(tables, others), {
         stable_hash(item)[:12]: item for item in found["found"]}
 
@@ -352,7 +353,7 @@ def _gaps(roles: Row) -> list[str]:
     return [k for k in ROLES if k != "cfo" and (k not in roles or roles[k].get("status", "checked") != "checked")]
 
 
-def describe(entry: Row) -> Row:
+def describe(entry: Row, *, brief: bool = False) -> Row:
     result = {k: entry[k] for k in ("key", "scope", "status", "remaining", "blocked", "reopened", "conflicts")}
     result["not_assessed"] = _gaps(entry["work"]["roles"])
     result["excluded"] = {k: r.get("reason") for k, r in entry["work"]["roles"].items() if r.get("status") == "excluded"}
@@ -363,14 +364,11 @@ def describe(entry: Row) -> Row:
         result.update(preserved=entry.get("preserved", {}), recommendation=entry["work"]["cfo"]["recommendation"], follow_up=entry["work"]["strategy"],
                       outcomes=entry["work"]["outcomes"], execution_authorized=False)
     else:
-        roles = catalog([])["roles"]
-        active = set(entry["work"]["roles"]) | {"cfo"}
-        if entry["scope"] == "full":
-            active.update(set(ROLES) - set(entry["work"]["roles"]))
-            active.update(entry["mapped"])
-        result["role_checks"] = {k: {f: role["review_guidance"][f] for f in SPECIALIST_FIELDS}
-                                 for k, role in catalog(sorted(active))["roles"].items()}
-        result.update(files=entry["mapped"], unmapped=entry["unmapped"], leads=entry["leads"], outcomes_due=entry["due"],
-                      questions={k: v["owner_question"] for k, v in roles.items() if k != "cfo"},
-                      progress=entry["work"], guide="references/full-review.md")
+        result.update(files=entry["mapped"], unmapped=entry["unmapped"], leads=entry["leads"],
+                      outcomes_due=entry["due"], guide="references/full-review.md")
+        if not brief:
+            guidance = _role_questions()
+            active = set(ROLES) if entry["scope"] == "full" else set(entry["work"]["roles"]) | {"cfo"}
+            result.update(role_checks={k: {f: guidance[k][f] for f in SPECIALIST_FIELDS} for k in sorted(active)},
+                          questions={k: guidance[k]["question"] for k in ROLES if k != "cfo"}, progress=entry["work"])
     return result

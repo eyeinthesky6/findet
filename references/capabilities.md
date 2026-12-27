@@ -1,5 +1,7 @@
 # What FinDet Can Do (Plain-English Founder & Team Guide)
 
+This guide covers helpers included with the full skill. Start with the [finance skill](../SKILL.md). Use the [checked workflow](checked-work.md) for managed cases. Retain their verification requirements.
+
 Use this guide whenever a user asks *"What can you do?"*, *"Check my finances"*, or shares one file without knowing where to start. Keep jargon out of the conversation—start from **whatever file they already have**, deliver one clear answer first, and ask for only one next file at a time.
 
 For a US, UK or UAE business, start with the authorized records already available. One bank export can show posted activity, one bill register can surface repeated invoices, and one trial balance can let you check whether the books balance. Use the entity, account, currency and period from the evidence to scope each check. [Country evidence discovery](jurisdiction-packs.md#evidence-first-intake)

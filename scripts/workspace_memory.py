@@ -6,6 +6,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
 import sqlite3
 import sys
 from collections import Counter
@@ -132,7 +134,10 @@ def _one_line(value: Any) -> str | None:
 def indexable(record: dict[str, Any]) -> bool:
     action = record.get("action")
     return isinstance(action, str) and (
-        action.startswith("verify_") or action in {"analysis", "map_table", "triage", "generate_report", "review_report", "prepare_brief"}
+        action.startswith("verify_") or action in {
+            "analysis", "map_table", "triage", "generate_report", "review_report", "prepare_brief",
+            "department_review", "department_review_cycle",
+        }
     )
 
 
@@ -512,6 +517,118 @@ def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
     return {"status": status, "cases": results}
 
 
+# Read-only compatibility with earlier numbered Markdown notes.
+_NOTE_LIMIT = 256 * 1024
+
+
+def _notes_directory(root: Path, company: str) -> Path:
+    if not root.is_absolute() or not root.is_dir() or root.resolve() != root or ".." in root.parts:
+        raise ValueError("Use an existing absolute private folder without redirection.")
+    configured = os.environ.get("FINDET_WORKSPACE", "").strip()
+    if configured and (not Path(configured).is_absolute() or not root.is_relative_to(Path(configured).resolve())):
+        raise ValueError("Outside FINDET_WORKSPACE.")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", company) or re.fullmatch(
+        r"con|prn|aux|nul|com[0-9]|lpt[0-9]", company
+    ):
+        raise ValueError("Reuse a stable lowercase company ID with letters, digits, hyphens or underscores.")
+    folder = root / "Finance history" / company
+    for path in (folder.parent, folder):
+        if path.is_symlink() or path.resolve() != path or (path.exists() and not path.is_dir()):
+            raise ValueError("Invalid or redirected history folder.")
+    for path in (folder, *folder.parents):
+        if (path / "evidence-manifest.json").exists() or path.name.casefold() == "findet-cases":
+            raise ValueError("Use the original managed case.")
+    from case_manager import check_safe_private_dir
+    check_safe_private_dir(folder)
+    return folder
+
+
+def _read_note(path: Path, title: str) -> tuple[str, str]:
+    if path.is_symlink() or path.resolve() != path or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError(f"Missing or redirected note {path.name}.")
+    with path.open("rb") as source:
+        data = source.read(_NOTE_LIMIT + 1024)
+    content, _, footer = data.rpartition(b"\n<!-- sha256 ")
+    digest = hashlib.sha256(content).hexdigest()
+    if (len(data) >= _NOTE_LIMIT + 1024 or footer != f"{digest} -->\n".encode()
+            or not content.startswith(title.encode())):
+        raise ValueError(f"Damaged or misplaced note {path.name}. Check the original private copy.")
+    return content.decode("utf-8"), digest
+
+
+def _task_entries(note: str) -> list[tuple[str, str, str]]:
+    rows = []
+    seen = set()
+    for line in note.splitlines():
+        if not line.strip():
+            continue
+        parts = [part.strip() for part in line.split("|", 2)]
+        if len(parts) != 3 or not all(parts) or parts[0] not in {"started", "done", "blocked", "failed", "deferred"}:
+            raise ValueError("Use one line per task: started/done/blocked/failed/deferred | task | result or next step.")
+        status, task, result = parts
+        if len(task) > 120 or task.casefold() in seen:
+            raise ValueError("Give each task a distinct short name in this update.")
+        seen.add(task.casefold())
+        rows.append((status, task, result))
+    return rows
+
+
+def _note_history(folder: Path, company: str, work: bool) -> list[str]:
+    if work:
+        folder = folder / "work"
+        if folder.is_symlink() or folder.resolve() != folder:
+            raise ValueError("Redirected work history.")
+    previous = "none"
+    records: list[str] = []
+    paths = sorted(p for p in folder.iterdir() if p.suffix.casefold() == ".md") if folder.exists() else []
+    for number, path in enumerate(paths, 1):
+        if path.name != f"{number:08d}.md":
+            raise ValueError(f"Unexpected file or missing revision {number}. Inspect {folder}.")
+        text, previous = _read_note(path, _note_title(company, number, previous, work))
+        records.append(text)
+    return records
+
+
+def _note_title(company: str, number: int, previous: str, work: bool) -> str:
+    label = "work / " if work else ""
+    return f"# {company} / {label}{number}\n\nPrevious: {previous}\n"
+
+
+def _work_rows(records: list[str]) -> Iterator[tuple[int, str, str, str, str, str, str]]:
+    for number, text in enumerate(records, 1):
+        _, header, body = text.split("\n\n", 2)
+        meta = dict(line.split(": ", 1) for line in header.splitlines())
+        for status, task, result in _task_entries(body):
+            yield number, meta["Saved UTC"], meta["Period"], meta["Review"], task, status, result
+
+
+def earlier_notes(root: Path, company: str) -> dict[str, object]:
+    """Read a bounded handoff from the original notes. Never promote text to case evidence."""
+    folder = _notes_directory(root, company)
+    notes = _note_history(folder, company, False)
+    work = _note_history(folder, company, True)
+    result: dict[str, object] = {
+        "company": company, "folder": str(folder), "revision": len(notes), "work_revision": len(work),
+        "source": "agent_notes", "verified_case_evidence": False,
+    }
+    if notes:
+        _, header, body = notes[-1].split("\n\n", 2)
+        meta = dict(line.split(": ", 1) for line in header.splitlines())
+        result.update(summary_file=str(folder / f"{len(notes):08d}.md"), period=meta["Period"],
+                      saved_utc=meta["Saved UTC"], preview=body[:480], truncated=len(body) > 480)
+    current: dict[tuple[str, str], dict[str, object]] = {}
+    for n, saved, period, review, task, state, detail in _work_rows(work):
+        key = (review, task.casefold())
+        current.pop(key, None)
+        current[key] = {
+            "revision": n, "saved_utc": saved, "period": period, "review": review, "task": task,
+            "state": state, "result": detail[:240], "truncated": len(detail) > 240,
+        }
+    result["tasks"] = list(reversed(current.values()))[:5]
+    result["task_count"] = len(current)
+    return result
+
+
 def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: int,
            artifact_kind: str | None = None, compact: bool = False) -> dict[str, Any]:
     result: dict[str, Any] = {"workspace": str(root), "cases": [], "runs": []}
@@ -547,7 +664,12 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
         )] if company_id else []
     for row in runs:
         if compact:
-            result["runs"].append({"action": row["action"]})
+            attempt = {key: row[key] for key in ("action", "tool", "at", "status", "case_id", "period", "task_id", "summary")}
+            if not result["runs"]:
+                artifacts = json.loads(row["artifacts"])
+                attempt["artifacts"] = [_locate(root / row["case_path"], item) for item in artifacts[:3]]
+                attempt["artifact_count"] = len(artifacts)
+            result["runs"].append(attempt)
             continue
         run = {key: row[key] for key in ("case_id", "company_id", "period", "at", "action", "tool", "status", "summary", "task_id")}
         run["scope"] = json.loads(row["scope"])

@@ -43,7 +43,7 @@ from jurisdictions import normalize_review_scope
 from security_guard import DEFAULT_MAX_DUCKDB_FILE_BYTES, validate_safe_input_file
 from state_store import FinDetStateStore, stable_hash
 from workspace_memory import case_directory, case_paths_for_period, changed_journals, default_cases, department_cases, recent, recover_index, review_topics
-from workspace_memory import index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
+from workspace_memory import earlier_notes, index_directory_readable, journal_view, latest_checked_answer, single_unindexed_case
 from finance_handoff import handoff, identity
 from transaction_claims import fact_scope
 
@@ -527,16 +527,20 @@ def _health(item: dict[str, Any], checks: sqlite3.Row | None) -> dict[str, Any]:
 
 
 class FinanceOperations:
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, read_only: bool = False) -> None:
+        self.read_only = read_only
         self.root = root
         self.directory = _local(root / ".findet-operations", root)
         self.database = _local(self.directory / "operations.sqlite3", root)
 
     def connect(self, *, create: bool = False) -> sqlite3.Connection:
+        if create and self.read_only:
+            raise FinDataError("Cannot initialize operations during a read-only lookup.")
         if create:
             self.directory.mkdir(mode=0o700, exist_ok=True)
         path = _local(self.database, self.root)
-        location = str(path) if create else f"{path.as_uri()}?mode=rw"
+        mode = "ro" if self.read_only else "rw"
+        location = str(path) if create else f"{path.as_uri()}?mode={mode}"
         conn = sqlite3.connect(location, uri=not create, timeout=5)
         conn.row_factory = sqlite3.Row
         try:
@@ -544,6 +548,8 @@ class FinanceOperations:
             if version > SCHEMA_VERSION:
                 raise FinDataError("Use a FinDet installation that supports this operations database version.")
             if version < SCHEMA_VERSION:
+                if self.read_only:
+                    raise FinDataError("An older operations database needs an authorized upgrade before reading.")
                 conn.executescript(SCHEMA)
         except (FinDataError, sqlite3.Error):
             conn.close()
@@ -850,7 +856,8 @@ class FinanceOperations:
             if brief:
                 result["workspace_memory"] = {"active_case": selected_case, "active_goals": result["handoff"].pop("active_goals"),
                                               "stale_source_count": result["handoff"].pop("stale_source_count"),
-                                              "last_run": next((r["action"] for r in memory["runs"]), None)}
+                                              "last_run": next((r["action"] for r in memory["runs"]), None),
+                                              "last_attempt": next(iter(memory["runs"]), None)}
                 result["departments"] = department_reviews.state(self.root, str((selected_case or {}).get("business") or ""))
                 result["workflows"] = [{k: w[k] for k in ("workflow_id", "enabled", "next_due_unix", "host")}
                                        for w in workflows]
@@ -1236,6 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
     pause.add_argument("--workflow-id", required=True)
     next_work = sub.add_parser("next", help="Resume from company memory and the latest saved workflow handoff.")
     next_work.add_argument("--company-id")
+    next_work.add_argument("--with-notes", action="store_true",
+                           help="Also inspect dated notes for this exact authorized company ID. Read-only.")
     next_work.add_argument("--workflow-id")
     next_work.add_argument("--case-id")
     next_work.add_argument("--focus", help="Resume a saved question by ID inside the chosen company.")
@@ -1265,6 +1274,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise FinDataError("Use the same absolute authorized workspace for the local scheduler action.")
             root = args.workspace.resolve()
             os.environ["FINDET_WORKSPACE"] = str(root)
+        if args.command == "next" and args.with_notes and (
+            not root or not args.company_id or args.workflow_id or args.case_id or args.focus or args.since
+            or args.advance or args.resume or args.recover
+        ):
+            raise FinDataError("Use --with-notes only for a read-only lookup with --company-id and a private workspace.")
         if root is None and args.command == "next" and not (args.advance or args.resume or args.workflow_id or args.focus):
             print(json.dumps({"saved_work": "none", "why": "No private workspace is set, so there is no earlier work to continue. That does not stop a review.",
                               "next": "If the user opened or named a folder of records, start the first review now with discover.py profile --input \"<folder>\". "
@@ -1272,7 +1286,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if root is None:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized private workspace.")
-        operations = FinanceOperations(root)
+        operations = FinanceOperations(root, read_only=args.command == "next" and args.with_notes)
         if args.command == "prepare":
             result = _get_policy(root, args.case_dir, args.inbox, args.role, args.module, args.interval_minutes,
                                  args.on_change, args.reuse_plan, args.objective, inquiry_fields(vars(args)),
@@ -1304,6 +1318,12 @@ def main(argv: list[str] | None = None) -> int:
                 result = operations.context(args.company_id, args.workflow_id, case_id=args.case_id,
                                             offset=args.offset, brief=args.brief, recover=args.recover or args.resume,
                                             focus=args.focus, topic_offset=args.topic_offset)
+            if args.with_notes and result["status"] in {"ready", "waiting_for_first_source"}:
+                notes = earlier_notes(root, args.company_id)
+                if notes["revision"] or notes["work_revision"]:
+                    result["workspace_memory"]["earlier_notes"] = notes
+                    if result["status"] == "waiting_for_first_source":
+                        result["status"] = "notes_only"
             if args.advance:
                 progress = operations.tick(args.workflow_id)
                 result = operations.context(args.company_id, args.workflow_id, offset=args.offset, brief=args.brief,

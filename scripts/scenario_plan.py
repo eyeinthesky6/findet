@@ -30,8 +30,8 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from case_manager import append_journal_entry  # noqa: E402
-from finmath import FinDataError, atomic_write_text, parse_decimal, quantize_money, read_text_auto  # noqa: E402
+from case_manager import CaseError, _ensure_case_exists, append_journal_entry, check_safe_private_dir  # noqa: E402
+from finmath import FinDataError, atomic_write_text, configured_workspace, parse_decimal, quantize_money, read_text_auto, workspace_output_path  # noqa: E402
 
 _DRIVERS = (
     "revenue_delta_pct", "cut_opex_pct", "new_hire_monthly_cost",
@@ -356,15 +356,26 @@ def main(argv: list[str] | None = None) -> int:
         if not isinstance(scenarios, list):
             raise FinDataError("Scenarios file must contain a JSON list.")
         result = run_scenarios(baseline, scenarios, args.months)
-    except (OSError, ValueError) as exc:
+        payload = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
+        if args.case_dir:
+            _ensure_case_exists(Path(args.case_dir).expanduser())
+        if args.out:
+            if args.case_dir:
+                target = Path(args.out).expanduser()
+                atomic_write_text(target, payload)
+            else:
+                root = configured_workspace()
+                if not root or Path(args.out).suffix.lower() != ".json":
+                    raise FinDataError("Save the forecast as a new JSON file in the approved FINDET_WORKSPACE.")
+                target = workspace_output_path(args.out, root)
+                check_safe_private_dir(target.parent)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("x", encoding="utf-8") as output:
+                    output.write(payload)
+            result["out_file"] = str(target)
+    except (CaseError, OSError, ValueError) as exc:
         print(json.dumps({"error": str(exc)}), file=sys.stderr)
         return 2
-    payload = json.dumps(result, indent=2, ensure_ascii=False) + "\n"
-    if args.out:
-        out_path = Path(args.out).expanduser()
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_text(out_path, payload)
-        result["out_file"] = str(out_path)
     print(json.dumps(result, indent=2, ensure_ascii=False))
     if args.case_dir:
         append_journal_entry(

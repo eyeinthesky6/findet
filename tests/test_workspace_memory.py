@@ -173,3 +173,81 @@ def test_default_reindex_and_relative_links_after_a_workspace_move(tmp_path: Pat
     link = _run("workspace_memory.py", "recent", "--artifact", "report")["runs"][0]["artifacts"][0]
     assert Path(link["path"]).is_relative_to(moved)
     assert link["status"] == "located"
+
+
+def test_shared_company_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    lookup = ("finance_operations.py", "next", "--brief", "--company-id", "ravi", "--with-notes")
+    before = set(tmp_path.iterdir())
+    assert _run(*lookup)["status"] == "waiting_for_first_source"
+    assert set(tmp_path.iterdir()) == before
+    def note(company: str, body: str, *, work: bool = False) -> Path:
+        folder = tmp_path / "Finance history" / company
+        if work:
+            folder /= "work"
+        folder.mkdir(parents=True)
+        prefix, review = ("work / ", "Review: close\n") if work else ("", "")
+        content = (f"# {company} / {prefix}1\n\nPrevious: none\n{review}Period: 2026-03\n"
+                   f"Saved UTC: 2026-04-01T00:00:00+00:00\n\n{body}\n").encode()
+        path = folder / "00000001.md"
+        path.write_bytes(content + f"\n<!-- sha256 {hashlib.sha256(content).hexdigest()} -->\n".encode())
+        return path
+
+    note("ravi", "March decision. Check disputed F17.")
+    note("ravi-east", "Different company")
+    task = note("ravi", "done | Collections | F17 in March ledger\nblocked | Treasury | Bank statement missing", work=True)
+    assert _run(*lookup[:-2], "../ravi", "--with-notes", expected=2)["error"]
+    task.rename(task.with_name("00000002.md"))
+    assert "missing revision" in _run(*lookup, expected=2)["error"]
+    task.with_name("00000002.md").rename(task)
+    old = _run(*lookup)
+    assert old["status"] == "notes_only"
+    assert "Different company" not in json.dumps(old)
+    assert "earlier_notes" not in _run("finance_operations.py", "next", "--brief")["workspace_memory"]
+    assert _run(*lookup, "--recover", expected=2)["error"]
+    assert _run(*lookup, "--case-id", "other", expected=2)["error"]
+
+    case = tmp_path / "findet-cases" / "ravi-april"
+    _run("case_manager.py", "init", "--case-dir", case, "--case-id", "ravi-april", "--title", "April review",
+         "--concern", "Review the month", "--period", "2026-04", "--business", "Ravi", "--objective", "Reconcile F17",
+         "--authorized-root", tmp_path, "--scope-json", json.dumps({**_scope("2026-04"), "entity_id": "ravi"}),
+         "--company-id", "ravi", "--store-dir", tmp_path / "state")
+    output = case / "working" / "f17.txt"
+    output.write_text("No independent settlement yet.", encoding="utf-8")
+    _run("case_manager.py", "log", "--case-dir", case, "--action", "analysis", "--tool", "collections",
+         "--summary", "Check replacement", "--outputs-json", json.dumps({"out_file": str(output)}))
+
+    def files() -> dict[Path, str]:
+        return {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.rglob("*") if p.is_file()}
+
+    saved = files()
+    combined = _run(*lookup)
+    assert combined["status"] == "ready"
+    memory = combined["workspace_memory"]
+    assert memory["active_case"]["case_id"] == "ravi-april"
+    assert memory["last_run"] == "analysis"
+    latest = memory["last_attempt"]
+    assert latest["at"] and latest["tool"] == "collections" and latest["artifacts"][0]["status"] == "located"
+    notes = memory["earlier_notes"]
+    assert "F17" in notes["preview"] and notes["verified_case_evidence"] is False
+    assert notes["tasks"][0]["state"] == "blocked" and notes["task_count"] == 2
+    assert notes == old["workspace_memory"]["earlier_notes"]
+    # A read-only connection can create SQLite coordination files in WAL mode.
+    after = files()
+    assert {p: after[p] for p in saved} == saved
+    wal = tmp_path / "state" / "findet_state.sqlite3-wal"
+    assert after.keys() - saved.keys() <= {wal, wal.with_name("findet_state.sqlite3-shm")}
+    if wal in after and wal not in saved:
+        assert wal.stat().st_size == 0
+    output.write_text("Different length.", encoding="utf-8")
+    assert _run(*lookup)["workspace_memory"]["last_attempt"]["artifacts"][0]["status"] == "changed"
+    append_journal_entry(case, {"action": "department_review_cycle", "status": "blocked",
+                                "summary": "Missing bank evidence.", "tool": "quick_answer.py"})
+    current = _run(*lookup)["workspace_memory"]["last_attempt"]
+    assert current["summary"] == "Missing bank evidence."
+    assert current["action"] == "department_review_cycle" and current["status"] == "blocked"
+    assert _run("workspace_memory.py", "recent", "--company-id", "ravi")["runs"][0]["summary"] == "Missing bank evidence."
+    Path(notes["summary_file"]).write_text("Damaged", encoding="utf8")
+    assert "Damaged" in _run(*lookup, expected=2)["error"]
+    assert _run(*lookup[:-1])["workspace_memory"]["active_case"]["case_id"] == "ravi-april"

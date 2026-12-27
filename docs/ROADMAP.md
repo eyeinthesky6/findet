@@ -1,5 +1,15 @@
 # Execution plan and gates
 
+## Integrate the skills into the original implementation
+
+Work in `feat/complete-finance-review` from `53b2aeb`. Reuse the existing case journal,
+SQLite, permissions, calculations, installer and plugin. Bring over the specialist
+procedures, evidence checks, report fixes and trial lessons from `recovery/skill-first`
+at `47382e7`. Keep the earlier note format readable without adding a second writer.
+Let the skill decide what to investigate, ask and recommend. Check role coverage,
+the installed skill, restart, corrected evidence and rollback before consolidation.
+Keep actual filing disabled. No additional distribution or service.
+
 ## One finance team and durable company work
 
 Extend `feat/complete-finance-review` from `18b9397`. Use existing company journals and

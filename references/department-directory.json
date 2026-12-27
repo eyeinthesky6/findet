@@ -1,0 +1,380 @@
+{
+  "cfo": {
+    "title": "Chief financial officer",
+    "purpose": "Prioritize performance, liquidity and decisions for management.",
+    "workstreams": [
+      "cash",
+      "controller",
+      "budget",
+      "profitability",
+      "working_capital",
+      "forecast"
+    ],
+    "playbooks": [
+      "financial-inquiry.md",
+      "monthly-founder-review.md",
+      "cfo-cashflow-runway.md"
+    ],
+    "tools": [
+      "cfo_brief.py",
+      "case_manager.py inbox",
+      "case_manager.py set-goal",
+      "finance_decisions.py list",
+      "finance_decisions.py record",
+      "department_analysis.py ladder",
+      "department_analysis.py variance"
+    ],
+    "review_limit": ""
+  },
+  "controller": {
+    "title": "Financial controller",
+    "purpose": "Close the books and trace balances to independent evidence.",
+    "workstreams": [
+      "bank_to_books",
+      "cash",
+      "controller",
+      "inventory",
+      "asset_continuity"
+    ],
+    "playbooks": [
+      "controller-audit.md",
+      "money-map.md"
+    ],
+    "tools": [
+      "review_report.py",
+      "department_analysis.py compare"
+    ],
+    "review_limit": "",
+    "owner_books": "references/company-books.md",
+    "record_hint": "trial balance|day ?book|ledger|journal|balance sheet|profit (?:and|&) loss|\\bp ?& ?l\\b|chart of accounts|stock|inventory|fixed asset|asset register|depreciation",
+    "example_record": "a trial balance, day book or ledger"
+  },
+  "treasury": {
+    "title": "Treasury",
+    "purpose": "Reconcile the bank, review liquidity and investigate cash at risk.",
+    "workstreams": [
+      "bank_to_books",
+      "cash",
+      "working_capital",
+      "forecast",
+      "expense_channels",
+      "bank_patterns"
+    ],
+    "playbooks": [
+      "cfo-cashflow-runway.md",
+      "financial-inquiry.md",
+      "general-leakage-triage.md"
+    ],
+    "tools": [
+      "verify_checks.py bank-activity",
+      "verify_checks.py bank-patterns",
+      "verify_checks.py cross-border-transfers",
+      "verify_checks.py bank-review",
+      "verify_checks.py spend-summary",
+      "department_analysis.py ladder",
+      "department_analysis.py loan"
+    ],
+    "review_limit": "",
+    "record_hint": "\\bbank|cash ?book|statement of account|\\bloan|overdraft|credit card|petty cash|cash count|term deposit",
+    "example_record": "bank statements"
+  },
+  "payables": {
+    "title": "Accounts payable and spend",
+    "purpose": "Verify obligations, approvals, vendors and payments.",
+    "workstreams": [
+      "supplier_payments",
+      "supplier_controls",
+      "duplicate_payments",
+      "vendor_controls",
+      "procurement",
+      "expense_channels",
+      "discrepancies",
+      "completeness"
+    ],
+    "playbooks": [
+      "vendor-payments.md",
+      "expense-heads-and-cost-projects.md"
+    ],
+    "tools": [
+      "verify_checks.py completeness",
+      "verify_checks.py discrepancies",
+      "verify_checks.py invoice-forensics",
+      "case_manager.py reassess-payout",
+      "case_manager.py reassess-supplier-credit",
+      "department_analysis.py approvals",
+      "department_analysis.py compare",
+      "department_analysis.py timeline"
+    ],
+    "review_limit": "",
+    "record_hint": "purchase|supplier|vendor|creditor|payable|goods receipt|\\bgrn\\b|expense claim|reimburse|\\bbills?\\b",
+    "example_record": "a purchase register, supplier list or payment list"
+  },
+  "receivables": {
+    "title": "Billing, credit and collections",
+    "purpose": "Trace sales to invoices, allocations and bank receipts.",
+    "workstreams": [
+      "collections",
+      "customer_controls",
+      "working_capital",
+      "register"
+    ],
+    "playbooks": [
+      "revenue-receivables.md"
+    ],
+    "tools": [
+      "verify_checks.py register",
+      "department_analysis.py compare",
+      "department_analysis.py timeline"
+    ],
+    "review_limit": "",
+    "record_hint": "\\bsales|customer|debtor|receivable|credit note|receipts? register|collection|settlement|invoice register|subscription",
+    "example_record": "sales, customer receipts or an open customer list"
+  },
+  "payroll": {
+    "title": "Payroll review",
+    "purpose": "Check approved payroll and final settlements against bank outflows.",
+    "workstreams": [
+      "payroll"
+    ],
+    "playbooks": [
+      "controller-audit.md"
+    ],
+    "tools": [
+      "department_analysis.py timeline",
+      "department_analysis.py compare"
+    ],
+    "review_limit": "",
+    "record_hint": "payroll|salar|wages|attendance|employee|timesheet|staff|leave register",
+    "example_record": "a pay register and attendance"
+  },
+  "tax": {
+    "title": "Tax investigation",
+    "purpose": "Reconcile statutory records and prepare an exception list for the adviser.",
+    "workstreams": [
+      "@tax"
+    ],
+    "playbooks": [
+      "gst-itc-reconciliation.md"
+    ],
+    "tools": [
+      "verify_checks.py jurisdiction-plan",
+      "verify_checks.py in-discover",
+      "verify_checks.py statutory-audit",
+      "verify_checks.py uk-discover",
+      "verify_checks.py uk-audit",
+      "verify_checks.py uae-discover",
+      "verify_checks.py uae-audit",
+      "verify_checks.py us-discover",
+      "verify_checks.py us-audit",
+      "department_analysis.py compare",
+      "department_analysis.py timeline"
+    ],
+    "review_limit": "Investigation only. No certification, filing or portal changes. A qualified practitioner must review treatment.",
+    "record_hint": "\\bgst|\\bvat\\b|\\btds\\b|\\btax|gstr|withholding|filing|challan",
+    "example_record": "tax returns, registers or payment receipts"
+  },
+  "ca-cs": {
+    "title": "CA/CS coordination and corporate governance",
+    "purpose": "Prepare accounting and governance questions for the appropriate practitioner and track replies.",
+    "workstreams": [
+      "controller",
+      "bank_to_books",
+      "@tax"
+    ],
+    "playbooks": [
+      "finance-department.md",
+      "controller-audit.md",
+      "gst-itc-reconciliation.md",
+      "tasks-and-workflows.md"
+    ],
+    "tools": [
+      "finance_tasks.py brief",
+      "finance_tasks.py agenda",
+      "finance_memory.py recall",
+      "finance_resources.py find",
+      "department_analysis.py timeline",
+      "department_analysis.py compare"
+    ],
+    "review_limit": "These checks cover financial records only. Verify corporate authority, professional advice and filing evidence separately. No certification or sign-off.",
+    "record_hint": "board|minutes|compliance|statutory|\\bnotice|\\broc\\b|share ?holder|director|audit|certificate|licen[cs]e|resolution",
+    "example_record": "board minutes, licences, notices or a filing calendar"
+  },
+  "commercial": {
+    "title": "Commercial finance and contract performance",
+    "purpose": "Trace agreed terms through delivery, billing, credits and settlement before a renewal or recovery.",
+    "workstreams": [
+      "supplier_payments",
+      "collections",
+      "working_capital",
+      "profitability",
+      "procurement",
+      "delivery_billing",
+      "marketplace",
+      "discrepancies"
+    ],
+    "playbooks": [
+      "finance-department.md",
+      "vendor-payments.md",
+      "revenue-receivables.md",
+      "from-finding-to-action.md"
+    ],
+    "tools": [
+      "case_manager.py reassess-supplier-credit",
+      "finance_tasks.py brief",
+      "finance_decisions.py propose",
+      "finance_decisions.py record",
+      "state_store.py value-summary",
+      "department_analysis.py pilot",
+      "department_analysis.py bridge"
+    ],
+    "review_limit": "Confirm the effective agreement and amendments separately. A claim, credit note or promise alone cannot prove settlement.",
+    "record_hint": "price|contract|agreement|rate ?card|quotation|\\bquote|purchase order|sales order|costing|recipe|discount|scheme|lease",
+    "example_record": "contracts, price lists or orders"
+  },
+  "analytics": {
+    "title": "Business and financial analytics",
+    "purpose": "Explain changes in contribution and cash using operating records and test a practical intervention.",
+    "workstreams": [
+      "profitability",
+      "working_capital",
+      "budget",
+      "dashboard_review"
+    ],
+    "playbooks": [
+      "finance-department.md",
+      "monthly-founder-review.md",
+      "financial-inquiry.md",
+      "analysis-options.md"
+    ],
+    "tools": [
+      "finance_tasks.py brief",
+      "finance_decisions.py propose",
+      "finance_memory.py recall",
+      "map_table.py inspect",
+      "department_analysis.py bridge",
+      "department_analysis.py variance"
+    ],
+    "review_limit": "A measured change alone cannot establish a cause or the savings achievable by exiting a business line.",
+    "record_hint": "dashboard|\\bmis\\b|\\bkpi|day summary|orders|production|sales register|units|usage|metrics",
+    "example_record": "sales by product or day, or an operating report"
+  },
+  "planning": {
+    "title": "Financial planning and analysis",
+    "purpose": "Compare budgets, business-line returns and forecast assumptions.",
+    "workstreams": [
+      "cash",
+      "budget",
+      "profitability",
+      "working_capital",
+      "forecast"
+    ],
+    "playbooks": [
+      "cfo-cashflow-runway.md",
+      "monthly-founder-review.md"
+    ],
+    "tools": [
+      "finance_plan.py",
+      "scenario_plan.py",
+      "department_analysis.py ladder",
+      "department_analysis.py loan",
+      "department_analysis.py variance"
+    ],
+    "review_limit": "",
+    "owner_books": "references/company-books.md",
+    "record_hint": "budget|forecast|\\bplan\\b|target|projection",
+    "example_record": "a budget or forecast"
+  },
+  "strategy": {
+    "title": "Corporate strategy",
+    "purpose": "Compare growth, capital allocation and exit choices with the owner's priorities.",
+    "workstreams": [
+      "profitability",
+      "working_capital",
+      "forecast",
+      "asset_continuity"
+    ],
+    "playbooks": [
+      "financial-inquiry.md",
+      "monthly-founder-review.md",
+      "cfo-cashflow-runway.md"
+    ],
+    "tools": [
+      "finance_plan.py",
+      "scenario_plan.py",
+      "finance_memory.py recall",
+      "finance_memory.py note",
+      "cfo_brief.py",
+      "department_analysis.py pilot"
+    ],
+    "review_limit": "",
+    "record_hint": "budget|board|minutes|plan|expansion|proposal|investment|valuation|cap table",
+    "example_record": "the owner's goals, a plan or board papers"
+  },
+  "controls": {
+    "title": "Internal controls and investigation",
+    "purpose": "Investigate suspicious transactions, fraud risks, leakage and control gaps. Test ordinary explanations and track remediation.",
+    "workstreams": [
+      "supplier_controls",
+      "procurement",
+      "forensics",
+      "bank_patterns",
+      "operational_controls",
+      "asset_continuity",
+      "register",
+      "discrepancies",
+      "completeness"
+    ],
+    "playbooks": [
+      "process-discovery.md",
+      "hypothesis-driven-investigation.md",
+      "operational-fraud.md",
+      "connected-evidence-and-public-research.md"
+    ],
+    "tools": [
+      "verify_checks.py forensics",
+      "verify_checks.py custom-rules",
+      "verify_checks.py check-delta",
+      "propose_hypotheses.py",
+      "money_map.py",
+      "verify_checks.py operational-review",
+      "finance_review.py draft-sop",
+      "finance_decisions.py propose",
+      "department_analysis.py approvals",
+      "department_analysis.py timeline"
+    ],
+    "review_limit": "",
+    "record_hint": "change log|approv|authori[sz]|released by|entered by|physical|\\bcount\\b|access|user list",
+    "example_record": "records that show who approved, released or counted"
+  },
+  "finance-systems": {
+    "title": "Finance systems and reporting",
+    "purpose": "Find how finance information flows and check reports against original records.",
+    "workstreams": [
+      "dashboard_review"
+    ],
+    "playbooks": [
+      "company-resources.md",
+      "connected-evidence-and-public-research.md",
+      "process-discovery.md"
+    ],
+    "tools": [
+      "discover.py inspect",
+      "discover.py compare",
+      "map_table.py inspect",
+      "map_table.py map",
+      "profile_manager.py show",
+      "case_manager.py control-context",
+      "finance_decisions.py propose",
+      "finance_tracker.py prepare",
+      "finance_tracker.py append",
+      "finance_resources.py find",
+      "finance_resources.py save",
+      "finance_resources.py dashboard",
+      "department_analysis.py compare"
+    ],
+    "review_limit": "",
+    "owner_books": "references/company-books.md",
+    "record_hint": "dashboard|\\bmis\\b|report|export|summary",
+    "example_record": "a report or dashboard and the records behind it"
+  }
+}

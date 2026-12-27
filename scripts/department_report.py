@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +20,13 @@ def _block(lines: list[str], label: str, value: Any) -> None:
     lines.extend([label, "", *("    " + s for s in content.splitlines()), ""])
 
 
-def _sources(case: Path, business: str) -> list[Path]:
-    from case_manager import read_json, same_company
+def entries(root: Path | None, business: str, case: Path | None = None) -> Iterator[tuple[Path, Row]]:
+    """One verified journal reader for resumption, due work and the company report."""
+    from case_manager import _read_jsonl, read_json, same_company
     from workspace_memory import review_directory
 
-    root = configured_workspace()
-    paths = {case}
-    if root and business and case.is_relative_to(root):
+    paths = {case} if case else set()
+    if root and business.strip() and (case is None or case.is_relative_to(root)):
         for item in review_directory(root, business):
             if not same_company(str(item.get("business") or ""), business):
                 continue
@@ -36,32 +38,47 @@ def _sources(case: Path, business: str) -> list[Path]:
                 owner = read_json(manifest).get("case_meta", {}).get("business")
                 if owner and same_company(str(owner), business):
                     paths.add(candidate)
-    return sorted(paths)
-
-
-def publish(case: Path) -> Row:
-    """Always derive from journals. A report never grants approval or replaces evidence."""
-    from case_manager import _read_jsonl, read_json
-
-    case = workspace_write_path(case)
-    meta = read_json(case / "evidence-manifest.json").get("case_meta", {})
-    business = str(meta.get("business") or "")
-    latest: dict[str, Row] = {}
-    notes: list[Row] = []
-    for folder in _sources(case, business):
+    for folder in sorted(paths):
         log = folder / "investigation-log.jsonl"
         if not log.is_file():
             continue
         if log.resolve() != log or log.stat().st_nlink != 1:
             raise FinDataError("Recover the original case journal before consolidating.")
         for event in _read_jsonl(log):
-            action = event.get("action")
-            if action == "department_review_cycle":
-                latest[event["key"]] = {**event, "case": folder.name}
-            elif action == "department_review" or (action == "analysis" and event.get("tool") == "finance_department.py"):
-                notes.append({"case": folder.name, **{k: event[k] for k in (
-                    "timestamp", "department", "found", "records", "roles_run", "check_status", "summary",
-                    "defects", "review_events", "outputs") if k in event}})
+            if isinstance(event, dict) and event.get("action") in ("department_review_cycle", "department_review", "analysis"):
+                yield folder, event
+
+
+def _display(value: Any, figures: dict[str, str]) -> Any:
+    """Render narrative values for this review only. Keep raw keys, references and journal facts intact."""
+    if isinstance(value, dict):
+        return {k: v if k in {"file", "files", "reply_file", "locator", "owner_recommendation", "definition"}
+                else _display(v, figures) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_display(v, figures) for v in value]
+    if isinstance(value, str):
+        return re.sub(r"\{([^{}\n]+)\}", lambda m: figures.get(
+            m[1].strip().casefold(), f"[unresolved figure: {m[1]}]"), value)
+    return value
+
+
+def publish(case: Path) -> Row:
+    """Always derive from journals. A report never grants approval or replaces evidence."""
+    from case_manager import read_json
+
+    case = workspace_write_path(case)
+    meta = read_json(case / "evidence-manifest.json").get("case_meta", {})
+    business = str(meta.get("business") or "")
+    latest: dict[str, Row] = {}
+    notes: list[Row] = []
+    for folder, event in entries(configured_workspace(), business, case):
+        action = event.get("action")
+        if action == "department_review_cycle":
+            latest[event["key"]] = {**event, "case": folder.name}
+        elif action == "department_review" or (action == "analysis" and event.get("tool") == "finance_department.py"):
+            notes.append({"case": folder.name, **{k: event[k] for k in (
+                "timestamp", "department", "found", "records", "roles_run", "check_status", "summary",
+                "defects", "review_events", "outputs") if k in event}})
     rows = sorted(latest.values(), key=lambda r: r["timestamp"], reverse=True)
     pending = [{"question": r["question"], "period": r["period"], "key": r["key"], "status": r["status"],
                 "blocked": r["blocked"], "remaining": r["remaining"]} for r in rows
@@ -72,6 +89,8 @@ def publish(case: Path) -> Row:
     _block(lines, "Full reviews still open", pending)
     for row in rows:
         work = row["work"]
+        if row["status"] == "complete" and row.get("display_figures"):
+            work = _display(work, row["display_figures"])
         lines.extend(["## " + ("Full review" if row["scope"] == "full" else "Decision only"), ""])
         _block(lines, "Question and recorded status", {k: row.get(k) for k in
                 ("question", "case", "period", "currency", "timestamp", "key", "status", "answer_hash")})

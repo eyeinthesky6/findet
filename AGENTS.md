@@ -1,5 +1,13 @@
 # FinDet project instructions
 
+## Skill first
+
+The owner chose [one skill](SKILL.md) on the existing finance implementation. Start with the owner's decision and [the relevant financial procedure](docs/PROCEDURE-MAP.md). The agent chooses the software. A direct question may require only the supplied facts. For a review, follow [the team guide](references/team-review.md), consolidate the evidence and disagreements, and let the CFO give the recommendation. Keep filing disabled.
+
+- Put financial questions, hypotheses, competing explanations and practical next steps in the relevant procedure. Reuse [licensed methods](references/third-party-finance.md) with notices. Use an existing workbook, tool or temporary calculation where sufficient. Avoid fixed business meaning based on a heading, phrase or file name.
+- For software changes identify the failure prevented, existing caller, [script](docs/SCRIPT-REGISTER.md) and focused test. Keep verifiable calculations, privacy, approvals and safe recovery. Before removing behavior check the saved case and the result after interruption. Never remove a capability to meet a size target.
+- Reuse the authorized record and [existing history](references/continuity.md). Preserve the case and original evidence. Maintain a single distribution and the plugin from the same source. Keep trial fixtures and graders outside the installed skill. Preserve misses in independent trials. See [owner decisions](docs/OWNER-INTENT.md).
+
 ## Product direction
 
 Use [GitHub #32](https://github.com/eyeinthesky6/findet/issues/32) and the [roadmap](docs/ROADMAP.md) as the product and execution baseline. Read the relevant issue history, runtime, tests, playbooks and state before substantial changes. Record a concise integration plan, including what to reuse, extend, migrate or defer, then deliver a meaningful end-to-end increment. Check established implementations and credible user problems before inventing new finance behavior.
@@ -29,9 +37,9 @@ Start with the [capability map](docs/ARCHITECTURE.md#capability-map) and the [in
 
 ## Finance and authority
 
-- Use exact arithmetic, scoped entity, currency and period, and reproducible provenance. Preserve the distinction between verified, derived, forecast, assumption, stale and unknown. Use the case review and parity gates and the five claim dimensions (period, source, units, accounting and formula) for material financial assertions. State limitations and use non-accusatory language.
+- Use exact arithmetic, scoped entity, currency and period, and reproducible provenance. Preserve the distinction between verified, derived, forecast, assumption, stale and unknown. Apply case review and parity gates to managed work. Always check the five claim dimensions (period, source, units, accounting and formula) for material financial assertions. State limitations and use non-accusatory language.
 - The agent discovers the business meaning and chooses checks. Use confirmed mappings for material conclusions. Repair safe working copies, handle duplicates and drift, keep originals intact, and record repairs. Ask for business meaning, access or authority only when the next consequential step needs it.
-- Use one local skill, bounded deterministic tools, SQLite and existing source systems. Maintain private state and evidence locators. Reuse host access and automation where authorized. Keep the agent responsible for choosing the next step.
+- Use one local skill and existing source systems. Use bounded deterministic tools and SQLite for managed work. Maintain private state and evidence locators. Reuse host access and automation where authorized. Keep the agent responsible for choosing the next step.
 - Respect the action ladder from observation through recommendation and preparation to explicit execution approval or an approved reversible policy. Keep access and action authority scoped to the actual destination and operation.
 - Default to Simple mode. Load identity, goals, freshness, open decisions and relevant versions first. Demand-load detail. Explain the highest-impact result and next action in plain language. Guided and Advanced views can expose the evidence and calculations.
 

@@ -200,7 +200,7 @@ def _fix_list(errors: list[Row]) -> list[Row]:
     return list(result.values())
 
 
-def run(request: Row) -> Row:
+def run(request: Row, *, brief: bool = False) -> Row:
     if setup := _setup_problems(request):
         return {"passed": False, "fix_all_of_these": [{"problem": p} for p in setup], "example": "quick_answer.py --template"}
     records = Path(str(request["records"])).expanduser().resolve()
@@ -267,7 +267,7 @@ def run(request: Row) -> Row:
                 about_rules["team"] = department_report.publish(preview_case)
             if preview_case:
                 about_rules["case_dir"] = str(preview_case)
-            about_rules["review"] = review_cycle.describe(cycle)
+            about_rules["review"] = review_cycle.describe(cycle, brief=brief and bool(about_rules.get("team")))
         return {**about_rules, "saved": False, **({"note": "The answer looks like a placeholder, so nothing was saved."} if answer.strip() else {}),
                 "before_you_answer": _questions(), **({"answer_must": needs} if needs else {}), "figures": shown, "working": {k: figures.working(f, known, currency) for k, f in known.items()}, **({"check": notes} if notes else {}),
                 **({"fix_all_of_these": _fix_list(problems)} if problems else {}),
@@ -337,6 +337,7 @@ def run(request: Row) -> Row:
         cycle["answer_hash"] = doc["answer_sha256"]
         if checked["passed"]:
             cycle["status"] = "complete"
+            cycle["display_figures"] = {label.casefold(): value for label, value in shown.items()}
             cycle["work"]["cfo"]["owner_recommendation"] = figures.render(
                 cycle["work"]["cfo"]["recommendation"], known, currency)[0]
         elif cycle["status"] == "ready":
@@ -345,7 +346,7 @@ def run(request: Row) -> Row:
         with cases.dir_lock(case):
             cases.append_journal_entry(case, cycle)
         about_rules["team"] = department_report.publish(case)
-        about_rules["review"] = review_cycle.describe(cycle)
+        about_rules["review"] = review_cycle.describe(cycle, brief=brief and bool(about_rules.get("team")))
     if not checked["passed"]:
         # With no usable figure there is no source to register either. The figure's own message says what to do.
         faults = [e for e in checked["errors"] if e["kind"] != "empty_owner_evidence"] or checked["errors"]
@@ -387,6 +388,7 @@ def run_unsaved(request: Row) -> Row:
     result.pop("saved_file", None)
     result.pop("progress_saved", None)
     result.pop("case_dir", None)
+    result.pop("team", None)
     if result.get("passed"):
         result |= {"saved": False, "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is, "
                    "and add that nothing was saved."}
@@ -407,13 +409,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.workspace and not os.environ.get("FINDET_WORKSPACE"):
         os.environ["FINDET_WORKSPACE"] = str(args.workspace.expanduser().resolve())
     try:
-        result = (run_unsaved if args.no_save else run)(_read(args.file))
+        request = _read(args.file)
+        result = run_unsaved(request) if args.no_save else run(request, brief=args.brief)
     except (OSError, ValueError, TypeError, KeyError, DecimalException, sqlite3.Error, cases.CaseError, FinDataError) as exc:
         result = {"passed": False, "fix_all_of_these": [{"problem": str(exc)}]}
     if args.brief and result.get("team", {}).get("report"):
-        review = result.get("review", {})
-        for field in ("questions", "progress", "role_checks"):
-            review.pop(field, None)
         result["detail"] = "Read the saved team report and references/team-review.md. Omit --brief for full role guidance."
     print(json.dumps(result, ensure_ascii=False, indent=None if args.brief else 1))
     return 0 if result.get("passed", "fix_all_of_these" not in result) else 1

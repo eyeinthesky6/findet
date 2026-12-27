@@ -18,7 +18,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from checks.statutory_common import SIDE_FIELDS, trade_side
-from finmath import FinDataError, first_supplied, parse_decimal
+from finmath import FinDataError, first_supplied, parse_decimal, skill_reference
 
 SUPPORTED_JURISDICTIONS: tuple[str, ...] = ("IN", "UK", "AE", "US")
 
@@ -753,31 +753,7 @@ def build_country_discovery_plan(
     }
 
 
-_COUNTRY_DISCOVERY_RECORDS = {
-    "india_gst_books": "the purchase register mapped to the company's GST registration",
-    "india_gstr2b": "the GSTR-2B download for that registration and return period",
-    "india_payroll_register": "the approved payroll register",
-    "india_payroll_challans": "the posted statutory remittance challans",
-    "uk_vat_books": "the VAT invoice register",
-    "uk_vat_return": "the filed VAT return with Boxes 1, 4, 6 and 7",
-    "uk_payroll_register": "the payroll register showing PAYE and NIC",
-    "uk_rti_remittances": "the HMRC remittance record for the tax month",
-    "uk_dormant_entities": "the company's dormancy declaration and activity schedule",
-    "uk_revenue": "sales by month for at least the last 12 months, with the VAT treatment of each line,",
-    "uk_tax_summary": "the Corporation Tax computation with taxable profits, period dates and associated companies",
-    "uae_vat_books": "the VAT invoice register",
-    "uae_vat_return": "the filed VAT 201 showing output and recoverable input VAT",
-    "uae_payroll_register": "the approved net payroll register",
-    "uae_wps_transfers": "the posted WPS transfer or bank confirmation",
-    "uae_tax_summary": "the entity's corporate-tax computation and regime confirmation",
-    "uae_revenue": "supplies by month for at least the last 12 months, with the VAT treatment of each line,",
-    "us_tax_summary": "the federal tax summary with taxable income, tax year dates and tax classification",
-    "mileage_log": "the mileage log with trip dates, miles and business purpose",
-    "bank_activity": "a posted bank or card activity export",
-    "invoices_or_bills": "an invoice or bill register",
-    "general_ledger": "a general ledger or trial balance",
-    "balance_sheet": "the balance sheet with assets, liabilities and equity",
-}
+_COUNTRY_DISCOVERY_RECORDS: dict[str, str] = skill_reference("country-evidence")
 
 
 def _discovery_request(

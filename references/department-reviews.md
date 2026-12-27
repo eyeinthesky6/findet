@@ -1,5 +1,7 @@
 # Review each department
 
+This guide covers helpers included with the full skill. Start with the [finance skill](../SKILL.md). Use the [checked workflow](checked-work.md) for managed cases. Retain their verification requirements.
+
 Read the part for each department that has records. The questions are yours to answer from the records. They are not a list for the owner. `discover.py profile` names each department's records under `departments` and tests raw exports for suspicious payments. Nothing has to be mapped first.
 
 **For every department**
@@ -8,7 +10,7 @@ Read the part for each department that has records. The questions are yours to a
 2. Settle its leads. Open the rows, look for the ordinary explanation, and keep what is left.
 3. Read `not_tested_needs`. A test that did not run is a gap to name, not a clean result.
 4. [Look for what is not tested yet](#look-for-patterns-that-are-not-tested-yet).
-5. Save the result with `"departments": {"payroll": "what was found, or what was compared and agreed"}` in the `quick_answer.py` request. Only records used for the checked figures count toward that folder review. Use `department_reviews.py due --business "<company>" --input "<records folder>"` to see what remains. An unnamed company gets no saved history. A completed monthly check still appears in activity, but cannot clear unread records. Use `department_reviews.py record` only after you have checked the whole department in that folder. If an expected file disappears, investigate the gap before closing it.
+5. For a managed review save the result with `"departments": {"payroll": "what was found, or what was compared and agreed"}` in the `quick_answer.py` request. Only records used for the checked figures count toward that folder review. Use `department_reviews.py due --business "<company>" --input "<records folder>"` to see what remains. An unnamed company gets no saved history. A completed monthly check still appears in activity, but cannot clear unread records. Use `department_reviews.py record` only after you have checked the whole department in that folder. If an expected file disappears, investigate the gap before closing it.
 
 The deeper checks named below read mapped files. See the [command guide](cli-routing.md). Use them when a raw comparison finds something that needs more proof, or for a monthly close.
 

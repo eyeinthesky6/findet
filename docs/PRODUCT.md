@@ -1,5 +1,7 @@
 # Product charter
 
+FinDet is one portable [finance skill](../SKILL.md). The agent investigates, challenges and recommends. For “Can I pay this supplier?” establish what is owed and the lowest cash balance before recommending a date. A verifiable decision and later outcome are the measures of success. Preserve the [complete team working note](../references/review-note.md). The toolkit supports managed records and repeatable checks when needed. Filing stays disabled.
+
 ## Users
 - Non-finance founders with a concrete concern or unexplained financial/operational leakage
 - CAs, finance teams and internal auditors investigating client or company records
@@ -11,20 +13,23 @@ Founders need to know whether the business can meet its commitments, what change
 
 FinDet is a local-first virtual finance department. A founder can start from one question and one authorized record. A finance team can invoke a specialist or coordinate the close through shared evidence, case state and decisions. Keep the existing systems of record and approval chains. Start India validation with small businesses, then prove permissions, handoffs, performance and group reporting in larger organizations. Validate each additional country's statutory workflows with a local practitioner. [Roles and workstreams](../playbooks/finance-department.md) · [Execution order](ROADMAP.md)
 
-FinDet carries work between sessions and reporting periods. It finds the active case, takes the next authorized step, assigns open decisions to the relevant finance role, and records what changed. For ongoing India work, a workspace owner can approve the local inputs, roles and cadence once. The runner then advances those cases as approved records arrive and applies recorded decisions through the existing evidence gate. Changes in external systems follow the approval for that specific action. [Recurring operations](../playbooks/recurring-finance-operations.md)
+With the managed toolkit FinDet carries work between sessions and reporting periods. It finds the active case, takes the next authorized step, assigns open decisions to the relevant finance role, and records what changed. For ongoing India work, a workspace owner can approve the local inputs, roles and cadence once. The runner then advances those cases as approved records arrive and applies recorded decisions through the existing evidence gate. Changes in external systems follow the approval for that specific action. [Recurring operations](../playbooks/recurring-finance-operations.md)
 
 FinDet is India-first and supports Indian small-business founders, finance teams and Chartered Accountants. Indian public-format replays and controlled tests cover bank exports, books, payments, payroll and GST inputs. The scoped verification commands and CFO brief can isolate mapped records by entity, currency and reporting period. Inputs without those fields must already be scoped to the requested review. The [capability map](EVIDENCE-AND-CAPABILITY-MAP.md) records where independent finance-owner trials remain open. The [jurisdiction packs](../references/jurisdiction-packs.md) document the UK, UAE and US screens and their practitioner acceptance requirements.
 
 Businesses can start a review with a single authorized bank export, invoice or bill register, or ledger. A multi-country business gets one case and reviewed report, with each check tied to its legal entity or filing scope. FinDet follows cross-border cash movements when both posted legs and settlement terms are available. Statutory screens for the US, UK and UAE remain pending practitioner validation. [Multi-country workflow](../references/jurisdiction-packs.md#multi-country-investigations)
 
 ## User journey
-1. **Intent:** Ask what the user wants investigated; capture their observations, objectives, business model, period and authorized scope. Do not ask for company size unless it changes the check.
-2. **Plan:** Save a Case Brief and hypotheses, including legitimate alternative explanations and the minimum independent evidence required.
+
+Begin with the question and available records. Use the steps below in proportion to the decision. Saving a case, registering evidence and scheduling follow-up apply to managed work only.
+
+1. **Intent** — Start from the owner’s question or an authorized folder review. Infer scope from the records and ask only for consequential missing context.
+2. **Plan** — Identify alternative explanations and evidence that would change the decision. For a managed case save the brief and hypotheses.
 3. **Acquire:** Inventory only approved folders/files, record source provenance, coverage and missing data. Never assume an inaccessible record exists.
 4. **Investigate:** Select targeted playbooks and tools; calculate and cross-check; challenge initial hypotheses.
 5. **Checkpoint:** Lead with the decision that matters now. Put dated actions in deadline order across workflows and share what the next check can resolve. Continue with authorized work and ask for access or context only when it changes the result. See the [founder chat flow](../playbooks/monthly-founder-review.md#chat-flow).
 6. **Follow through:** Rank open leads by their effect on the business and take the next authorized step. Carry work between roles and ask the user when access, meaning or authority must be confirmed.
-7. **Close or continue:** Record the reviewed outcome or the exact missing evidence. Resume the same work in the next session or approved scheduled run. Carry unresolved decisions into the next reporting period and revisit them when fresh evidence arrives.
+7. **Close or continue** — When authorized to save, carry an existing review into a dated update for the next period. Keep previous versions. Record the reviewed outcome or the exact missing evidence. Resume the same work in the next session or approved scheduled run. Carry unresolved decisions into the next reporting period and revisit them when fresh evidence arrives.
 
 ## Core evidence statuses
 - Verified discrepancy: records demonstrably contradict under stated assumptions

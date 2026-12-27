@@ -1,7 +1,7 @@
 {
   "name": "findet",
   "displayName": "FinDet",
-  "description": "A finance department for founders and small teams. Point it at your bank, sales, bills, payroll or tax records and it tells you what needs attention, shows the records behind each figure and proposes what to do next.",
+  "description": "A finance skill for founders and small teams with optional checked reports. Point it at your bank, sales, bills, payroll or tax records and it tells you what needs attention, shows the records behind each figure and proposes what to do next.",
   "author": {"name": "FinDet", "url": "https://github.com/eyeinthesky6/findet"},
   "homepage": "https://github.com/eyeinthesky6/findet",
   "repository": "https://github.com/eyeinthesky6/findet",

@@ -2,7 +2,7 @@
 
 ## Matching tools to departmental work
 
-Continue on `feat/department-evidence` from `c8d9192`. Compare actual tool use with the tasks and misses. Keep the existing calculators, checks, history and full review. Reuse the full review's explicit finding and file selection for individual checks. Test mixed sources, changes on return and existing callers. Move the choice of evidence and the point at which to use each calculator into the skill. Defer removals and changes to filing or approval.
+On `feat/department-evidence`, [the tool-use review](audit/2026-12-27-tool-use.md) traces skipped and indirect calls. At `14fc8fe` narrow reviews can select checked source files. At `c95a801` a fresh agent used the existing calculators in memory after failed file writes and saved a case. Its report missed an alternative and the agent overstated verification. Retest handoff, unchanged installation and actual verification on an unseen case before retiring any checks.
 
 ## Department review and blind comparison
 

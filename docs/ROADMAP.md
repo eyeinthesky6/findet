@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Incomplete evidence and interrupted reviews
+
+On `feat/department-evidence` from `bfe4980`, reuse the PDF readers and private work history. Prevent reuse of a different extraction or an unread file on restart. Keep original pages, challenge departmental decisions in the same review and withhold completion when evidence is missing. Repair the existing comparison prompts, exercise interruptions and test a return with new evidence. Keep test data outside the skill.
+
 ## Reliable follow-up after interruptions
 
 The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md) on `feat/department-evidence` covered the original `c937860`, the preview repair `4bfd9de` and the installed candidate `ffd0cb7` (`1.6.2-rc.4`). The existing lookup now surfaces unfinished tasks and counts omitted work. The skill distinguishes a dispute from a settlement and skips saves on a read-only host. Next verify that short answers identify missing original documents, that copied handoffs retain their source and that host commands reliably exit after failed writes.

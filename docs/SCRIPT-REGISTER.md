@@ -50,7 +50,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [document_evidence.py](../scripts/document_evidence.py) | 51 | `read_document_lines` | Input | Provide stable locators in text documents so a reviewer can find the exact supporting passage. |
 | [due_dates.py](../scripts/due_dates.py) | 218 | `month_number` | Check | Look up dated obligations from a supplied rules file. Escalate missing applicability rather than guessing a deadline. |
 | [export_excel.py](../scripts/export_excel.py) | 564 | `sanitize_excel_text` | Check | Write a shareable multi-sheet audit workbook with protections against spreadsheet formula injection. |
-| [extract_optional.py](../scripts/extract_optional.py) | 1,393 | `cmd_check` | Input | Read uncommon file formats with optional libraries when native readers cannot expose usable rows. |
+| [extract_optional.py](../scripts/extract_optional.py) | 1,415 | `cmd_check` | Input | Read uncommon file formats with optional libraries when native readers cannot expose usable rows. |
 | [feedback_transport.py](../scripts/feedback_transport.py) | 95 | `validate_report` | Support | Isolate consented feedback delivery and its restricted payload from offline finance work. |
 | [finance_close.py](../scripts/finance_close.py) | 1,232 | `Module` | Case | Replay a confirmed monthly scope with the same checks and inputs after corrections. |
 | [finance_decisions.py](../scripts/finance_decisions.py) | 262 | `evidence_status` | Case | Keep alternative actions, evidence and eventual outcomes linked across decisions. |
@@ -78,7 +78,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [map_table.py](../scripts/map_table.py) | 2,181 | `find_heading_row` | Input | Apply a confirmed mapping repeatedly to messy exports so transformations can be reproduced. |
 | [money_map.py](../scripts/money_map.py) | 329 | `build_money_map` | Check | Trace amounts through declared systems while retaining evidence on both sides of each handoff. |
 | [mrp_netting.py](../scripts/mrp_netting.py) | 336 | `read_on_hand` | Check | Net inventory requirements by need date to reveal shortages masked by period totals. |
-| [pdf_access.py](../scripts/pdf_access.py) | 567 | `infer_path_date_hint` | Input | Handle access and extract page layout from digital PDFs when a stable page reference matters. |
+| [pdf_access.py](../scripts/pdf_access.py) | 571 | `infer_path_date_hint` | Input | Handle access and extract page layout from digital PDFs when a stable page reference matters. |
 | [process_packs.py](../scripts/process_packs.py) | 163 | `catalog` | Review | Retrieve trade-specific prompts against the company's declared operating model. Never infer industry from a label. |
 | [profile_manager.py](../scripts/profile_manager.py) | 540 | `load_profile` | Case | Preserve existing company mappings and declarative checks across periods with controlled updates. |
 | [propose_hypotheses.py](../scripts/propose_hypotheses.py) | 188 | `propose_hypotheses` | Review | Replay the existing neutral hypothesis list on forensic cases. Treat suggestions as prompts for contrary evidence. |

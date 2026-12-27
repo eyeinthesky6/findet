@@ -113,6 +113,10 @@ def load_prior_sha_set(prior_path: Path) -> set[str]:
     for entry in items:
         if not isinstance(entry, dict):
             continue
+        # A failed or partial PDF read is not a usable baseline for an incremental review.
+        if (entry.get("status") in ("error", "scanned_or_empty")
+                or entry.get("pages_without_text") or entry.get("pages_without_rows")):
+            continue
         digest = str(entry.get("input_sha256") or entry.get("sha256") or "").strip().lower()
         if digest:
             hashes.add(digest)

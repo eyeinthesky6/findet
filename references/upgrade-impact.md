@@ -282,6 +282,16 @@ about it, and in what order.
     "order": 25,
     "engine_revision": 10,
     "detect": "Check that a claimed save exists and reopen any amount closed on the strength of a dispute alone."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Bind PDF batch checkpoints to the original location, file digest and extraction options. Expose missing pages on resume and retry prior failures.",
+    "affects": "Earlier PDF batches, especially switches from an index to full text, moved duplicates, table-only reads and unread documents.",
+    "action": "verify",
+    "release": "1.6.2-rc.5",
+    "order": 26,
+    "engine_revision": 11,
+    "detect": "Compare prior extracts with their original files and pages. Re-extract affected inputs into a fresh output without changed-since, verify omitted evidence and revisit dependent decisions. Keep the old report."
   }
 ]
 ```

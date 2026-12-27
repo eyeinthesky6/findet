@@ -63,13 +63,13 @@ def prompts(recheck: bool = False) -> list[tuple[int, str, str]]:
     # These exercises cannot open the linked playbook during a run.
     continuation = (ROOT / "playbooks/case-continuation.md").read_text(encoding="utf-8").splitlines()
 
-    def guidance_for(heading: str) -> str:
-        return _skill_section(skill, heading) + "\n" + _skill_section(continuation, heading)
+    def guidance_for(skill_heading: str, playbook_heading: str) -> str:
+        return _skill_section(skill, skill_heading) + "\n" + _skill_section(continuation, playbook_heading)
 
-    guidance = guidance_for("## Continue authorized work")
+    guidance = guidance_for("## Routine reviews", "## Continue authorized work")
     questions = (ROOT / "references/role-questions.json").read_text(encoding="utf-8")
     adaptive = (ROOT / "playbooks/financial-inquiry.md").read_text(encoding="utf-8")
-    revised = guidance_for("## Decide what to investigate")
+    revised = guidance_for("## Investigate the activity", "## Decide what to investigate")
     result = []
     for index, (request, first, second) in enumerate(CASES):
         for variant, evidence in enumerate((first, second)):

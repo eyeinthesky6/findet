@@ -6,6 +6,12 @@ FinDet keeps its core pure Python 3.11+ standard library (`~250 KB`) so small-te
 
 ---
 
+### Check what was actually read
+
+Compare expected files, pages, sheets and rows with the results. For a batch, read `coverage_status`, `pages_needing_visual_review`, skipped counts and the per-file errors. For a single PDF inspect `pages_without_rows`. A reader can return successfully with an unread page. An index is for screening, a subset covers only selected records, and even a page with text may contain an unread image. Check the original or an independent control total. List unresolved locations and affected amounts in the same review.
+
+After interruption use the same private checkpoint and requested mode. A changed file, path, extraction mode, table option or output depth requires a fresh read. Failed reads are retried. To recheck a partially read original with a different reader, use `--no-checkpoint` and a separate output. Keep earlier versions private. A changed-since run omits earlier successes, so consult those results before making a full-period claim. Continue unaffected checks and avoid treating unread entries as zero.
+
 ## 1. The Four Extraction Tiers
 
 | Tier | Formats Covered | Package / Tool | Install Path | Default Status |

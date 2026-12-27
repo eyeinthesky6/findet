@@ -2,11 +2,11 @@
 
 ## Routine reviews and restart
 
-Continue `feat/department-evidence` from `b46d7ea`. Keep judgment in the skill, use the existing numbered note format for routine handoffs and select a single explicit managed case during journal recovery. Retain report gates, prior versions and source checks. Test actual Windows restart and matched monthly reviews with the remaining business models. Keep evaluation materials outside the installation.
+On `feat/department-evidence`, [five monthly comparisons](audit/2026-12-27-routine-reviews.md) at `e15948f` tied AI alone on owner answers, took 2.04 times as long and retained earlier versions on all ten returns. Both sides retrieved earlier work on every return. Windows recovery resumed a selected case with the index blocked. `2f431ca` refined the skill after scoring and tested interrupted writes. Next measure repeated reading and unresolved exceptions on larger, mixed businesses with a restart mid-review. Keep the same source checks, report gates and private trial boundary.
 
 ## Investigate by business model
 
-On `feat/department-evidence`, [ten business model procedures](../references/business-models.md) and Windows temporary review recovery are packaged. [Three blind monthly comparisons](audit/2026-12-27-business-models.md) at `7dae756` and `8fba2be` scored 27/36 vs 24/36 at 4.55 times the session time. `18c780d` passed 173 focused checks after guidance refinements. Next test lower-overhead routine reviews, exact case recovery with a blocked index, and the remaining business models. Keep formal verification gates and separate trial records from the release.
+On `feat/department-evidence`, [ten business model procedures](../references/business-models.md) and Windows temporary review recovery are packaged. [Three blind monthly comparisons](audit/2026-12-27-business-models.md) at `7dae756` and `8fba2be` scored 27/36 vs 24/36 at 4.55 times the session time. `18c780d` passed 173 focused checks after guidance refinements. The [routine review comparison](audit/2026-12-27-routine-reviews.md) covers the remaining models and selected-case recovery with a blocked index.
 
 ## Proactive questions and competitor research
 

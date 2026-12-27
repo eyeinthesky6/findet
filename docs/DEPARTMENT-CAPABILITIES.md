@@ -2,6 +2,8 @@
 
 Start with [the skill](../SKILL.md) for a direct question, [one role or a team](../references/team-review.md) for an investigation and [the work log](../references/continuity.md#what-ran-last) when returning. The agent chooses the work. The right-hand column shows when to use the included case tools. Do not start a shadow record for a managed company.
 
+See the [department upgrades](DEPARTMENT-UPGRADES.md) for what belongs in each skill and which calculations and safeguards to retain. The [paired comparison](audit/2026-12-27-paired-departments.md) tests independent monthly sessions against AI alone.
+
 See the [independent founder trials](audit/2026-12-26-department-handoffs.md) for the differences in time, evidence and follow-through.
 
 ## What carries across

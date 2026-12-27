@@ -2,13 +2,7 @@
 
 ## Department review and blind comparison
 
-On `feat/department-evidence` from `ef703cf`, extend the existing 14 role procedures
-with source tests, cross-checks and evidence of outcomes. Adapt pinned upstream
-methods and retain the original notices. Keep deterministic calculations, company
-history, approval and filing restrictions. Remove premature limits on handoffs.
-Compare a fixed skill snapshot with an unaided agent in isolated monthly sessions
-using identical dated records, questions and permissions. Score original answers
-and saved work before any revisions to the skill.
+On `feat/department-evidence`, [the department upgrades](DEPARTMENT-UPGRADES.md) at `092087d` extend 14 procedures and preserve all eligible decisions and material adverse budget items in the CFO handoff. [Two blind three-month trials](audit/2026-12-27-paired-departments.md) scored 29/36 versus 26/36 for AI alone with 4.1 times the total session time. Next, check each department finding against its actual source across periods, reduce answer retries without losing verification and repeat with reliable editor access. Filing stays disabled.
 
 ## One skill on the existing finance tools
 
@@ -239,7 +233,7 @@ FinDet serves Indian small businesses and startups, including founders, small fi
 
 | Capability | Review status | Follow-up |
 | --- | --- | --- |
-| Bank statements and account review | Reviewed for now | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#bank-release-evidence). Run consecutive monthly closes on one authorized Indian company's original bank exports, cash book, and vouchers. Track this as a usage pilot outside the code backlog. |
+| Bank statements and account review | Reviewed for now | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#bank-statement-review). Run consecutive monthly closes on one authorized Indian company's original bank exports, cash book, and vouchers. Track this as a usage pilot outside the code backlog. |
 | Supplier payments and payables | Reviewed on public and controlled evidence | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#supplier-payment-review). Run the draft-to-bank workflow across two consecutive closes on authorized company records. Have the finance owner confirm holds, allocations, exceptions and recoveries. |
 | Customer receipts and receivables | Public checkout and remittance evidence reviewed. Controlled invoice-to-bank trace passed. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#customer-receipts-and-receivables-review). Run two consecutive closes using one Indian company's original invoices, receipt allocations, settlement details and posted bank credits. Have the finance owner confirm outstanding balances, cutoff differences and later recoveries. |
 | Payroll and employee payouts | Company evidence reviewed. Individual bank settlement remains open. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#payroll-and-employee-payout-review). Trace two approved company pay runs to individual posted bank or processor payouts and reconcile each batch to company bank funding. Have the finance owner confirm returns, reissues, approved adjustments and unresolved destinations. |

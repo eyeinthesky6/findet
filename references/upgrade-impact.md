@@ -302,6 +302,16 @@ about it, and in what order.
     "order": 27,
     "engine_revision": 11,
     "detect": "Recheck the affected pages with a page-aware reader or original view. Flag unsupported amounts until confirmed."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Hold any apparent remaining payment until the full payment history and supplier balance are reconciled.",
+    "affects": "Repeat payment decisions on partial bank records.",
+    "action": "verify",
+    "release": "1.6.2-rc.7",
+    "order": 28,
+    "engine_revision": 11,
+    "detect": "Reopen proposed residual payments based on a single debit. Check all payment routes, pending instructions, reversals, credits, payee and authority before acting."
   }
 ]
 ```

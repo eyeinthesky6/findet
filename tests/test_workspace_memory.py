@@ -267,6 +267,29 @@ def test_shared_company_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert _run(*lookup[:-1])["workspace_memory"]["active_case"]["case_id"] == "ravi-april"
 
 
+def test_interrupted_note_save_keeps_last_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    import pytest
+    import workspace_memory
+
+    def interrupt(_fd: int) -> None:
+        raise OSError("interrupted write")
+
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"Invoice A1 open.")))
+    workspace_memory._save_note(tmp_path, "works", "April", 0)
+    original = workspace_memory.earlier_notes(tmp_path, "works")
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", interrupt)
+        fault.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"Partial receipt.")))
+        with pytest.raises(OSError, match="interrupted write"):
+            workspace_memory._save_note(tmp_path, "works", "May", 1)
+    assert workspace_memory.earlier_notes(tmp_path, "works") == original
+    folder = tmp_path / "Finance history" / "works"
+    assert list(folder.iterdir()) == [folder / "00000001.md"]
+
+
 def test_routine_note_round_trip_and_stale_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
 

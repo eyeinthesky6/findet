@@ -6,6 +6,6 @@
 - Compare net proceeds with landed cost of all units supplied, including free units, freight, sales commission and incremental handling. Show financing on the time between supplier payment and customer collection separately, using evidenced terms or an explicit sensitivity. A larger order may trigger a discount across past sales.
 - Ask [receivables](department-reviews.md#receivables) to trace short payments to valid credit notes or unresolved disputes. Ask [payables](department-reviews.md#payables) to verify supplier claims against the [statement](tests-revenue.md#supplier-and-customer-statements).
 
-Compare a smaller shipment, different minimum order, price or payment term. Show the price needed to protect contribution, the first funding gap and lost-volume risk. Retest after the next statement and actual settlement.
+Compare a smaller shipment, different minimum order, price or payment term. Show the price needed to protect contribution, the first funding gap and lost-volume risk. Show the cost of any free units, the rebate gained or lost, and which other orders must hold for that price to work. Retest after the next statement and actual settlement.
 
 Return the result, contrary evidence and next check to the [company review](business-models.md).

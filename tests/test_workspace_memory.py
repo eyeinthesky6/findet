@@ -325,6 +325,40 @@ def test_interrupted_note_save_keeps_last_revision(tmp_path: Path, monkeypatch: 
     assert list(folder.iterdir()) == [folder / "00000001.md"]
 
 
+def test_note_published_before_lost_confirmation_survives_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    import pytest
+    import workspace_memory
+
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    body = "P29 | Bank row 16 | EUR 890 outstanding | confirm settlement"
+    cmd = ("workspace_memory.py", "note", "--company-id", "works")
+    save = (*cmd, "--period", "2026-08", "--after", "0")
+
+    def lost_receipt(*_args: object) -> None:
+        raise OSError("lost readback")
+
+    # Fail after publication, before the caller has any confirmation of success.
+    with monkeypatch.context() as fault:
+        fault.setattr(workspace_memory, "_read_note", lost_receipt)
+        fault.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(body.encode())))
+        with pytest.raises(OSError, match="lost readback"):
+            workspace_memory._save_note(tmp_path, "works", "2026-08", 0)
+
+    recovered = _run(*cmd)
+    assert recovered["revision"] == 1 and recovered["preview"].strip() == body
+    first = Path(recovered["summary_file"])
+    original = first.read_bytes()
+    retry = subprocess.run([sys.executable, "-B", str(SCRIPTS / save[0]), *save[1:]],
+                           input=body.encode(), capture_output=True)
+    assert retry.returncode == 2 and "History changed" in json.loads(retry.stderr)["error"]
+    assert _run(*cmd) == recovered and first.read_bytes() == original
+    assert not (first.parent / "00000002.md").exists()
+
+
 def test_routine_note_round_trip_and_stale_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
 

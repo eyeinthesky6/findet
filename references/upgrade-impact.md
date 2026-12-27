@@ -272,6 +272,16 @@ about it, and in what order.
     "order": 24,
     "engine_revision": 10,
     "detect": "Reopen the existing history. Check for previously overlooked unfinished work and reconcile affected balances against original records before acting."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Skip save attempts on explicitly read-only hosts. Distinguish dispute evidence from settlement.",
+    "affects": "Read-only reviews and contested collections. No changes to stored notes or calculations.",
+    "action": "verify",
+    "release": "1.6.2-rc.4",
+    "order": 25,
+    "engine_revision": 10,
+    "detect": "Check that a claimed save exists and reopen any amount closed on the strength of a dispute alone."
   }
 ]
 ```

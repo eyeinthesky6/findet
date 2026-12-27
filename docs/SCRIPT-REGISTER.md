@@ -57,7 +57,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [finance_department.py](../scripts/finance_department.py) | 1,065 | `Role` | Case | Run a selected registered workstream and expose coverage receipts for managed cases. The agent selects the question. |
 | [finance_handoff.py](../scripts/finance_handoff.py) | 392 | `identity` | Case | Reconstruct outstanding case and inbox work on restart to avoid dropping unresolved items. |
 | [finance_memory.py](../scripts/finance_memory.py) | 421 | `run` | Case | Recall prior company decisions across monthly cases without relying on chat history. |
-| [finance_operations.py](../scripts/finance_operations.py) | 1,368 | `FinanceOperations` | Case | Resume approved recurring work at a known point without treating a scheduled wake as new permission. |
+| [finance_operations.py](../scripts/finance_operations.py) | 1,371 | `FinanceOperations` | Case | Resume approved recurring work or use one explicitly selected journal if the index is unavailable. A scheduled wake gives no new permission. |
 | [finance_options.py](../scripts/finance_options.py) | 188 | `compare` | Check | Separate incremental profit from binding payment dates before recommending a commitment. |
 | [finance_plan.py](../scripts/finance_plan.py) | 199 | `draft_finance_plan` | Check | Draft a next-period budget with comparable owner-defined assumptions and cost changes. |
 | [finance_resources.py](../scripts/finance_resources.py) | 195 | `run` | Case | Locate company systems from an authorized directory without granting access or connecting automatically. |
@@ -101,7 +101,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [update_transport.py](../scripts/update_transport.py) | 38 | `download` | Support | Restrict downloads for an authorized update to the published release channel. |
 | [verify_checks.py](../scripts/verify_checks.py) | 2,149 | — | Check | Expose established deterministic checks through a common entry point for reproducible managed reviews. |
 | [word_documents.py](../scripts/word_documents.py) | 661 | `read_ole_streams` | Input | Read Word body text in order and identify scope limits when native extraction is insufficient. |
-| [workspace_memory.py](../scripts/workspace_memory.py) | 758 | `single_unindexed_case` | Case | Find authorized prior work across cases without scanning unrelated private directories. |
+| [workspace_memory.py](../scripts/workspace_memory.py) | 811 | `earlier_notes` | Case | Recover authorized case history or verify and publish one private routine note without overwriting earlier versions. |
 
 ## Financial checks (47)
 

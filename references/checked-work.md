@@ -22,7 +22,7 @@ For a first review no setup is required. For saving, confirm a lasting private l
 
 **New period.** Keep the company identity. Read the last report, pending tasks and open issues first. Let the checked request find or open the case for its period by omitting the old `case_dir`. Do not force a new month into the prior case or silently rewrite an old report. Explicitly carry earlier issues into the current review with the original date, amount, source and missing proof. For a corrected prior source, revisit the original period and all affected recommendations. Explain changes in the current report.
 
-If the index is unavailable, [resume the identified case directly](#recover-or-inspect-saved-work). Verify company and period against its manifest. Consult earlier authorized cases separately. A prior case can supply history but cannot hold a new period’s review. If the new save fails, preserve the prior case and disclose the gap. Never infer success from a draft or retry flag.
+If the index is unavailable, use `finance_operations.py next --brief --case-id <exact-case-id>` to read a single verified journal. A temporary view has no wider coverage. If that fails, [resume the identified case directly](#recover-or-inspect-saved-work). Verify company and period against its manifest. Consult earlier authorized cases separately. A prior case can supply history but cannot hold a new period’s review. If the new save fails, preserve the prior case and disclose the gap. Never infer success from a draft or retry flag.
 
 ## Full checked review
 

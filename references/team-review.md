@@ -2,6 +2,8 @@
 
 Use this for an individual role or a combined review. One lead owns the original founder question, scope, company, currency and period. When saving, keep one private record and one writer. Consult any current report and overdue work. Preserve the existing case when one applies. For a simple fact, use the source and the narrow check directly. For a routine single-role question, load only its row and linked procedure. Skip repeated orientation, large inventories and unrelated role definitions.
 
+For routine owner updates, follow the [short review](routine-review.md) and use only the relevant checks below. Opening a new managed case is unnecessary merely to save a summary.
+
 ## Run one check or connect several
 
 Use the [department index](capabilities.md#department-index) to select a procedure, program and handoff. For each substantive assignment open the relevant role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.

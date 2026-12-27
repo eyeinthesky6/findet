@@ -8,7 +8,7 @@ Start a business review by [matching the actual work to a business model](busine
 
 - **One question.** Answer from sufficient facts or use one row below. No setup for simple arithmetic. Use the owner's verified work where it fits.
 - **An unfamiliar file.** Read [the source](fieldwork.md) and inspect its totals, coverage and exceptions. For a folder use `discover.py profile`. For [PDFs and scans](ocr-and-document-extraction.md) identify unread pages and verify material values against originals. Ask about existing accounts before preparing missing ones.
-- **A company review.** Open [the team guide](team-review.md) and check cash, suspicious payments and imminent decisions first. Pursue material risks and opportunities beyond those suggested by filenames. Check [earlier work](continuity.md) before starting another case.
+- **A company review.** Start with a [routine update](routine-review.md) or [coordinated review](team-review.md) and check cash, suspicious payments and imminent decisions first. Pursue material risks and opportunities beyond those suggested by filenames. Check [earlier work](continuity.md) before starting another case.
 - **A return visit.** Retrieve the last request, evidence, owner's rules, unfinished work and unsent drafts. Use [the existing case](checked-work.md#keep-continuity) where applicable. Compare what was expected with what actually happened. Reopen affected decisions when sources change.
 
 ## Department index

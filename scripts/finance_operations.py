@@ -1303,8 +1303,11 @@ def main(argv: list[str] | None = None) -> int:
                 if restored["status"] != "indexed":
                     raise FinDataError("Unable to recover all case indexes. Check the workspace before proceeding.")
             if not (args.recover or args.advance or args.workflow_id) and (
-                    not index_directory_readable(root) or (args.brief and single_unindexed_case(root))):
+                    not index_directory_readable(root) or (args.brief and single_unindexed_case(root, args.case_id))):
                 candidates = default_cases(root)
+                if args.case_id:
+                    candidates = [case for case in candidates
+                                  if read_json(case / "evidence-manifest.json")["case_id"] == args.case_id]
                 if len(candidates) != 1:
                     raise FinDataError("Private index unavailable. Inspect the intended case with case_manager.py resume "
                                        "or recover the index from an authorized host before combining cases.")

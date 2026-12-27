@@ -42,7 +42,21 @@ def test_locked_private_index_is_replayed_from_one_journal_without_touching_disk
     assert finance_operations.main(["next", "--brief"]) == 0
     stale = json.loads(capsys.readouterr().out)["handoff"]
     assert stale["evidence_alerts"] and all("facts" not in t for t in stale["questions"])
-    monkeypatch.setattr(finance_operations, "default_cases", lambda root: [case, tmp_path / "other"])
+    other = tmp_path / "other"
+    other.mkdir()
+    meta = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))
+    (other / "evidence-manifest.json").write_text(json.dumps({"case_id": "other"}))
+    monkeypatch.setattr(finance_operations, "default_cases", lambda root: [case, other])
+    exact = ["next", "--brief", "--case-id", meta["case_id"]]
+    assert finance_operations.main(exact) == 0
+    selected = json.loads(capsys.readouterr().out)
+    assert selected["index_status"] == "temporary_from_journal"
+    assert selected["handoff"]["evidence_alerts"]
+    assert finance_operations.main(exact + ["--company-id", "wrong"]) != 0
+    capsys.readouterr()
+    (other / "evidence-manifest.json").write_text(json.dumps(meta))
+    assert finance_operations.main(exact) != 0
+    capsys.readouterr()
     assert finance_operations.main(["next", "--brief"]) != 0
     assert "How are deliveries?" not in capsys.readouterr().out
     assert hashlib.sha256(index.read_bytes()).hexdigest() == before
@@ -251,3 +265,33 @@ def test_shared_company_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     Path(notes["summary_file"]).write_text("Damaged", encoding="utf8")
     assert "Damaged" in _run(*lookup, expected=2)["error"]
     assert _run(*lookup[:-1])["workspace_memory"]["active_case"]["case_id"] == "ravi-april"
+
+
+def test_routine_note_round_trip_and_stale_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    def note(*args: str, body: str = "", ok: bool = True) -> dict[str, object]:
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "workspace_memory.py"), "note",
+                                 "--company-id", "works", *args], input=body.encode(), capture_output=True)
+        assert result.returncode == (0 if ok else 2), result.stderr
+        return dict(json.loads(result.stdout if ok else result.stderr))
+
+    assert note()["revision"] == 0
+    assert not list(tmp_path.iterdir())
+    first = ["--after", "0", "--period", "2026-04"]
+    text = "Open A1 · 230 EUR. Bank April row 5. Verify May transfer."
+    saved = note(*first, body=text)
+    assert saved["revision"] == 1 and saved["verified_case_evidence"] is False
+    assert note()["preview"] == text + "\n"
+    note(*first, body="stale", ok=False)
+    note("--after", "1", "--period", "2026-05", body="", ok=False)
+    assert note()["revision"] == 1
+    next_args = ["--after", "1", "--period", "2026-05"]
+    assert note(*next_args, body="A1 partly cleared, 30 open.")["revision"] == 2
+    ready = _run("finance_operations.py", "next", "--brief", "--company-id", "works", "--with-notes")
+    assert ready["workspace_memory"]["earlier_notes"]["revision"] == 2
+    old = Path(str(saved["summary_file"]))
+    old.write_text("changed", encoding="utf-8")
+    note(ok=False)
+    note("--after", "2", "--period", "2026-06", body="invalid", ok=False)
+    assert not (old.parent / "00000003.md").exists()

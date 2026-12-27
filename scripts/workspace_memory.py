@@ -10,11 +10,12 @@ import os
 import re
 import sqlite3
 import sys
+import tempfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -84,8 +85,8 @@ def _index_db(root: Path, *, write: bool = False) -> Iterator[sqlite3.Connection
         yield conn
 
 
-def single_unindexed_case(root: Path) -> bool:
-    return not _index_path(root).exists() and len(default_cases(root)) == 1
+def single_unindexed_case(root: Path, case_id: str | None = None) -> bool:
+    return not _index_path(root).exists() and (bool(case_id) or len(default_cases(root)) == 1)
 
 
 def index_directory_readable(root: Path) -> bool:
@@ -517,7 +518,7 @@ def recover_index(root: Path, candidates: list[Path]) -> dict[str, Any]:
     return {"status": status, "cases": results}
 
 
-# Read-only compatibility with earlier numbered Markdown notes.
+# Keep the established numbered Markdown format. Agent notes are never checked facts.
 _NOTE_LIMIT = 256 * 1024
 
 
@@ -600,6 +601,46 @@ def _work_rows(records: list[str]) -> Iterator[tuple[int, str, str, str, str, st
         meta = dict(line.split(": ", 1) for line in header.splitlines())
         for status, task, result in _task_entries(body):
             yield number, meta["Saved UTC"], meta["Period"], meta["Review"], task, status, result
+
+
+def _save_note(root: Path, company: str, period: str, after: int) -> None:
+    """Publish one verified revision without overwriting concurrent or earlier work."""
+    folder = _notes_directory(root, company)
+    history = _note_history(folder, company, False)
+    if len(history) != after:
+        raise ValueError("History changed. Read the latest revision before writing.")
+    if not period.strip() or not period.isprintable() or len(period) > 100:
+        raise ValueError("Specify the reporting period on one line.")
+    raw = sys.stdin.buffer.read(_NOTE_LIMIT + 1)
+    body = raw.decode("utf-8-sig").strip()
+    if not body or len(raw) > _NOTE_LIMIT or "\x00" in body:
+        raise ValueError("Supply a nonempty UTF-8 note up to 256 KiB on standard input.")
+    previous = hashlib.sha256(history[-1].encode()).hexdigest() if history else "none"
+    title = _note_title(company, after + 1, previous, False)
+    timestamp = datetime.now(timezone.utc).isoformat()
+    content = f"{title}Period: {period}\nSaved UTC: {timestamp}\n\n{body}\n".encode()
+    digest = hashlib.sha256(content).hexdigest()
+    target = folder / f"{after + 1:08d}.md"
+    workspace_write_path(target, within=root)
+    folder.mkdir(parents=True, exist_ok=True)
+    _notes_directory(root, company)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content + f"\n<!-- sha256 {digest} -->\n".encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        # Windows rename and POSIX link refuse an existing destination.
+        if os.name == "nt":
+            temporary.rename(target)
+        else:
+            os.link(temporary, target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    if _read_note(target, title)[1] != digest:
+        raise ValueError("Readback failed. Check the private history before retrying.")
 
 
 def earlier_notes(root: Path, company: str) -> dict[str, object]:
@@ -728,6 +769,10 @@ def recent(root: Path, *, company_id: str | None, case_id: str | None, limit: in
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    note = commands.add_parser("note", help="Read a routine summary, or save UTF-8 stdin with --after and --period.")
+    note.add_argument("--company-id", required=True)
+    note.add_argument("--after", type=int)
+    note.add_argument("--period")
     lookup = commands.add_parser("recent", help="List recent case work and artifact locations.")
     lookup.add_argument("--company-id")
     lookup.add_argument("--case-id")
@@ -740,6 +785,14 @@ def main() -> int:
         root = configured_workspace()
         if root is None:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized FinDet workspace.")
+        if args.command == "note":
+            if (args.after is None) != (args.period is None):
+                raise ValueError("Supply both --after and --period to save, or neither to read.")
+            if args.after is not None:
+                earlier_notes(root, args.company_id)
+                _save_note(root, args.company_id, args.period, args.after)
+            print(json.dumps(earlier_notes(root, args.company_id)))
+            return 0
         if args.command == "recent":
             data = recent(root, company_id=args.company_id, case_id=args.case_id, limit=args.limit, artifact_kind=args.artifact)
         else:

@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Routine reviews and restart
+
+Continue `feat/department-evidence` from `b46d7ea`. Keep judgment in the skill, use the existing numbered note format for routine handoffs and select a single explicit managed case during journal recovery. Retain report gates, prior versions and source checks. Test actual Windows restart and matched monthly reviews with the remaining business models. Keep evaluation materials outside the installation.
+
 ## Investigate by business model
 
 On `feat/department-evidence`, [ten business model procedures](../references/business-models.md) and Windows temporary review recovery are packaged. [Three blind monthly comparisons](audit/2026-12-27-business-models.md) at `7dae756` and `8fba2be` scored 27/36 vs 24/36 at 4.55 times the session time. `18c780d` passed 173 focused checks after guidance refinements. Next test lower-overhead routine reviews, exact case recovery with a blocked index, and the remaining business models. Keep formal verification gates and separate trial records from the release.

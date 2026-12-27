@@ -2,7 +2,7 @@
 
 For a specific test, see [Department review and delivery](tests-review.md).
 
-Use this structure for substantial work. For a shorter continuation, keep the [current summary](continuity.md#what-to-remember) in the same record. Keep the founder's answer short. Use the owner's format where one exists. Append dated changes to the same private report when authorized. Keep supporting calculations and earlier evidence accessible. In a managed case use the checked report and its existing journals.
+Use this structure for substantial work. For a shorter continuation, keep the [current summary](continuity.md#what-to-remember) in the same record or use [versioned notes](routine-review.md#keep-a-short-continuation) if there is no existing record. Keep the founder's answer short. Use the owner's format where one exists. Append dated changes to the same private report when authorized. Keep supporting calculations and earlier evidence accessible. In a managed case use the checked report and its existing journals.
 
 ## Start and resume
 

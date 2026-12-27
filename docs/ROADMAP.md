@@ -1,14 +1,10 @@
 # Execution plan and gates
 
-## Integrate the skills into the original implementation
+## One skill on the existing finance tools
 
-Work in `feat/complete-finance-review` from `53b2aeb`. Reuse the existing case journal,
-SQLite, permissions, calculations, installer and plugin. Bring over the specialist
-procedures, evidence checks, report fixes and trial lessons from `recovery/skill-first`
-at `47382e7`. Keep the earlier note format readable without adding a second writer.
-Let the skill decide what to investigate, ask and recommend. Check role coverage,
-the installed skill, restart, corrected evidence and rollback before consolidation.
-Keep actual filing disabled. No additional distribution or service.
+[Integration and verification](audit/2026-12-26-original-integration.md) on `feat/complete-finance-review` at `976959a` retains the original cases and tools at `53b2aeb` and integrates the useful procedures and fixes from `recovery/skill-first` at `47382e7`. Use the existing case journal and SQLite for ongoing work. Earlier numbered notes are read-only. The Windows checks passed 438 tests and 10 subtests. Keep filing disabled.
+
+Before changing another financial decision, inspect its [procedure](PROCEDURE-MAP.md), callers, effect on prior cases and failure tests. Move judgment to the skill and keep independently verifiable safeguards. A new blind comparison should measure whether the agent notices unfamiliar risks, challenges its own interpretation and verifies outcomes after restart. Previous trial reports below apply to the revisions they tested.
 
 ## One finance team and durable company work
 

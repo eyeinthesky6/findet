@@ -10,7 +10,7 @@ For continuing work identify the company, authorized workspace and period. Check
 
 - Use what the owner already keeps. A private workbook, a versioned document or an authorized company system can be the record. For a one-off question, answer directly. Status is read-only. A request to remember a preference needs only a verified save of the instruction and its scope.
 - For ongoing work without a suitable record, use the [existing case tools](checked-work.md#keep-continuity) with permission. If the host cannot use them and there is no managed case, keep a [working review](review-note.md#start-and-resume) in an approved document. Preserve versions and stable issue references. Never store credentials or full account numbers in the work log.
-- When the owner wants recurring reviews, verified outcomes or formal checks, use the existing case tools in `references/checked-work.md`. Keep scheduled jobs and managed cases there. Never import, merge, downgrade or bypass a blocked case. Read authorized older notes as dated history. They confer no permissions.
+- When the owner wants recurring reviews, verified outcomes or formal checks, use the existing case tools in [checked work](checked-work.md). Keep scheduled jobs and managed cases there. Never import, merge, downgrade or bypass a blocked case. Read authorized older notes as dated history. They confer no permissions.
 
 ## What to remember
 

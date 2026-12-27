@@ -4,7 +4,7 @@ Choose only a test that could change the decision. Record the source, result, co
 
 ## Case identity
 
-For an ordinary company record, [resume and check the current summary](continuity.md#dated-notes). Keep the original decision, investigation reference, amounts, dates and next proof on partial resolution. A corrected source can reopen even a closed finding. Never treat an old approval as a fresh one.
+For an ordinary company record, [resume and check the current summary](continuity.md#resume-after-interruption). Keep the original decision, investigation reference, amounts, dates and next proof on partial resolution. A corrected source can reopen even a closed finding. Never treat an old approval as a fresh one.
 
 Confirm company, period, approved records and current question. Reuse the same case on retry. Check prior inputs and evidence before replaying any interrupted operation.
 

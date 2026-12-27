@@ -103,7 +103,7 @@ If you used an earlier instructions-only or reduced download, install the curren
 <details>
 <summary>Check catalog and developer verification</summary>
 
-- [Founder capabilities guide](references/capabilities.md)
+- [Find a finance question, the team that handles it and the next check](references/capabilities.md#department-index)
 - [Command reference](references/cli-routing.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Public record replays and pilot results](docs/EVALUATION-RESULTS.md)

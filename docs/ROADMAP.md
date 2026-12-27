@@ -2,7 +2,7 @@
 
 ## Skill discovery and handoffs
 
-Continue on `feat/department-evidence` from `224f925`. Make the existing capabilities guide the job index under one skill. Connect owner questions to role procedures, actual programs and next checks. Reuse the department directory and command reference. Check that the installed guides agree with the catalog and the commands work. Preserve all case and verification paths. Defer separate installs and any new dispatcher.
+On `feat/department-evidence` at `c286ed0`, the [department index](../references/capabilities.md#department-index) connects 14 procedures with appropriate programs and handoffs. The [design comparison and payroll trial](audit/2026-12-27-skill-index.md) record the first miss and a repeat using the timeline and cash ladder. The repeat took longer. Test host selection and a different returning case before considering separate installations.
 
 ## Matching tools to departmental work
 

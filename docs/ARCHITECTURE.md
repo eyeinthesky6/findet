@@ -4,6 +4,8 @@ FinDet helps a business owner find a consequential gap or opportunity, decide wh
 
 ## How a request works
 
+FinDet has one [entry skill](../SKILL.md). Start with the owner's question. For a job involving several departments, the [department index](../references/capabilities.md#department-index) connects 14 role procedures to the evidence, suitable programs and next decision. The [tool directory](../references/department-directory.json) feeds the installed catalog. Use the [command reference](../references/cli-routing.md) for arguments. Reading a procedure does not start a program or delegate work. The agent chooses and verifies each step.
+
 The skill uses the owner's records for direct analysis. Recurring work, evidence checks and authorized follow-up use the existing case journal and SQLite store. The agent chooses [financial procedures](../references/team-review.md) and calls tools selectively. The [case handoff](../references/checked-work.md#keep-continuity) distinguishes the latest indexed attempt from verified outcomes. For an explicitly matched company it can display [earlier dated notes](../references/continuity.md#dated-notes) read-only. That format has no second writer in this installation. Keep original versions and private backups.
 
 | What the owner needs | Evidence and method | Useful result |

@@ -11,15 +11,15 @@ Help the owner see what matters, including what they did not know to ask. Start 
 
 ## Opened without a question
 
-A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check imminent obligations, suspicious transactions and time-sensitive opportunities first. Check [earlier work](references/continuity.md) first. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
+A folder or “review this” means “How are we doing?” Start useful work before asking anything within existing permissions. Check [earlier work](references/continuity.md), imminent obligations, suspicious transactions and time-sensitive opportunities first. Use the [finance team](references/team-review.md) to cover all relevant areas. Give an early update on long reviews and continue until every material lead has a result or a specific blocker.
 
 ## Answer an ordinary question
 
 Reason directly from sufficient information in the conversation. A self-contained question needs no setup, program, case or file. Explain assumptions. For a fact, check the source and calculation. For advice, test the assumption most likely to reverse the decision. Follow a related clue when it could materially change the answer or needs urgent attention. Keep a narrow request narrow.
 
-For a returning company, an interruption or a request to remember, open [continuity](references/continuity.md) first. Check authorized prior work, standing decisions, open investigations and what actually finished. Search earlier conclusions by reference when facts change. Never infer a clean history from an unavailable record. A clean month cannot clear an earlier exception.
+## Continue authorized work
 
-For a broad review, follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO weighs the findings and explains the recommendation.
+For a returning company, an interruption or a request to remember, open [continuity](references/continuity.md) first. Read the latest question, earlier decisions, unsent drafts and new records. Verify what actually finished before continuing. Never repeat a handoff with an unknown outcome. Search earlier conclusions by reference when facts change. Never infer a clean history from an unavailable record. A clean month cannot clear an earlier exception.
 
 ## Short recommendations
 
@@ -27,13 +27,19 @@ A short answer still gives the decision, the amount left above or below the limi
 
 For grouped transactions with incomplete approval, use factual wording such as “The two requests concern one job. Together they require director approval, which I couldn’t verify. Hold the order and check the original request.” Never suggest a deliberate split, evasion or an attempt to bypass approval from amounts, timing or missing sign-off alone, even tentatively. Identify suspicious patterns explicitly and ask for the independent evidence that would resolve them.
 
-## Find what the owner may have missed
+## Decide what to investigate
+
+Confirm the company, period, units and cash dates. Never infer country from currency. Test the ordinary explanation and seek evidence that could disprove your view. Look for what the owner may have missed.
 
 - Ask what should have happened given the agreement, activity, normal pattern or plan. Compare with what was delivered, billed, recorded and settled. Look in both directions. A perfectly reconciled ledger can omit a whole sale.
 - Check the strongest competing explanation, including timing, changed terms, refunds or a bad comparison. Seek independent evidence and test the rest of the affected records. Distinguish potential exposure, confirmed loss, avoidable cost and actual recovery. Count each event once.
 - Look for an opportunity as well as a risk. Compare the cost of doing nothing with a practical change. Explain the impact on cash, profit or capacity and when to reconsider. If the evidence shows no material issue, say what was tested and where coverage ended.
 
-For a difficult comparison use [analytical procedures](references/fieldwork.md#analytical-procedures). For a material decision, dispute or full review, seek independent challenge when permitted. Otherwise disclose self-review. Keep distinct findings and dissent together. The CFO makes the final recommendation.
+For a difficult comparison use [analytical procedures](references/fieldwork.md#analytical-procedures). Seek independent challenge for a material commitment or dispute and preserve any dissent.
+
+## Finish a business review
+
+For a broad review, follow material leads through the evidence. When permitted, have two independent analysts work in parallel and a coverage reviewer compare their results with the request. Otherwise run the relevant checks in sequence and disclose self-review. The lead keeps one report. For each material question show what ran, the source, finding, objection, unresolved risk and next action. Continue unblocked work even when another department is waiting. The CFO weighs the findings and explains the recommendation.
 
 ## Choose the starting point
 

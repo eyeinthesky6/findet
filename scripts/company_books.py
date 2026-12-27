@@ -7,7 +7,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,7 @@ def amount(value: Any, unit: Decimal) -> Decimal:
     text = str(value)
     require(re.fullmatch(r"[0-9]{1,14}(?:[.][0-9]{1,4})?", text), "Use nonnegative plain amounts, including explicit zeros.")
     n = Decimal(text)
-    require(n == n.quantize(unit) and n / unit < 10**15, "Check currency precision and Excel's 15-digit limit.")
+    require(n == n.quantize(unit, rounding=ROUND_HALF_UP) and n / unit < 10**15, "Check currency precision and Excel's 15-digit limit.")
     return n
 
 

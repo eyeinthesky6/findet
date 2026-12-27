@@ -2,7 +2,7 @@
 
 This index connects each baseline module to a specific financial test or safeguard. Start with the owner's question. Use only the relevant section. The symbol is a source landmark, not an instruction to execute it. The financial reasoning is available to an agent without Python. Exact parsers, dated rule tables, approval checks, state formats and evidence verification remain in the complete package. Maintenance entries protect the installation and authorize no financial work.
 
-For a business review, start at the [business model index](../references/business-models.md). The individual procedures link to the relevant department and supporting checks. See [source notes](../references/third-party-finance.md#business-model-procedures).
+For a business review, start with [business discovery](../references/business-discovery.md). The [worked examples](../references/business-models.md) supply optional depth. The individual procedures link to the relevant department and supporting checks. See [source notes](../references/third-party-finance.md#business-model-procedures).
 
 Source baseline `f34d4fb` plus the shared private record helper extracted during recovery. Recheck the linked behavior and existing tests before changing an implementation. Keep evidence of equivalent behavior and a rollback path before removal.
 

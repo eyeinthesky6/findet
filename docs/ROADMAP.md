@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Discover how the company works
+
+On `feat/department-evidence` from `ad814a2`, start with the underlying activity and private evidence. Reuse departmental expertise, company mappings, research, notes, journals and controls. Extract general comparisons from the ten activity guides and retain each as optional depth. Test a saved profile, changed terms, contrary evidence and follow-through on unseen businesses against the frozen skill and AI alone. Keep records and scoring outside the release. Defer removal of any existing procedure until parity is demonstrated.
+
 ## Routine reviews and restart
 
 On `feat/department-evidence`, [five monthly comparisons](audit/2026-12-27-routine-reviews.md) at `e15948f` tied AI alone on owner answers, took 2.04 times as long and retained earlier versions on all ten returns. Both sides retrieved earlier work on every return. Windows recovery resumed a selected case with the index blocked. `2f431ca` refined the skill after scoring and tested interrupted writes. Next measure repeated reading and unresolved exceptions on larger, mixed businesses with a restart mid-review. Keep the same source checks, report gates and private trial boundary.

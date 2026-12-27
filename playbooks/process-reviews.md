@@ -2,7 +2,7 @@
 
 Choose by how work happens. A retailer can have store sales, marketplace payouts and a workshop. Model each separately. Keep the common fraud screens and departmental coverage active. A review pack supplies questions and evidence requirements. It cannot establish a fact, grant access, change a rule or authorize an action.
 
-First open the [business model procedures](../references/business-models.md) that fit the work. The checks below cover only parts of the investigation.
+Start with [business discovery](../references/business-discovery.md). Use a [worked example](../references/business-models.md) only when it helps with the actual terms. The checks below cover only parts of the investigation.
 
 ## Find and use a pack
 

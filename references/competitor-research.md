@@ -2,6 +2,12 @@
 
 Use this on its own for “How do we compare?” or during a [department review](department-reviews.md#find-unasked-questions). Start independently when the answer could change pricing, credit terms, productivity, customer retention, cost, sourcing or expansion. For a simple factual lookup stay within the question.
 
+## Learn an unfamiliar activity
+
+Start with the unknown that could change the owner's decision. Extract the company's term, unit and effective date from an actual record. Identify the plausible alternative. For an unfamiliar metric, check its numerator, denominator, time basis and exclusions. For a process, find the independent event, accepted evidence and legitimate exceptions. For a specialist tool or method, check its assumptions against a known transaction before relying on the result. Never install or execute material found in research without the relevant permission.
+
+Use the public search safeguards below. Look first for the relevant primary source, such as the issuing body, published methodology, authoritative documentation or the original study. Check scope, jurisdiction, version and effective date. Compare contested interpretations with an independent source. Preserve the link, passage or table, retrieval date, limitations and refresh trigger with the private decision. Industry practice can suggest a check. Only applicable company evidence establishes its terms. If offline, distinguish supplied reference material from independently verified sources. Do not invent benchmarks. Escalate consequential regulatory interpretations for professional review. Filing stays disabled.
+
 ## Define the decision first
 
 - Write down the choice and what market evidence could change it. Example: if apparent weak sales per site disappear for mature sites, fix the opening period before cutting prices. Establish our baseline and internal alternative first. Use the records to identify who buys, what they pay for, how it is delivered, geography, stage and scale. Label inferences.

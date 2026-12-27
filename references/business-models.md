@@ -1,5 +1,7 @@
 # What could this business be missing?
 
+These worked examples extend [business discovery](business-discovery.md). Use a relevant comparison when it helps. A company can use several or none.
+
 For a general review or a material lead, follow one real transaction first. Identify what the customer buys, what the business must do to earn the fee, what it consumes and who ultimately owes or holds the money. Use the contract and activity to choose a procedure. Skip unrelated procedures. For a single fact use the source directly.
 
 | Open this procedure | When the records show | Decision to test | First challenge |
@@ -17,7 +19,7 @@ For a general review or a material lead, follow one real transaction first. Iden
 
 **Mixed businesses.** Trace each material stream separately. A workshop may sell parts, repair equipment under warranty and collect a maintenance subscription. Check whether parts or call-outs are included before adding an unbilled charge. A restaurant selling through an app needs both menu and payout checks. Count one underlying sale once across tickets, invoices and deposits. Reconcile segment totals to the company, eliminate transfers and show shared costs separately until an allocation is supported.
 
-**Choose the work.** For an unfamiliar model write down the closest economic match, the difference and what evidence could change the choice. Use only the applicable tests. Follow [department questions](department-reviews.md#find-unasked-questions) and the [existing packs](../playbooks/process-reviews.md#choose-the-comparison) where useful. If the records support a test, do it now. Test ordinary exceptions before reporting exposure. A blank export is a coverage gap until reconciled. Keep [suspicious transactions](department-reviews.md#suspicious-payments) visible.
+**Choose the work.** For unfamiliar work derive the expected event and exceptions from the actual arrangement. Check any analogy against a counterexample. Use only the applicable tests. Follow [department questions](department-reviews.md#find-unasked-questions) and the [existing packs](../playbooks/process-reviews.md#choose-the-comparison) where useful. If the records support a test, do it now. Test ordinary exceptions before reporting exposure. A blank export is a coverage gap until reconciled. Keep [suspicious transactions](department-reviews.md#suspicious-payments) visible.
 
 **Turn the result into a decision.** Ask the next role to challenge the fact most likely to reverse it. Where outside evidence matters, [compare the same model, scale, age and units](competitor-research.md). If only anecdotes exist, leave the market position unknown. Give the CFO the consequence of waiting, the smallest useful action, the break-even or reversal condition and the next date or event to check. Use the [same review](team-review.md#one-report) for the evidence and disagreement. On return, compare prior expectations with later activity and cleared payments. Separate avoided exposure, a corrected bill, cash recovered and recurring improvement.
 

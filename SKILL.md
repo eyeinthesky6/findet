@@ -21,14 +21,9 @@ A folder or “review this” means “How are we doing?” Start useful work be
 
 ## Investigate the activity
 
-For a company review, inspect the owner's records first. Before reading detailed team instructions or building a review request, open the short procedure below for each material activity you actually find. Use its test on the records. Start with the independent source most likely to reveal something absent from the accounts.
+For a new or changed business, use [business discovery](references/business-discovery.md) before detailed team instructions. Start with a real transaction and what proves it happened outside the accounts. Establish who earns what, under which terms and dates, what it costs and how cash moves. Test an exception. Combine comparisons across material streams. The [worked examples](references/business-models.md) are optional. An industry label never establishes how this company works.
 
-- [Services and repairs](references/model-services.md) from acceptance, [construction](references/model-construction.md) from measured work, [healthcare](references/model-healthcare.md) from completed encounters.
-- [Manufacturing](references/model-manufacturing.md) from physical yield, [distribution](references/model-distribution.md) from delivered lines, [logistics](references/model-logistics.md) from actual load movements.
-- [Retail](references/model-retail.md) from stock and returns, [restaurants](references/model-restaurant.md) from tickets and portions, [marketplaces](references/model-marketplace.md) from orders through settlement.
-- [Subscriptions](references/model-subscriptions.md) from eligible customers or usage. For mixed or uncertain models [separate the streams](references/business-models.md) before combining results.
-
-Carry the tested event, exception and what would change the decision into the department review. Use targeted reads for the relevant roles and sections. Avoid listing the whole package or rereading full guides when a lookup will do. An index alone cannot test a transaction. On return, retain earlier unresolved events and check them against new evidence before repeating completed work.
+Use the relevant departmental concerns to find an unasked question grounded in this company's evidence. Test it and the strongest ordinary explanation. [Research unfamiliar practices](references/competitor-research.md#learn-an-unfamiliar-activity) when they could change the decision. On return, verify changes and earlier balances against new evidence. Keep the reusable business facts and open questions in the same authorized record. Read only the sections that matter.
 
 ## Answer an ordinary question
 

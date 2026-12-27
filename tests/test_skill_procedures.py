@@ -73,7 +73,13 @@ def test_installed_matches_financial_workpapers(tmp_path: Path) -> None:
     assert set(routes) == {p.name for p in (ROOT / "references").glob("model-*.md")}
     assert routes and len(set(routes)) == len(routes)
     entry = (installed.parent / "SKILL.md").read_text(encoding="utf-8")
-    assert all(f"(references/{name})" in entry for name in routes)
+    assert "(references/business-discovery.md)" in entry
+    assert "(references/business-models.md)" in entry
+    assert index == (ROOT / "references/business-models.md").read_text(encoding="utf-8")
+    for guide in ("business-discovery.md", "routine-review.md", "competitor-research.md"):
+        assert (
+            (references / guide).read_text(encoding="utf-8")
+            == (ROOT / "references" / guide).read_text(encoding="utf-8"))
     for name in routes:
         text = (references / name).read_text(encoding="utf-8")
         assert text == (ROOT / "references" / name).read_text(encoding="utf-8")

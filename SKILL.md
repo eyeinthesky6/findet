@@ -19,6 +19,8 @@ Reason directly from sufficient information in the conversation. A self-containe
 
 ## Continue authorized work
 
+After a skill update, check [which earlier results need to be verified again](references/upgrade-impact.md) before relying on them.
+
 For a returning company, an interruption or a request to remember, open [continuity](references/continuity.md) first. Read the latest question, earlier decisions, unsent drafts and new records. Verify what actually finished before continuing. Never repeat a handoff with an unknown outcome. Search earlier conclusions by reference when facts change. Never infer a clean history from an unavailable record. A clean month cannot clear an earlier exception.
 
 ## Short recommendations

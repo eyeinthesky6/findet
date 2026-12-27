@@ -6,7 +6,7 @@
   "uk_vat_books": "the VAT invoice register",
   "uk_vat_return": "the filed VAT return with Boxes 1, 4, 6 and 7",
   "uk_payroll_register": "the payroll register showing PAYE and NIC",
-  "uk_rti_remittances": "the HMRC remittance record for the tax month",
+  "uk_rti_remittances": "the UK PAYE and NIC remittance record for the tax month",
   "uk_dormant_entities": "the company's dormancy declaration and activity schedule",
   "uk_revenue": "sales by month for at least the last 12 months, with the VAT treatment of each line,",
   "uk_tax_summary": "the Corporation Tax computation with taxable profits, period dates and associated companies",

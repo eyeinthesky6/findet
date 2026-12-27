@@ -2,7 +2,7 @@
 
 ## Investigate by business model
 
-Continue `feat/department-evidence` from `e18ea4e`. Route by the evidenced revenue stream, reuse the four process packs, licensed methods and role questions, and keep existing department and case ownership. Fix restricted Windows temporary reviews without changing permissions. Check the installed skill and matched, independent multi-month trials against the same model working alone. Keep trial material outside the distribution.
+On `feat/department-evidence`, [ten business model procedures](../references/business-models.md) and Windows temporary review recovery are packaged. [Three blind monthly comparisons](audit/2026-12-27-business-models.md) at `7dae756` and `8fba2be` scored 27/36 vs 24/36 at 4.55 times the session time. `18c780d` passed 173 focused checks after guidance refinements. Next test lower-overhead routine reviews, exact case recovery with a blocked index, and the remaining business models. Keep formal verification gates and separate trial records from the release.
 
 ## Proactive questions and competitor research
 

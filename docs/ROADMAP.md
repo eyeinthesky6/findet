@@ -2,7 +2,7 @@
 
 ## Discover how the company works
 
-On `feat/department-evidence` from `ad814a2`, start with the underlying activity and private evidence. Reuse departmental expertise, company mappings, research, notes, journals and controls. Extract general comparisons from the ten activity guides and retain each as optional depth. Test a saved profile, changed terms, contrary evidence and follow-through on unseen businesses against the frozen skill and AI alone. Keep records and scoring outside the release. Defer removal of any existing procedure until parity is demonstrated.
+On `feat/department-evidence`, [36 blind monthly reviews](audit/2026-12-27-business-discovery.md) scored 39/48 for business discovery at `fa45bdb`, 42/48 for prior FinDet at `ad814a2` and 39/48 for AI alone. All approaches retrieved earlier work. `0a59823` clarified ambiguous settlements and when to use the preserved specialist examples. Next test this revision on larger records with changed terms, partial history and permitted live research. Measure cost and decision quality before removing any capability.
 
 ## Routine reviews and restart
 

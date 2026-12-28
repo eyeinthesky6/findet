@@ -155,7 +155,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [vendors.py](../scripts/checks/vendors.py) | 877 | `bank_change_approval_date` | Check | Check vendor identity and shared beneficiary details before escalating a possible diversion. |
 | [working_capital.py](../scripts/checks/working_capital.py) | 217 | `Amount` | Check | Compare dated balances and terms so conflicting definitions cannot silently change a liquidity conclusion. |
 
-## Simulators and graders (16)
+## Simulators and graders (17)
 
 | Source | Lines | Example symbol | Use | Reason to retain |
 | --- | ---: | --- | --- | --- |
@@ -171,6 +171,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [owner_records.py](../eval/owner_records.py) | 134 | `prepare` | Dev | Create fictional records to test ordinary first use without exposing a company. |
 | [paired_inquiry.py](../eval/paired_inquiry.py) | 120 | `prompts` | Dev | Compare decisions under controlled evidence changes to isolate the effect of one fact. |
 | [replay_india.py](../eval/replay_india.py) | 152 | `require` | Dev | Repeat country-specific examples on fixed public or synthetic inputs. |
+| [replay_money.py](../eval/replay_money.py) | 105 | `stage` | Dev | Release one invented report or prompt at a time and verify unchanged records before a follow-up. |
 | [role_runs.py](../eval/role_runs.py) | 98 | `exercise` | Dev | Exercise one installed department at a time so a strong CFO answer cannot hide a weak specialist. |
 | [run_blind_eval.py](../eval/run_blind_eval.py) | 1,157 | `run_evaluation` | Dev | Keep expected answers on the grader side of the blind evaluation boundary. |
 | [season_harness.py](../eval/season_harness.py) | 429 | `Season` | Dev | Test continuity across simulated business episodes. |

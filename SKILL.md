@@ -31,6 +31,8 @@ Test the most consequential unasked question. For a broad review scan the role n
 
 ## Answer an ordinary question
 
+For a bill or possible saving, [check what was owed and what came back](references/routine-review.md#check-a-charge-or-saving). Start with the record supplied. If the evidence clears the charge, say so.
+
 Use sufficient facts directly. A single fact needs its source and calculation. No setup for a self-contained question. Before advising, compare the agreement, amendments and correspondence. If a proposal may already bind the owner, show the economics separately, state what conflicts, check acceptance and cancellation terms and give a safe next step for each interpretation. A disputed log alone cannot settle acceptance. Verify the executed terms and authority before recommending cancellation, even if a fee looks cheaper. For advice distinguish cash, incremental demand, return and authority. Compare the original and alternative against the binding limit. Use [dated calculations](references/department-analysis.md#decision-calculations) or checked equivalent work when timing matters.
 
 ## Choose the starting point

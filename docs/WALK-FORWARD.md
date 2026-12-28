@@ -35,6 +35,8 @@ For external evidence, require a dated primary edition or verifiable archive, th
 
 ## Reuse the evaluation tools
 
+For a short one-report trial, [stage the money decisions](../eval/money_decisions/README.md) one cutoff at a time. Keep the keys, prior results and this repository outside the analyst's accessible workspace.
+
 For a small trial, keep the existing staged folders and frozen responses. Run [the comparison queries](../eval/point_in_time.sql) in the **evaluator's** private, in-memory DuckDB connection. Never attach this database to an agent or put outcomes or grading keys in a skill package. No new founder dependency. Use the optional DuckDB environment for the [executable example](../tests/test_point_in_time.py) with `python -B -m pytest -q tests/test_point_in_time.py`. A skip means DuckDB was absent.
 
 1. Load the SQL once. Populate `review_dates` with each business's actual cutoff instants converted to UTC. [DuckDB date series](https://duckdb.org/docs/current/sql/functions/timestamp) can generate a regular calendar. Group transactions by review date before splitting periods.

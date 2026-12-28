@@ -1,5 +1,11 @@
 # Execution plan and gates
 
+## Money decisions from one report
+
+The [product vision](VISION.md) starts with one bill. The first increment on `feat/department-evidence` builds on `877851a`. It reuses payables, the dated cash ladder and the outcome ledger. The skill checks whether a charge was owed and distinguishes money back from unused credit. Keep the [replay and scoring keys](../eval/money_decisions/README.md) in development only. No migration or new service. Next, check a real bill with permission and follow the same reference through the next statement.
+
+On `feat/department-evidence`, [three exploratory exercises](audit/2026-12-28-money-decisions.md) from `bb88006` through `f6b6ed7` found useful cash and contract decisions with FinDet and files alone. No advantage established yet. Reuse the [existing tools and private review](MONEY-MOVEMENT-PILOT.md) for one Indian founder with a commitment due before collections. Compare the owner's original plan and the same model without FinDet, then check the result after a fresh start. Use the [one-month scorecard](MONEY-PILOT-SCORECARD.md) before expanding integrations or industry coverage. Keep the [three-period acceptance work](https://github.com/eyeinthesky6/findet/issues/58) separate.
+
 ## Incomplete evidence and interrupted reviews
 
 On `feat/department-evidence`, [seven synthetic sessions](audit/2026-12-27-interrupted-reviews.md) exercised `c6a02a5`, `1c711c1` and the installed `73a4398` (rc.7). PDF retries now check location, content and settings. The skill holds provisional payments until the full history is reconciled. Next check whether the brief reply consistently retains the exact coverage gap, payee verification and approval conditions already present in the handoff. Keep any human trial supervised and all evaluation data outside the skill.

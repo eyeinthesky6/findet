@@ -16,6 +16,14 @@ Use [one FinDet skill](#install-findet) for quick questions, specialist reviews 
 
 Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.
 
+**Am I paying twice for anything?** Try one redacted supplier bill or a recent payments report. Keep dates, amounts and consistent references visible. Use only information you can share with your AI provider.
+
+> Find one charge worth checking before I pay again. Could it already be covered? Show me why, what could explain it and the one record that would settle it. If nothing stands out, say what you checked. Keep this private and take no action.
+
+A repeated bill can still mean a single payment. [Check what actually came back or stayed unspent](docs/FOUNDER-TRIAL.md#did-we-get-any-money-back).
+
+For a broader review, try this question.
+
 > How is my business doing? Start with the finance records I've authorized and tell me what I should do next.
 
 You can also ask a narrower question, such as “Which customer receipts reached the bank?” FinDet starts with the available evidence and asks for the next record or decision only when it would change the answer. [Finance roles and workstreams](playbooks/finance-department.md)

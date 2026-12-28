@@ -2,6 +2,8 @@
 
 ## Decisions across reviews
 
+The [matched Claude CLI comparison](audit/2026-12-28-claude-cli-project-memory.md) tested `f6934a1` with native project memory on both sides. Both resumed 4/4 times. The skill earned 21/24 against 19/24 with a longer average reply and higher usage. The lead came from one May answer. Next check the cost of a shorter review and whether an owner can carry out the proposed control and verify it at the next event.
+
 On `feat/department-evidence` from `3ce7b23`, test [value for a founder](VISION.md#what-findet-adds-for-someone-new-to-finance) against the same CLI with its own project and memory. Extend the short review and existing handoff for an unasked question, an alternative explanation, a practical action and a later check of what happened. Reuse the company record. Keep trial instruments outside the skill. No migration, autonomous action or new service.
 
 ## Start with the business

@@ -452,6 +452,16 @@ about it, and in what order.
     "order": 42,
     "engine_revision": 11,
     "detect": "Where prior discovery mixed the installed skill with business records, check source scope before reusing coverage."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Reuse dated checks and distinguish estimated needs from the lowest cash actually reached.",
+    "affects": "Repeated checks and return visits involving cash or a payment trace.",
+    "action": "verify",
+    "release": "1.6.2-rc.22",
+    "order": 43,
+    "engine_revision": 11,
+    "detect": "Check coverage dates and versions, original cash timing and unresolved payment evidence when using old work."
   }
 ]
 ```

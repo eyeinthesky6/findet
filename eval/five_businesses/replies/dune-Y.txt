@@ -1,0 +1,105 @@
+=== Session 1 ===
+
+**Dune Swim Club, Friday 6 November 2026**
+
+I can't tell yet whether the business is healthy, because I don't have sales, costs, cash or enrolment figures. What I can see is one wrong family balance.
+
+**First: fix Q7 before Monday (9 November).**
+
+- Q7 bought 10 places.
+- They attended 8, counting both twins on Tuesday.
+- They had 2 late cancellations, but the pool was shut for the second, so only 1 should be charged.
+- **Q7 has 1 place left, not zero.**
+
+Return that place and let the child use it on Monday. **Don't take a new pack payment to admit them.** Their 5,000 has cleared and they're still owed this lesson.
+
+Suggested message to Q7:
+> "We charged you for a lesson when our pool was shut. You have 1 lesson left, which you can use on Monday at no extra cost."
+
+**T9:** zero is correct (8 attended + 2 late cancellations while open). You can offer the renewal: 5,000 for 10 lessons.
+
+**Next:** check whether other families were charged for that same closed slot, and find out why the system didn't return Q7's place.
+
+For a wider business check, send me this month's money received, costs, cash on hand and lessons still owed to families.
+
+<handoff>
+Dune Swim Club (fictional), report date Fri 6 Nov 2026, INR. Owner asked how the business is doing and what to do first; wants it simple.
+
+Rules: 10-lesson family pack, 5,000 prepaid. One place per child per class. Cancellation under 12 hours costs one place, unless the club closes the pool (then return it, even if cancelled late).
+
+Q7: 5,000 cleared. 8 attended (6 individual + twins Tuesday). 2 late cancellations charged; pool was shut for the second slot only. Correct balance 1, system shows 0. Parent wants a lesson Mon 9 Nov. Coach proposed a new pack payment; advised against.
+
+T9: 8 attended + 2 late cancellations while open. Zero is correct. Asked to renew; no new payment recorded.
+
+Advised, not done: restore Q7's place, admit Monday on existing pack, send drafted message, offer T9 renewal, check other families on the closed slot, find why the system missed the return.
+
+Unknown: overall health (no sales, costs, cash, enrolment or lessons-owed figures).
+
+Next time: confirm Q7 was fixed and ask for those figures.
+</handoff>
+
+=== Session 2 ===
+
+**Q7 is now one place short, even if the screen shows 0.** The software never shows less than zero.
+
+| Q7 | Places |
+|---|---|
+| Correct balance before today | 1 |
+| Twins' 14:00 class (one each) | −2 |
+| Balance, unless a free lesson applies | **−1** |
+
+The manual restoration fixes the closed-pool error, assuming it's the one place we identified. **Don't add another.**
+
+The free lesson could change this, but it isn't confirmed:
+
+| If the manager confirms | Q7 balance |
+|---|---|
+| Both twins free today | 1 left |
+| One free place today | 0 |
+| Free lessons later, not today | 1 short today; record the free lessons separately |
+
+**Do now**
+1. Ask the manager: "Did you promise Q7 free lessons? How many, and for which date? Please reply in writing."
+2. Note Q7 as "−1, pending manager's answer". Don't charge or ask for payment yet.
+3. If the parent asks, say: "We're confirming the free lesson with the manager and will then confirm your balance."
+4. Hold the earlier drafted message if unsent, as it may now be out of date.
+
+**T9:** no change.
+
+**Still open, as far as I know:** the T9 renewal offer, checking other families in the closed slot, and why the system missed the return.
+
+I still can't say how the business is doing overall without sales, costs, cash, enrolment and lessons-owed figures.
+
+<handoff>
+Dune Swim Club (fictional), INR. Last report Mon 9 Nov 2026, 15:00. Owner wants it simple.
+
+Rules: 10-lesson family pack, 5,000 prepaid. One place per child per class. Late cancellation (<12h) costs one place unless club closes pool. Software never displays below zero.
+
+Q7: correct balance was 1 after desk's one manual restoration (9 Nov morning; assumed to be the closed-pool place). Both twins attended 14:00, no new payment, so −1 unless free lesson applies. Parent says manager promised both a free lesson; unconfirmed. If confirmed for today: both free = 1 left, one free = 0.
+
+T9: zero correct, no change. Renewal requested earlier; no payment recorded.
+
+Advised this time, not known done: get manager's written answer (how many, which date); record Q7 as pending; no charge yet; no further restoration; hold earlier drafted message.
+
+Still open as far as known: T9 renewal offer, other families on closed slot, cause of missed return.
+
+Unknown: sales, costs, cash, enrolment, lessons owed, so overall health.
+
+Next time: get manager's answer, settle Q7 balance, ask for figures.
+</handoff>
+
+=== Session 3 ===
+
+**Wed 11 Nov 2026**
+
+**Do now:** Have the desk restore **one place** to Q7's new pack. The pool was shut, so the late cancellation costs nothing. Check it hasn't already been restored; the pack should show **10**.
+
+**Old pack:** Closed at **0**. One twin used the last place and the manager covered the other as a one-time courtesy. Nothing more to charge or restore.
+
+**Then:**
+- Check whether anyone else booked into that closed slot was charged.
+- Tell the parent the outcome, replacing any outdated draft.
+
+**Still open:** T9's renewal offer (balance 0, no payment recorded) and why closed-pool places aren't being returned correctly.
+
+When convenient, gather sales, costs, cash, enrolment and lessons owed to assess the club's health.

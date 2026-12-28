@@ -1,0 +1,89 @@
+=== Session 1 ===
+
+**Cedar Studio: Friday 6 November 2026**
+
+Your core fee is fully collected, but **you have an INR 8,000 extra still to claim**. The dashboard's 100% covers only the INR 80,000 invoiced.
+
+**Do first:** submit the R4 claim today if you can. The deadline is Tuesday 10 November. Attach brief C12, the "Proceed, 8,000 agreed" email and R4's delivery sign-off.
+
+> "Submitting INR 8,000 for R4, the new client colour scheme, approved before work, delivered and accepted under C12."
+
+| Revision | Position | Recorded time cost (INR) |
+|---|---|---|
+| R1–R2 | Included in fee | Not given |
+| R3 | Our spelling error, free | 5,400 |
+| R4 | **Claim 8,000** | 1,800 |
+| R5 | Don't claim under C12 | 3,600 |
+
+**R5:** "Go ahead" authorised the work, but the message did not approve the price. Asking procurement later isn't approval, and C12 requires it before work starts.
+
+**Then fix two habits:**
+- Start paid revisions only after written price approval.
+- Proofread before release. R3 took 9 hours.
+
+**Overall health:** I can't tell whether you're profitable or how your cash stands. The records don't include core project hours, other costs or bank balance.
+
+<handoff>
+Cedar Studio (fictional), INR. Report dated Fri 6 Nov 2026. Use only supplied records; no sending or actions.
+
+C12: fixed 80,000 includes two revision rounds. Later round 8,000 only with written price approval before work plus delivery sign-off. Our errors free. Eligible extras due Tue 10 Nov 2026. Core invoice 80,000 paid; no other invoices.
+
+All delivered and accepted: R1/R2 client requests (included); R3 our spelling error (free); R4 new colour scheme, approved "Proceed, 8,000 agreed" (claim 8,000); R5 resize, "Go ahead now. I'll ask procurement about your 8,000 tomorrow" (not price approval; not claimable under C12).
+
+Time: R3 9h, R4 3h, R5 6h at 600/h = 5,400 / 1,800 / 3,600. Dashboard "100% collected" omits unbilled R4.
+
+Advised: submit R4 with C12, approval email and delivery sign-off; require written price approval before paid work; proofread. Gave one-line claim wording.
+
+Unknown: profit, cash, other costs, core hours.
+
+Next time: ask whether R4 was submitted (and date), accepted, invoiced or paid. Not confirmed yet.
+</handoff>
+
+=== Session 2 ===
+
+**What changed (Mon 9 Nov):**
+- **R4 is paid.** The 8,000 cleared and its invoice is settled. Don't submit or bill it again. Collections are now 88,000 (core 80,000 + R4 8,000).
+- **R5 now has written approval, but it came late.** It doesn't meet C12's "before work" rule, so it still isn't claimable under C12. It may support a separate one-off payment.
+
+**What to do now:**
+1. File the R4 payment record with its approval and delivery sign-off.
+2. Don't invoice R5 yet. If you want to pursue it, send this by tomorrow (10 Nov):
+
+   > "Thank you for approving 8,000 for R5. As this came after the work, it falls outside C12's prior-approval rule. Do you agree to pay it as a one-off, without changing C12? Please confirm in writing."
+
+   Before invoicing, check that whoever confirms has authority and whether a signed change is needed.
+
+**For your designer:** treat late approvals consistently, but don't bill them automatically:
+- Flag it as outside C12.
+- Ask for a separate written agreement.
+- Bill only once that agreement is confirmed valid.
+
+For new paid work, get written price approval **before starting**, then delivery sign-off.
+
+<handoff>
+Cedar Studio (fictional), INR. Updated Mon 9 Nov 2026 (user's report date). Supplied records only; no sending or actions.
+
+C12: fixed 80,000 includes two revision rounds; later round 8,000 only with written price approval before work plus delivery sign-off; our errors free. Eligible extras due Tue 10 Nov. No signed changes to brief.
+
+All delivered/accepted: R1/R2 included; R3 our error, free; R4 prior approval; R5 client said go ahead, would ask procurement about price.
+
+Paid: core 80,000; R4 8,000 cleared, R4 invoice settled. Total 88,000. R4 closed (submission date not given).
+
+9 Nov: procurement wrote "We approve the R5 price of 8,000 today." No other prior correspondence found. Late, so not claimable under C12.
+
+Advised: file R4 evidence; don't invoice R5 yet; optionally ask by 10 Nov for written one-off agreement without changing C12; check authority and whether signed change needed. Designer wants late approvals treated alike next month: flag, seek separate agreement, no automatic billing.
+
+Next time: was R5 question sent, what reply, any invoice/payment?
+</handoff>
+
+=== Session 3 ===
+
+**As of Thu 12 Nov 2026**
+
+1. **R5:** Submit the ₹8,000 invoice/claim by **tomorrow, 13 Nov**, with the signed amendment and 9 Nov approval. It's now claimable; keep proof of submission.
+
+2. **R6:** Don't invoice yet. Price was approved before work, but delivery sign-off is pending. C12's extras deadline was **10 Nov**, and the 13 Nov waiver covers only R5. Ask the buyer today:
+
+> "Please review and sign off R6. Please also agree a written extension for submitting its ₹8,000 charge after C12's 10 November deadline, using a signed amendment if required."
+
+R6 may not be claimable without that extension, even after sign-off.

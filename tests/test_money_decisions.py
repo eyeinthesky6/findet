@@ -1,6 +1,7 @@
 """Development-only integrity, release order and independent financial expectations."""
 from __future__ import annotations
 
+import csv
 import sys
 from collections import Counter
 from pathlib import Path
@@ -118,3 +119,39 @@ def test_company_intake_keeps_the_first_review_blind_and_preserves_its_note(tmp_
     assert {p.name for p in records.iterdir()} == {"shop.md", "terms.md"}
     assert "Q17" in (records / "terms.md").read_text(encoding="utf-8")
     replay.verify(folder, "terms")
+
+
+def test_five_businesses_have_separate_replies_and_complete_handoffs() -> None:
+    trial = ROOT / "eval" / "five_businesses"
+    replies = trial / "replies"
+    cases = ("acorn", "basil", "cedar", "dune", "ember")
+    with (replies / "usage.txt").open(encoding="utf-8", newline="") as src:
+        usage = list(csv.DictReader(src))
+    assert len(usage) == 39
+    assert len({(r["business"], r["label"], r["session"]) for r in usage}) == len(usage)
+    third = (trial / "third.txt").read_text(encoding="utf-8").split("\n\n---\n\n")
+    for case, update in zip(cases, third, strict=True):
+        first, second = (trial / f"{case}.md").read_text(encoding="utf-8").split("\n\n---\n\n")
+        assert all(block.lower().startswith(case) for block in (first, second, update))
+        conditions = set()
+        for label in ("X", "Y"):
+            rows = [r for r in usage if r["business"] == case and r["label"] == label]
+            assert [r["session"] for r in rows] == ["1", "2", "3"]
+            assert len({r["condition"] for r in rows}) == 1
+            conditions.add(rows[0]["condition"])
+            record = (replies / f"{case}-{label}.txt").read_text(encoding="utf-8")
+            _, one, two, three = record.split("=== Session ")
+            for part in (one, two):
+                assert part.count("<handoff>") == part.count("</handoff>") == 1
+                assert part.split("<handoff>")[1].split("</handoff>")[0].strip()
+            assert three.startswith("3 ===") and "<handoff>" not in three
+        assert conditions == {"plain", "findet"}
+    for row in usage:
+        if row["business"] in cases:
+            continue
+        label = row["label"]
+        file = "probe.txt" if row["business"] == "cedar-probe" else f"repeat-{label[0]}.txt"
+        assert f"=== {label} ===" in (replies / file).read_text(encoding="utf-8")
+    dev = {p.relative_to(ROOT).as_posix() for p in trial.rglob("*") if p.is_file()}
+    dev.add("docs/audit/2026-12-28-five-businesses.md")
+    assert dev.isdisjoint(skill_package.runtime_names([*skill_package.local_names(ROOT), *dev]))

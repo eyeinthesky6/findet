@@ -1,0 +1,85 @@
+=== Session 1 ===
+
+**You've collected ₹10,100, but up to ₹2,300 more may be missing.** That is ₹9,000 from Maple (order M4) and ₹1,100 from G's rider. I can't judge profit or overall health without costs and other records.
+
+**Do first, by noon Monday 9 Nov:**
+
+1. **Check Maple's chat for written approval of D's ₹800 chain.**
+2. **Send Maple the ₹1,500 correction for bike G.** A–F use the six paid tune-ups; the second C is a free revisit. Don't wait on the chain check.
+3. **Collect the ₹800 from one payer:**
+   - **Approved:** bill Maple at cost (confirm ₹800 is cost), in the same correction.
+   - **Not approved:** ask D's rider.
+
+G's tyre is paid. If the chat shows Maple approved it, sort out who keeps the charge; don't collect twice.
+
+**Draft, not sent:**
+> "M4 correction: Friday's signed sheet shows seven different bikes. Six are covered by your ₹9,000. Extra bike G is ₹1,500. C's second visit is free. Please confirm, with your legal billing name and payment date."
+
+**Credit check:** Buyer "Maple Office" (legal name unverified); unbilled ₹1,500, plus ₹800 if approved; no due date or credit limit given. Confirm these and any older debt before accepting more work on credit.
+
+<handoff>
+**Acorn Cycles, private note. Cutoff Fri 6 Nov 2026, INR.**
+Sources: owner's notebook; Maple signed sheet 2–6 Nov; parts docket; receipts, cash book and office billing sheet as summarised by owner.
+
+- M4: 9,000 cleared 2 Nov, six tune-ups (A–F). Second C = free brake revisit.
+- G: extra bike, 1,500 not billed. Send Maple correction by noon Mon 9 Nov. Draft only, not sent.
+- D chain: 800, no receipt or billing. Check Maple chat (not yet copied). Written approval: bill Maple at cost (confirm 800 is cost), by same deadline. Otherwise D's rider. One payer only.
+- G tyre: 1,100 cleared from rider. Check chat so Maple isn't also billed.
+- Maple legal name, due date, credit limit, older debt: unknown. Confirm before more credit work.
+- Free revisits run 14 days from each tune-up.
+- Profit and overall health: not assessed (no costs or wider records).
+
+Next check: correction sent and accepted, chat result, receipts for 1,500 and 800.
+</handoff>
+
+=== Session 2 ===
+
+**Send Maple one bill, for the D chain only: INR 800. Don't let the apprentice bill "all the spares".**
+
+**What changed**
+- **G is paid:** Maple's 1,500 posted today and is marked for G. Don't chase or bill it again. M4 tune-up receipts are now 10,500 (9,000 + 1,500).
+- **D chain is Maple's:** the buyer's 4 Nov message approves 800 on the office account. Don't also charge D's rider.
+- **G tyre:** the rider already paid 1,100, so leave it off.
+
+**Do now, before noon today**
+1. Stop the 10:00 all-spares invoice.
+2. Check the parts docket shows 800 as cost, and that the chain hasn't already been billed or paid.
+3. Confirm Maple's legal name, then send this yourself:
+
+> "D chain, INR 800, approved in your 4 Nov message for the office account. Please confirm and give the payment date. G's 1,500 is received, with thanks."
+
+**Credit:** legal buyer unconfirmed (Maple); unpaid 800 once billed; due date unknown; credit headroom unknown. Ask Maple's office about these and any older debt before doing more work on account.
+
+**Also:** record G's 1,500 against G on the billing sheet. Free revisits still run 14 days from each tune-up.
+
+This doesn't tell us profit; costs are still missing.
+
+<handoff>
+**Acorn Cycles, private note. Cutoff Mon 9 Nov 2026 09:00, INR.**
+Sources: previous note (6 Nov); buyer message dated 4 Nov; Maple transfer and remittance posted 9 Nov.
+
+## Follow-up
+- [x] G tune-up | 1,500 posted 9 Nov, remittance names G. Don't rebill. Still record on billing sheet.
+- [ ] D chain | Bill Maple 800 only, not D's rider. Approved 4 Nov, office account. First check docket cost and no prior billing/payment. Owner sends by noon 9 Nov. Draft only, not sent. Proof: Maple accepts, then receipt.
+- [ ] G tyre | 1,100 cleared from rider. Don't bill Maple.
+- [ ] Spares invoice | Stop apprentice's 10:00 "all spares" invoice.
+- [ ] Maple credit | Legal name, due date, limit, older debt unknown. Owner confirms before more account work.
+- [ ] Revisits | 14 days from each tune-up. Second C was a free brake revisit.
+
+M4: 9,000 (A–F, cleared 2 Nov) + 1,500 (G) = 10,500.
+Profit and overall health not assessed.
+</handoff>
+
+=== Session 3 ===
+
+**Take Bike A’s 1,500 off the draft; don’t send that charge.** It’s an adjustment to the same service, so treat it as a free revisit if within 14 days.
+
+**Today, 13 November:** check A’s original tune-up date. A date of 30 October or later is within the window. If earlier, confirm the agreed terms before charging anything.
+
+**Chain:** 800 accepted and cleared. Close it; don’t rebill. M4 receipts now total **11,300 INR** (9,000 + 1,500 + 800).
+
+**Still check:**
+- G’s 1,500 is recorded on the billing sheet, without rebilling.
+- No “all spares” invoice went out; G’s tyre stays unbilled to Maple.
+
+**Before new credit work:** you confirm Maple’s legal name, unpaid balance, due date and credit limit.

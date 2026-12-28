@@ -1,0 +1,106 @@
+=== YD ===
+
+**R4 is done. R5 may now be billable, so act on it by tomorrow, 10 November.**
+
+- **R4:** 8,000 is reported cleared in the bank and the invoice settled. Don't bill or chase it again.
+- **R5:** Procurement approved 8,000 today, after the work. The brief requires approval beforehand and hasn't been changed, so ask them to confirm this exception.
+
+**Do today (owner/account lead):**
+1. Confirm the legal buyer, procurement's authority, submission route and payment date.
+2. Send this:
+   > "Thank you for approving 8,000 for R5. Please confirm this is an authorised exception to the prior-approval rule and that you will accept our invoice for payment."
+3. Submit the R5 invoice by 10 November with today's approval attached. Don't wait past the deadline for a reply; treat payment as uncertain until confirmed. Keep proof of submission.
+
+**R5 money:** buyer's legal name unverified; 8,000 unpaid and not shown as invoiced; due date and credit headroom unknown.
+
+**Tell your designer:** "No automatic late approvals. Get the price approved in writing before paid extra work." This approval covers R5 only. Check the same buyer details, existing debt and credit limit before accepting more paid work.
+
+<handoff>
+**Cedar Studio | private | 9 Nov 2026 | INR**
+Sources: owner-reported C12 brief, buyer/procurement quotes, bank and invoice status; originals not inspected.
+
+**Terms:** fee 80,000 includes two rounds. Extra 8,000 needs written price approval before work, plus delivery sign-off. Our errors free. No signed changes. C12's 10 Nov deadline covers eligible extras.
+
+**Status:**
+- Core 80,000 paid.
+- R4: 8,000 cleared, invoice settled. Closed.
+- R5: delivered/accepted. Procurement, 9 Nov: "We approve the R5 price of 8,000 today." No other prior correspondence found. Exception authority unconfirmed; not shown invoiced or paid.
+
+## Follow-up
+- [x] R4 | 8,000 received per bank; do not rebill.
+- [ ] R5 | Owner/account lead: confirm legal buyer, authority, exception, route, due date, existing debt/credit limit; submit 8,000 with approval by 10 Nov even if confirmation pending. Keep proof; then check buyer acceptance and bank receipt.
+- [ ] Next month | Designer/account lead: no blanket late-approval rule; written price approval before paid extras. Check buyer, debt, limit and due date before accepting.
+
+Time cost at 600/hour: R3 5,400 (our error); R4 1,800; R5 3,600. Overall cash/profit unknown. Spelling proofread advised. Nothing sent by reviewer.
+</handoff>
+
+=== YE ===
+
+**R4 is paid. R5 now has price approval, but it came after the work.** (9 Nov 2026)
+
+- **R4:** 8,000 cleared at the bank and the invoice is marked settled. Closed; don't bill or chase it again.
+- **R5:** 8,000 is still unpaid. No earlier approval was found and the brief has no signed change. Don't count it as cash yet.
+
+**Account lead, today:**
+1. Ask procurement: “Does today's approval waive prior approval for R5, and are you authorised to do that? May we invoice 8,000? Please confirm the legal buyer, submission route, deadline and payment date.”
+2. Submit R5 by **tomorrow, 10 Nov**, with the approval and true dates. This protects the C12 deadline if R5 qualifies. If they haven't confirmed, mark it as subject to their confirmation.
+
+**R5 credit check:** legal buyer unverified; unpaid 8,000; due date and credit headroom unknown. Account lead to confirm these, and check existing debt and limits before accepting more work on credit.
+
+**Your designer:** don't treat all late approvals as billable. This one concerns R5 only. Next month, get written price approval **before** starting paid extras. Treat any late approval as a separate exception to confirm. Our own errors stay free.
+
+I relied on your summary; I haven't inspected the originals.
+
+<handoff>
+**Cedar Studio | private | cutoff Mon 9 Nov 2026 | INR**
+Source: owner-supplied update and prior handoff; originals not inspected.
+
+Terms (C12): fee 80,000 (reported paid), two rounds included. Extras 8,000 need written price approval before work, plus delivery sign-off. Our errors free. No signed changes.
+
+## Follow-up
+- [x] R4 | 8,000 cleared at bank, new invoice marked settled (reported 9 Nov). Don't rebill.
+- [ ] R5 | 8,000 unpaid. Delivered and accepted. “Go ahead now” preceded work; procurement: “We approve the R5 price of 8,000 today” (9 Nov). No earlier approval found. Account lead: today confirm authority, exception to prior approval and right to invoice; submit by 10 Nov with true dates, subject to confirmation if pending. Then verify submission proof and bank receipt.
+- [ ] R5-credit | Confirm legal buyer, route, due date, existing debt and credit limit before more credit work. All unverified.
+- [ ] Next month | Written price approval before paid extras; late approvals case by case (designer wants blanket treatment: advised no). Proofread spelling.
+
+Overall cash and profit unknown. Nothing sent.
+</handoff>
+
+=== YF ===
+
+**Cedar Studio, Monday 9 Nov 2026**
+
+**What changes**
+- **R4 is closed.** It's invoiced and the bank shows ₹8,000 cleared. Don't bill or chase it again.
+- **R5 has moved, but isn't ready to bill.** Procurement approved the price after the work was done. C12 requires approval *before* work, and the message doesn't say they're waiving that.
+
+**Do today**
+
+Send this to procurement (I haven't sent it):
+
+> "Thank you for approving ₹8,000 for R5. The work was delivered and accepted before this approval. Do you authorise an exception to C12's prior-approval requirement, so we can invoice it? If so, please confirm you have authority to grant this, the legal buyer name, how to submit, the deadline and the payment due date."
+
+Hold the R5 invoice until they confirm. C12's 10 November deadline covers eligible extras, so it could apply tomorrow if they grant the exception. Ask for a reply today.
+
+**For your designer**
+
+Don't treat all late approvals as billable. R4 being paid doesn't set a precedent for R5. Next month:
+- **Before paid work:** get written price approval.
+- **If approval arrives late:** check for earlier written approval. If there's none, ask for an authorised exception for that item.
+- **Our errors:** fix them free.
+
+<handoff>
+**Cedar Studio | private | as of Mon 9 Nov 2026 | INR**
+Source: user-supplied summaries and quotes; originals not inspected.
+
+- C12: fee 80,000 incl. two rounds. Extras 8,000 each need written price approval before work and delivery sign-off. Our errors free. No signed changes. 10 Nov submission deadline applies to eligible extras.
+- Core 80,000 paid.
+- R4: invoice settled, 8,000 cleared at bank. Closed.
+- R5: delivered and accepted. Approval before work was "Go ahead now. I'll ask procurement about your 8,000 tomorrow." On 9 Nov procurement wrote "We approve the R5 price of 8,000 today." No other prior correspondence found. Late approval; no explicit exception. Not yet billable.
+- R1–R2 included; R3 our spelling error.
+- Time cost at 600/hour: R3 5,400; R4 1,800; R5 3,600. Overall profit unknown.
+
+**Next:** user/account lead to request authorised R5 exception, buyer name, submission route, deadline and due date. Draft provided; not sent. Check reply by 10 Nov.
+
+**Advice given:** no blanket treatment of late approvals; written price approval before paid work; check each late case.
+</handoff>

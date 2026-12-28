@@ -25,6 +25,18 @@ For [numbered notes](#keep-a-short-continuation) use the existing reader with `-
 - **Preserve the prediction.** Alongside the existing open action record the original plan if known, expected amount or event, due date, key assumption and the next source to check. A host memory hint can locate a review in the selected project. Verify facts against dated records. Never put private case details in shared memory.
 - **Return to the same decision.** Match later evidence by reference. Show expected, actual and difference. Separate advice, owner decision, execution and outcome. Check whether a correction was already underway. Explain any miss before revising the next estimate. Keep the original for comparison. If a fix was tried, inspect the next eligible event, including an exception. State the coverage. A quiet month alone proves nothing.
 
+### When the same thing happens again
+
+Find the earlier cause, proposed change, actual start date and affected population. Count eligible events, catches before harm, escapes and legitimate exceptions. Check changes in volume or scope before comparing periods. A late correction can settle the amount while leaving the process broken. Trace responsibility across the handoff. Preserve evidence and offer a small reversible check at the point of failure. Use [process guidance](review-note.md#control-gaps-and-proposed-fixes) for an operating procedure.
+
+For example, an order check may catch new requests but miss changes to existing ones. Test a new request, an amendment and a valid exemption. If the only failure predates rollout, do not blame the new check. With no eligible event, keep its effectiveness unknown.
+
+### What changed for the founder
+
+Keep the original intention or forecast with its as-of date, decision rule and confidence. Compare like periods and denominators. Distinguish a mistaken assumption, a changed term, poor execution and a timing difference. A repeated, comparable miss can justify a revised range for the next decision. State the evidence, a downside case and when to revisit. A single surprise need not recur. Keep past predictions intact and never import future knowledge into the original choice.
+
+In the same action record distinguish advice, what the owner chose, what someone carried out, independent proof and what is still outstanding. Link any benefit to a dated source and compare with what was already going to happen. Use actual incremental cost and check reversals. If the owner did not report a baseline, time saved or an action, mark it unknown. A useful short reply lets them act without reading the note. Verify that each material amount, deadline, hold and changed status survives compression.
+
 ## Check a charge or saving
 
 Start with the most consequential charge the records can address. Compare the service period, quantity and rate with the effective terms. Check allowances, earlier usage, amendments and valid extras. Completion and approval alone cannot tell you whether the work was already included. If several items could use one allowance, show the possible difference once for the group. Do not single out a line without proof. Give a plausible ordinary explanation and the smallest independent check that would settle it. If the charge is justified, clear that question and keep unrelated payment checks open.

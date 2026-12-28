@@ -382,6 +382,16 @@ about it, and in what order.
     "order": 35,
     "engine_revision": 11,
     "detect": "Check the original plan, dated evidence and unresolved terms before attributing an outcome. Include authorised loose notes in ordinary reviews."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep routine decisions in the entry skill and test recurring failures against actual follow-through.",
+    "affects": "Owner answers, original decision rules, forecast revisions and repeat exceptions.",
+    "action": "verify",
+    "release": "1.6.2-rc.15",
+    "order": 36,
+    "engine_revision": 11,
+    "detect": "Compare changed lines with the original decision and eligible events before claiming improvement. Preserve existing cases and dated notes."
   }
 ]
 ```

@@ -35,6 +35,8 @@ Example for a founder — “Hold the second payment. The original debit cleared
 - What was earned, what is actually available, and what comes due first? Show the lowest dated cash balance including a downside case. Identify assumptions and limits.
 - What looks suspicious? Distinguish an anomaly, exposure, confirmed loss and recovery. Give an immediate protective step and an innocent explanation to test. If untested, say why.
 
+Read the reply as the owner. Can they tell what to do today, what must wait, what could change the decision and what happened to the last action? When the evidence deadline is later than the risk, stop the risky step now. Put each reversal's reference beside its date and amount. For changed payment instructions require a fresh independent check through a previously known channel before release, even if the record has been corrected. Leave detailed calculations and department history in the authorised review.
+
 ## Findings behind the decision
 
 For a material exception explain what was expected and why, what happened, the known or likely cause and the effect. Quantify the remaining exposure after confirmed corrections. Include the strongest benign explanation and the evidence that would settle it. Recommend a feasible action with a responsible person and a follow-up date. Draft the useful next step within scope. Verify implementation and actual effect separately. Do not promise follow-up without a working authorized arrangement.

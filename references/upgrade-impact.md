@@ -372,6 +372,16 @@ about it, and in what order.
     "order": 34,
     "engine_revision": 11,
     "detect": "Compare the reply with open approvals and the full-term calculation. Check assumptions, release conditions and timing against the evidence."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Compare action with waiting and revisit the original expectation on return.",
+    "affects": "Routine owner decisions and dated handovers on file-only hosts.",
+    "action": "verify",
+    "release": "1.6.2-rc.14",
+    "order": 35,
+    "engine_revision": 11,
+    "detect": "Check the original plan, dated evidence and unresolved terms before attributing an outcome. Include authorised loose notes in ordinary reviews."
   }
 ]
 ```

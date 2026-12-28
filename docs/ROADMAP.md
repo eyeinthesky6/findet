@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Decisions across reviews
+
+On `feat/department-evidence` from `3ce7b23`, test [value for a founder](VISION.md#what-findet-adds-for-someone-new-to-finance) against the same CLI with its own project and memory. Extend the short review and existing handoff for an unasked question, an alternative explanation, a practical action and a later check of what happened. Reuse the company record. Keep trial instruments outside the skill. No migration, autonomous action or new service.
+
 ## Start with the business
 
 On `feat/department-evidence` at `08057ef` the first-use trial pointed a solo owner to files before asking what they sold. The [revised trials](audit/2026-12-28-business-intake.md) start from a description, website or the smallest existing source. Extend [business discovery](../references/business-discovery.md) through one financial check and the same private continuation. Reuse the existing permission, source, history and case procedures. No new profile store, connector, migration or automatic job. Next, try one real sale and verify whether the owner can return without explaining the business again.

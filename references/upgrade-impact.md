@@ -412,6 +412,16 @@ about it, and in what order.
     "order": 38,
     "engine_revision": 11,
     "detect": "If a prior review relied only on memory, verify the actual current records in the selected folder. Preserve the limitation in the earlier note."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Use a stable authorised project memory pointer and keep changing decisions in the private history.",
+    "affects": "Ordinary file-only reviews with host memory.",
+    "action": "verify",
+    "release": "1.6.2-rc.18",
+    "order": 39,
+    "engine_revision": 11,
+    "detect": "Read the latest verified dated note and changes. Check older open references before relying on a shorter continuation. Preserve prior work."
   }
 ]
 ```

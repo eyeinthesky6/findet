@@ -2,7 +2,7 @@
 # NOT installed by default and NOT included in `--with-doc-libs`.
 # Install ONLY with explicit user approval when scanned image-only PDFs are encountered locally:
 #   python -m pip install -r "<SKILL_DIR>/requirements-ocr-trial.txt"
-pypdfium2>=5.15.2
+pypdfium2>=5.16.0
 rapidocr-onnxruntime>=1.4.4
 pillow>=13.0.0
 # NumPy 2.5 requires Python 3.12 or newer.

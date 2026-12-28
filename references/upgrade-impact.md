@@ -482,6 +482,16 @@ about it, and in what order.
     "order": 45,
     "engine_revision": 11,
     "detect": "Check previous scope, open leads, actual methods, independent evidence and outstanding actions before carrying a recommendation forward."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Restore explicit original-reference checks and challenge alternative explanations in the installed guidance.",
+    "affects": "Continuations and reviews relying on summaries or incomplete document extraction.",
+    "action": "verify",
+    "release": "1.6.2-rc.25",
+    "order": 46,
+    "engine_revision": 11,
+    "detect": "Confirm each open item against its original reference and recheck omitted pages or rows and competing explanations."
   }
 ]
 ```

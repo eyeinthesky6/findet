@@ -10,6 +10,8 @@ The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md
 
 ## Supervised founder trial
 
+On `feat/department-evidence`, the [Claude Desktop review](audit/2026-12-27-claude-dhanvika.md) at `9c795f5` exposed a lost condition, empty task lists and conflicting company IDs. Reuse numbered notes and existing task previews, add explicit follow-up lines and first-save identity checks, then compare files alone against the installed skill through a fresh handover. Preserve old work and defer automatic matching and external action.
+
 On `feat/department-evidence`, the [supervised trial](audit/2026-12-27-supervised-trial.md) exercised `44963cf` and `c937860` in nine fresh sessions. Use the [founder guide](FOUNDER-TRIAL.md) with the updated isolated copy described above. Next confirm the owner can check the recommendation, resume with a second export and verify a real outcome. Track omitted conflicts and failed saves. Keep [dated comparisons](WALK-FORWARD.md#reuse-the-evaluation-tools) outside the skill. No external distribution, automatic actions or shared installation changes.
 
 ## Point-in-time and walk-forward reviews

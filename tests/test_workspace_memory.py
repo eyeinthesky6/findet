@@ -387,3 +387,41 @@ def test_routine_note_round_trip_and_stale_writer(tmp_path: Path, monkeypatch: p
     note(ok=False)
     note("--after", "2", "--period", "2026-06", body="invalid", ok=False)
     assert not (old.parent / "00000003.md").exists()
+
+
+def test_follow_up_survives_an_unrelated_month_and_wrong_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    def publish(company: str, revision: int, body: str, *extra: str, fails: bool = False) -> dict[str, object]:
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "workspace_memory.py"), "note", "--company-id", company,
+             "--after", str(revision), "--period", f"2026-0{revision + 1}", *extra],
+            input=body.encode(), capture_output=True,
+        )
+        assert result.returncode == (2 if fails else 0), result.stderr
+        return dict(json.loads(result.stderr if fails else result.stdout))
+
+    cmd = ("workspace_memory.py", "note", "--company-id", "north")
+    decision = "Hold T3 until EUR 9200 clears, buyer identified and terms signed by Friday. Minimum 7000."
+    items = "".join(f"- [ ] R{i} | Verify invoice {i}\n" for i in range(6))
+    first = publish("north", 0, f"## Follow-up\n- [ ] T3 | {decision}\n{items}")
+    assert first["unfinished_count"] == 7 and first["unfinished_omitted"] == 2
+    publish("north", 1, "## Follow-up\n- [x] R0 | Receipt 78\n- [ ] R1 | " + "a" * 300)
+    publish("north", 2, "Other work.\n- [x] T3 | Not an explicit follow-up section.")
+    pending = _run(*cmd, "--open")
+    assert pending["unfinished_count"] == 6 and not pending["unfinished_omitted"]
+    tasks = {t["task"]: t for t in pending["tasks"]}
+    assert "R0" not in tasks and len(tasks["R1"]["result"]) == 300
+    assert tasks["T3"]["result"] == decision and tasks["T3"]["revision"] == 1
+    assert decision in Path(tasks["T3"]["file"]).read_text(encoding="utf8")
+    assert _run(*cmd)["tasks"][0]["truncated"]
+    assert _run("finance_operations.py", "next", "--brief", "--company-id", "north",
+                "--with-notes")["workspace_memory"]["earlier_notes"]["unfinished_count"] == 6
+    other = _run(*cmd[:-1], "north-ltd")
+    assert other["identity_check"] and not other["tasks"] and "summary_file" not in other
+    assert "existing company ID" in str(publish("north-ltd", 0, "new", fails=True)["error"])
+    assert not (tmp_path / "Finance history" / "north-ltd").exists()
+    assert publish("north-ltd", 0, "Independent firm", "--new-company")["check_summary"]
+    for invalid in ["- [ ] T3", "- [ ] T3 | open\n- [x] t3 | paid"]:
+        publish("north", 3, "## Follow-up\n" + invalid, fails=True)
+    assert _run(*cmd, "--open") == pending

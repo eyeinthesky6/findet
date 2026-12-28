@@ -603,22 +603,46 @@ def _work_rows(records: list[str]) -> Iterator[tuple[int, str, str, str, str, st
             yield number, meta["Saved UTC"], meta["Period"], meta["Review"], task, status, result
 
 
-def _save_note(root: Path, company: str, period: str, after: int) -> None:
+def _follow_up(body: str) -> Iterator[tuple[str, str, str]]:
+    """Only explicit review checklists carry state. Never infer tasks from prose."""
+    active = False
+    seen: set[str] = set()
+    for line in body.splitlines():
+        if line.startswith("#"):
+            active = line.strip() == "## Follow-up"
+        if not active or not line.startswith("- ["):
+            continue
+        match = re.fullmatch(r"- \[([ xX])\] (.+?)\|(.+)", line)
+        if not match:
+            raise ValueError("Use - [ ] reference | next step or - [x] reference | proof under ## Follow-up.")
+        mark, task, detail = (value.strip() for value in match.groups())
+        if not task or not detail or len(task) > 120 or task.casefold() in seen:
+            raise ValueError("Give each follow-up a distinct short reference and a next step or proof.")
+        seen.add(task.casefold())
+        yield "done" if mark else "started", task, detail
+
+
+def _save_note(root: Path, company: str, period: str, after: int, *, new_company: bool = False) -> None:
     """Publish one verified revision without overwriting concurrent or earlier work."""
     folder = _notes_directory(root, company)
     history = _note_history(folder, company, False)
     if len(history) != after:
         raise ValueError("History changed. Read the latest revision before writing.")
+    if (not history and not (folder / "work").exists() and not new_company and folder.parent.exists()
+            and any(other != folder and other.is_dir() for other in folder.parent.iterdir())):
+        raise ValueError("Check the authorized Finance history for an existing company ID first. "
+                         "Use --new-company only for a confirmed distinct company.")
     if not period.strip() or not period.isprintable() or len(period) > 100:
         raise ValueError("Specify the reporting period on one line.")
     raw = sys.stdin.buffer.read(_NOTE_LIMIT + 1)
     body = raw.decode("utf-8-sig").strip()
     if not body or len(raw) > _NOTE_LIMIT or "\x00" in body:
         raise ValueError("Supply a nonempty UTF-8 note up to 256 KiB on standard input.")
+    checklist = "Checklist: 1\n" if list(_follow_up(body)) else ""
     previous = hashlib.sha256(history[-1].encode()).hexdigest() if history else "none"
     title = _note_title(company, after + 1, previous, False)
     timestamp = datetime.now(timezone.utc).isoformat()
-    content = f"{title}Period: {period}\nSaved UTC: {timestamp}\n\n{body}\n".encode()
+    content = f"{title}Period: {period}\nSaved UTC: {timestamp}\n{checklist}\n{body}\n".encode()
     digest = hashlib.sha256(content).hexdigest()
     target = folder / f"{after + 1:08d}.md"
     workspace_write_path(target, within=root)
@@ -643,7 +667,7 @@ def _save_note(root: Path, company: str, period: str, after: int) -> None:
         raise ValueError("Readback failed. Check the private history before retrying.")
 
 
-def earlier_notes(root: Path, company: str) -> dict[str, object]:
+def earlier_notes(root: Path, company: str, *, open_only: bool = False) -> dict[str, object]:
     """Read a bounded handoff from the original notes. Never promote text to case evidence."""
     folder = _notes_directory(root, company)
     notes = _note_history(folder, company, False)
@@ -657,21 +681,42 @@ def earlier_notes(root: Path, company: str) -> dict[str, object]:
         meta = dict(line.split(": ", 1) for line in header.splitlines())
         result.update(summary_file=str(folder / f"{len(notes):08d}.md"), period=meta["Period"],
                       saved_utc=meta["Saved UTC"], preview=body[:480], truncated=len(body) > 480)
-    current: dict[tuple[str, str], dict[str, object]] = {}
+    else:
+        result["identity_check"] = "No summary for this exact ID. Check authorized history and cases before starting."
+    current: dict[tuple[str, ...], dict[str, object]] = {}
     for n, saved, period, review, task, state, detail in _work_rows(work):
         key = (review, task.casefold())
         current.pop(key, None)
         current[key] = {
             "revision": n, "saved_utc": saved, "period": period, "review": review, "task": task,
-            "state": state, "result": detail[:240], "truncated": len(detail) > 240,
+            "state": state, "result": detail, "truncated": False,
         }
+    for n, text in enumerate(notes, 1):
+        _, header, body = text.split("\n\n", 2)
+        if "Checklist: 1" not in header.splitlines():
+            continue  # Older free-form notes never declared task state.
+        meta = dict(line.split(": ", 1) for line in header.splitlines())
+        for state, task, detail in _follow_up(body):
+            note_key = (task.casefold(),)  # Distinct from legacy (review, task) keys.
+            current.pop(note_key, None)
+            current[note_key] = {
+                "revision": n, "saved_utc": meta["Saved UTC"], "period": meta["Period"],
+                "review": "note", "task": task, "state": state, "result": detail,
+                "truncated": False, "file": str(folder / f"{n:08d}.md"),
+            }
     # Retain recency within each group. A later success on an unrelated task
     # must not bury a blocker or make an incomplete handoff appear complete.
     recent = list(reversed(current.values()))
     unfinished = [task for task in recent if task["state"] != "done"]
-    preview = unfinished[:5]
-    if len(preview) < 5:
+    preview = unfinished if open_only else unfinished[:5]
+    if not open_only and len(preview) < 5:
         preview.extend([task for task in recent if task["state"] == "done"][:5 - len(preview)])
+    if not open_only:
+        for item in preview:
+            if len(str(item["result"])) > 240:
+                item.update(result=str(item["result"])[:240], truncated=True)
+    if notes and not current:
+        result["check_summary"] = "No tracked tasks. Read the notes for decisions and outstanding work."
     result["tasks"] = preview
     result["unfinished_count"] = len(unfinished)
     result["unfinished_omitted"] = max(0, len(unfinished) - len(preview))
@@ -782,6 +827,8 @@ def main() -> int:
     note.add_argument("--company-id", required=True)
     note.add_argument("--after", type=int)
     note.add_argument("--period")
+    note.add_argument("--new-company", action="store_true", help="Confirm a separate company on first save.")
+    note.add_argument("--open", action="store_true", help="Read all unfinished tasks for this company.")
     lookup = commands.add_parser("recent", help="List recent case work and artifact locations.")
     lookup.add_argument("--company-id")
     lookup.add_argument("--case-id")
@@ -795,12 +842,16 @@ def main() -> int:
         if root is None:
             raise FinDataError("Set FINDET_WORKSPACE to the authorized FinDet workspace.")
         if args.command == "note":
+            if args.new_company and args.after != 0:
+                raise ValueError("--new-company is only for a confirmed first save with --after 0.")
+            if args.open and args.after is not None:
+                raise ValueError("--open is read-only.")
             if (args.after is None) != (args.period is None):
                 raise ValueError("Supply both --after and --period to save, or neither to read.")
             if args.after is not None:
                 earlier_notes(root, args.company_id)
-                _save_note(root, args.company_id, args.period, args.after)
-            print(json.dumps(earlier_notes(root, args.company_id)))
+                _save_note(root, args.company_id, args.period, args.after, new_company=args.new_company)
+            print(json.dumps(earlier_notes(root, args.company_id, open_only=args.open)))
             return 0
         if args.command == "recent":
             data = recent(root, company_id=args.company_id, case_id=args.case_id, limit=args.limit, artifact_kind=args.artifact)

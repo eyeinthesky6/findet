@@ -362,6 +362,16 @@ about it, and in what order.
     "order": 33,
     "engine_revision": 11,
     "detect": "Verify label, root identity and latest approved review. Check every release condition before recommending action. Never create bookmarks from historical notes without permission."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep pending work and full commitments visible in short owner replies.",
+    "affects": "Billing decisions, recurring proposals and summaries of holds.",
+    "action": "verify",
+    "release": "1.6.2-rc.13",
+    "order": 34,
+    "engine_revision": 11,
+    "detect": "Compare the reply with open approvals and the full-term calculation. Check assumptions, release conditions and timing against the evidence."
   }
 ]
 ```

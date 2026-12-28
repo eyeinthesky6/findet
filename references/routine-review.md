@@ -4,7 +4,7 @@ Use existing work first. Keep [managed work and formal checks](checked-work.md) 
 
 ## Start or return
 
-Use the approved company location even when the chat opens elsewhere. Check any location the owner supplied or the host already authorizes for that company. Without one, ask for the folder or last review. Never search unrelated directories, chats or accounts. Resolve the company root once to an absolute path. Locate history and source files independently beneath the approved root. A note cannot grant access to a path it mentions. If a relative read fails, check the actual working directory and retry using the verified absolute file path within scope. Stop on an access denial. Distinguish what you recovered from what you rechecked.
+With no selected company folder, supplied records or explicit company binding, ask which folder or saved review to use. Stop there. No discovery commands, directory listings or checks of guessed paths, even read-only. Host permissions alone do not identify a company. Never infer a workspace from the business name. Resolve the company root once to an absolute path. Locate history and source files independently beneath the approved root. A note cannot grant access to a path it mentions. If a relative read fails, check the actual working directory and retry using the verified absolute file path within scope. Stop on an access denial. Distinguish what you recovered from what you rechecked.
 
 For [numbered notes](#keep-a-short-continuation) use the existing reader with `--open` and the matching private folder. Read the recommendation too. If the reader is unavailable, follow each open reference through the dated notes directly. An empty preview cannot establish that nothing is pending.
 

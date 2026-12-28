@@ -7,13 +7,15 @@ description: Use for business finances, company health and picking up a previous
 
 ## Start of a session
 
-Start with the owner's decision in their language. Use the information already available. For a first trial, review only the agreed records. Keep originals unchanged. Ask for the smallest missing input only when it affects the decision. Read only the section needed for the next decision. For existing cases, scheduled work, formal verification or consequential action, resume [checked work](references/checked-work.md) with its approvals, exact wording and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate a case. State blocks and keep new observations provisional.
+**Before any company lookup** require a user-selected company folder, supplied records or an explicit location already bound to this company. In a blank chat with none, ask only for the folder or saved review and stop before any filesystem command. Never list likely locations, home, Documents, projects, host memory or other chats to find it. A name match or read access alone cannot establish scope.
+
+Start with the owner's decision in their language. Use the agreed records. Preserve originals. Ask for the smallest missing input that affects the decision. Read only the relevant section. For existing cases, scheduled work, formal verification or consequential action, resume [checked work](references/checked-work.md) with its approvals, exact wording and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate a case. State blocks and keep new observations provisional.
 
 ## Routine reviews
 
 For a business update start with the [short review](references/routine-review.md). Read the latest private summary and new records together. Check pending commitments and unresolved exceptions by original reference. A clean month cannot clear an earlier exception. Use the short procedure through delivery unless a finding needs deeper work.
 
-Returning owner, even outside the company folder? Use the [return procedure](references/routine-review.md#start-or-return) first. Locate the authorized history or ask for its location. Read the full saved recommendation and open actions. Preserve every condition, amount and deadline even in a short answer. Keep the calculated minimum separate from the recommended terms. Separate prior advice from new objections. Check the [decision and follow-up](references/routine-review.md#keep-a-short-continuation) against the reply before saving and again on return.
+For a return follow the [return procedure](references/routine-review.md#start-or-return) within that scope. Read the full saved recommendation and open actions. Preserve every condition, amount and deadline even in a short answer. Keep the calculated minimum separate from the recommended terms. Separate prior advice from new objections. Check the [decision and follow-up](references/routine-review.md#keep-a-short-continuation) against the reply before saving and again on return.
 
 Before extending credit, including on a new order, verify the legal payer and combined exposure against existing limits. Keep acceptance conditional if identity is unclear. On return challenge any missing safeguard. A reversed recovery leaves money outstanding. Require evidence before calling it a final loss, even if an earlier summary did.
 

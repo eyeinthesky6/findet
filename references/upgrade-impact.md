@@ -332,6 +332,16 @@ about it, and in what order.
     "order": 30,
     "engine_revision": 11,
     "detect": "Resolve the approved workspace. Compare the last decision with payer identity, combined credit exposure and final settlement evidence. Explain new safeguards separately. Preserve earlier notes."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Require an explicit company location before attempting discovery outside a selected workspace.",
+    "affects": "Handoffs where the agent inferred the company folder from a name.",
+    "action": "verify",
+    "release": "1.6.2-rc.10",
+    "order": 31,
+    "engine_revision": 11,
+    "detect": "Confirm the approved root, identity, cutoff and latest review. Ask for a location when none was supplied or bound. Recheck any decision based on a different copy."
   }
 ]
 ```

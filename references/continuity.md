@@ -2,7 +2,7 @@
 
 For a specific test, see [Memory and safeguards](tests-continuity.md).
 
-When the owner returns, start with the decision they need today. An isolated fact needs only its source and calculation. A review that spans sessions needs a reliable record of what happened. Check the authorized workspace before asking the owner to repeat anything.
+When the owner returns, start with the decision they need today. An isolated fact needs only its source and calculation. A review that spans sessions needs a reliable record of what happened. Within a selected or explicitly bound workspace, check existing records before asking the owner to repeat anything. Without that location or supplied evidence, ask for the folder or last review before any lookup. Never scan for a company by name.
 
 When resuming a company review, recover [how the company works](business-discovery.md#remember-what-matters) from the same record. Revalidate changed terms before reusing prior calculations. Keep earlier evidence and decisions with their effective periods.
 

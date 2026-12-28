@@ -502,6 +502,16 @@ about it, and in what order.
     "order": 47,
     "engine_revision": 11,
     "detect": "Check evidence of the supplier comparison for mapped debits and verify changed payment destinations independently."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Start a review from authorized records even when the owner supplies no question.",
+    "affects": "First reviews that paused for a question despite having usable records.",
+    "action": "verify",
+    "release": "1.6.2-rc.27",
+    "order": 48,
+    "engine_revision": 11,
+    "detect": "Check whether the review started from the available evidence and follow up on material gaps left unexamined."
   }
 ]
 ```

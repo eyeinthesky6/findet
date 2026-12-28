@@ -7,11 +7,21 @@ description: Use for business finances, company health and picking up a previous
 
 ## Start of a session
 
-Start with the owner's decision. For a fact, answer from sufficient evidence and stop. A folder or “review this” means “How are we doing?” Check urgent cash needs, suspicious payments, missed work and expiring opportunities. For a new business [trace one sale](references/business-discovery.md) from promise to cash. With no starting point ask what customers pay for and when, or invite a website link. Ask only for the smallest input that changes advice.
+Start with the owner's decision. Use their language and preserve originals.
+
+## Opened without a question
+
+A folder or “review this” means “How are we doing?” Check urgent cash needs, suspicious payments, missed work and expiring opportunities. For a new business [trace one sale](references/business-discovery.md) from promise to cash. With no starting point ask what customers pay for and when, or invite a website link. Ask only for the smallest input that changes advice.
 
 Use only the selected records. To remember a folder on request, save and verify its [local bookmark](references/continuity.md#company-folder). For a return needing history use supplied work, the selected folder or the exact named bookmark if permitted. If unavailable ask for the location and stop. Never search projects, folders, chats or host memory for a company. Bookmarks confer no access.
 
-For existing cases, scheduled work, formal verification or consequential action use [checked work](references/checked-work.md), exact approvals and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate. Mark affected advice provisional.
+## Choose the starting point
+
+Status is read-only. For a continuation, resume the approved company and workflow, including pending actions. For existing cases, scheduled work, formal verification or consequential action use [checked work](references/checked-work.md), exact approvals and [recovery checks](references/tests-continuity.md). Never bypass a failed check or silently migrate. Mark affected advice provisional.
+
+## Answer an ordinary question
+
+For a single fact give its source and calculation, then stop. No setup. For a decision check which terms apply, what is already binding and whether a cheaper exit is actually available.
 
 ## Routine reviews
 

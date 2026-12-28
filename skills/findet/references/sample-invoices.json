@@ -1,0 +1,18 @@
+[
+  {
+    "invoice_id": "INV-001",
+    "invoice_no": "BILL-123",
+    "vendor_id": "V-001",
+    "date": "2026-04-02",
+    "amount": "1000.00",
+    "currency": "INR"
+  },
+  {
+    "invoice_id": "INV-002",
+    "invoice_no": "BILL-123",
+    "vendor_id": "V-001",
+    "date": "2026-04-02",
+    "amount": "1000.00",
+    "currency": "INR"
+  }
+]

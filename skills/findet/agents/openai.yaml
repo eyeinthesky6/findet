@@ -1,0 +1,4 @@
+interface:
+  display_name: "FinDet — Virtual Finance Department"
+  short_description: "Find missed revenue, cash risks and practical actions"
+  default_prompt: "Use $findet to review my company's finances. Start from my existing records. Tell me what I may have missed, what it means and what I can do about it."

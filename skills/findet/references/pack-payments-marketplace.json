@@ -1,0 +1,35 @@
+{
+  "schema": "findet-review/v1",
+  "id": "payments-marketplace",
+  "version": 1,
+  "license": "MIT",
+  "source": "https://razorpay.com/docs/api/settlements/fetch-recon/",
+  "workflow": "payments",
+  "tests": [
+    {
+      "id": "net_payout",
+      "role": "commercial",
+      "module": "marketplace",
+      "records": [
+        "orders",
+        "settlements"
+      ],
+      "question": "Do the order proceeds agree with the platform payout?",
+      "compare": "Use one batch ID and currency. Confirm units, fee and refund signs and handle reserves, taxes and adjustments separately. Run the native comparison only when gross less returns and fees is the complete basis.",
+      "ordinary": "Refunds, a deferred reserve or fee tax may appear in a later batch."
+    },
+    {
+      "id": "bank_trace",
+      "role": "treasury",
+      "module": null,
+      "records": [
+        "settlements",
+        "bank_credits",
+        "adjustments"
+      ],
+      "question": "Did the processor settlement actually reach our account?",
+      "compare": "Match payout references and UTRs to posted bank credits. Reconcile splits, reversals and adjustments. Count each exposure once across both reviews.",
+      "ordinary": "A weekend, bank lag or failed settlement with a later retry can explain a gap."
+    }
+  ]
+}

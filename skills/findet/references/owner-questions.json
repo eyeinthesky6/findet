@@ -1,0 +1,106 @@
+{
+  "liquidity": {
+    "question": "Can we make payroll and pay suppliers on time?",
+    "checks": [
+      "cash",
+      "forecast",
+      "payroll",
+      "supplier_payments",
+      "bank_to_books"
+    ],
+    "verify": "Match dated commitments to available balances and each final bank credit, including returns.",
+    "challenge": "Could restricted balances or returned credits change which payments clear?"
+  },
+  "profit-cash": {
+    "question": "Why did profit rise while cash fell?",
+    "checks": [
+      "bank_to_books",
+      "cash",
+      "controller",
+      "working_capital",
+      "asset_continuity"
+    ],
+    "verify": "Bridge opening to closing bank cash. Separate collections, inventory, tax, investment and funding. Show the unexplained residual.",
+    "challenge": "Do the movement and the profit measure cover the same entity, dates and currency?"
+  },
+  "margin": {
+    "question": "Which customers or channels are losing margin?",
+    "checks": [
+      "profitability",
+      "budget",
+      "inventory",
+      "procurement"
+    ],
+    "verify": "Reconcile to the ledger before attributing price, volume, mix, cost or allocation changes.",
+    "challenge": "Does the apparent loss survive a different allocation or change of sales mix?"
+  },
+  "collections": {
+    "question": "Whom should we follow up with first?",
+    "checks": [
+      "collections",
+      "customer_controls",
+      "working_capital"
+    ],
+    "verify": "Exclude disputes, credits and settlements before outreach. Match receipts to invoices and bank credits.",
+    "challenge": "Has the customer already paid, disputed or been credited?"
+  },
+  "supplier-release": {
+    "question": "Which supplier payments can we release?",
+    "checks": [
+      "supplier_payments",
+      "duplicate_payments",
+      "supplier_controls",
+      "vendor_controls",
+      "procurement",
+      "cash"
+    ],
+    "verify": "Check terms, acceptance, duplicates, approved beneficiary and available cash. Confirm settlement separately.",
+    "challenge": "Could a partial delivery, earlier payment or beneficiary change invalidate release?"
+  },
+  "leakage": {
+    "question": "Which charges, credits or refunds need investigation?",
+    "checks": [
+      "expense_channels",
+      "procurement",
+      "collections",
+      "duplicate_payments",
+      "forensics"
+    ],
+    "verify": "Check eligibility and reversals against signed terms. Count only matched credits or cash recovered.",
+    "challenge": "Is the charge contractually earned, reversed or already offset?"
+  },
+  "growth": {
+    "question": "Can we afford this order, investment or hire?",
+    "checks": [
+      "cash",
+      "forecast",
+      "profitability",
+      "budget",
+      "working_capital"
+    ],
+    "verify": "Compare dated cash and contribution under delayed receipts, then check actual cost and collections.",
+    "challenge": "Does the option still work if the largest receipt is delayed?"
+  },
+  "filing": {
+    "question": "What needs the adviser's attention?",
+    "checks": [
+      "purchase_gst",
+      "sales_gst",
+      "tds",
+      "controller"
+    ],
+    "verify": "Confirm applicability and deadlines with the practitioner. Retain filing and payment receipts separately.",
+    "challenge": "Does the cited rule apply to this registration and period?"
+  },
+  "controls": {
+    "question": "Which reports and controls can we rely on?",
+    "checks": [
+      "dashboard_review",
+      "operational_controls",
+      "bank_to_books",
+      "controller"
+    ],
+    "verify": "Reconcile the metric at the same cutoff. Test the next sample after an approved control change.",
+    "challenge": "Can timing or a different metric definition explain the difference?"
+  }
+}

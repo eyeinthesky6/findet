@@ -1,0 +1,36 @@
+{
+  "schema": "findet-review/v1",
+  "id": "billing-services",
+  "version": 1,
+  "license": "MIT",
+  "source": "https://docs.frappe.io/erpnext/sales-invoice-from-timesheet",
+  "workflow": "billing",
+  "tests": [
+    {
+      "id": "accepted_work",
+      "role": "commercial",
+      "module": "delivery_billing",
+      "records": [
+        "invoice_lines",
+        "goods_receipts",
+        "po_lines"
+      ],
+      "question": "Did we bill the accepted hours at the agreed rate?",
+      "compare": "For time-based work, match approved billable hours, work order lines and invoices by engagement, task, rate period and unit. Check caps, write-offs and amendments first.",
+      "ordinary": "The work may be included in a fixed fee, written off with approval or billed next period."
+    },
+    {
+      "id": "expenses",
+      "role": "commercial",
+      "module": null,
+      "records": [
+        "expense_claims",
+        "engagement_terms",
+        "expense_recharges"
+      ],
+      "question": "Did the client reimburse eligible project expenses?",
+      "compare": "Match approved reimbursable expenses to recharge lines and later credits using project and claim references. Test duplicate pass-through charges too.",
+      "ordinary": "A clause can exclude travel or bundle expenses in a milestone."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "findet-review/v1",
+  "id": "operations-manufacturing",
+  "version": 1,
+  "license": "MIT",
+  "source": "https://docs.frappe.io/erpnext/stock-entry",
+  "workflow": "operations",
+  "tests": [
+    {
+      "id": "yield",
+      "role": "controller",
+      "module": null,
+      "records": [
+        "work_orders",
+        "bom",
+        "material_issues",
+        "production_receipts",
+        "scrap_log"
+      ],
+      "question": "What explains a change in usable output or scrap?",
+      "compare": "Compare the effective bill of materials with batch issues net of returns, finished goods, work in progress, recoverable scrap and recorded process loss. Align units and mix before comparing batches.",
+      "ordinary": "An approved change in recipe, moisture loss or rework can explain a yield change."
+    },
+    {
+      "id": "scrap_transfer",
+      "role": "controls",
+      "module": "operational_controls",
+      "records": [
+        "reviews",
+        "operational_proof"
+      ],
+      "question": "Did the recorded scrap movement reach its destination?",
+      "compare": "Use the stock_movement comparison on grounded review rows with independent weighbridge or receiving records. Trace a sale separately to a buyer and bank receipt.",
+      "ordinary": "An internal transfer may be posted one shift later. Process loss need not produce saleable stock."
+    }
+  ]
+}

@@ -1,0 +1,146 @@
+{
+  "lease_authority": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent facilities reviewer",
+    "comparison": "equal",
+    "title": "Confirm authority to lease",
+    "evidence": "Obtain owner confirmation or the head lease and applicable subletting approval.",
+    "alternative": "An authorized intermediary may hold the right to lease the premises."
+  },
+  "lease_conflict_review": {
+    "function": "Procurement",
+    "flow": "Controls",
+    "owner_role": "Independent governance reviewer",
+    "comparison": "equal",
+    "title": "Review the lessor relationship",
+    "evidence": "Obtain the conflict declaration and independent approval record for the actual payee.",
+    "alternative": "A disclosed relationship may have received independent approval."
+  },
+  "lease_price": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent facilities reviewer",
+    "comparison": "benchmark",
+    "title": "Compare the all-in lease price",
+    "evidence": "Obtain a comparable firm quote or signed lease and normalize location, usable area, fit-out and lease terms.",
+    "alternative": "Fit-out, services or lease flexibility may explain a higher price."
+  },
+  "delay_deduction_recovery": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent procurement reviewer",
+    "comparison": "limit",
+    "title": "Check recovery of assessed delay deductions",
+    "evidence": "Obtain signed terms, dated acceptance, approved extensions or waivers, and settlement, credit or bank records showing recovery.",
+    "alternative": "A valid extension, independently approved waiver, an earlier deduction or a later credit may explain the difference."
+  },
+  "equipment_acceptance": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent equipment custodian",
+    "comparison": "equal",
+    "title": "Verify the equipment delivered",
+    "evidence": "Obtain independent acceptance with the installed equipment serial or agreed asset identifier.",
+    "alternative": "A documented replacement may have been approved before acceptance."
+  },
+  "equipment_cost": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent equipment custodian",
+    "comparison": "benchmark",
+    "title": "Compare buy and lease costs",
+    "evidence": "Obtain firm buy and lease terms and compare total costs over the same planned usage and term.",
+    "alternative": "An option with a higher price may include maintenance or more flexible exit terms."
+  },
+  "fuel_vehicle": {
+    "function": "Operations",
+    "flow": "Payables",
+    "owner_role": "Independent fleet reviewer",
+    "comparison": "equal",
+    "title": "Verify the vehicle that received fuel",
+    "evidence": "Match the fuel event to an independent vehicle record and the authorized vehicle roster for that time.",
+    "alternative": "An authorized temporary vehicle may have replaced the assigned vehicle."
+  },
+  "charging_vehicle": {
+    "function": "Operations",
+    "flow": "Payables",
+    "owner_role": "Independent fleet reviewer",
+    "comparison": "equal",
+    "title": "Verify the vehicle that was charged",
+    "evidence": "Match the charger session to an independent vehicle record and verify authorization at that time.",
+    "alternative": "An authorized shared charging session may explain the assignment."
+  },
+  "repair_rate": {
+    "function": "Procurement",
+    "flow": "Payables",
+    "owner_role": "Independent maintenance reviewer",
+    "comparison": "limit",
+    "title": "Check the effective repair rate",
+    "evidence": "Obtain the effective contract or approved exception for the same work, unit and tax basis.",
+    "alternative": "An approved emergency rate, warranty exclusion or scope change may explain the difference."
+  },
+  "repair_completion": {
+    "function": "Operations",
+    "flow": "Payables",
+    "owner_role": "Independent maintenance reviewer",
+    "comparison": "equal",
+    "title": "Verify repair completion",
+    "evidence": "Obtain the job card and independent asset-level acceptance or inspection record.",
+    "alternative": "The work may have been completed under another cross-referenced job card."
+  },
+  "payroll_eligibility": {
+    "function": "Payroll",
+    "flow": "Payroll payouts",
+    "owner_role": "Independent HR reviewer",
+    "comparison": "equal",
+    "title": "Verify eligibility for this payout",
+    "evidence": "Check dated HR status and approval for any final settlement, arrears or exception.",
+    "alternative": "The payout may be an approved final settlement or arrears."
+  },
+  "payroll_hours": {
+    "function": "Payroll",
+    "flow": "Payroll payouts",
+    "owner_role": "Independent HR reviewer",
+    "comparison": "limit",
+    "title": "Verify hours earned for this payout",
+    "evidence": "Obtain approved time or shift records for the same worker, pay period and hours category.",
+    "alternative": "An approved shift correction or retroactive overtime may explain the difference."
+  },
+  "payroll_rate": {
+    "function": "Payroll",
+    "flow": "Payroll payouts",
+    "owner_role": "Independent HR reviewer",
+    "comparison": "limit",
+    "title": "Verify the approved pay rate",
+    "evidence": "Obtain the dated pay approval and compare on the same pay and hours basis.",
+    "alternative": "An approved promotion, rate adjustment or arrears may explain the difference."
+  },
+  "sales_commission": {
+    "function": "Sales",
+    "flow": "Payroll payouts",
+    "owner_role": "Independent sales reviewer",
+    "comparison": "limit",
+    "title": "Verify commission earned",
+    "evidence": "Recalculate the approved incentive using eligible orders, collections and adjustments for returns.",
+    "alternative": "An approved guarantee or period adjustment may explain the difference."
+  },
+  "campaign_delivery": {
+    "function": "Marketing",
+    "flow": "Payables",
+    "owner_role": "Independent marketing reviewer",
+    "comparison": "equal",
+    "title": "Verify campaign delivery",
+    "evidence": "Locate the billed deliverable or placement in company-controlled campaign, platform or acceptance records.",
+    "alternative": "A documented alternative placement or deliverable may have been approved."
+  },
+  "stock_movement": {
+    "function": "Operations",
+    "flow": "Controls",
+    "owner_role": "Independent inventory reviewer",
+    "comparison": "equal",
+    "title": "Verify the recorded stock movement",
+    "evidence": "Match the movement to independent warehouse, carrier, customer or physical-count records.",
+    "alternative": "A timing difference or documented transfer may explain the record mismatch."
+  }
+}

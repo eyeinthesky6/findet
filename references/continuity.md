@@ -32,6 +32,7 @@ Keep a short **current summary** in the owner's language. A fresh agent must be 
 | Include when relevant | What a new session must know |
 | --- | --- |
 | Company and mandate | Entity, reporting dates, units, source locations, the original question and actual permission limits. Quote the owner’s rule with its source, date and scope. Keep inferred safeguards and recommendations separate, including when recalling old instructions. Flag any rule whose origin you cannot verify. |
+| How the business works | Carry the short [operating model](business-discovery.md#remember-what-matters) forward with its source dates. Distinguish advertised terms, owner explanations, intended procedure and observed practice. Preserve exceptions and the next check. Revisit affected decisions when the owner corrects a term. |
 | Decision | Recommendation, alternative, basis, assumptions, what the owner decided and what would change it. A proposal is not a decision. |
 | Investigation | Stable reference such as the invoice number, original date and amount, evidence locator, competing explanation, finding, corrections, amount still at risk, responsible person, next check and due date. Separate actual recovery from a promise or posting. |
 | Progress | Last verified step, unfinished work, blockers, unsent drafts and any operation whose result is uncertain. Include the exact next safe step. Keep references to substantive departmental work and dissent. |

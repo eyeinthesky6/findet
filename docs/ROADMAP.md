@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Start with the business
+
+On `feat/department-evidence` at `08057ef` the first-use trial pointed a solo owner to files before asking what they sold. The [revised trials](audit/2026-12-28-business-intake.md) start from a description, website or the smallest existing source. Extend [business discovery](../references/business-discovery.md) through one financial check and the same private continuation. Reuse the existing permission, source, history and case procedures. No new profile store, connector, migration or automatic job. Next, try one real sale and verify whether the owner can return without explaining the business again.
+
 ## Money decisions from one report
 
 The [product vision](VISION.md) starts with one bill. The first increment on `feat/department-evidence` builds on `877851a`. It reuses payables, the dated cash ladder and the outcome ledger. The skill checks whether a charge was owed and distinguishes money back from unused credit. Keep the [replay and scoring keys](../eval/money_decisions/README.md) in development only. No migration or new service. Next, check a real bill with permission and follow the same reference through the next statement.

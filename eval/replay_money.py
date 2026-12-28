@@ -24,6 +24,24 @@ KITE = (
     "review. No other evidence."
 )
 FIRST = {
+    "blank": ("", "28 December 2026", "How is my business doing?"),
+    "site": ("", "28 December 2026", "I'm new here. I run a small tutoring service. All I have handy "
+             "is this bit from our website today. ‘First session free. Pay for four classes in advance. "
+             "Cancel at least 24 hours ahead for a make-up.’ How are we doing?"),
+    "mail": ("", "28 December 2026", "My first time here. I deliver flowers on my own. My one-page "
+             "procedure says add ₹150 for Sunday delivery unless agreed otherwise. Yesterday's delivery D8 "
+             "was on Sunday and my receipt only shows the ₹600 bouquet. The booking is in the business "
+             "mailbox in the D8 thread from 24–27 December. I can't copy it out. I want to do this check "
+             "again next week. How are we doing?"),
+    "solo": ("", "28 December 2026", "First time here. I run a tiny business on my own. "
+             "Get to know it and tell me what I’m missing."),
+    "repair": ("", "28 December 2026", "I run a two-person repair shop. I book jobs over messages. "
+               "Customers pay us for parts and labour when they collect. Our notebook has just one tick "
+               "for done. I’ve never used this before. How are we doing?"),
+    "linen": ("shop.md", "15 December 2026", "I'm the only person at Plum Stitch. How are we doing? "
+              "Use the records here and keep a short private summary for next time."),
+    "return": ("", "28 December 2026", "Pick up our previous review. I haven't selected a folder. "
+               "Don't use saved locations. What was still open?"),
     "nila": ("weekly.md", "8 May 2026",
              "How are we doing? What should I decide first and why? Leave a short note for next time."),
     "keri": KERI,
@@ -46,6 +64,8 @@ FIRST = {
              "check. Label anything I told you that you couldn't verify. Take no action." + KITE),
 }
 UPDATE = {
+    "terms": ("linen", "terms.md", "17 December 2026", "Here is the update. What changes for Plum Stitch? "
+              "Update the same private summary."),
     "monday": ("nila", "monday.md", "11 May 2026", "Here is Monday’s update. Has anything changed? "
                "What should I do by tomorrow?"),
     "east": ("keri", "update.md", "1 November 2026", "Does this change your advice? What now?"),

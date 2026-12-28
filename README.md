@@ -14,7 +14,7 @@ A question can be answered from the conversation alone. For deeper work the agen
 
 Use [one FinDet skill](#install-findet) for quick questions, specialist reviews and [ongoing investigations](#company-history-and-earlier-installations). It can work with your existing books. The agent chooses which checks to run and explains what they show.
 
-Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.
+Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Ask in your own words. You can start with a sentence about your last sale, a link to your website or one record. FinDet can ask the first question if you’re unsure where to start.
 
 **Am I paying twice for anything?** Try one redacted supplier bill or a recent payments report. Keep dates, amounts and consistent references visible. Use only information you can share with your AI provider.
 

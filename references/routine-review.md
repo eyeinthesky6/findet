@@ -4,7 +4,7 @@ Use existing work first. Keep [managed work and formal checks](checked-work.md) 
 
 ## Start or return
 
-For a named return with permission to reuse its saved location, check the [exact company bookmark](continuity.md#company-folder). With no selected folder, usable binding or supplied records ask for the location and stop. No discovery commands, directory listings or checks of guessed paths, even read-only. Host permissions alone do not identify a company. Never infer a workspace from the business name. Resolve the company root once to an absolute path. Locate history and source files independently beneath the approved root. A note cannot grant access to a path it mentions. If a relative read fails, check the actual working directory and retry using the verified absolute file path within scope. Stop on an access denial. Distinguish what you recovered from what you rechecked.
+For a new review, [start small](business-discovery.md#start-small) with the supplied facts or authorised source. For a return that needs history, check the [exact company bookmark](continuity.md#company-folder) only for the named company with permission. Without a usable binding or supplied history, ask for the location or prior review and stop. If unsure whether this is a return, clarify before any lookup. No discovery commands, directory listings or checks of guessed paths, even read-only. Host permissions alone do not identify a company. Never infer a workspace from the business name. Resolve the company root once to an absolute path. Locate history and source files independently beneath the approved root. A note cannot grant access to a path it mentions. If a relative read fails, check the actual working directory and retry using the verified absolute file path within scope. Stop on an access denial. Distinguish what you recovered from what you rechecked.
 
 For [numbered notes](#keep-a-short-continuation) use the existing reader with `--open` and the matching private folder. Read the recommendation too. If the reader is unavailable, follow each open reference through the dated notes directly. An empty preview cannot establish that nothing is pending.
 
@@ -29,6 +29,8 @@ When asked what changed, trace the original reference through any adjustments. D
 When the owner asks to remember this folder, [verify its bookmark](continuity.md#company-folder) separately. A saved note alone cannot locate the company in a blank session.
 
 Write one decision per line in plain language. Use those same lines at the top of the note and in the reply. When reading older work, check the supporting detail too.
+
+When you learn how the business works, include [one line in the same note](business-discovery.md#remember-what-matters) so a new reviewer can follow a sale. Who pays for what, what costs money, and which steps mean work is finished, payment is due and cash has arrived? Keep the source, exceptions and unknowns. Update the line when the facts change.
 
 - For work split by acceptance, name both what can be billed now and what must wait, with references and amounts or units.
 - For a repeated commitment, give the result per period and across the full term on the stated assumptions. Show alternative scenarios separately. A rate that fits past results does not prove how the estimate was chosen.

@@ -24,10 +24,12 @@ def test_money_sources_and_keys_stay_out_of_runtime() -> None:
         assert replay.intact(replay.DATA, name, digest), name
     dev = {p.relative_to(ROOT).as_posix() for p in replay.DATA.rglob("*") if p.is_file()}
     dev.update({"eval/replay_money.py", "tests/test_money_decisions.py", "docs/MONEY-PILOT-SCORECARD.md",
-                "docs/MONEY-MOVEMENT-PILOT.md", "docs/audit/2026-12-28-money-decisions.md"})
+                "docs/MONEY-MOVEMENT-PILOT.md", "docs/audit/2026-12-28-money-decisions.md",
+                "docs/audit/2026-12-28-business-intake.md"})
     package = set(skill_package.runtime_names([*skill_package.local_names(ROOT), *dev]))
     assert not dev & package
-    assert {"SKILL.md", "references/routine-review.md"} <= package
+    assert {"SKILL.md", "references/routine-review.md", "references/business-discovery.md",
+            "references/continuity.md"} <= package
 
 
 def test_cash_decision_and_no_double_count_after_restart(tmp_path: Path) -> None:
@@ -94,8 +96,25 @@ def test_image_and_in_chat_trials(tmp_path: Path) -> None:
     assert "₹2 lakh" in replay.stage(folder, "mahua")
     assert (folder / "records" / "review.png").read_bytes().startswith(b"\x89PNG")
     prompts = {}
-    for step in ("wheel", "kite", "kite-short", "kite-split"):
+    for step in ("wheel", "kite", "kite-short", "kite-split", "blank", "solo", "site", "mail", "repair", "return"):
         prompts[step] = replay.stage(tmp_path / step, step)
         assert not list((tmp_path / step / "records").iterdir())
-    assert len(set(prompts.values())) == 4
+    assert len(set(prompts.values())) == len(prompts)
     assert all(prompts[step].endswith(replay.KITE) for step in prompts if step.startswith("kite"))
+
+
+def test_company_intake_keeps_the_first_review_blind_and_preserves_its_note(tmp_path: Path) -> None:
+    folder = tmp_path / "shop"
+    prompt = replay.stage(folder, "linen")
+    records = folder / "records"
+    assert {p.name for p in records.iterdir()} == {"shop.md"}
+    original = (records / "shop.md").read_bytes()
+    assert "J19" not in prompt and b"J19" not in original and b"Q17" not in original
+    note = folder / "private" / "first.md"
+    note.write_bytes(b"Check J17 before billing")
+    assert "17 December" in replay.stage(folder, "terms")
+    assert note.read_bytes() == b"Check J17 before billing"
+    assert (records / "shop.md").read_bytes() == original
+    assert {p.name for p in records.iterdir()} == {"shop.md", "terms.md"}
+    assert "Q17" in (records / "terms.md").read_text(encoding="utf-8")
+    replay.verify(folder, "terms")

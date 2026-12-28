@@ -2,6 +2,10 @@
 
 Start with one real decision. Try “Can we afford this order?” or just “How are we doing, and what am I missing?” You can stop after the answer. This supervised trial keeps recommendations in draft. You decide what happens next.
 
+**No files handy?** Describe your last sale or share a page that explains what you offer. FinDet can suggest one check that fits how you work. For example, if you mark a repair done when you put down the tools, how do you know which customers have collected and paid? A line from a notebook or an agreement can settle that question. You can hide personal details and keep your inbox private.
+
+If you want to pick up where you left off, choose a private location for a short summary. Ask FinDet to save how the business works, what it checked and what remains open. Use the same location next time. You can correct an assumption as soon as you spot it.
+
 **Only have a report?** Start with one dated page or a cropped dashboard you are allowed to share. Keep the currency, units, filters and period visible. You can hide names and account numbers. Before the review, write down what you planned to do and when you need to decide.
 
 ## Did we pay for something already included?

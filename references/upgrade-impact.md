@@ -442,6 +442,16 @@ about it, and in what order.
     "order": 41,
     "engine_revision": 11,
     "detect": "On return, recover unresolved items and verify original terms or payment coverage before relying on a summary."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Scope discovery to the supplied records and approved notes.",
+    "affects": "Folder listings during a review.",
+    "action": "verify",
+    "release": "1.6.2-rc.21",
+    "order": 42,
+    "engine_revision": 11,
+    "detect": "Where prior discovery mixed the installed skill with business records, check source scope before reusing coverage."
   }
 ]
 ```

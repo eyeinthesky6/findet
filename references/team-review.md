@@ -4,6 +4,14 @@ Use this for an individual role or a combined review. One lead owns the original
 
 For routine owner updates, follow the [short review](routine-review.md) and use only the relevant checks below. Opening a new managed case is unnecessary merely to save a summary.
 
+## Close the gaps before recommending
+
+Give a nontechnical owner a clear decision without asking them to coordinate specialists. First check the entity, period, currency, available evidence and prior work. For each material question use the [department index](capabilities.md#department-index) to choose the procedure and available program. If permitted, run the installed check on confirmed inputs or validate equivalent company work. A blocked command, missing reader or skipped row is a coverage gap. Try a safe alternative and finish independent work. Never call a manual estimate a completed program check.
+
+Maintain one record of the scope, sources, method actually used, results, reviewer challenges and unresolved issues. Include unread pages, excluded rows and material areas left unchecked. For an existing managed case use [coverage and due checks](../playbooks/finance-department.md#check-coverage-and-investigate-gaps) and the [checked workflow](checked-work.md). Continue through remaining batches. For ordinary reviews use the same evidence in the [existing handover](routine-review.md#keep-a-short-continuation) when saving is authorized. Check the saved record against the owner answer.
+
+Before the CFO recommends, have another relevant role test the strongest alternative explanation against independent evidence. Reconcile any disagreement or show how it changes the decision. Include suspicious payments separately, even when the books balance. Distinguish the amount outstanding at the bank from the amount owed to the recipient. State the owner, deadline and proof needed for each remaining action. If a material check is blocked, identify the affected conclusion as provisional. Never imply independent review when one agent performed all roles.
+
 ## Run one check or connect several
 
 Use the [department index](capabilities.md#department-index) to select a procedure, program and handoff. For each substantive assignment open the relevant role's procedure in [department reviews](department-reviews.md). If useful, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury --role strategy` lists the selected roles' challenges, procedures and tools. Pick only the roles needed. A catalog entry or planned assignment never proves a check ran.

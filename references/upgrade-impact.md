@@ -472,6 +472,16 @@ about it, and in what order.
     "order": 44,
     "engine_revision": 11,
     "detect": "Recheck both outstanding amounts, bank trace and required exceptions before repeating prior advice."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Prioritize full coverage, evidence and owner decisions on first business reviews.",
+    "affects": "Broad business reviews and handovers with incomplete coverage.",
+    "action": "verify",
+    "release": "1.6.2-rc.24",
+    "order": 45,
+    "engine_revision": 11,
+    "detect": "Check previous scope, open leads, actual methods, independent evidence and outstanding actions before carrying a recommendation forward."
   }
 ]
 ```

@@ -392,6 +392,16 @@ about it, and in what order.
     "order": 36,
     "engine_revision": 11,
     "detect": "Compare changed lines with the original decision and eligible events before claiming improvement. Preserve existing cases and dated notes."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Restore first-use and recurring review destinations in the shorter entry skill.",
+    "affects": "First reviews, single questions and read-only status requests.",
+    "action": "verify",
+    "release": "1.6.2-rc.16",
+    "order": 37,
+    "engine_revision": 11,
+    "detect": "Use the repaired entry links in place of the unshipped rc.15 draft. Verify scope before resuming work."
   }
 ]
 ```

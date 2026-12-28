@@ -322,6 +322,16 @@ about it, and in what order.
     "order": 29,
     "engine_revision": 11,
     "detect": "Match the original company ID and compare the last owner reply with its note. Preserve each prerequisite separately from calculated limits. Read older prose even with no tracked tasks. Keep the originals."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Recheck credit exposure and reversal status on return from a different folder.",
+    "affects": "Advice relying on unverified customer identity or a provisional recovery.",
+    "action": "verify",
+    "release": "1.6.2-rc.9",
+    "order": 30,
+    "engine_revision": 11,
+    "detect": "Resolve the approved workspace. Compare the last decision with payer identity, combined credit exposure and final settlement evidence. Explain new safeguards separately. Preserve earlier notes."
   }
 ]
 ```

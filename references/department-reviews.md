@@ -97,6 +97,8 @@ Deeper: `verify_checks.py match`, `verify_checks.py duplicates`, `verify_checks.
 
 ## receivables
 
+Before extending terms match the named debtor on the order to the customer record using an independent identifier. Check who signs, takes delivery and actually owes payment. Show existing balance plus committed unbilled exposure and the new unpaid amount, net of cleared allocations counted once. Compare with the approved limit and arrears policy. A cash-positive order can still fail this test. Give sales the exact release conditions and approval needed. If a similar customer could be involved, show that scenario separately until confirmed.
+
 Test completeness in both directions. Trace delivered units to billing and trace invoices back to acceptance. Roll opening outstanding balances through new invoices, applied credits, cleared allocations, reversals and write-offs. Preserve unapplied money separately. For a batch, reconcile customer receipts to processor gross, fees, reserves, refunds and bank net. A withheld reserve is still outstanding until released or written off.
 
 Give treasury amounts by credible availability date. Give commercial any delivered work excluded by the contract or still awaiting acceptance. Reopen the original item for chargebacks and distinguish a late receipt already in the bank balance from fresh cash still to come.

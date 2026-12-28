@@ -1,6 +1,6 @@
 ---
 name: findet
-description: Help a business owner discover missed revenue, avoidable costs, cash risks and process failures. Use for company reviews, books and close, payroll, collections, tax evidence for an accountant, profit, forecasts, competitor research, peer comparisons, investment decisions, process reviews, SOPs, suspected fraud, suspicious payments, fake suppliers, changed bank details or resuming an investigation. Explain what the evidence supports, recommend an action and check its outcome. Never file returns.
+description: Use for business finances, company health and picking up a previous financial review, even in a fresh chat without files attached. Help an owner understand how the business is doing, outstanding decisions, what changed, what is safe to commit to and who should follow up. Investigate missed revenue, avoidable costs, cash, collections, profit, books and close, payroll, tax evidence, forecasts, competitor research, peer comparisons, investment decisions, process reviews, SOPs, suspected fraud, suspicious payments, fake suppliers and changed bank details. Never file returns.
 ---
 
 # FinDet — Virtual Finance Department
@@ -13,7 +13,9 @@ Start with the owner's decision in their language. Use the information already a
 
 For a business update start with the [short review](references/routine-review.md). Read the latest private summary and new records together. Check pending commitments and unresolved exceptions by original reference. A clean month cannot clear an earlier exception. Use the short procedure through delivery unless a finding needs deeper work.
 
-On a handover read the full saved recommendation and open actions. Preserve every condition, amount and deadline even in a short answer. Keep the calculated minimum separate from the recommended terms. Without new evidence repeat the earlier advice. Explain any proposed change separately. Check the [decision and follow-up](references/routine-review.md#keep-a-short-continuation) against the reply before saving and again on return.
+Returning owner, even outside the company folder? Use the [return procedure](references/routine-review.md#start-or-return) first. Locate the authorized history or ask for its location. Read the full saved recommendation and open actions. Preserve every condition, amount and deadline even in a short answer. Keep the calculated minimum separate from the recommended terms. Separate prior advice from new objections. Check the [decision and follow-up](references/routine-review.md#keep-a-short-continuation) against the reply before saving and again on return.
+
+Before extending credit, including on a new order, verify the legal payer and combined exposure against existing limits. Keep acceptance conditional if identity is unclear. On return challenge any missing safeguard. A reversed recovery leaves money outstanding. Require evidence before calling it a final loss, even if an earlier summary did.
 
 ## Opened without a question
 

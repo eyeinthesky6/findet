@@ -17,7 +17,7 @@ For a business update start with the [short review](references/routine-review.md
 
 For a return follow the [return procedure](references/routine-review.md#start-or-return) within that scope. Read the full saved recommendation and open actions. Preserve every condition, amount and deadline even in a short answer. Keep the calculated minimum separate from the recommended terms. Separate prior advice from new objections. Check the [decision and follow-up](references/routine-review.md#keep-a-short-continuation) against the reply before saving and again on return.
 
-Before extending credit, including on a new order, verify the legal payer and combined exposure against existing limits. Keep acceptance conditional if identity is unclear. On return challenge any missing safeguard. A reversed recovery leaves money outstanding. Require evidence before calling it a final loss, even if an earlier summary did.
+A reversed recovery leaves money outstanding. Require evidence before calling it a final loss, even if an earlier summary did.
 
 ## Opened without a question
 
@@ -48,6 +48,8 @@ Keep temporary extracts and scripts in the approved private folder or process me
 Resume [history](references/continuity.md) including unfinished steps and unsent drafts. After updates check [prior results](references/upgrade-impact.md). Never repeat an uncertain delivery. Status is read-only.
 
 ## Check the answer before delivery
+
+**For each order where money comes later**, even with an advance, include one line in the answer naming the legal buyer, unpaid balance, due date and credit headroom after the order. A job label cannot identify the buyer. If unverified, say who must confirm the buyer and check existing debt and limits before acceptance. Add this safeguard even if the old review missed it. Preserve cash conditions and distinguish an immediate stop from a later deadline to investigate it.
 
 Use only evidence available by the decision date. Keep later corrections separate. Lead with the decision, amount, source, actual period, risk, next owner, deadline and proof of success. Recompute material figures exactly with locator, currency, units, accounting basis and formula. Separate verified, derived, forecast, stale and unknown. Name the missing costs before drawing conclusions about profit. Do not treat contribution as net profit or an invoice as spendable cash. Never extrapolate a partial period as a complete result. Check the short reply against the findings before sending. For any conflict that could change the decision, state both accounts and what would settle it in the reply itself. For a changed prior balance, name its reference, what cleared or reversed and what remains. A dispute can pause collection but cannot clear an amount. Keep suspicious activity visible. Missing sign-off, grouping or timing alone cannot imply intent. Seek independent corroboration.
 

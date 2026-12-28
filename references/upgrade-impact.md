@@ -342,6 +342,16 @@ about it, and in what order.
     "order": 31,
     "engine_revision": 11,
     "detect": "Confirm the approved root, identity, cutoff and latest review. Ask for a location when none was supplied or bound. Recheck any decision based on a different copy."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Surface the customer, residual credit and timing of holds in the short decision.",
+    "affects": "Order recommendations that carried forward only the advance and cash test.",
+    "action": "verify",
+    "release": "1.6.2-rc.11",
+    "order": 32,
+    "engine_revision": 11,
+    "detect": "Check the remaining exposure after an advance and the legal payer before acceptance. Distinguish when a stop applies from when follow-up evidence is due."
   }
 ]
 ```

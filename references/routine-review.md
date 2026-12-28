@@ -20,7 +20,7 @@ For [numbered notes](#keep-a-short-continuation) use the existing reader with `-
 
 ## Keep a short continuation
 
-Write the recommendation once in plain language at the top of the note and reuse it in the reply. Include the action or hold, exact terms, every prerequisite, deadline and approval status. List arithmetic limits and other scenarios separately. On a short handover drop background first. Never drop a condition. If the old advice is ambiguous, say so and keep commitments on hold.
+Write the recommendation once in plain language at the top of the note and reuse it in the reply. Include the action or hold, exact terms, every prerequisite, deadline and approval status. List arithmetic limits and other scenarios separately. On a short handover drop background first. Never drop a condition. State the minimum cash to retain alongside any advance. For every deal that leaves a balance after delivery, show the debtor, unpaid amount and due date. If the debtor is uncertain, put identity and combined credit approval in the acceptance conditions. Keep immediate instructions separate from later proof deadlines. If the old advice is ambiguous, say so and keep commitments on hold.
 
 In a numbered note use this exact heading and one line per action. Replace the placeholders. Keep each reference stable across periods. Use a checked box only for completed work with proof.
 

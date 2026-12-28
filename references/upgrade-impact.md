@@ -432,6 +432,16 @@ about it, and in what order.
     "order": 40,
     "engine_revision": 11,
     "detect": "If an older summary treats past status as a permanent restriction, check the original wording and resolve ambiguity before applying it."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Retrieve decision evidence selectively and record completed supplier checks.",
+    "affects": "Existing handovers missing open items, original references or check coverage.",
+    "action": "verify",
+    "release": "1.6.2-rc.20",
+    "order": 41,
+    "engine_revision": 11,
+    "detect": "On return, recover unresolved items and verify original terms or payment coverage before relying on a summary."
   }
 ]
 ```

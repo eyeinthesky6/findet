@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Can a year of reviews stay useful and affordable?
+
+On `feat/department-evidence` from `eb4908a`, reuse the latest private note as an index to original evidence. Extend the existing supplier check route and verify actual execution. Keep managed recovery and the current programs. Test two new businesses across twelve cutoffs against Claude with its own project memory. Compare original reads, decisions, follow-through, time and usage. Keep fixtures and any local test adapter outside the distribution.
+
 ## Who makes sure a financial check runs?
 
 On `feat/department-evidence`, the [Mallow trial](audit/2026-12-28-mallow.md) froze the analyst package at `8a1d70d`. The six monthly sessions invoked the skill six times and the optional program zero times. The [offline runner](../eval/close_receipt.py) independently reproduced all six supplier checks. Next test mandatory coverage and payment controls on unseen records. The experiment leaves installed workflows, cases and permissions unchanged.

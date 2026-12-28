@@ -11,6 +11,8 @@ python -B tools/build_plugin.py --version 1.6.1 --folder <empty folder>
 claude plugin validate <that folder> --strict --profile directory
 ```
 
+For a local trial keep the unpacked plugin outside the company folder. Start Claude Code from that company's project with `claude --plugin-dir <absolute-plugin-folder>`. Use one installation at a time. A project-wide file listing can otherwise include the whole skill. In the [year-long CLI evaluation](audit/2026-12-28-claude-twelve-months.md) the external plugin avoided this overhead. Verify skill activation and completed checks separately. Bundled commands need a permitted command host or an explicitly configured local tool. The evaluation adapter is not included.
+
 People install it with one line in Claude Code:
 
 ```text

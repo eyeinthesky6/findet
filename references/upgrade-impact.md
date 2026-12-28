@@ -492,6 +492,16 @@ about it, and in what order.
     "order": 46,
     "engine_revision": 11,
     "detect": "Confirm each open item against its original reference and recheck omitted pages or rows and competing explanations."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Expose the existing beneficiary comparison in the installed payables catalogue.",
+    "affects": "Supplier and payment reviews where a payee check may have been omitted.",
+    "action": "verify",
+    "release": "1.6.2-rc.26",
+    "order": 47,
+    "engine_revision": 11,
+    "detect": "Check evidence of the supplier comparison for mapped debits and verify changed payment destinations independently."
   }
 ]
 ```

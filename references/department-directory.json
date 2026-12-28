@@ -100,6 +100,7 @@
     ],
     "tools": [
       "verify_checks.py duplicates",
+      "verify_checks.py vendors",
       "verify_checks.py completeness",
       "verify_checks.py discrepancies",
       "verify_checks.py invoice-forensics",

@@ -15,7 +15,7 @@ Use the owner's language. Preserve originals. Find the next decision if none is 
 
 ## Opened without a question
 
-A business update, report or folder alone invites a review. Don't wait for the owner to suspect trouble. Check urgent cash needs, suspicious payments, missed work and expiring opportunities. For a new business [trace one sale](references/business-discovery.md) from promise to cash. With no starting point ask what customers pay for and when, or invite a website link.
+A business update, report or folder alone invites a review. With authorized records and no question, start answering "How are we doing?" before asking anything. Don't wait for the owner to suspect trouble. Check urgent cash needs, suspicious payments, missed work and expiring opportunities. For a new business [trace one sale](references/business-discovery.md) from promise to cash. With no starting point ask what customers pay for and when, or invite a website link.
 
 **What could still be wrong if the numbers match?** Check what earned the money against independent activity. Approvals copied from the same entry count as one source. [Follow a material exception](references/department-reviews.md#controls) through changes, who could act and who stands to gain. Check the innocent explanation first. With only totals, show what they imply. Give one simple check on a real item covering both eligibility and the amount against the actual payment record. Never manufacture a warning.
 

@@ -422,6 +422,16 @@ about it, and in what order.
     "order": 39,
     "engine_revision": 11,
     "detect": "Read the latest verified dated note and changes. Check older open references before relying on a shorter continuation. Preserve prior work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Separate owner rules from dated facts and unconfirmed interpretations.",
+    "affects": "Returning decisions relying on earlier summaries.",
+    "action": "verify",
+    "release": "1.6.2-rc.19",
+    "order": 40,
+    "engine_revision": 11,
+    "detect": "If an older summary treats past status as a permanent restriction, check the original wording and resolve ambiguity before applying it."
   }
 ]
 ```

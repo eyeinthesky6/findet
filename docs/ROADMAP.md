@@ -10,7 +10,7 @@ The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md
 
 ## Supervised founder trial
 
-On `feat/department-evidence` extend the skill description, routine return and credit review using the existing numbered notes. Check identity before commitment and trace recoveries before repeating prior wording. Test discovery in Claude Desktop outside the company folder with no skill name, then verify history integrity. Keep company locations and trial answers outside the package.
+On `feat/department-evidence`, [three fresh Claude Desktop chats](audit/2026-12-28-claude-discovery.md) selected the skill before receiving a folder. The first chose the wrong copy. The next two asked for the location. The installed `f6b6ed7` resumed both notes, identified a missing buyer check and kept the recovery open. Next test a different company and verify that short answers retain every release condition and immediate stop.
 
 On `feat/department-evidence`, the [Claude Desktop repeat](audit/2026-12-28-claude-comparison.md) tested `34564d9` after the [earlier handover](audit/2026-12-27-claude-dhanvika.md). The installed skill kept the recommended advance and recovered 15 open actions. Files alone matched the main analysis and caught an unidentified buyer FinDet missed. Next test buyer identity before recommending credit, unresolved recovery wording and locating source files on restart. Preserve the earlier notes and keep external action disabled in trials.
 

@@ -462,6 +462,16 @@ about it, and in what order.
     "order": 43,
     "engine_revision": 11,
     "detect": "Check coverage dates and versions, original cash timing and unresolved payment evidence when using old work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep recovery separate from debt and check expired submission rights.",
+    "affects": "Advice about misdirected payments and overdue submissions.",
+    "action": "verify",
+    "release": "1.6.2-rc.23",
+    "order": 44,
+    "engine_revision": 11,
+    "detect": "Recheck both outstanding amounts, bank trace and required exceptions before repeating prior advice."
   }
 ]
 ```

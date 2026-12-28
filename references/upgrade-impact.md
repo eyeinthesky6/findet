@@ -402,6 +402,16 @@ about it, and in what order.
     "order": 37,
     "engine_revision": 11,
     "detect": "Use the repaired entry links in place of the unshipped rc.15 draft. Verify scope before resuming work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Locate current evidence from the selected project and distinguish the memory index from the working directory.",
+    "affects": "Ordinary follow-ups with native project memory.",
+    "action": "verify",
+    "release": "1.6.2-rc.17",
+    "order": 38,
+    "engine_revision": 11,
+    "detect": "If a prior review relied only on memory, verify the actual current records in the selected folder. Preserve the limitation in the earlier note."
   }
 ]
 ```

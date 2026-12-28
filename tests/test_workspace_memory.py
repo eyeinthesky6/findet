@@ -42,7 +42,21 @@ def test_locked_private_index_is_replayed_from_one_journal_without_touching_disk
     assert finance_operations.main(["next", "--brief"]) == 0
     stale = json.loads(capsys.readouterr().out)["handoff"]
     assert stale["evidence_alerts"] and all("facts" not in t for t in stale["questions"])
-    monkeypatch.setattr(finance_operations, "default_cases", lambda root: [case, tmp_path / "other"])
+    other = tmp_path / "other"
+    other.mkdir()
+    meta = json.loads((case / "evidence-manifest.json").read_text(encoding="utf-8"))
+    (other / "evidence-manifest.json").write_text(json.dumps({"case_id": "other"}))
+    monkeypatch.setattr(finance_operations, "default_cases", lambda root: [case, other])
+    exact = ["next", "--brief", "--case-id", meta["case_id"]]
+    assert finance_operations.main(exact) == 0
+    selected = json.loads(capsys.readouterr().out)
+    assert selected["index_status"] == "temporary_from_journal"
+    assert selected["handoff"]["evidence_alerts"]
+    assert finance_operations.main(exact + ["--company-id", "wrong"]) != 0
+    capsys.readouterr()
+    (other / "evidence-manifest.json").write_text(json.dumps(meta))
+    assert finance_operations.main(exact) != 0
+    capsys.readouterr()
     assert finance_operations.main(["next", "--brief"]) != 0
     assert "How are deliveries?" not in capsys.readouterr().out
     assert hashlib.sha256(index.read_bytes()).hexdigest() == before
@@ -251,3 +265,163 @@ def test_shared_company_handoff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     Path(notes["summary_file"]).write_text("Damaged", encoding="utf8")
     assert "Damaged" in _run(*lookup, expected=2)["error"]
     assert _run(*lookup[:-1])["workspace_memory"]["active_case"]["case_id"] == "ravi-april"
+
+
+def test_handoff_surfaces_unfinished_work_before_recent_completions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    folder = tmp_path / "Finance history" / "ravi" / "work"
+    folder.mkdir(parents=True)
+
+    def append(n: int, previous: str, rows: list[str]) -> str:
+        body = "\n".join(rows)
+        content = (f"# ravi / work / {n}\n\nPrevious: {previous}\nReview: close\nPeriod: 2026-03\n"
+                   f"Saved UTC: 2026-04-0{n}T00:00:00+00:00\n\n{body}\n").encode()
+        digest = hashlib.sha256(content).hexdigest()
+        (folder / f"{n:08d}.md").write_bytes(content + f"\n<!-- sha256 {digest} -->\n".encode())
+        return digest
+
+    first = append(1, "none", ["blocked | F17 | Missing bank evidence",
+                              *(f"done | Work {i} | Verified" for i in range(6))])
+    cmd = ("workspace_memory.py", "note", "--company-id", "ravi")
+    notes = _run(*cmd)
+    assert notes["tasks"][0]["task"] == "F17"
+    assert len(notes["tasks"]) == 5 and notes["task_count"] == 7
+    assert notes["unfinished_count"] == 1 and notes["unfinished_omitted"] == 0
+    second = append(2, first, ["done | f17 | Bank credit received", "failed | Export | Retry",
+                               "started | Sales | Check", "deferred | Quote | Ask owner",
+                               *(f"blocked | B{i} | Awaiting evidence" for i in range(3))])
+    notes = _run("finance_operations.py", "next", "--brief", "--company-id", "ravi",
+                 "--with-notes")["workspace_memory"]["earlier_notes"]
+    assert notes["unfinished_count"] == 6 and notes["unfinished_omitted"] == 1
+    assert len(notes["tasks"]) == 5 and all(task["state"] != "done" for task in notes["tasks"])
+    append(3, second, ["done | B2 | Cleared"])
+    notes = _run(*cmd)
+    assert notes["unfinished_omitted"] == 0
+    assert notes["tasks"][-1]["task"] == "Export" and notes["tasks"][-1]["revision"] == 2
+
+
+def test_interrupted_note_save_keeps_last_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    import pytest
+    import workspace_memory
+
+    def interrupt(_fd: int) -> None:
+        raise OSError("interrupted write")
+
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"Invoice A1 open.")))
+    workspace_memory._save_note(tmp_path, "works", "April", 0)
+    original = workspace_memory.earlier_notes(tmp_path, "works")
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", interrupt)
+        fault.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"Partial receipt.")))
+        with pytest.raises(OSError, match="interrupted write"):
+            workspace_memory._save_note(tmp_path, "works", "May", 1)
+    assert workspace_memory.earlier_notes(tmp_path, "works") == original
+    folder = tmp_path / "Finance history" / "works"
+    assert list(folder.iterdir()) == [folder / "00000001.md"]
+
+
+def test_note_published_before_lost_confirmation_survives_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    import pytest
+    import workspace_memory
+
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    body = "P29 | Bank row 16 | EUR 890 outstanding | confirm settlement"
+    cmd = ("workspace_memory.py", "note", "--company-id", "works")
+    save = (*cmd, "--period", "2026-08", "--after", "0")
+
+    def lost_receipt(*_args: object) -> None:
+        raise OSError("lost readback")
+
+    # Fail after publication, before the caller has any confirmation of success.
+    with monkeypatch.context() as fault:
+        fault.setattr(workspace_memory, "_read_note", lost_receipt)
+        fault.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(body.encode())))
+        with pytest.raises(OSError, match="lost readback"):
+            workspace_memory._save_note(tmp_path, "works", "2026-08", 0)
+
+    recovered = _run(*cmd)
+    assert recovered["revision"] == 1 and recovered["preview"].strip() == body
+    first = Path(recovered["summary_file"])
+    original = first.read_bytes()
+    retry = subprocess.run([sys.executable, "-B", str(SCRIPTS / save[0]), *save[1:]],
+                           input=body.encode(), capture_output=True)
+    assert retry.returncode == 2 and "History changed" in json.loads(retry.stderr)["error"]
+    assert _run(*cmd) == recovered and first.read_bytes() == original
+    assert not (first.parent / "00000002.md").exists()
+
+
+def test_routine_note_round_trip_and_stale_writer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    def note(*args: str, body: str = "", ok: bool = True) -> dict[str, object]:
+        result = subprocess.run([sys.executable, "-B", str(SCRIPTS / "workspace_memory.py"), "note",
+                                 "--company-id", "works", *args], input=body.encode(), capture_output=True)
+        assert result.returncode == (0 if ok else 2), result.stderr
+        return dict(json.loads(result.stdout if ok else result.stderr))
+
+    assert note()["revision"] == 0
+    assert not list(tmp_path.iterdir())
+    first = ["--after", "0", "--period", "2026-04"]
+    text = "Open A1 · 230 EUR. Bank April row 5. Verify May transfer."
+    saved = note(*first, body=text)
+    assert saved["revision"] == 1 and saved["verified_case_evidence"] is False
+    assert note()["preview"] == text + "\n"
+    note(*first, body="stale", ok=False)
+    note("--after", "1", "--period", "2026-05", body="", ok=False)
+    assert note()["revision"] == 1
+    next_args = ["--after", "1", "--period", "2026-05"]
+    assert note(*next_args, body="A1 partly cleared, 30 open.")["revision"] == 2
+    ready = _run("finance_operations.py", "next", "--brief", "--company-id", "works", "--with-notes")
+    assert ready["workspace_memory"]["earlier_notes"]["revision"] == 2
+    old = Path(str(saved["summary_file"]))
+    old.write_text("changed", encoding="utf-8")
+    note(ok=False)
+    note("--after", "2", "--period", "2026-06", body="invalid", ok=False)
+    assert not (old.parent / "00000003.md").exists()
+
+
+def test_follow_up_survives_an_unrelated_month_and_wrong_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+
+    def publish(company: str, revision: int, body: str, *extra: str, fails: bool = False) -> dict[str, object]:
+        result = subprocess.run(
+            [sys.executable, "-B", str(SCRIPTS / "workspace_memory.py"), "note", "--company-id", company,
+             "--after", str(revision), "--period", f"2026-0{revision + 1}", *extra],
+            input=body.encode(), capture_output=True,
+        )
+        assert result.returncode == (2 if fails else 0), result.stderr
+        return dict(json.loads(result.stderr if fails else result.stdout))
+
+    cmd = ("workspace_memory.py", "note", "--company-id", "north")
+    decision = "Hold T3 until EUR 9200 clears, buyer identified and terms signed by Friday. Minimum 7000."
+    items = "".join(f"- [ ] R{i} | Verify invoice {i}\n" for i in range(6))
+    first = publish("north", 0, f"## Follow-up\n- [ ] T3 | {decision}\n{items}")
+    assert first["unfinished_count"] == 7 and first["unfinished_omitted"] == 2
+    publish("north", 1, "## Follow-up\n- [x] R0 | Receipt 78\n- [ ] R1 | " + "a" * 300)
+    publish("north", 2, "Other work.\n- [x] T3 | Not an explicit follow-up section.")
+    pending = _run(*cmd, "--open")
+    assert pending["unfinished_count"] == 6 and not pending["unfinished_omitted"]
+    tasks = {t["task"]: t for t in pending["tasks"]}
+    assert "R0" not in tasks and len(tasks["R1"]["result"]) == 300
+    assert tasks["T3"]["result"] == decision and tasks["T3"]["revision"] == 1
+    assert decision in Path(tasks["T3"]["file"]).read_text(encoding="utf8")
+    assert _run(*cmd)["tasks"][0]["truncated"]
+    assert _run("finance_operations.py", "next", "--brief", "--company-id", "north",
+                "--with-notes")["workspace_memory"]["earlier_notes"]["unfinished_count"] == 6
+    other = _run(*cmd[:-1], "north-ltd")
+    assert other["identity_check"] and not other["tasks"] and "summary_file" not in other
+    assert "existing company ID" in str(publish("north-ltd", 0, "new", fails=True)["error"])
+    assert not (tmp_path / "Finance history" / "north-ltd").exists()
+    assert publish("north-ltd", 0, "Independent firm", "--new-company")["check_summary"]
+    for invalid in ["- [ ] T3", "- [ ] T3 | open\n- [x] t3 | paid"]:
+        publish("north", 3, "## Follow-up\n" + invalid, fails=True)
+    assert _run(*cmd, "--open") == pending

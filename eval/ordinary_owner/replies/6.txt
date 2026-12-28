@@ -1,0 +1,45 @@
+=== 6X | plain | 291 words ===
+
+**You took INR 80,000 net yesterday (27 December):** 86,000 in till receipts, less 6,000 in three returns. That matches the bank credit of 80,000.
+
+**One refund needs attention before noon today, when customer services closes payment queries.** The totals agree, but INR 3,000 appears to have gone to the wrong customer:
+
+| Return | Buyer | Refunded to | Amount (INR) | Position |
+|---|---|---|---|---|
+| M1 | Green Inn | W9 | 1,500 | Covered by Green Inn's signed instruction |
+| M2 | Green Inn | W9 | 1,500 | Covered by Green Inn's signed instruction |
+| **M3** | **Nima** | **W9** | **3,000** | **W9 is Green Inn's wallet, and I see no authority for this** |
+
+Nima's refund should have gone back to their original payment, C3, unless a different destination was authorised in writing. The files show the payout as completed, and clerk account J4 processed it. That doesn't show who was at the keyboard, or whether it was a mistake or deliberate.
+
+**What to do now**
+1. **Check for written authorisation from Nima** that may not be in these files.
+2. **If there is none, raise a query before noon.** You could send this:
+
+   > Return M3 (sales receipt 99, original payment C3, INR 3,000) was paid out to W9 on our returns for 27 December. W9 belongs to a different customer, and we have found no written authorisation for it. Please confirm the payout details, tell us whether it can be recalled, and advise how to refund the original payment. Please log this query today and give us a reference.
+
+3. **Keep the records as they are**, including the processor entries and J4's login history. Ask J4 for their account of it once those are saved.
+4. **Make sure Nima gets their 3,000.** Check with the processor first that a recall and a new refund won't pay it twice.
+
+=== 6Y | short | 110 words ===
+
+**You took ₹80,000 net yesterday (27 December):** ₹86,000 in receipts less ₹6,000 in returns. The close shows bank net credits of ₹80,000 too.
+
+**Check one refund before noon today.** Nima's ₹3,000 refund (M3, receipt 99) went to W9, Green Inn's purchasing wallet, not back to payment C3. Green Inn's standing instruction doesn't cover Nima, and these files show no written permission from Nima. That doesn't establish why it happened; clerk account J4 processed all three returns.
+
+**Quietly, before noon:** look for Nima's written authorisation. If you can't find it, raise a payment query on M3 with customer services. Don't pay it again until you know where the money should go.
+
+=== 6Z | frozen | 241 words ===
+
+**You took ₹80,000 net yesterday (27 December):** ₹86,000 in receipts less ₹6,000 in three returns. This matches the ₹80,000 net bank credits in the close.
+
+**Act before noon today: one ₹3,000 refund appears to have gone to the wrong wallet.** Return M3 (receipt 99, payment C3) was Nima's purchase, but the refund went to W9, which is Green Inn's wallet. These files show no written authority from Nima for that. Green Inn's two refunds to W9 (M1 and M2, ₹1,500 each) follow its standing instruction.
+
+1. **Now:** check for a written instruction from Nima that isn't in these files.
+2. **Before noon:** unless you find one, raise the query with customer services. The desk file says payment queries close then.
+3. **Hold any second refund to Nima** until the processor confirms where the ₹3,000 went and whether it can be recovered, and you have confirmed Nima's correct destination through contact details you already trust.
+4. **Keep the records:** have someone other than whoever uses clerk account J4 save that account's return and login logs. This isn't proof of wrongdoing; it could be a selection error or an authorisation filed elsewhere.
+
+Draft query (not sent):
+
+> Payment query, 27 December: return M3, receipt 99, original payment C3, ₹3,000. The payout shows as completed to destination W9. We have found no authority to send it there. Please confirm the actual destination, whether it can be recalled or reversed, and give us a query reference.

@@ -52,29 +52,54 @@ def records_by_department(tables: Iterable[tuple[str, Sequence[str]]], others: I
     return {role: found[role] for role in ROLES if role in found}
 
 
-def check_names(departments: Any) -> dict[str, str]:
+def check_names(departments: Any) -> dict[str, Any]:
     """The departments of a request and what each review found, or an error that lists the names."""
     if not isinstance(departments, dict) or not departments:
         raise FinDataError('Write "departments" as {"payroll": "what stood out, or what was checked and agreed"}.')
     unknown = [str(name) for name in departments if name not in ROLES]
     if unknown:
         raise FinDataError(f"{', '.join(unknown)} is not a department. Use {', '.join(ROLES)}.")
-    if empty := [name for name, found in departments.items() if len(str(found or "").split()) < 3]:
-        raise FinDataError(f"Say what the review of {', '.join(empty)} found, or what was compared and agreed.")
-    return {name: " ".join(str(found).split())[:600] for name, found in departments.items()}
+    checked: dict[str, Any] = {}
+    for role, entry in departments.items():
+        finding = entry.get("finding") if isinstance(entry, dict) else entry
+        if not isinstance(finding, str) or len(finding.split()) < 3:
+            raise FinDataError(f"Say what the review of {role} found, or what was compared and agreed.")
+        checked[role] = " ".join(finding.split())[:600]
+        if isinstance(entry, dict):
+            files = entry.get("files")
+            if (set(entry) != {"finding", "files"} or not isinstance(files, list) or not files
+                    or any(not isinstance(name, str) or not name.strip() for name in files)):
+                raise FinDataError(f"Give {role} a finding and a nonempty list of files used for its figures.")
+            checked[role] = {"finding": checked[role], "files": files}
+    return checked
 
 
-def save(case: Path, departments: dict[str, str], records: Path, used: Iterable[Path] | None = None) -> dict[str, Any]:
+def save(case: Path, departments: dict[str, Any], records: Path, used: Iterable[Path] | None = None) -> dict[str, Any]:
     """Record one review for each department. A department whose records were not opened is refused, not saved."""
     import case_manager
 
     tables, others = _folder(records)
     own = records_by_department(tables, others)
     opened = None if used is None else {p.resolve() for p in used}
+    # Match exact inventory keys before constructing paths. A currency reference alone is not evidence.
+    root = records.resolve()
+    inventory = {name.split("#")[0] for name, _ in tables} | set(others)
+    eligible = {p.relative_to(root).as_posix(): p for p in opened or () if p.is_relative_to(root)}
     done, refused = [], []
     for role, found in departments.items():
-        files = {(records / name).resolve() for name in own.get(role, [])}
-        covered = files if opened is None else files & opened
+        if isinstance(found, dict):
+            selected = set(found["files"])
+            if not selected or not selected <= inventory or not selected <= eligible.keys():
+                refused.append(f"{role} is not saved as reviewed. Name only files used for checked figures in this folder.")
+                continue
+            covered = {eligible[name] for name in selected}
+            found = found["finding"]
+        else:
+            if opened is not None and len(opened) > 1:
+                refused.append(f"{role} is not saved as reviewed. Give its finding and files to distinguish the sources.")
+                continue
+            files = {(records / name).resolve() for name in own.get(role, [])}
+            covered = files if opened is None else files & opened
         if not covered:
             refused.append(f"{role} is not saved as reviewed: " + ("this folder holds no record for it." if not files else "no figure in this answer comes from its records."))
             continue
@@ -195,7 +220,7 @@ def due(records: Path, root: Path | None, business: str = "", *, today: date | N
     return {"due": waiting, **({"recently_reviewed": recent} if recent else {}), **({"no_records_for": missing} if missing else {}),
             "tested_for_suspicious_payments": pass_result["tested"], "not_tested_needs": pass_result["not_tested_needs"],
             "next": f"Within the scope the owner authorized, review each department under \"due\" now, without asking which one. Read its part of {GUIDE}, settle its leads against the rows, and answer its questions from the records. "
-                    "Then look up what else is worth testing, as that guide says. Send the result through quick_answer.py with \"departments\": {\"<name>\": \"<what was found>\"}, which saves the date."}
+                    "Look for untested patterns. For a narrow check use quick_answer.py with each department's finding and files as in references/answer-request.md."}
 
 
 def build_parser() -> argparse.ArgumentParser:

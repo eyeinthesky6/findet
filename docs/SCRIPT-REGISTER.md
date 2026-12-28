@@ -41,23 +41,23 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [answer_rows.py](../scripts/answer_rows.py) | 445 | `number` | Review | For a checked table, separate reported totals, units and ledger rows to avoid counting subtotals twice. Confirm inferred meaning. |
 | [answer_wording.py](../scripts/answer_wording.py) | 708 | `sentences` | Review | Flag mismatched dates, amounts or payment claims in a checked draft. Heuristics cannot approve its meaning. |
 | [case_manager.py](../scripts/case_manager.py) | 4,558 | `accusatory_term` | Case | Preserve identifiers, evidence and case transitions so interrupted work can resume without a second case. |
-| [cfo_brief.py](../scripts/cfo_brief.py) | 1,579 | `build_cfo_brief` | Case | Rebuild a saved brief with fact lineage when a founder returns to an earlier decision. |
+| [cfo_brief.py](../scripts/cfo_brief.py) | 1,582 | `build_cfo_brief` | Case | Rebuild a saved brief with fact lineage when a founder returns to an earlier decision. |
 | [company_books.py](../scripts/company_books.py) | 333 | `literal` | Check | Build or recheck an owner-confirmed starter workbook when no books exist. Never replace a maintained ledger. |
 | [department_analysis.py](../scripts/department_analysis.py) | 443 | `require` | Check | Execute explicitly mapped comparisons, schedules and scenario calculations at scale while preserving unmatched rows. |
 | [department_report.py](../scripts/department_report.py) | 119 | `publish` | Case | Combine saved departmental journals into one readable snapshot so earlier dissent and blocked work survive handoffs. |
-| [department_reviews.py](../scripts/department_reviews.py) | 232 | `records_by_department` | Case | Track which departments actually examined the current evidence, including missing or changed sources. |
+| [department_reviews.py](../scripts/department_reviews.py) | 257 | `records_by_department` | Case | Track which departments actually examined the current evidence, including missing or changed sources. |
 | [discover.py](../scripts/discover.py) | 1,114 | `profile_folder` | Input | Profile unfamiliar folders and normalize a specified layout. Confirm all proposed field meanings with examples. |
 | [document_evidence.py](../scripts/document_evidence.py) | 51 | `read_document_lines` | Input | Provide stable locators in text documents so a reviewer can find the exact supporting passage. |
 | [due_dates.py](../scripts/due_dates.py) | 218 | `month_number` | Check | Look up dated obligations from a supplied rules file. Escalate missing applicability rather than guessing a deadline. |
 | [export_excel.py](../scripts/export_excel.py) | 564 | `sanitize_excel_text` | Check | Write a shareable multi-sheet audit workbook with protections against spreadsheet formula injection. |
-| [extract_optional.py](../scripts/extract_optional.py) | 1,393 | `cmd_check` | Input | Read uncommon file formats with optional libraries when native readers cannot expose usable rows. |
+| [extract_optional.py](../scripts/extract_optional.py) | 1,415 | `cmd_check` | Input | Read uncommon file formats with optional libraries when native readers cannot expose usable rows. |
 | [feedback_transport.py](../scripts/feedback_transport.py) | 95 | `validate_report` | Support | Isolate consented feedback delivery and its restricted payload from offline finance work. |
 | [finance_close.py](../scripts/finance_close.py) | 1,232 | `Module` | Case | Replay a confirmed monthly scope with the same checks and inputs after corrections. |
 | [finance_decisions.py](../scripts/finance_decisions.py) | 262 | `evidence_status` | Case | Keep alternative actions, evidence and eventual outcomes linked across decisions. |
 | [finance_department.py](../scripts/finance_department.py) | 1,065 | `Role` | Case | Run a selected registered workstream and expose coverage receipts for managed cases. The agent selects the question. |
 | [finance_handoff.py](../scripts/finance_handoff.py) | 392 | `identity` | Case | Reconstruct outstanding case and inbox work on restart to avoid dropping unresolved items. |
 | [finance_memory.py](../scripts/finance_memory.py) | 421 | `run` | Case | Recall prior company decisions across monthly cases without relying on chat history. |
-| [finance_operations.py](../scripts/finance_operations.py) | 1,368 | `FinanceOperations` | Case | Resume approved recurring work at a known point without treating a scheduled wake as new permission. |
+| [finance_operations.py](../scripts/finance_operations.py) | 1,371 | `FinanceOperations` | Case | Resume approved recurring work or use one explicitly selected journal if the index is unavailable. A scheduled wake gives no new permission. |
 | [finance_options.py](../scripts/finance_options.py) | 188 | `compare` | Check | Separate incremental profit from binding payment dates before recommending a commitment. |
 | [finance_plan.py](../scripts/finance_plan.py) | 199 | `draft_finance_plan` | Check | Draft a next-period budget with comparable owner-defined assumptions and cost changes. |
 | [finance_resources.py](../scripts/finance_resources.py) | 195 | `run` | Case | Locate company systems from an authorized directory without granting access or connecting automatically. |
@@ -78,11 +78,11 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [map_table.py](../scripts/map_table.py) | 2,181 | `find_heading_row` | Input | Apply a confirmed mapping repeatedly to messy exports so transformations can be reproduced. |
 | [money_map.py](../scripts/money_map.py) | 329 | `build_money_map` | Check | Trace amounts through declared systems while retaining evidence on both sides of each handoff. |
 | [mrp_netting.py](../scripts/mrp_netting.py) | 336 | `read_on_hand` | Check | Net inventory requirements by need date to reveal shortages masked by period totals. |
-| [pdf_access.py](../scripts/pdf_access.py) | 567 | `infer_path_date_hint` | Input | Handle access and extract page layout from digital PDFs when a stable page reference matters. |
+| [pdf_access.py](../scripts/pdf_access.py) | 571 | `infer_path_date_hint` | Input | Handle access and extract page layout from digital PDFs when a stable page reference matters. |
 | [process_packs.py](../scripts/process_packs.py) | 163 | `catalog` | Review | Retrieve trade-specific prompts against the company's declared operating model. Never infer industry from a label. |
 | [profile_manager.py](../scripts/profile_manager.py) | 540 | `load_profile` | Case | Preserve existing company mappings and declarative checks across periods with controlled updates. |
 | [propose_hypotheses.py](../scripts/propose_hypotheses.py) | 188 | `propose_hypotheses` | Review | Replay the existing neutral hypothesis list on forensic cases. Treat suggestions as prompts for contrary evidence. |
-| [quick_answer.py](../scripts/quick_answer.py) | 423 | `run` | Case | Validate and save an explicitly checked answer using the existing request format. Ordinary questions need no wrapper. |
+| [quick_answer.py](../scripts/quick_answer.py) | 456 | `run` | Case | Validate and save an explicitly checked answer or isolate a disposable review inside an approved private Windows workspace. Ordinary questions need no wrapper. |
 | [record_leads.py](../scripts/record_leads.py) | 574 | `repeated_documents` | Review | Screen large collections for rows that warrant attention. A suggestion cannot substitute for a confirmed finding. |
 | [review_cycle.py](../scripts/review_cycle.py) | 374 | `scope` | Case | Persist departmental challenges and CFO rulings so a saved decision can be reopened with the objections intact. |
 | [review_report.py](../scripts/review_report.py) | 2,279 | `calculations_outside_scope` | Case | Block unsupported formal report text before delivery. A failed review stays blocked. |
@@ -90,7 +90,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [security_guard.py](../scripts/security_guard.py) | 576 | `SecurityGuardError` | Support | Enforce offline boundaries, safe paths and integrity checks consistently in executable workflows. |
 | [self_update.py](../scripts/self_update.py) | 415 | `UpdateError` | Support | Apply owner-enabled release updates and rollback only to supported direct copies. |
 | [skill_package.py](../scripts/skill_package.py) | 125 | `dependency_command` | Support | Keep install and release file inventories aligned and prevent trial material leaking into the toolkit. |
-| [state_store.py](../scripts/state_store.py) | 3,079 | `stable_hash` | Case | Preserve existing SQLite records and migrations so case history survives host and version changes. |
+| [state_store.py](../scripts/state_store.py) | 3,080 | `stable_hash` | Case | Preserve existing SQLite records and migrations so case history survives host and version changes. |
 | [statement_claims.py](../scripts/statement_claims.py) | 393 | `Comparison` | Check | Rebuild statement comparisons from dated evidence independently of a drafted explanation. |
 | [statement_review.py](../scripts/statement_review.py) | 550 | `preview` | Case | Preview and save reproducible statement comparisons with their exact source scope. |
 | [suspicious_leads.py](../scripts/suspicious_leads.py) | 839 | `Table` | Review | Scan raw transactions for specific payment red flags missed by general reconciliation. Investigate false positives. |
@@ -101,7 +101,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [update_transport.py](../scripts/update_transport.py) | 38 | `download` | Support | Restrict downloads for an authorized update to the published release channel. |
 | [verify_checks.py](../scripts/verify_checks.py) | 2,149 | — | Check | Expose established deterministic checks through a common entry point for reproducible managed reviews. |
 | [word_documents.py](../scripts/word_documents.py) | 661 | `read_ole_streams` | Input | Read Word body text in order and identify scope limits when native extraction is insufficient. |
-| [workspace_memory.py](../scripts/workspace_memory.py) | 758 | `single_unindexed_case` | Case | Find authorized prior work across cases without scanning unrelated private directories. |
+| [workspace_memory.py](../scripts/workspace_memory.py) | 871 | `earlier_notes` | Case | Surface pending work and omissions on resume. Verify and publish private notes without overwriting earlier versions. |
 
 ## Financial checks (47)
 
@@ -155,11 +155,12 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [vendors.py](../scripts/checks/vendors.py) | 877 | `bank_change_approval_date` | Check | Check vendor identity and shared beneficiary details before escalating a possible diversion. |
 | [working_capital.py](../scripts/checks/working_capital.py) | 217 | `Amount` | Check | Compare dated balances and terms so conflicting definitions cannot silently change a liquidity conclusion. |
 
-## Simulators and graders (16)
+## Simulators and graders (17)
 
 | Source | Lines | Example symbol | Use | Reason to retain |
 | --- | ---: | --- | --- | --- |
 | [business_months.py](../eval/business_months.py) | 115 | `stage` | Dev | Stage one synthetic business period at a time to prevent future information leaking into decisions. |
+| [close_receipt.py](../eval/close_receipt.py) | 73 | `review` | Dev | Verify the released synthetic months and run the supplier check independently of model choice. |
 | [department_months.py](../eval/department_months.py) | 114 | `clinic` | Dev | Expose the same dated department records to each model so comparisons share a cutoff. |
 | [founder_scenarios.py](../eval/founder_scenarios.py) | 134 | `prepare` | Dev | Supply repeatable founder questions where there is no single numeric answer. |
 | [generate_synthetic_cases.py](../eval/generate_synthetic_cases.py) | 1,811 | `generate_all` | Dev | Generate cases with known planted discrepancies so detection and false positives can be measured. |
@@ -171,6 +172,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | [owner_records.py](../eval/owner_records.py) | 134 | `prepare` | Dev | Create fictional records to test ordinary first use without exposing a company. |
 | [paired_inquiry.py](../eval/paired_inquiry.py) | 120 | `prompts` | Dev | Compare decisions under controlled evidence changes to isolate the effect of one fact. |
 | [replay_india.py](../eval/replay_india.py) | 152 | `require` | Dev | Repeat country-specific examples on fixed public or synthetic inputs. |
+| [replay_money.py](../eval/replay_money.py) | 125 | `stage` | Dev | Release one invented report or prompt at a time and verify unchanged records before a follow-up. |
 | [role_runs.py](../eval/role_runs.py) | 98 | `exercise` | Dev | Exercise one installed department at a time so a strong CFO answer cannot hide a weak specialist. |
 | [run_blind_eval.py](../eval/run_blind_eval.py) | 1,157 | `run_evaluation` | Dev | Keep expected answers on the grader side of the blind evaluation boundary. |
 | [season_harness.py](../eval/season_harness.py) | 429 | `Season` | Dev | Test continuity across simulated business episodes. |

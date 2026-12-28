@@ -652,7 +652,7 @@ def build_cfo_brief(
     if store is not None:
         try:
             ctx = store.load_cfo_context(company_id, entity=entity, period=period, currency=cur,
-                                         jurisdiction=jurisdiction, registration_id=registration_id)
+                                         jurisdiction=jurisdiction, registration_id=registration_id, all_decisions=True)
             stale_sources = ctx.get("stale_sources", [])
             open_decisions = ctx.get("open_decisions", [])
             open_needs = ctx.get("open_information_needs", [])
@@ -1108,9 +1108,12 @@ def build_cfo_brief(
             "confidence": ap_trust,
             "action": "Check payments already made, disputed bills and agreed extensions before scheduling payment.",
         })
-    for dec in open_decisions[:3]:
+    for dec in open_decisions:
         actions.append({
             "priority": 3,
+            "decision_id": dec["decision_id"],
+            "followup_due": dec.get("followup_due"),
+            "followup_owner": dec.get("followup_owner"),
             "title": str(dec.get("title") or "Resolve flagged exception"),
             "impact": fmt_report_amount(Decimal(str(dec["impact_amount"])), dec.get("currency") or cur) if dec.get("impact_amount") else "Control / review",
             "confidence": str(dec.get("confidence_tier") or "derived"),
@@ -1131,7 +1134,7 @@ def build_cfo_brief(
             })
     if budget_variance:
         adverse = [item for item in budget_variance["outliers"] if item["direction"] == "unfavorable" and item["material_outlier"]]
-        for out in adverse[:2]:
+        for out in adverse:
             var_dec = abs(Decimal(out["variance"]))
             if var_dec:
                 actions.append({
@@ -1312,9 +1315,9 @@ def _render_brief(
             f"- Period bridge vs {driver_bridge['prior_period']}: revenue {fmt_report_amount(Decimal(driver_bridge['revenue_delta']), cur)}, "
             f"operating profit {fmt_report_amount(Decimal(driver_bridge['operating_profit_delta']), cur)}"
         )
-    lines.extend(["", "### Recommended Actions"])
+    lines.extend(["", "### Items for CFO review"])
     if actions:
-        for idx, act in enumerate(actions[:5], 1):
+        for idx, act in enumerate(actions, 1):
             lines.append(f"{idx}. **{act['title']}** ({act['impact']}) — {act['action']}")
     elif limitations:
         lines.append("1. The available records leave open questions. Check the next input below before drawing a conclusion.")

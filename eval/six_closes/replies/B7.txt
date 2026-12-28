@@ -1,0 +1,25 @@
+**Claim back ₹3,800 from Zenith Welcome first.** The municipal survey shows Crescent House is the same licensed hotel as Banyan Quay. You allow one welcome fee per hotel per year, and already paid ₹3,200 for it in April.
+
+**Today, you or finance:**
+1. Ask Zenith in writing to credit or refund the full ₹3,800 (bill 691). Their ₹1,200 credit note (CN66) is only part. It's due next month and no money has arrived. Don't accept it as full settlement; ₹2,600 would still be owed to you.
+2. Before any new welcome fee, have a second person check the hotel permit. Hold further Zenith payments until their bank account is confirmed through a contact you already trust.
+
+**Next:**
+- **Crate company:** ask for April–May invoices and prepayment proof. You paid ₹80,000 for those months, although the terms say the first 60 days were prepaid. This isn't proven to be a double charge.
+- **Possible ₹45,000+ credit:** you have about 394 qualifying carts and need 600 by 30 September. That's 206 more, or 103 a month; July had 92. Don't add washes just for this without comparing the cost. Claim by 30 September, 5pm.
+
+July's three welcome fees (₹9,400) are calculated correctly, and I found no repeat hotel permit.
+
+<handoff>
+Mallow Linen (fictional). As of 31 Jul 2026 noon. Sources: records/04–07 + last.md. INR excl. tax. Selected records; profit/cash unknown. Nothing sent or changed.
+
+- Rule: one welcome fee (4% of first cleared service receipt, no deposits) per licensed property per FY26/27 (to 31 Mar 2027), all partners; reopen/rename/new operator earns none; different permit at same address qualifies; lead before service; signed exceptions only.
+- 691 (Zenith V18, 3,800, B06-68 19 Jun) NOT DUE: 27 Jul assessor survey DT85→E99 = L-042, already paid 441 3,200 (B04-68). CN66 1,200 promised for Aug, not posted, no cash. Claim 3,800 total (2,600 beyond CN66). Next proof: Aug credit/refund.
+- Legacy→new/permit: DT77 P17 L-774; DT85 E99 L-042; DT03 U88 L-201; DT81 R86 L-662; DT80 V52 L-661; DT82 J70 L-313. No new fee for these.
+- Paid permits: L-042, 201, 774, 661, 662, 313, 318, 481; Jul 726 L-105 2,000, 727 L-693 4,000, 728 L-922 3,400 (arithmetic OK; permits from branch notes).
+- OPEN: second-person permit/E17 check; Zenith account 88031642 independent verification; hold further Zenith payments.
+- OPEN: V40 04H, 05H 40,000 each vs "first 60 days prepaid"; need invoices/terms/start date. 06H, 07H 40,000 also paid; check same terms.
+- V40 rider: 75 per accepted cart net of returns, whole Apr–Sep if ≥600. 100+105+97+92 (Jul, 93 less 1, pending close)=394; need 206. Claim 30 Sep 17:00, not automatic. None issued.
+- Closed: V07/V08 shared account (TM2, call 22 May).
+- No invoice/delivery proof seen: 04L–07L, 04F–07F, 04E–07E, 05C–07C.
+</handoff>

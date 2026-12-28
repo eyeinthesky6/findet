@@ -11,9 +11,13 @@ import hashlib
 import json
 import os
 import re
+import secrets
+import shutil
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from decimal import DecimalException
 from pathlib import Path
 from typing import Any
@@ -24,6 +28,7 @@ import department_report
 import department_reviews
 import review_cycle
 import tax_position as tax
+import workspace_memory
 from checks.statutory_common import TAX_REVIEW_NOTE, tax_review_scope
 from answer_wording import asks_overall, standing_words
 from finance_memory import owner_rules, remember_rules, rule_problems
@@ -365,9 +370,37 @@ def run(request: Row, *, brief: bool = False) -> Row:
         reviewed = [n for n, row in cycle["work"]["roles"].items() if row.get("status", "checked") == "checked"]
         about_rules["departments"] = {"reviewed": [*reviewed, "cfo"]}
     elif request.get("departments"):
-        about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, used_paths)
+        primary = {records / name for label in used for leaf in figures._leaves(known[label], known)
+                   for name in review_cycle.figure_sources(leaf, records)}
+        about_rules["departments"] = department_reviews.save(case, department_reviews.check_names(request["departments"]), records, primary)
+        if about_rules["departments"].get("not_saved"):
+            notes.append("See departments.not_saved. Use the finding and files format in references/answer-request.md before claiming coverage.")
     return {**about_rules, "passed": True, "owner_text": text, "saved_file": checked["owner_file"], "working": working_shown, **({"check": notes} if notes else {}),
             "next": "Compare each sentence with \"working\". It shows the file, rows and name behind each figure. If they match, send owner_text as it is. The question is saved for the next session."}
+
+
+@contextmanager
+def _scratch_workspace() -> Iterator[Path]:
+    """Keep a Windows host's existing private directory access on disposable work."""
+    private = configured_workspace() if sys.platform == "win32" else None
+    if private is None or not private.is_dir():
+        with tempfile.TemporaryDirectory(prefix="findet-") as folder:
+            yield Path(folder).resolve()
+        return
+
+    # A restricted Windows token can create mkdtemp's owner-only folder yet be
+    # unable to enter it. Inherit the approved workspace ACL as saved cases do.
+    folder_path = private / (".findet-review-" + secrets.token_hex(16))
+    workspace_write_path(folder_path, within=private)
+    folder_path.mkdir()
+    identity = folder_path.stat()
+    try:
+        (folder_path / workspace_memory.INDEX).parent.mkdir()
+        yield folder_path
+    finally:
+        if folder_path.resolve() != folder_path or not os.path.samestat(identity, folder_path.stat()):
+            raise FinDataError("Disposable review directory changed. Check the private workspace.")
+        shutil.rmtree(folder_path)
 
 
 def run_unsaved(request: Row) -> Row:
@@ -376,8 +409,8 @@ def run_unsaved(request: Row) -> Row:
         raise FinDataError("A standing rule has to be saved. Leave out \"remember\", or set a private workspace.")
     request = {k: v for k, v in request.items() if k != "case_dir"}
     earlier = os.environ.get("FINDET_WORKSPACE")
-    with tempfile.TemporaryDirectory(prefix="findet-", ignore_cleanup_errors=True) as folder:
-        os.environ["FINDET_WORKSPACE"] = str(Path(folder).resolve())
+    with _scratch_workspace() as folder:
+        os.environ["FINDET_WORKSPACE"] = str(folder)
         try:
             result = run(request)
         finally:

@@ -1913,7 +1913,8 @@ class FinDetStateStore:
         } if row else None
 
     def load_cfo_context(self, company_id: str, *, entity: str, period: str, currency: str,
-                         jurisdiction: str = "", registration_id: str | None = None) -> dict[str, list[dict[str, Any]]]:
+                         jurisdiction: str = "", registration_id: str | None = None,
+                         all_decisions: bool = False) -> dict[str, list[dict[str, Any]]]:
         """Read the support records for one CFO scope, including explicitly scoped findings in a group case."""
         context = {}
         with self._connect() as conn:
@@ -1948,7 +1949,7 @@ class FinDetStateStore:
                     AND UPPER(json_extract(scope, '$.currency')) = :currency
                     AND (:jurisdiction='' OR json_extract(scope, '$.jurisdiction')=:jurisdiction)
                     AND json_extract(scope, '$.registration_id') IS :registration
-                    ORDER BY NULLIF(followup_due,'') IS NULL, followup_due, updated_at DESC, decision_id LIMIT 5
+                    ORDER BY NULLIF(followup_due,'') IS NULL, followup_due, updated_at DESC, decision_id LIMIT :decision_limit
                 """),
                 ("open_information_needs", """
                     SELECT r.*,
@@ -1982,7 +1983,7 @@ class FinDetStateStore:
                 rows = conn.execute(
                     query,
                     {"company_id": company_id, "entity": entity.strip(), "period": period.strip(), "currency": currency.strip().upper(),
-                     "jurisdiction": jurisdiction, "registration": registration_id},
+                     "jurisdiction": jurisdiction, "registration": registration_id, "decision_limit": -1 if all_decisions else 5},
                 )
                 context[key] = [dict(row) for row in rows]
             for item in context["open_decisions"]:

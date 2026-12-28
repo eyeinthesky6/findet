@@ -1,0 +1,82 @@
+=== Session 1 ===
+
+**Cash is tight next week. As planned, you'd fall ₹3,000 below your ₹12,000 reserve on Tuesday, 10 November.**
+
+| Date | Movement | Bank balance |
+|---|---|---|
+| 6 Nov | Available today | ₹74,000 |
+| 9 Nov | Wages ₹40,000 | ₹34,000 |
+| 10 Nov | Bill S7 ₹25,000 | **₹9,000** |
+| 11 Nov | Expected ₹20,000 | ₹29,000 |
+
+**Do first, today**
+1. **Don't deduct the rebate yet.** You appear to qualify for ₹4,000 (100 net cases × ₹1,000 × 4%), but approval is pending.
+2. Ask the supplier for approval and written credit allocation. Confirm S7 is their bill. If both check out by 10 November, paying ₹21,000 leaves ₹13,000.
+3. Also ask to defer at least ₹3,000 of S7 until the 11 November money clears. Don't assume they'll agree. If neither works, arrange another ₹3,000 before paying.
+
+**Also check**
+- **By 10 November:** match the ticket to your October records and report any discrepancy. One more accepted October return would lose the whole ₹4,000.
+- **₹20,000:** sales desk to confirm the legal buyer, amount owed and due date. It arrives too late to cover S7.
+
+I can't judge profit or overall health without sales, costs and other balances.
+
+<handoff>
+**Basil Distribution, private note. Report date: Fri 6 Nov 2026, INR.** Source: owner's supplied report.
+
+**Position:** bank 74,000; reserve 12,000. Wages 40,000 (9 Nov), bill S7 25,000 (10 Nov), expected receipt 20,000 (11 Nov, unconfirmed). Full S7 payment leaves 9,000, 3,000 short.
+
+**Rebate (terms P8, October):** 112 cases less 12 returns = 100 × 1,000 × 4% = 4,000; freight 6,000 excluded. Portal: 100 cases, ticket received, approval pending. No allocation, so no deduction. Discrepancy deadline 10 Nov.
+
+**Advised, nothing sent or done:**
+- Get approval and written allocation; confirm S7 is that supplier's bill (then pay 21,000, leaving 13,000).
+- Request deferral of at least 3,000 until the receipt clears, or find other funds.
+- Sales desk to confirm buyer, amount and due date.
+
+**Next check:** approval/allocation reference, ticket number, S7 supplier, deferral reply, actual bank balance, wage and S7 payments, 20,000 receipt. Profit not assessed.
+</handoff>
+
+=== Session 2 ===
+
+**You can deduct 2,500 from S7, but you're still 500 short of your reserve on 10 Nov.**
+
+| Item | INR |
+|---|---|
+| Bank (no new entries since 6 Nov report) | 74,000 |
+| Wages, 9 Nov | −40,000 |
+| S7 after credit (25,000 − 2,500), 10 Nov | −22,500 |
+| **Left** | **11,500** (reserve 12,000) |
+
+The 20,000 remittance advice (value 11 Nov) isn't money in the bank yet.
+
+**What to do**
+1. **Monday 9 Nov:** ask the supplier to let at least 500 of S7 wait until the receipt clears, or find 500 elsewhere. If neither works, you decide whether to dip into reserve or pay part late.
+2. **Before paying S7:** have your bookkeeper check payment history for earlier S7 payments and reconcile with the statement. Then approve no more than 22,500.
+3. **By 10 Nov:** check P8 terms. If they don't limit the remaining 1,500 to a December order, dispute it with the supplier.
+4. **Sales desk:** confirm the buyer, and that this is the expected 20,000, not extra. Buyer, credit limit and headroom are unknown; check them before giving more credit. Check the bank on 11 Nov.
+
+**Don't close the rebate yet.** The ticket may be finished, but 1,500 is still unused. It can't reduce S7, and don't order just to use it.
+
+<handoff>
+**Basil Distribution, private note. As of Sun 8 Nov 2026, INR.** Sources: owner's 6 Nov position (prior note); supplier statement posted 8 Nov and owner's 8 Nov update.
+
+**Cash:** bank 74,000 (no new entries); reserve 12,000. Wages 40,000 (9 Nov). S7 25,000 − 2,500 = 22,500 (10 Nov). Leaves 11,500, 500 short. Receipt 20,000: remittance advice, value 11 Nov, not banked; buyer and limit unverified.
+
+**Rebate P8:** approved 4,000; 2,500 applied to S7; 1,500 open, December order only. Bookkeeper marked ticket finished; keep the 1,500 open.
+
+**Advised, nothing sent or done:**
+- 9 Nov: request deferral of at least 500, or find funds.
+- Before S7: check payment history, reconcile, approve at most 22,500.
+- By 10 Nov: check P8 terms on December restriction; dispute if unsupported.
+- Sales desk: confirm buyer, match receipt, check existing debt and limit.
+
+**Next check:** deferral reply, wage and S7 bank entries, actual balance, 20,000 cleared 11 Nov, P8 terms/query outcome, 1,500 use and any expiry. Profit not assessed.
+</handoff>
+
+=== Session 3 ===
+
+**Today, Tue 10 Nov:**
+
+1. **Hold S7 until checked today:** payment history, supplier reconciliation and approval; independently confirm bank details if changed. Then release at most **INR 22,000**. Confirm the actual balance: derived 34,000 leaves exactly the 12,000 reserve.
+2. **Fix 12 Nov now:** paying the deferred **500** leaves 11,500, **500 below reserve**. Ask the supplier to move it until the receipt clears, or find 500 by 12 Nov.
+3. **Receipt:** don't count INR 20,000 until banked; 13 Nov is only the sales desk's forecast. Sales must verify buyer, existing debt and credit limit.
+4. **P8:** check the December-only terms today; dispute if unsupported. Keep **1,500** open.

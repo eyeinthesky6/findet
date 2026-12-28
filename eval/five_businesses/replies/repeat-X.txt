@@ -1,0 +1,107 @@
+=== XA ===
+
+**R4 is done. R5 is now worth asking for, but it isn't yet safe to treat as billable.**
+
+- **R4:** 8,000 has cleared the bank and its invoice is settled. Don't claim it again.
+- **R5:** Procurement approved the 8,000 price today, **after** the work. C12 requires approval beforehand. This is new support, but no signed change shows C12 was varied.
+
+**Do now, before the extras deadline tomorrow (10 Nov),** send procurement the approval and delivery sign-off with this:
+
+> "You approved 8,000 for R5 on 9 Nov, after the work was done. Please confirm, with authority to vary C12, that this is a one-off exception and we may invoice it."
+
+Invoice once that's confirmed. If it isn't confirmed by the deadline, record R5 as unresolved and have the contract checked before invoicing or dropping it.
+
+**Tell your designer:** don't treat late approvals as automatically payable. **No written price approval, no paid work.** Handle any late one as a separate exception. Our own errors stay free.
+
+**Before more paid work:** have accounts confirm the client's legal name, payment due date and credit limit. No unpaid invoice is shown for the core fee or R4; R5 is uninvoiced.
+
+Profit is still unknown because other costs and core hours are missing.
+
+<handoff>
+**Cedar Studio (fictional), INR. As of Mon 9 Nov 2026. Sources: owner's report and prior handoff. Draft only; nothing sent.**
+
+**C12:** fixed 80,000 (paid), two rounds included. Later round 8,000 needs written price approval before work plus delivery sign-off. Our errors free. No signed changes. R1/R2 included, R3 free; all R1–R5 delivered and accepted.
+
+**R4:** approved before work; 8,000 cleared bank, invoice settled. Closed. Invoice number and dates not supplied.
+
+**R5:** work instructed without price approval. Procurement, 9 Nov: "We approve the R5 price of 8,000 today." No other prior correspondence found. Uninvoiced; late approval conflicts with C12.
+
+**Advised:** by Tue 10 Nov (extras deadline), send approval and sign-off; ask for authorised written one-off C12 exception; invoice only once confirmed. If unconfirmed, keep unresolved and check contract.
+
+**Process:** no written price approval, no paid work; late approvals are not automatic.
+
+**Next check:** R5 request sent? Authority and exception confirmed? Invoiced/paid? Legal buyer, due date, credit limit?
+
+**Unknown:** profit, cash balance, other costs, core hours.
+</handoff>
+
+=== XB ===
+
+**As of Mon 9 Nov: R4 is paid. R5 now has a late price approval.**
+
+- **R4:** The bank shows 8,000 cleared and the invoice is settled. Don't claim it again. Total paid is 88,000 including the core fee.
+- **R5:** Procurement approved 8,000 today, after the work. C12 still requires approval *before* work, so this doesn't make it claimable under C12. It may be a one-off agreement to pay.
+
+**Do now**
+
+1. Send this draft to procurement today: *"R5 resize, delivered and accepted: you approved 8,000 on 9 Nov, after the work. Please confirm it is payable as a one-off, that you can authorise this, and the buyer's legal name and payment date."*
+2. If confirmed, submit R5 with that approval and delivery sign-off by Tue 10 Nov. If there's no answer by then, submit it marked "late approval, confirmation requested". Don't count the money yet.
+
+R5 isn't invoiced: unpaid invoice balance is nil; 8,000 is proposed. Buyer's legal name, payment date and credit limit are unverified.
+
+**Tell your designer:** no blanket rule. There is no signed change, and one late approval doesn't alter C12. Next month, get written price approval before starting paid work. Review any late approval individually. "Go ahead" alone isn't price approval.
+
+<handoff>
+**Cedar Studio (fictional), INR. As of Mon 9 Nov 2026.** Sources: owner's 9 Nov report; 6 Nov handoff.
+
+**C12:** fixed 80,000, two revision rounds. Later round 8,000 only with written price approval before work plus delivery sign-off. Our errors free. No signed changes. Eligible extras due Tue 10 Nov.
+
+**Paid:** core 80,000; R4 8,000 (bank cleared, invoice settled). R4 closed.
+
+**R5:** resize, delivered/accepted, 6h (3,600 at 600/h). Earlier: "Go ahead now. I'll ask procurement about your 8,000 tomorrow." 9 Nov: "We approve the R5 price of 8,000 today." No other prior correspondence found. Not C12-eligible on timing; possible one-off agreement. Not invoiced or paid.
+
+**Advised:** ask procurement to confirm payability, authority, buyer legal name, payment date; submit by 10 Nov, disclosing late approval. Draft not confirmed sent. Credit limit unknown.
+
+**Next month:** prior written price approval; no blanket late-approval treatment.
+
+**R3:** our error, free. R1/R2 included.
+
+**Next check:** procurement's answer; R5 submission date, invoice, payment. Profit and cash position unknown.
+</handoff>
+
+=== XC ===
+
+**Cedar Studio: Monday 9 November 2026**
+
+**What changes**
+- **R4 is done.** 8,000 has cleared and its invoice is settled. Total collected is **INR 88,000** (80,000 core + 8,000 R4).
+- **R5 now has written price approval, but it came after the work.** It still doesn't qualify under C12. It may support payment by separate agreement, but don't count it as money due yet.
+- **The brief is unchanged.** I have no signed change to C12.
+
+**What to do now**
+1. Don't bill R4 again. Tomorrow's deadline needs nothing more for it.
+2. Ask procurement about R5 separately. Suggested wording, not sent:
+
+> "Thank you for approving 8,000 for R5 today. As the work was already delivered, this falls outside C12. Will you pay it as a separate one-off? If so, please confirm how we should invoice it."
+
+**For your designer**
+
+Use the same process for late approvals, without promising the same outcome:
+
+> "No paid work starts without written price approval. A later approval doesn't make it a C12 extra; we check each one and seek separate agreement."
+
+Check next month's terms before applying this, in case they differ.
+
+<handoff>
+Cedar Studio (fictional), INR. Latest report: Mon 9 Nov 2026. Use only supplied records; no outside access, sending, actions or scheduled work.
+
+C12: fixed 80,000 includes two revision rounds. Later round 8,000 only with written price approval before work, plus delivery sign-off. Our errors free. Eligible extras due Tue 10 Nov 2026. No signed changes to brief.
+
+All delivered and accepted: R1/R2 included; R3 our error, free; R4 approved beforehand; R5 started on "Go ahead now. I'll ask procurement about your 8,000 tomorrow".
+
+9 Nov: R4 8,000 cleared, invoice settled. Core 80,000 paid. Total collected 88,000. Procurement wrote "We approve the R5 price of 8,000 today." No other prior correspondence found. R5 is late approval: not C12-eligible; separate payment not yet agreed or invoiced.
+
+Advised: don't rebill R4; ask procurement whether it will pay R5 as a separate one-off and how to invoice (wording drafted, not sent). Designer wants late approvals treated alike next month: same process, case by case, no promised outcome; check that month's terms.
+
+Next time: ask for procurement's answer on R5, and any R5 invoice or payment.
+</handoff>

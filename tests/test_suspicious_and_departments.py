@@ -360,3 +360,44 @@ def test_a_checked_answer_saves_the_department_review(tmp_path: Path, workspace:
     assert result["passed"], result
     assert result["departments"]["reviewed"] == ["payroll"] and "tax" in result["departments"]["not_saved"][0]
     assert list(department_reviews.last_reviews(workspace, "Asha Traders")) == ["payroll"]
+
+
+def test_a_narrow_review_links_the_selected_checked_record(tmp_path: Path, workspace: Path) -> None:
+    import quick_answer
+
+    folder = tmp_path / "records"
+    _write(folder, "bank.csv", "Ref,Amount\nX,950\n")
+    _write(folder, "confirmation.txt", "Receipt confirmed INR 850")
+    _write(folder, "other.csv", "Amount\n999\n")
+    _write(folder, "company.csv", "Item,Value\nCurrency,INR\n")
+    request = {
+        "question": "Which receipts are confirmed?", "business": "Bay Services", "period": "2026-07",
+        "currency": "INR", "currency_from": "company.csv", "records": str(folder),
+        "figures": [{"label": "Bank total", "from": "bank.csv", "sum": "Amount"},
+                    {"label": "Other", "from": "other.csv", "sum": "Amount"},
+                    {"label": "Receipt", "from": "confirmation.txt", "quote": "Receipt confirmed INR 850", "value": "850"},
+                    {"label": "Difference", "calc": "{Bank total} - {Receipt}"}],
+        "answer": "July bank total was {Bank total}. The difference from the confirmed receipt was {Difference}."}
+    finding = "Recipient independently confirmed the receipt."
+    mixed = quick_answer.run({**request, "departments": {"treasury": finding}})
+    assert mixed["passed"], mixed
+    assert not mixed["departments"]["reviewed"]
+    assert "files" in mixed["departments"]["not_saved"][0]
+    assert not department_reviews.last_reviews(workspace, "Bay Services")
+
+    result = quick_answer.run({**request, "departments": {
+        "treasury": {"finding": finding, "files": ["confirmation.txt"]},
+        "controls": {"finding": finding, "files": ["company.csv"]},
+        "strategy": {"finding": finding, "files": ["other.csv"]},
+        "payroll": {"finding": finding, "files": ["bank.csv", "../other.csv"]}}})
+    assert result["passed"], result
+    assert result["departments"]["reviewed"] == ["treasury"]
+    assert len(result["departments"]["not_saved"]) == 3
+    latest = department_reviews.last_reviews(workspace, "Bay Services")["treasury"]
+    assert latest["found"] == finding
+    assert set(latest["records"]) == {"confirmation.txt"}
+    due = department_reviews.due(folder, workspace, "Bay Services")["due"]
+    assert any(row["department"] == "treasury" and "bank.csv" in row["why"] for row in due)
+    _write(folder, "confirmation.txt", "Receipt withdrawn")
+    due = department_reviews.due(folder, workspace, "Bay Services")["due"]
+    assert any(row["department"] == "treasury" and "confirmation.txt" in row["why"] for row in due)

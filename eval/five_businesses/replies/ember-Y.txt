@@ -1,0 +1,92 @@
+=== Session 1 ===
+
+**Ember Components, Friday 6 Nov 2026**
+
+**Do first: don't accept the rush order at INR 105.** Answer by Monday 9 Nov. It loses money, despite the dashboard showing +4,500.
+
+| Rush order | INR |
+|---|---:|
+| Sales, 100 × 105 | 10,500 |
+| 110 blanks × 60 | −6,600 |
+| Extra labour | −2,000 |
+| Delivery | −800 |
+| Tool hire | −1,400 |
+| **Contribution** | **−300** |
+
+The dashboard figure matches sales less only 100 blanks. Uncertain scrap money is excluded.
+
+You could counter **above INR 108 per unit**. At 109, contribution is +100, a thin margin. Check you can get the blanks and meet the delivery date.
+
+**Next: query the rejects.** The courier collected 24, but the supplier statement credits 14. The other 10 (INR 200) are unconfirmed, not proven lost. Ask for the receiving and weighing slip and the status of those 10.
+
+**How you're doing:** batch E3's 500 blanks are all accounted for on the floor card:
+- 440 good units, matching the warehouse receipt
+- 24 rejects
+- 36 still half-finished
+
+These records can't show whether the business as a whole is profitable or has enough cash. That needs sales, all costs and cash records.
+
+**Suggested reply:** "We can't accept 100 units at INR 105. We could offer INR 109 per unit, subject to material and delivery confirmation."
+
+<handoff>
+Ember Components (fictional). Report date Fri 6 Nov 2026, INR. One customer; blank 60; supplier buys weighed rejects at 20 on receipt.
+
+Batch E3: 500 issued = 440 good (warehouse receipt 440) + 24 rejects (courier collected 24) + 36 half-finished. Supplier statement credits 14 (280). 10 unconfirmed (200); no supplier receiving slip in records. Not proven lost.
+
+Rush enquiry: 100 good at 105, answer due Mon 9 Nov. Needs 110 new blanks (none free), labour 2,000, delivery 800, tool 1,400. Contribution −300; break-even 108. Dashboard 4,500 is wrong (matches sales less 100 blanks only). Owner accepts only positive incremental contribution; spare hours available; exclude uncertain scrap money.
+
+Advised: decline at 105, optionally counter at 109 (+100), subject to blanks and delivery; request receiving/weighing slip. Nothing sent; owner's decision unknown.
+
+Next time: check reply to enquiry, supplier slip/credit, E3's 36 units, dashboard fix. Overall profit and cash unassessed.
+</handoff>
+
+=== Session 2 ===
+
+**Mon 9 Nov: the rush order now passes your rule, and the reject question is closed.**
+
+**Rush order (100 good at 110)**
+
+| | INR |
+|---|---:|
+| Sales | 11,000 |
+| 110 blanks at 60 | −6,600 |
+| Labour, delivery, tool hire | −4,200 |
+| **Extra contribution** | **+200** |
+
+This replaces my advice to decline at 105 or counter at 109. The margin is thin: **4 extra blanks would turn it into a 40 loss**.
+
+**Rejects (batch E3):** all 24 are received and credited (480). The last 10 (200) were credited to your supplier account today; no money came into the bank. The 36 half-finished units are still separate.
+
+**Do now**
+1. Confirm you can get 110 blanks at 60 and meet the delivery date for 800.
+2. If yes, accept **today**, when the answer was due:
+   > "We accept your order for 100 good units at INR 110 each, on the delivery terms discussed."
+3. If you can't confirm in time, don't commit yet; ask the buyer for a short extension.
+
+Don't use the dashboard's contribution figure until its cost calculation is fixed.
+
+<handoff>
+Ember Components (fictional). Report date Mon 9 Nov 2026, INR. Supplier buys weighed rejects at 20; blank 60.
+
+E3: 500 issued = 440 good + 24 rejects + 36 half-finished. Signed intake: supplier received all 24; all credited (14 earlier + 10 on 9 Nov = 480). Account credit, no bank refund. Reject query closed.
+
+Rush order: buyer now offers 110 for 100 good (answer was due 9 Nov). 110 blanks 6,600, labour 2,000, delivery 800, tool 1,400 (confirmed required, quote stands). Contribution +200; break-even 108. 4 extra blanks gives −40. Owner accepts only positive incremental contribution; spare hours available; uncertain scrap money excluded.
+
+Advised 9 Nov: accept today if blanks and delivery confirmed, else seek short extension. Draft wording given. Nothing sent; owner's decision unknown.
+
+Next time: check acceptance/extension, blanks and delivery, actual blank usage, E3's 36 units, dashboard fix (earlier 4,500 omitted costs). Overall profit and cash unassessed.
+</handoff>
+
+=== Session 3 ===
+
+**Tue 10 Nov: don't accept at 110.** The extra trip turns +200 into **−50**; break-even is now **110.50 per unit**.
+
+Reply to the buyer today, after checking blanks and delivery are available:
+
+> "We can't accept at 110. We can supply 100 good units at 112, subject to your acceptance and our confirming blanks and delivery."
+
+At 112, contribution is **+150**, covering two extra blanks (120). If the buyer declines, decline the order.
+
+**E3:** check the old bill was genuinely owed and the allocation appears correctly on the supplier statement. Don't count that credit again against another bill. This doesn't affect the rush-order calculation.
+
+**Still open:** E3's 36 half-finished units and the dashboard's omitted costs.

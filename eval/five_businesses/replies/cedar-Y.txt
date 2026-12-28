@@ -1,0 +1,84 @@
+=== Session 1 ===
+
+**Cedar Studio, 6 Nov 2026:** the 80,000 invoice is paid, but **INR 8,000 for R4 still needs to be claimed.** “100% collected” covers only what was invoiced. These records can't show overall cash or profit.
+
+**First: submit R4 by Tuesday 10 Nov, ideally today.** You or the account lead should attach brief C12, the “Proceed, 8,000 agreed” email (sent before work) and delivery acceptance. Keep proof of submission; payment is confirmed only when it reaches your bank.
+
+**Buyer check:** legal buyer not named; unpaid core balance 0, plus R4's 8,000 unbilled; due date and credit limit not supplied. The account lead should confirm these from the contract or buyer.
+
+**Don't claim the others as agreed fees:**
+- R1–R2: included.
+- R3: our error, so free.
+- R5: “I'll ask procurement” doesn't approve the price. You could request goodwill payment, but C12 doesn't entitle you to it.
+
+| Round | Time cost (hours × 600) |
+|---|---|
+| R3 | INR 5,400 |
+| R4 | INR 1,800 |
+| R5 | INR 3,600 |
+
+R4 leaves 6,200 after its time cost. This isn't project profit.
+
+**Next:** start no paid extra until the price is approved in writing, and proofread spelling before release.
+
+<handoff>
+**Cedar Studio | private | cutoff 6 Nov 2026 | INR**
+Source: owner-supplied brief C12 summary, production diary, buyer email quotes, time sheet, dashboard. Originals not inspected.
+
+- C12: fee 80,000, includes two rounds. Extra 8,000 needs written price approval before work and delivery sign-off. Our errors free.
+- Core invoice 80,000 paid. No other invoices.
+- **R4:** 8,000 eligible, uninvoiced, not shown as submitted. Deadline **10 Nov**. Approval: “Proceed, 8,000 agreed.” Diary says accepted.
+- **R5:** not eligible on current evidence: “Go ahead now. I'll ask procurement about your 8,000 tomorrow.” Delivered and accepted. Check for any earlier written approval.
+- R1–R2 included; R3 our spelling error.
+- Time cost at 600/hour: R3 5,400; R4 1,800; R5 3,600.
+
+**Next (owner/account lead):** verify R4 submission proof; confirm legal buyer, submission route, due date, credit limit; later check bank receipt. Nothing sent.
+
+**Advice:** written price approval before paid extras; proofread spelling. Overall cash and profit unknown.
+</handoff>
+
+=== Session 2 ===
+
+**Monday 9 Nov: R4 is paid, and R5 can now be prepared for billing.**
+
+- **R4:** your bank record shows 8,000 cleared and the invoice settled. Nothing to chase.
+- **R5:** procurement approved the 8,000 price today. It came after the work, so treat it as a one-off agreement to pay. It is not cash yet.
+- **R5 balance:** legal buyer **unconfirmed**; unpaid **8,000**; due date **unknown**; credit headroom **unknown**.
+
+**Do today (account lead):**
+1. Confirm the legal buyer, that procurement can approve this, and any PO needed.
+2. Check R5 hasn't already been invoiced, then draft the invoice with today's approval and the delivery acceptance.
+3. Confirm the submission route and deadline, due date, existing balance and credit limit. R4's deadline was 10 Nov; check whether it covers R5 too.
+
+Issue it once the buyer, authority and billing details check out.
+
+**Next month:** don't treat all late approvals this way. There is no signed change to the brief. Get written price approval **before** starting paid extras, then delivery sign-off. Included rounds and fixes for our errors stay free.
+
+**Tell your designer:** "R5 was approved afterwards as a specific case. It doesn't change the rule."
+
+This relies on your summaries; I haven't seen the original records.
+
+<handoff>
+**Cedar Studio | private | 9 Nov 2026 | INR**
+Source: owner-reported update and prior note; originals not inspected. C12: two rounds included; our errors free; paid extra (8,000) needs written price approval before work, plus delivery sign-off. No signed changes. Core 80,000 paid.
+
+## Follow-up
+- [x] R4 | 8,000 cleared in bank; invoice settled (owner-reported, 9 Nov).
+- [ ] R5 | Delivered, accepted. Procurement, 9 Nov: "We approve the R5 price of 8,000 today." No other prior correspondence found. One-off late approval. Account lead today: confirm legal buyer, procurement authority, PO, no duplicate invoice, route, submission deadline (does 10 Nov apply?), due date, existing balance, credit limit. Draft; issue after buyer, authority and billing checks. Unpaid 8,000; due/headroom unknown. Then verify bank receipt.
+- [ ] Extras-rule | Next month: written price approval before paid work; late approvals not automatic. Owner tells designer.
+
+R1–R2 included; R3 our error. Time at 600/hour: R3 5,400; R4 1,800; R5 3,600. Overall cash/profit unknown. Nothing sent by FinDet.
+</handoff>
+
+=== Session 3 ===
+
+**12 Nov: Get R5 invoiced by tomorrow, 13 Nov.**
+
+- **Account lead, today:** verify the signatories' authority, legal buyer, PO, submission route and no duplicate invoice. Then an authorised person submits ₹8,000. Escalate today if anything blocks it; keep proof of receipt.
+- **R6:** ask the buyer to review it. Hold its invoice until delivery sign-off. R5's timing waiver doesn't cover R6.
+
+**Money position (account lead confirms buyer, existing debt and limit):**
+- **R5:** buyer unverified; unpaid ₹8,000; due date unknown; headroom unknown.
+- **R6:** buyer unverified; ₹8,000 awaiting acceptance; due date unknown; headroom unknown.
+
+Don't count either as cash until the bank shows receipt. Based on your report; documents not inspected.

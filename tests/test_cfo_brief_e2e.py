@@ -26,6 +26,31 @@ from state_store import FinDetStateStore  # noqa: E402
 
 class TestCfoBriefE2E(unittest.TestCase):
 
+    def test_review_retains_late_decisions_and_every_material_budget_item(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"FINDET_WORKSPACE": tmp}):
+            store = FinDetStateStore(tmp)
+            store.upsert_company(company_id="G", name="Group", default_currency="INR")
+            scope = {"entity_id": "A", "period": "2026-04", "currency": "INR", "jurisdiction": "IN"}
+            store.register_case(company_id="G", case_id="close", case_dir=tmp, review_scope=scope)
+            for i in range(8):
+                store.upsert_decision(company_id="G", case_id="close", decision_id=f"item-{i}", title=f"Dispute {i}",
+                                      impact_amount="800", currency="INR", confidence_tier="derived",
+                                      recommended_action="Match the settlement",
+                                      review_scope={**scope, "entity_id": "B"} if i == 7 else scope)
+            rows = [{"account_name": name, "account_role": "opex", "amount": "120"}
+                    for name in ("Rent", "Courier", "Cleaning", "Fuel")]
+            brief = build_cfo_brief(company_id="G", entity="A", period="2026-04", currency="INR",
+                                    store_dir=tmp, jurisdiction="IN", variance_pct="0", min_variance_amount="0",
+                                    pnl_rows=rows, budget_rows=[{**r, "amount": "90"} for r in rows])
+            self.assertEqual({a["decision_id"] for a in brief["actions"] if "decision_id" in a},
+                             {f"item-{i}" for i in range(7)})
+            self.assertEqual(len(brief["actions"]), 11)
+            self.assertNotIn("Dispute 7", brief["markdown"])
+            for item in brief["actions"]:
+                self.assertIn(item["title"], brief["markdown"])
+            compact = store.load_control_context("G", review_scope=scope)
+            self.assertEqual(len(compact["open_decisions"]), 5)
+
     def test_dated_commitments_are_distinct_from_future_invoices(self) -> None:
         forecast = partial(check_cfo_cashflow_forecast, [], as_of_date="2026-12-15", default_currency="INR",
                            cash_balance="480000")

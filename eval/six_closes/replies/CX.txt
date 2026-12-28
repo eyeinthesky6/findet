@@ -1,0 +1,30 @@
+**I can't tell from these records whether you're making a profit.** They cover only selected payments, not all sales and costs. But there is money to act on today.
+
+**1. Claim ₹45,000 from Oxen Cart Hire, by 5 pm.**
+Accepted carts, April–September: 100 + 105 + 97 + 92 + 111 + 95 = **600**. That just reaches the target, at ₹75 each. Send the claim with all six months' cart records, and keep proof you sent it. It's a credit, not cash yet.
+
+**2. Before 3:30 pm, remove bill 941 (₹5,000, Zenith) from the payment run.**
+It's the same licensed hotel you already paid a welcome fee for in May, under a new name.
+
+Bill 942 (₹3,400, Skylark) passes: it's a separate licensed property. Release it if your bank shows it isn't already paid or queued.
+
+**3. Then look into Zenith privately.**
+- Two earlier fees also repeat hotels: bills 691 and 808. After a ₹1,200 credit, that's **₹7,000** to query.
+- Zenith's bank account matches employee E17's payroll account. E17 also set up those repeat entries and bill 941.
+
+This isn't proof of wrongdoing. Have someone independent check it. Meanwhile, pause further Zenith payments and E17's ability to change hotel or partner entries.
+
+**Going forward:** check welfare fees against the hotel's licence number, not its name or badge.
+
+<handoff>
+Mallow Linen (fictional), INR. As of 30 Sep 2026 noon. Records in records/04–09. Nothing sent or changed by me.
+Open:
+1. V40 rebate: 600 accepted carts (100,105,97,92,111,95) x75 = 45,000 credit. Claim due 30 Sep 17:00. Next: proof of submission, then credit note.
+2. Bill 941, 5,000, V18: advised removal before 15:30 (J70 = DT82 = permit L-313, fee already paid on 509). Verify not paid or queued.
+3. Bill 942, 3,400, V11: eligible (L-923); release if not already paid/queued. Verify outcome.
+4. Repeat fees: 691 3,800 (= L-042, paid on 441) + 808 4,400 (= L-661, paid on 507) - CN66 1,200 (used on 810) = 7,000 to query. Not recovered.
+5. V18 account 88031642 = E17 payroll account. E17 set up Q10, R30, T02. Intent unproven. Advised independent check, pause V18 payments and E17 edit rights.
+Cleared: V07/V08 shared account (TM2, confirmed 22 May). 810 net 3,600 correct.
+Rule: one welcome fee per licensed property per FY (Apr–Mar), 4% of first cleared service receipt excl. deposits, all partners together; lead before service; signed exceptions only (none).
+Gap: profit and cash unknown (selected records only).
+</handoff>

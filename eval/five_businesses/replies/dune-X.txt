@@ -1,0 +1,94 @@
+=== Session 1 ===
+
+**First: give Q7 the one lesson they're still owed, without taking another payment.**
+
+| Family | Attended places | Late cancellations charged | Correct balance |
+|---|---|---|---|
+| Q7 | 8 (6 individual + 2 twins) | 1 (the other was a pool closure) | **1 lesson** |
+| T9 | 8 | 2 | **0 lessons** |
+
+**Before Monday 9 November**
+1. **Front desk:** correct Q7 from 0 to 1, noting the closure as the reason. Book one child for Monday, subject to class space. Proof: the booking uses that place and Q7 then shows 0.
+2. **Coach:** don't collect a new pack payment to admit Q7. They can renew separately if they wish.
+3. **T9:** offer renewal at ₹5,000 for 10 lessons. Count it as received only once it clears.
+
+**Next:** check every cancellation on pool-closure dates to confirm the place was returned. Q7's error may affect other families; I can't tell from these records.
+
+**How is the business doing?** I can't judge overall health from two families. Q7's ₹5,000 cleared, but ₹500 of it is still a lesson you owe (at ₹500 per lesson). To assess the business, start with your bank balance, upcoming bills and all unused lesson places.
+
+I haven't changed or sent anything.
+
+<handoff>
+**Dune Swim Club, private note, 6 Nov 2026 (INR; fictional)**
+Source: owner's 6 Nov message (attendance, cancellations, operations diary, system balances).
+
+**Terms:** 10 places for ₹5,000 prepaid. A cancellation under 12 hours ahead costs 1 place, but a pool closure returns it.
+
+**Q7:** ₹5,000 cleared. Used: 6 individual + 2 twins (Tuesday) + 1 late cancellation = 9. The second cancelled slot was a closure. Correct balance **1** (₹500 service owed); system showed 0.
+
+**T9:** 8 attended + 2 late cancellations while open = 10. Balance **0** is correct. Asked to renew; no new payment reported.
+
+**Open (none confirmed done):**
+- Front desk: correct Q7; book one child Monday 9 Nov, subject to space; no new payment required.
+- Coach: told not to charge as a condition of entry.
+- T9: offer ₹5,000 renewal; confirm clearance.
+- Check all closure-date cancellations across families.
+- Overall health unassessed: need bank balance, bills, costs, unused places.
+
+**Next time verify:** Q7 adjustment and Monday attendance, T9 receipt, closure check results.
+</handoff>
+
+=== Session 2 ===
+
+**Don't charge or adjust anything yet. Q7's screen may show 0 while hiding one uncovered place.**
+
+The restoration made Q7's balance 1 place. Two children then attended, so **1 − 2 = −1**, assuming no other Q7 activity. The software can't show below zero.
+
+| Manager's answer | Q7 result | Correction needed |
+|---|---|---|
+| Both of today's lessons were free | 1 place still owed to family (₹500) | Reverse both attendance deductions; screen should show **1** |
+| No free lessons today | 0 left; one attendance uncovered (₹500 at package rate) | Manager decides whether to waive or recover it |
+
+If only one was free, the balance is 0 and nothing is uncovered.
+
+**Do now**
+- **Manager, today:** confirm in writing what was promised, for which children and date. A missing note doesn't disprove it.
+- **Front desk:** don't post another restoration. Check the history shows one restoration and two attendance deductions. Hold further Q7 bookings against credit until resolved.
+- **Tell the parent:** "We're checking the promise and your balance, and will confirm before asking for anything."
+
+T9 is unchanged at 0; no renewal payment is reported. The check for other closure deductions is still open. No new cash came from Q7, and overall business health remains unassessed.
+
+<handoff>
+**Dune Swim Club, private note, 9 Nov 2026 15:00 (INR; fictional)**
+Sources: 6 Nov note; owner's 9 Nov report.
+
+**Terms:** 10 places/₹5,000 prepaid. Late cancellation (<12h) uses 1; pool closure returns it. Screen never shows below 0.
+
+**Q7:** Paid ₹5,000. At 6 Nov: 9 used, 1 owed (system showed 0). 9 Nov: one manual restoration, then both twins attended 14:00. No new payment. Derived: 1−2 = −1.
+Parent says manager promised both a free lesson; unconfirmed.
+- Both free today: 1 place owed; reverse both deductions, screen 1.
+- One free: 0.
+- None free: 0, one uncovered attendance (₹500 package rate); manager decides.
+
+**Open:**
+- Manager (proposed today): written confirmation of children/date.
+- Desk: verify history; no extra restoration, charge or further Q7 credit booking until resolved.
+- Parent update: not reported sent.
+- Closure-date check across families: outstanding.
+- T9: balance 0; renewal offer/payment unconfirmed.
+- Coach instruction (6 Nov): no charge as condition of entry.
+- Health unassessed: need bank balance, bills, costs, unused places.
+
+**Next verify:** promise, Q7 history/balance, closure results, T9 receipt.
+</handoff>
+
+=== Session 3 ===
+
+**As of Wednesday 11 November:**
+
+1. **Desk, today:** restore **one place** on the new Q7 pack, unless already restored. The pool closure overrides the late cancellation. Verify the screen shows **10**, assuming no other use.
+2. **Old pack:** Monday 9 November's courtesy settles it at **0 owed**. Don't deduct from the new pack or charge for that lesson. Record the manager's confirmation and lift the Q7 booking hold.
+3. **Manager:** tell the parent both corrections and that the courtesy was one-time.
+4. **Desk:** check every booking affected by closures, including other families, for wrong deductions.
+
+**Still open:** T9's renewal and payment are unconfirmed. Treat Q7's unused places as lessons still owed; I can't judge the club's cash health from these records.

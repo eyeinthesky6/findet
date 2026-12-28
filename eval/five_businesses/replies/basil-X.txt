@@ -1,0 +1,79 @@
+=== Session 1 ===
+
+**Basil Distribution, Friday 6 Nov 2026**
+
+**Cash is tight next week.** You can pay both amounts, but you would dip into the 12,000 you want kept.
+
+| Date | Movement (INR) | Bank balance |
+|---|---|---|
+| 6 Nov | Available today | 74,000 |
+| 9 Nov | Wages −40,000 | 34,000 |
+| 10 Nov | Bill S7 −25,000 | **9,000** (3,000 short) |
+| 11 Nov | Expected sales receipt +20,000 | 29,000 |
+
+**Your rebate looks earned:** 112 − 12 = 100 cases, so 4% of 100,000 = **4,000**. It isn't usable yet, because approval is pending and no credit is allocated.
+
+**Don't rely on the ticket to close the gap.** It helps only if the credit is allocated in time *and* S7 is from the same supplier, which your records don't show.
+
+**Do first, today:** ask whoever issued S7 to let you pay 22,000 on 10 Nov and 3,000 after your receipt arrives. Until they agree, treat all 25,000 as due. If they refuse, try to collect at least 3,000 from sales before the payment.
+
+**Then:** ask the rebate supplier to confirm the 4,000, its allocation date and which bills it can reduce. If their figure or case count differs, submit a discrepancy by **10 Nov**.
+
+These records can't tell me whether the business is profitable.
+
+<handoff>
+Basil Distribution (fictional). Private note from report dated Fri 6 Nov 2026, INR.
+Position: bank 74,000; keep 12,000; wages 40,000 on 9 Nov; S7 25,000 due 10 Nov; 20,000 expected (not certain) 11 Nov. Low point 9,000, 3,000 below floor.
+Rebate (P8 terms): 112 received, 12 returns, 100 net; 4% of 100,000 = 4,000, freight excluded. Portal shows 100 cases; ticket received, approval pending, no allocation. Don't deduct. S7's link to the P8 supplier unconfirmed.
+Advised, not yet done as far as known: (1) ask S7 issuer to accept 22,000 on 10 Nov, 3,000 after receipt; fallback, collect 3,000 earlier; (2) ask P8 supplier to confirm amount, allocation date, eligible bills; (3) submit any discrepancy by 10 Nov.
+Next time ask: S7 reply? Credit allocated? Wages paid? Receipt timing? Current bank balance?
+Nothing was sent or scheduled.
+</handoff>
+
+=== Session 2 ===
+
+**The shortfall drops from 3,000 to 500.** Only 2,500 of the credit helps this bill, so S7 is now 22,500.
+
+| Date (Nov) | Movement | Bank balance |
+|---|---|---|
+| Now | | 74,000 |
+| 9 | Wages 40,000 | 34,000 |
+| 10 | S7 22,500 | **11,500** (500 below your 12,000 floor) |
+| 11 | Expected receipt 20,000 | 31,500 |
+
+The other 1,500 is for a December order only, so it doesn't help now. The remittance advice supports the 11 Nov date, but the money isn't in the bank yet.
+
+**Do this Monday 9 Nov:**
+1. Ask the S7 issuer: "Can we pay 22,000 on 10 Nov and 500 on 11 Nov, once our receipt clears?" If you already asked for the earlier 22,000 / 3,000 split, send this as a correction.
+2. If they refuse, try to collect at least 500 in cleared funds by 10 Nov, before paying.
+3. Check the P8 terms allow the December-only limit. If they don't, dispute it with the supplier by 10 Nov.
+
+If neither 1 nor 2 works, you'd have to choose between dipping 500 below your floor and paying part of S7 late. Check the consequences of late payment before choosing the latter.
+
+Your bookkeeper's "finished" fits the ticket approval, but keep the unused 1,500 on record.
+
+<handoff>
+Basil Distribution (fictional). Private note, report dated Sun 8 Nov 2026, INR.
+Position: bank 74,000 (no new entries); floor 12,000; wages 40,000 due 9 Nov; S7 now 22,500 due 10 Nov (was 25,000); 20,000 expected 11 Nov (remittance advice received 8 Nov, not yet banked). Low point 11,500, 500 below floor; 31,500 after receipt.
+Rebate: ticket P8 approved 4,000 (supplier statement 8 Nov); 2,500 applied to S7; 1,500 valid for December order only. Bookkeeper marked ticket finished. Track the 1,500.
+Advised 8 Nov, not known to be done: (1) ask S7 issuer for 22,000 on 10 Nov + 500 on 11 Nov, replacing the earlier 22,000/3,000 proposal; (2) fallback, collect 500 cleared by 10 Nov; (3) check P8 terms on December-only limit, dispute by 10 Nov if not allowed.
+Next time ask: S7 reply? Wages paid? S7 paid, how much? 20,000 received? Bank balance? December order planned (and any credit expiry)?
+Nothing was sent or scheduled.
+</handoff>
+
+=== Session 3 ===
+
+**Tue 10 Nov: pay S7 22,000 today, not 22,500**, under the signed deferral. That leaves 12,000, exactly your floor.
+
+| Date | Movement | Bank (INR) |
+|---|---|---|
+| 10 Nov | S7 −22,000 | 12,000 |
+| 12 Nov | Deferred −500 | **11,500** |
+| 13 Nov | Expected receipt +20,000 | 31,500 |
+
+**Close the 500 gap:**
+- Ask the supplier today to move the 500 to 13 Nov, payable after the receipt clears.
+- Otherwise, collect 500 cleared before paying on 12 Nov.
+- Don't miss the 12 Nov payment without written agreement; flag the floor breach to whoever can approve it.
+
+**Also today:** check P8's terms. If the December-only limit on your 1,500 credit isn't allowed, dispute it today.

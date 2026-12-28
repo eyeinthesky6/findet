@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import answer_wording  # noqa: E402
 import case_manager as cases  # noqa: E402
 import discover  # noqa: E402
+import finmath  # noqa: E402
 import due_dates  # noqa: E402
 import quick_answer  # noqa: E402
 import review_report  # noqa: E402
@@ -593,3 +594,31 @@ def test_guide_examples_for_percentages_and_calendar_rules_work(company: Path) -
     _file(company, "filing_calendar.csv", "Filing,Due\nGSTR-3B,Day 20 of the following month\n")
     shown = quick_answer.run(_request(company, "", examples))["figures"]
     assert (shown["Fund share"], shown["GST due"]) == ("3%", "20 August 2026")
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows restricted host")
+@pytest.mark.parametrize("fail", [False, True])
+def test_disposable_review_stays_in_private_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: bool) -> None:
+    private = tmp_path / "private"
+    private.mkdir()
+    prior = private / "earlier.txt"
+    prior.write_text("keep", encoding="utf-8")
+    monkeypatch.setenv("FINDET_WORKSPACE", str(private))
+
+    def check(request: dict[str, Any]) -> dict[str, Any]:
+        scratch = finmath.configured_workspace()
+        assert scratch is not None and scratch.parent == private.resolve()
+        assert "case_dir" not in request
+        (scratch / "findet-cases").mkdir()
+        if fail:
+            raise ValueError("incomplete")
+        return {"passed": True, "case_dir": str(scratch)}
+
+    monkeypatch.setattr(quick_answer, "run", check)
+    if fail:
+        with pytest.raises(ValueError, match="incomplete"):
+            quick_answer.run_unsaved({})
+    else:
+        result = quick_answer.run_unsaved({"case_dir": str(private)})
+        assert result["saved"] is False and "case_dir" not in result
+    assert finmath.configured_workspace() == private.resolve()
+    assert list(private.iterdir()) == [prior] and prior.read_text(encoding="utf-8") == "keep"

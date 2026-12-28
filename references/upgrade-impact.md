@@ -242,6 +242,276 @@ about it, and in what order.
     "order": 21,
     "engine_revision": 10,
     "detect": "Repeat the folder review. Check the rows behind a suspected omission before changing a budget. Check the period behind each total and confirm ambiguous dates against their source."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "The supervised trial distinguishes disputed commitments, missing settlement evidence and incomplete profit measures in founder recommendations.",
+    "affects": "Open decisions, payment follow-ups and routine review notes. No calculation engine change.",
+    "action": "verify",
+    "release": "1.6.2-rc.1",
+    "order": 22,
+    "engine_revision": 10,
+    "detect": "Before acting on older advice, check acceptance and cancellation terms, reconcile the specific balance with bank evidence and verify the costs included. Keep the prior answer and record any changed decision separately."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Keep disputed acceptance open and return a copyable continuation if a requested save fails.",
+    "affects": "Founder recommendations on disputed work and recovery after interrupted note saves.",
+    "action": "verify",
+    "release": "1.6.2-rc.2",
+    "order": 23,
+    "engine_revision": 10,
+    "detect": "Verify the last saved revision before assuming continuity. Confirm the executed agreement and exit rights before relying on older cancellation advice."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Show unfinished tasks first and flag omissions in the five-item handoff. Preserve disputes and changed balances in short replies.",
+    "affects": "Returning reviews, particularly older work histories and interrupted saves. Existing notes and calculations remain intact.",
+    "action": "verify",
+    "release": "1.6.2-rc.3",
+    "order": 24,
+    "engine_revision": 10,
+    "detect": "Reopen the existing history. Check for previously overlooked unfinished work and reconcile affected balances against original records before acting."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Skip save attempts on explicitly read-only hosts. Distinguish dispute evidence from settlement.",
+    "affects": "Read-only reviews and contested collections. No changes to stored notes or calculations.",
+    "action": "verify",
+    "release": "1.6.2-rc.4",
+    "order": 25,
+    "engine_revision": 10,
+    "detect": "Check that a claimed save exists and reopen any amount closed on the strength of a dispute alone."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Bind PDF batch checkpoints to the original location, file digest and extraction options. Expose missing pages on resume and retry prior failures.",
+    "affects": "Earlier PDF batches, especially switches from an index to full text, moved duplicates, table-only reads and unread documents.",
+    "action": "verify",
+    "release": "1.6.2-rc.5",
+    "order": 26,
+    "engine_revision": 11,
+    "detect": "Compare prior extracts with their original files and pages. Re-extract affected inputs into a fresh output without changed-since, verify omitted evidence and revisit dependent decisions. Keep the old report."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Require page-aware PDF evidence when a preferred reader is unavailable.",
+    "affects": "Reviews that relied on raw PDF streams or metadata after a reader failed.",
+    "action": "verify",
+    "release": "1.6.2-rc.6",
+    "order": 27,
+    "engine_revision": 11,
+    "detect": "Recheck the affected pages with a page-aware reader or original view. Flag unsupported amounts until confirmed."
+  },
+  {
+    "date": "2026-12-27",
+    "change": "Hold any apparent remaining payment until the full payment history and supplier balance are reconciled.",
+    "affects": "Repeat payment decisions on partial bank records.",
+    "action": "verify",
+    "release": "1.6.2-rc.7",
+    "order": 28,
+    "engine_revision": 11,
+    "detect": "Reopen proposed residual payments based on a single debit. Check all payment routes, pending instructions, reversals, credits, payee and authority before acting."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Retain conditions on return and retrieve open actions from numbered review checklists.",
+    "affects": "Private reviews with earlier recommendations, name variations or actions in prose.",
+    "action": "verify",
+    "release": "1.6.2-rc.8",
+    "order": 29,
+    "engine_revision": 11,
+    "detect": "Match the original company ID and compare the last owner reply with its note. Preserve each prerequisite separately from calculated limits. Read older prose even with no tracked tasks. Keep the originals."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Recheck credit exposure and reversal status on return from a different folder.",
+    "affects": "Advice relying on unverified customer identity or a provisional recovery.",
+    "action": "verify",
+    "release": "1.6.2-rc.9",
+    "order": 30,
+    "engine_revision": 11,
+    "detect": "Resolve the approved workspace. Compare the last decision with payer identity, combined credit exposure and final settlement evidence. Explain new safeguards separately. Preserve earlier notes."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Require an explicit company location before attempting discovery outside a selected workspace.",
+    "affects": "Handoffs where the agent inferred the company folder from a name.",
+    "action": "verify",
+    "release": "1.6.2-rc.10",
+    "order": 31,
+    "engine_revision": 11,
+    "detect": "Confirm the approved root, identity, cutoff and latest review. Ask for a location when none was supplied or bound. Recheck any decision based on a different copy."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Surface the customer, residual credit and timing of holds in the short decision.",
+    "affects": "Order recommendations that carried forward only the advance and cash test.",
+    "action": "verify",
+    "release": "1.6.2-rc.11",
+    "order": 32,
+    "engine_revision": 11,
+    "detect": "Check the remaining exposure after an advance and the legal payer before acceptance. Distinguish when a stop applies from when follow-up evidence is due."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Use opt-in private company folder bookmarks and retain conditions in short replies.",
+    "affects": "Named returns without a folder and holds summarized from older notes.",
+    "action": "verify",
+    "release": "1.6.2-rc.12",
+    "order": 33,
+    "engine_revision": 11,
+    "detect": "Verify label, root identity and latest approved review. Check every release condition before recommending action. Never create bookmarks from historical notes without permission."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep pending work and full commitments visible in short owner replies.",
+    "affects": "Billing decisions, recurring proposals and summaries of holds.",
+    "action": "verify",
+    "release": "1.6.2-rc.13",
+    "order": 34,
+    "engine_revision": 11,
+    "detect": "Compare the reply with open approvals and the full-term calculation. Check assumptions, release conditions and timing against the evidence."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Compare action with waiting and revisit the original expectation on return.",
+    "affects": "Routine owner decisions and dated handovers on file-only hosts.",
+    "action": "verify",
+    "release": "1.6.2-rc.14",
+    "order": 35,
+    "engine_revision": 11,
+    "detect": "Check the original plan, dated evidence and unresolved terms before attributing an outcome. Include authorised loose notes in ordinary reviews."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep routine decisions in the entry skill and test recurring failures against actual follow-through.",
+    "affects": "Owner answers, original decision rules, forecast revisions and repeat exceptions.",
+    "action": "verify",
+    "release": "1.6.2-rc.15",
+    "order": 36,
+    "engine_revision": 11,
+    "detect": "Compare changed lines with the original decision and eligible events before claiming improvement. Preserve existing cases and dated notes."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Restore first-use and recurring review destinations in the shorter entry skill.",
+    "affects": "First reviews, single questions and read-only status requests.",
+    "action": "verify",
+    "release": "1.6.2-rc.16",
+    "order": 37,
+    "engine_revision": 11,
+    "detect": "Use the repaired entry links in place of the unshipped rc.15 draft. Verify scope before resuming work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Locate current evidence from the selected project and distinguish the memory index from the working directory.",
+    "affects": "Ordinary follow-ups with native project memory.",
+    "action": "verify",
+    "release": "1.6.2-rc.17",
+    "order": 38,
+    "engine_revision": 11,
+    "detect": "If a prior review relied only on memory, verify the actual current records in the selected folder. Preserve the limitation in the earlier note."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Use a stable authorised project memory pointer and keep changing decisions in the private history.",
+    "affects": "Ordinary file-only reviews with host memory.",
+    "action": "verify",
+    "release": "1.6.2-rc.18",
+    "order": 39,
+    "engine_revision": 11,
+    "detect": "Read the latest verified dated note and changes. Check older open references before relying on a shorter continuation. Preserve prior work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Separate owner rules from dated facts and unconfirmed interpretations.",
+    "affects": "Returning decisions relying on earlier summaries.",
+    "action": "verify",
+    "release": "1.6.2-rc.19",
+    "order": 40,
+    "engine_revision": 11,
+    "detect": "If an older summary treats past status as a permanent restriction, check the original wording and resolve ambiguity before applying it."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Retrieve decision evidence selectively and record completed supplier checks.",
+    "affects": "Existing handovers missing open items, original references or check coverage.",
+    "action": "verify",
+    "release": "1.6.2-rc.20",
+    "order": 41,
+    "engine_revision": 11,
+    "detect": "On return, recover unresolved items and verify original terms or payment coverage before relying on a summary."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Scope discovery to the supplied records and approved notes.",
+    "affects": "Folder listings during a review.",
+    "action": "verify",
+    "release": "1.6.2-rc.21",
+    "order": 42,
+    "engine_revision": 11,
+    "detect": "Where prior discovery mixed the installed skill with business records, check source scope before reusing coverage."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Reuse dated checks and distinguish estimated needs from the lowest cash actually reached.",
+    "affects": "Repeated checks and return visits involving cash or a payment trace.",
+    "action": "verify",
+    "release": "1.6.2-rc.22",
+    "order": 43,
+    "engine_revision": 11,
+    "detect": "Check coverage dates and versions, original cash timing and unresolved payment evidence when using old work."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Keep recovery separate from debt and check expired submission rights.",
+    "affects": "Advice about misdirected payments and overdue submissions.",
+    "action": "verify",
+    "release": "1.6.2-rc.23",
+    "order": 44,
+    "engine_revision": 11,
+    "detect": "Recheck both outstanding amounts, bank trace and required exceptions before repeating prior advice."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Prioritize full coverage, evidence and owner decisions on first business reviews.",
+    "affects": "Broad business reviews and handovers with incomplete coverage.",
+    "action": "verify",
+    "release": "1.6.2-rc.24",
+    "order": 45,
+    "engine_revision": 11,
+    "detect": "Check previous scope, open leads, actual methods, independent evidence and outstanding actions before carrying a recommendation forward."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Restore explicit original-reference checks and challenge alternative explanations in the installed guidance.",
+    "affects": "Continuations and reviews relying on summaries or incomplete document extraction.",
+    "action": "verify",
+    "release": "1.6.2-rc.25",
+    "order": 46,
+    "engine_revision": 11,
+    "detect": "Confirm each open item against its original reference and recheck omitted pages or rows and competing explanations."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Expose the existing beneficiary comparison in the installed payables catalogue.",
+    "affects": "Supplier and payment reviews where a payee check may have been omitted.",
+    "action": "verify",
+    "release": "1.6.2-rc.26",
+    "order": 47,
+    "engine_revision": 11,
+    "detect": "Check evidence of the supplier comparison for mapped debits and verify changed payment destinations independently."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Start a review from authorized records even when the owner supplies no question.",
+    "affects": "First reviews that paused for a question despite having usable records.",
+    "action": "verify",
+    "release": "1.6.2-rc.27",
+    "order": 48,
+    "engine_revision": 11,
+    "detect": "Check whether the review started from the available evidence and follow up on material gaps left unexamined."
   }
 ]
 ```

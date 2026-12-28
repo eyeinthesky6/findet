@@ -14,7 +14,15 @@ A question can be answered from the conversation alone. For deeper work the agen
 
 Use [one FinDet skill](#install-findet) for quick questions, specialist reviews and [ongoing investigations](#company-history-and-earlier-installations). It can work with your existing books. The agent chooses which checks to run and explains what they show.
 
-Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Share one file or point it to an authorized source and ask a question in your own words.
+Open FinDet in Claude Code (`/findet`) or Codex (`$findet`). Ask in your own words. You can start with a sentence about your last sale, a link to your website or one record. FinDet can ask the first question if you’re unsure where to start.
+
+**Am I paying twice for anything?** Try one redacted supplier bill or a recent payments report. Keep dates, amounts and consistent references visible. Use only information you can share with your AI provider.
+
+> Find one charge worth checking before I pay again. Could it already be covered? Show me why, what could explain it and the one record that would settle it. If nothing stands out, say what you checked. Keep this private and take no action.
+
+A repeated bill can still mean a single payment. [Check what actually came back or stayed unspent](docs/FOUNDER-TRIAL.md#did-we-get-any-money-back).
+
+For a broader review, try this question.
 
 > How is my business doing? Start with the finance records I've authorized and tell me what I should do next.
 
@@ -103,7 +111,7 @@ If you used an earlier instructions-only or reduced download, install the curren
 <details>
 <summary>Check catalog and developer verification</summary>
 
-- [Founder capabilities guide](references/capabilities.md)
+- [Find a finance question, the team that handles it and the next check](references/capabilities.md#department-index)
 - [Command reference](references/cli-routing.md)
 - [Roadmap](docs/ROADMAP.md)
 - [Public record replays and pilot results](docs/EVALUATION-RESULTS.md)

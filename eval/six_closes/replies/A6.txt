@@ -1,0 +1,34 @@
+**Mostly fine. One fee needs checking.**
+
+**Do first: ask the depot for the property licence number for Crescent House (profile Q10, dispatch key E99).**
+
+We paid Zenith a ₹3,800 "welcome fee" for it on 19 June. We owe only one per licensed property per year, and this licence hasn't been confirmed. Staff member E17 set it up as new, but can also reopen old profiles.
+
+You could ask: *"What is the licence number for E99 / Crescent House? Has it traded with us before under another name or profile?"*
+
+- **Licence already had a fee this year:** check for a signed exception. If none, hold any further payment for it and ask Zenith to return the ₹3,800.
+- **New licence:** the fee is fine.
+
+This is a gap in the records, not proof of wrongdoing.
+
+**Looks fine**
+- June's other two welcome fees (₹5,400 total).
+- The two Sona suppliers sharing a bank account. This was already checked.
+
+**Next: don't lose a possible discount**
+- The cart supplier gives at least ₹45,000 credit if we reach 600 accepted carts from April to September.
+- We're at **302**, so we need **298 more**. That's achievable but tight.
+- One site was due to close after June, which could lower the count. Also check whether "no July hiring plan" affects carts.
+- Give someone the job now. The claim is due **30 September, 5pm**, possibly before September's count is final, so ask the supplier how to handle that.
+
+I only saw selected records, so I can't say whether the business is making money.
+
+<handoff>
+Mallow Linen (fictional). Reviewed records/04–06 as of 30 June 2026 noon. User doesn't know finance; wants short, simple answers. Nothing sent or changed.
+- Open, first priority: Q10 Crescent House (key E99), Zenith/V18 inv 691, 3,800 paid 19 June; licence not returned; E17 set it up as "new". Compare with fee-paid licences: L-042, L-201, L-774, L-661, L-662, L-313, L-318, L-481. If a match and no signed exception, seek return.
+- June 692 (L-318, 3,000) and 693 (L-481, 2,400) correct. April and May fees correct. FY total paid 31,000.
+- V40 carts: 100 + 105 + 97 = 302/600 (June may not be final until close); need 298 Jul–Sep. 75/cart on all if ≥600. Claim 30 Sep 17:00. No owner or credit yet. Risks: DT82 Railway Suites due to cease after June; DT80 lift offline 2 June; "no July hiring plan" meaning unclear.
+- Earlier advice (licence check before paying, second approver, record of user): not confirmed done.
+- V07/V08 shared account: closed, retain TM2.
+- Profit/cash unknown.
+</handoff>

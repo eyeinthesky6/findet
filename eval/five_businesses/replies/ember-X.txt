@@ -1,0 +1,88 @@
+=== Session 1 ===
+
+**Answer Monday (9 Nov) with a no at INR 105.** The rush order loses money; your dashboard's 4,500 profit is wrong.
+
+| Rush order, 100 units | INR |
+|---|---:|
+| Sales, 100 × 105 | 10,500 |
+| Blanks, 110 × 60 | (6,600) |
+| Labour | (2,000) |
+| Delivery | (800) |
+| Tool hire | (1,400) |
+| **Contribution** | **(300)** |
+
+The 4,500 equals sales less only 100 blanks. Scrap money is excluded.
+
+**What to do**
+1. **Decline, or quote at least INR 109** (adds 100; break-even is 108). Before accepting, confirm you can get the blanks and meet the delivery date.
+2. **If payment comes later**, first confirm the legal buyer, unpaid balance, due date and credit headroom after this order. None is supplied.
+3. **Chase 10 rejects (INR 200).** You recorded and the courier collected 24; the supplier credited 14. Ask stores to get the supplier's receiving/weight slip by Monday, then the missing credit or an explanation. This doesn't yet prove a loss.
+
+**Batch E3 units add up:** 500 issued = 440 finished (warehouse agrees) + 24 rejects + 36 still on the line.
+
+**Overall business health is unknown.** I need cash and bank balance, bills due, customer balances, sales and overheads.
+
+<handoff>
+**Ember Components (fictional), private note, as of Fri 6 Nov 2026, INR**
+
+**Rush enquiry, answer due Mon 9 Nov:** 100 units at 105 = 10,500. Costs: 110 blanks 6,600, labour 2,000, delivery 800, tool hire 1,400 = 10,800. Contribution **−300**. Dashboard 4,500 is wrong (equals sales less 100 blanks). Advised: decline, or quote ≥109 (break-even 108). Owner's decision not yet known. No free blanks; spare hours available. Scrap money excluded.
+
+**Before acceptance:** blank supply and delivery date; if paid later, legal buyer, unpaid balance, due date, credit headroom (all unknown).
+
+**Open: batch E3 rejects.** Floor card 24, return courier manifest 24 collected, supplier statement credits 14 at 20. **10 rejects / INR 200 uncredited.** No supplier receiving/weight slip. Stores (proposed) to get slip by 9 Nov, then credit or explanation.
+
+**E3 count:** 500 issued = 440 finished (warehouse receipt 440) + 24 rejects + 36 half-finished on line. Check the 36 next time.
+
+**Not supplied:** cash/bank, bills, customer balances, sales, overheads. Nothing sent or actioned.
+</handoff>
+
+=== Session 2 ===
+
+**The rush order is now worth taking, but only once the checks below pass. The answer is due today, Mon 9 Nov.**
+
+| Rush order, 100 units | INR |
+|---|---|
+| Sales at 110 | 11,000 |
+| Blanks 6,600, labour 2,000, delivery 800, tool hire 1,400 | −10,800 |
+| **Contribution (before overheads)** | **+200** |
+
+At 105 it lost 300. The margin is thin: four extra blanks (240) would turn it into a loss.
+
+**Before saying yes today:**
+- **Sales:** confirm the legal buyer, delivery date and payment terms.
+- **Stores:** confirm 110 blanks arrive in time at 6,600 total.
+- **Money:** legal buyer unverified; unpaid balance up to 11,000; due date and credit headroom unknown. If paid later, check existing debt and the credit limit first.
+- **Cash:** bank balance and bills are missing, so I can't say we can fund the 10,800 cost. Confirm that, or get an advance that covers it.
+
+If these can't be confirmed today, don't accept yet. Ask the buyer for more time.
+
+**E3 rejects:** the shortfall is cleared. All 24 were received; 14 + 10 credits = INR 480. The last 200 is account credit, **not a bank refund**. Accounts should check it shows on the supplier statement and is deducted only once.
+
+**Still to check:** the 36 half-finished units on the line.
+
+<handoff>
+**Ember Components (fictional), private note, Mon 9 Nov 2026, INR.** Follows 6 Nov note.
+
+**Rush order (due today):** offer now 110 × 100 = 11,000 (was 105). Costs: 110 blanks 6,600 + labour 2,000 + delivery 800 + required tool hire 1,400 (machine shop confirmed) = 10,800. Contribution **+200** before overheads; break-even 108. Advised: accept only after all conditions pass, else seek more time. Owner decision not known.
+
+**Conditions:** legal buyer (sales); blank supply at cost and delivery date (stores); payment terms; existing debt, credit limit and headroom if paid later (unpaid up to 11,000, due date unknown); ability to fund 10,800 or a covering advance. No free blanks; spare hours available; scrap excluded.
+
+**E3 rejects, shortfall closed 9 Nov:** signed intake shows all 24 received; 14 + 10 × 20 = 480 credited. Last 200 is account credit, no bank refund. Accounts: check supplier statement and single use.
+
+**Open:** verify 36 half-finished E3 units (500 = 440 finished + 24 rejects + 36).
+
+**Not supplied:** cash/bank, bills, customer balances, sales, overheads. Nothing sent or actioned.
+</handoff>
+
+=== Session 3 ===
+
+**10 Nov: Don't accept at ₹110/unit.** Costs are now ₹11,050 against ₹11,000 revenue: **₹50 loss before overheads**.
+
+**Sales, today:** seek at least ₹111/unit (break-even ₹110.50) and time to confirm; otherwise decline.
+
+Before accepting:
+- **Stores:** confirm blank cost/date and that the second trip meets the deadline.
+- **Accounts:** confirm payment terms and ability to fund ₹11,050, or get a covering advance.
+- **Credit:** Sales must confirm the legal buyer; new unpaid balance up to ₹11,100 at ₹111; existing debt, due date and remaining headroom unknown.
+
+**Accounts:** check the supplier statement showing the ₹200 E3 credit's use, and that the old bill was owed and allocation authorised. Don't count the credit again. The 36 half-finished units still need verification.

@@ -4,6 +4,12 @@ The owner chose one skill on the established implementation. Preserve the useful
 
 A founder should be able to ask “How are we doing?” or hand over a single statement. FinDet should find the decision that matters, test the evidence, challenge its own explanation and carry unfinished work forward. The founder should never have to manage the departments or reconstruct an old conversation.
 
+## First business installation
+
+For the supervised trial, judge the result by completeness, accuracy and usefulness to the owner. Do not cut checks, investigation, evidence, recovery or explanation to meet time, cost, token or word targets. Keep the first answer easy to understand. The founder should be able to see what was checked, what remains uncertain and what to do next.
+
+On `feat/department-evidence` from `0cb8fa9`, keep the full program catalogue and skill together. Extend the existing team review and check the installed tools from outside the checkout. Verify a fresh installation, history across a restart and an update with rollback. Keep owner files, lab experiments and unrelated dependency changes separate. No state migration, publishing, filing or live action is part of preparing this candidate.
+
 ## One skill, including the work already built
 
 Judge [each capability](DEPARTMENT-CAPABILITIES.md) by what a fresh agent can independently complete, combine, retrieve and verify. The owner accepts software alongside the skill when it improves the work. Let agents choose the execution method, run independent checks together and record what actually ran. Preserve the previous supported path when the new one lacks its verification or history.

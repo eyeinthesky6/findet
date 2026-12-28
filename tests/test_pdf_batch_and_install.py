@@ -7,6 +7,7 @@ import csv
 import importlib.util
 import json
 import sys
+import zlib
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -30,7 +31,7 @@ import paired_inquiry  # noqa: E402
 import pdf_access  # noqa: E402
 
 
-def _build_minimal_pdf(lines: list[str]) -> bytes:
+def _build_minimal_pdf(lines: list[str], *, blank_tail: bool = False, compressed: bool = False) -> bytes:
     stream_cmds = ["BT", "/F1 10 Tf", "72 720 Td"]
     for idx, line in enumerate(lines):
         esc = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -39,13 +40,19 @@ def _build_minimal_pdf(lines: list[str]) -> bytes:
         stream_cmds.append(f"({esc}) Tj")
     stream_cmds.append("ET")
     stream_bytes = ("\n".join(stream_cmds) + "\n").encode("latin-1") if lines else b""
+    if compressed:
+        stream_bytes = zlib.compress(stream_bytes)
+    stream_filter = b"/Filter /FlateDecode " if compressed else b""
     objs = [
         b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
         b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
         b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n",
-        b"4 0 obj\n<< /Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
+        b"4 0 obj\n<< " + stream_filter + b"/Length " + str(len(stream_bytes)).encode("ascii") + b" >>\nstream\n" + stream_bytes + b"\nendstream\nendobj\n",
         b"5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n",
     ]
+    if blank_tail:
+        objs[1] = b"2 0 obj\n<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 >>\nendobj\n"
+        objs.append(b"6 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <<>> >>\nendobj\n")
     out = bytearray(b"%PDF-1.4\n")
     offsets: list[int] = [0]
     for obj in objs:
@@ -66,8 +73,8 @@ def test_paired_inquiry_prompts_load_current_skill_sections() -> None:
     assert len(recheck) == 20
     assert "check the prior handoff" in base[0][2]
     assert "Test the premise" in recheck[0][2]
-    assert "Read the latest question, earlier decisions" in base[0][2]
-    assert "Test the ordinary explanation" in recheck[0][2]
+    assert "Check pending commitments and unresolved exceptions by original reference" in base[0][2]
+    assert "Challenge ordinary explanations" in recheck[0][2]
 
 
 def test_split_multiline_table_row_splits_stacked_service_rows_only() -> None:
@@ -439,3 +446,87 @@ def test_partial_page_and_invoice_suggestions_are_explicit(tmp_path: Path, monke
     assert rc == 0 and summary["pages_needing_visual_review"] == [{"file": "bill.pdf", "pages": [2]}]
     doc = json.loads(out.read_text(encoding="utf8"))
     assert doc["invoice"] and "Unverified" in doc["interpretation"]
+
+
+def test_batch_resume_honors_requested_output_and_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    monkeypatch.setattr(extract_optional, "pdf_reader_status", lambda: {"digital_pdf_ready": True})
+    inbox = tmp_path / "inbox"
+    inbox.mkdir()
+    pdf = inbox / "first.pdf"
+    pdf.write_bytes(_build_minimal_pdf(["Invoice P17", "USD 650"]))
+    out = tmp_path / "result.json"
+    cache = tmp_path / "progress.jsonl"
+    argv = ["pdf-batch", "--input", str(inbox), "--out", str(out), "--checkpoint", str(cache),
+            "--allow-non-private-dir"]
+
+    def run(*flags: str) -> dict[str, Any]:
+        code, summary = extract_optional.cmd_pdf_batch(extract_optional.build_parser().parse_args(argv + list(flags)))
+        assert code == 0
+        return {**json.loads(out.read_bytes()), "batch": summary}
+
+    extracted = {"engine": "test", "line_rows": [(1, 1, "Invoice P17"), (1, 2, "USD 650")],
+                 "table_rows": [(1, 1, 1, ["P17", "650"])], "table_pages": 1, "text_pages": 1,
+                 "page_count": 2, "total_text_chars": 18, "security_warnings": []}
+    with patch.object(extract_optional, "extract_digital_pdf_content", return_value=extracted) as reader:
+        assert "text" not in run("--index-only")["documents"][0]
+        full = run("--full-text", "--include-tables")
+        assert full["documents"][0]["text"].endswith("USD 650")
+        assert full["documents"][0]["tables"]
+        assert full["batch"]["pages_needing_visual_review"] == [{"file": "first.pdf", "pages": [2]}]
+        assert full["batch"]["coverage_status"] == "incomplete"
+        assert run("--full-text", "--include-tables")["batch"]["engines"] == ["test"]
+        assert reader.call_count == 2
+        prior = tmp_path / "prior.json"
+        prior.write_bytes(out.read_bytes())
+        assert run("--changed-since", str(prior))["batch"]["skipped_unchanged_count"] == 0
+        with patch.object(extract_optional, "extract_digital_pdf_content",
+                          return_value={**extracted, "page_count": 1, "table_rows": [], "table_pages": 0}):
+            tables = run("--mode", "tables")
+            assert tables["documents"][0]["pages_without_rows"] == [1]
+            assert tables["batch"]["coverage_status"] == "incomplete"
+        assert "text" not in run("--index-only")["documents"][0]
+        assert run("--mode", "lines")["documents"][0]["mode"] == "lines"
+        (inbox / "second.pdf").write_bytes(pdf.read_bytes())
+        both = run("--mode", "lines")
+        assert {item["source_file"] for item in both["documents"]} == {"first.pdf", "second.pdf"}
+        assert both["batch"]["checkpoint_skipped_count"] == 1
+        # A torn record at the end must not swallow the next successful save.
+        with cache.open("ab") as stream:
+            stream.write(b'null\n{"document":')
+        pdf.write_bytes(_build_minimal_pdf(["Revised"]))
+        reader.side_effect = [finmath.FinDataError("reader interrupted"), extracted]
+        assert run("--mode", "lines")["batch"]["error_count"] == 1
+        assert run("--mode", "lines")["batch"]["error_count"] == 0
+        assert run("--mode", "lines")["batch"]["checkpoint_skipped_count"] == 2
+
+    original = pdf.read_bytes()
+    for location in (pdf, out, tmp_path.parent / "outside-workspace.jsonl"):
+        with pytest.raises(finmath.FinDataError):
+            run("--checkpoint", str(location))
+    assert pdf.read_bytes() == original
+
+
+@pytest.mark.skipif(importlib.util.find_spec("pdfplumber") is None, reason="Requires pdfplumber")
+def test_mixed_pages_remain_incomplete_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FINDET_WORKSPACE", str(tmp_path))
+    pdf = tmp_path / "statement.pdf"
+    pdf.write_bytes(_build_minimal_pdf(["Ledger S15", "Credit USD 800"], blank_tail=True, compressed=True))
+    assert b"S15" not in pdf.read_bytes()
+    out = tmp_path / "batch.json"
+    args = extract_optional.build_parser().parse_args([
+        "pdf-batch", "--input", str(pdf), "--out", str(out), "--allow-non-private-dir",
+    ])
+    for reused in (0, 1):
+        code, summary = extract_optional.cmd_pdf_batch(args)
+        assert code == 0 and summary["checkpoint_skipped_count"] == reused
+        assert summary["coverage_status"] == "incomplete"
+        assert summary["pages_needing_visual_review"] == [{"file": pdf.name, "pages": [2]}]
+        assert "S15" in json.loads(out.read_bytes())["documents"][0]["text"]
+
+    # Altered cached text must never supersede the unchanged original.
+    checkpoint = Path(summary["checkpoint_file"])
+    checkpoint.write_text(checkpoint.read_text(encoding="utf8").replace("S15", "S16"), encoding="utf8")
+    _, summary = extract_optional.cmd_pdf_batch(args)
+    assert summary["checkpoint_skipped_count"] == 0
+    assert "S15" in json.loads(out.read_bytes())["documents"][0]["text"]

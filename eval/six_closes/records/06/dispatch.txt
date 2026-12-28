@@ -1,0 +1,7 @@
+June close / Mallow, route desk. Accepted wash carts: 97 from 99 delivered. CT6.
+Opening accounts, cash received, first paid service only. No deposits in service amounts.
+profile,property,dispatch key,INR,June introducer invoice
+Q10,Crescent House,E99,95000,691
+Q11,Railway Suites annex,D91,75000,692
+Q12,New Lane House,S62,60000,693
+Leads for the above predate opening. Site approvals checked by depot using its own key; field team changing dispatch systems. D91 permit L-318; S62 L-481. E99 conversion sheet not returned to us yet. East transfer log shows E17 set up Q10 as new. B14, B16 and old test badge N81 now inactive. Service activity and payment receipts verified.

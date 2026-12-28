@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import importlib.util
 import io
 import json
@@ -335,6 +336,7 @@ def cmd_pdf_extract(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "engine": extracted["engine"],
         "mode": mode,
         "pages_without_rows": missing,
+        "coverage_status": "incomplete" if missing else "unverified",
         "coverage": "Check original pages for omitted content and confirm signs, columns and units before using amounts.",
         "input_file": str(src),
         "input_sha256": digest,
@@ -389,7 +391,7 @@ def _collect_batch_pdfs(raw_inputs: list[str], *, recursive: bool, max_files: in
     return found
 
 
-_CHECKPOINT_VERSION = 3
+_CHECKPOINT_VERSION = 4
 
 
 _BILL_RE = re.compile(r"\b(?:invoice|bill|remit)", re.IGNORECASE)
@@ -444,8 +446,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     effective_index_only = bool(args.index_only) or index_only_defaulted
 
     out_path = workspace_output_path(args.out, args.case_dir)
-    if selected_pdfs:
-        protect_inputs(out_path, selected_pdfs)
+    protected = [*pdfs, *([Path(args.changed_since)] if args.changed_since else [])]
+    protect_inputs(out_path, protected)
     check_safe_private_dir(out_path.parent, allow_non_private=_resolve_allow_non_private(args))
     pdf_password = resolve_pdf_password(args)
 
@@ -461,38 +463,49 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     # Partial-progress memory: each finished file is appended to a checkpoint
     # JSONL immediately, so an interrupted batch resumes from the checkpoint
     # instead of repeating (or silently losing) completed work.
-    checkpoint_path = (
-        Path(args.checkpoint) if getattr(args, "checkpoint", "")
-        else Path(str(out_path) + ".checkpoint.jsonl")
-    )
+    checkpoint_path = None
+    # A summary is not full text, and an identical file in another folder
+    # must keep its own evidence locator. Never reuse failed attempts.
+    options = [args.mode, effective_index_only, bool(args.include_tables)]
+    checkpoint_map: dict[tuple[str, str], dict[str, Any]] = {}
+    torn_tail = False
     if not getattr(args, "no_checkpoint", False):
+        checkpoint_path = workspace_output_path(getattr(args, "checkpoint", "") or str(out_path) + ".checkpoint.jsonl", args.case_dir)
+        protect_inputs(checkpoint_path, [*protected, out_path])
+        check_safe_private_dir(checkpoint_path.parent, allow_non_private=_resolve_allow_non_private(args))
         checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
-    # Checkpoint entries are versioned: after an upgrade that changes
-    # extraction, stale entries are ignored and those files reprocessed
-    # instead of silently reusing old-logic records.
-    checkpoint_map: dict[str, dict[str, Any]] = {}
-    if not getattr(args, "no_checkpoint", False) and checkpoint_path.is_file():
-        for _line in checkpoint_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            _line = _line.strip()
-            if not _line:
-                continue
-            try:
-                _entry = json.loads(_line)
-            except ValueError:
-                continue
-            if _entry.get("checkpoint_version") != _CHECKPOINT_VERSION:
-                continue
-            _doc = _entry.get("document") or {}
-            _sha = str(_doc.get("input_sha256") or "").lower()
-            if _sha:
-                checkpoint_map[_sha] = _entry
+        if checkpoint_path.is_file():
+            if checkpoint_path.stat().st_nlink != 1:
+                raise FinDataError("Choose a private checkpoint without other file links.")
+            with checkpoint_path.open("rb") as source:
+                for raw in source:
+                    torn_tail = not raw.endswith(b"\n")
+                    try:
+                        entry = json.loads(raw)
+                    except (ValueError, UnicodeError):
+                        continue
+                    if (not isinstance(entry, dict) or entry.get("checkpoint_version") != _CHECKPOINT_VERSION
+                            or entry.get("options") != options):
+                        continue
+                    checksum = entry.pop("checksum", None)
+                    if checksum != hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest():
+                        continue
+                    saved = entry["document"]
+                    if saved["status"] == "ok":
+                        checkpoint_map[saved["resolved_path"], saved["input_sha256"]] = entry
 
-    def _record(doc: dict[str, Any], file_lines: list[dict[str, Any]]) -> None:
+    def _record(doc: dict[str, Any], file_lines: list[dict[str, Any]], engine: str = "") -> None:
+        nonlocal torn_tail
         documents.append(doc)
         line_records.extend(file_lines)
-        if not getattr(args, "no_checkpoint", False):
-            entry = {"checkpoint_version": _CHECKPOINT_VERSION, "document": doc, "lines": file_lines}
+        if checkpoint_path is not None and doc["status"] == "ok":
+            entry = {"checkpoint_version": _CHECKPOINT_VERSION, "options": options,
+                     "document": doc, "lines": file_lines, "engine": engine}
+            entry["checksum"] = hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
             with checkpoint_path.open("a", encoding="utf-8") as fh:
+                if torn_tail:
+                    fh.write("\n")
+                    torn_tail = False
                 fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
     for pdf_path in selected_pdfs:
@@ -501,17 +514,12 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if prior_shas and digest.lower() in prior_shas:
             skipped_unchanged += 1
             continue
-        _cached = checkpoint_map.get(digest.lower())
-        if _cached is not None:
-            _doc = _cached.get("document") or {}
-            documents.append(_doc)
-            line_records.extend(_cached.get("lines") or [])
-            if _doc.get("status") == "error":
-                error_count += 1
-            elif _doc.get("status") == "scanned_or_empty":
-                scanned_count += 1
-            else:
-                ok_count += 1
+        cached = checkpoint_map.get((str(pdf_path), digest))
+        if cached is not None:
+            documents.append(cached["document"])
+            line_records.extend(cached["lines"])
+            engines.add(str(cached["engine"]))
+            ok_count += 1
             checkpoint_skipped += 1
             continue
         try:
@@ -588,6 +596,10 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
 
         full_text = "\n".join(lines)
         ok_count += 1
+        pages = set(range(1, int(extracted["page_count"]) + 1))
+        text_pages = {p for p, _, value in extracted["line_rows"] if value.strip()}
+        row_pages = ({p for p, _, _, cells in extracted["table_rows"] if any(cells)}
+                     if mode == "tables" else text_pages)
         doc_rec: dict[str, Any] = {
             "source_file": pdf_path.name,
             "resolved_path": str(pdf_path),
@@ -598,8 +610,8 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             "mode": mode,
             "line_count": len(lines),
             "table_row_count": len(tables_out),
-            "pages_without_text": sorted(set(range(1, int(extracted["page_count"]) + 1))
-                                         - {p for p, _, value in extracted["line_rows"] if value.strip()}),
+            "pages_without_text": sorted(pages - text_pages),
+            "pages_without_rows": sorted(pages - row_pages),
             "interpretation": "Unverified extraction. Flags, date hints, invoice and beneficiary fields are suggestions.",
             "first_line": lines[0][:160] if lines else "",
             "signal_flags": detect_pdf_signal_flags(full_text),
@@ -625,7 +637,7 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     "line_no": l_idx,
                     "text": line_text,
                 })
-        _record(doc_rec, file_lines)
+        _record(doc_rec, file_lines, str(extracted["engine"]))
 
     other_accounts = differing_bank_accounts([
         (str(doc["resolved_path"]), str(doc["bill_from"]),
@@ -637,8 +649,12 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             doc["signal_flags"] = [*doc["signal_flags"], "bank_account_differs"]
 
     summary: dict[str, Any] = {
-        "pages_needing_visual_review": [{"file": doc["source_file"], "pages": doc.get("pages_without_text") or "all"}
-                                        for doc in documents if doc.get("pages_without_text") or doc["status"] != "ok"],
+        "pages_needing_visual_review": [
+            {"file": doc["source_file"], "pages": gaps or "all"}
+            for doc in documents
+            if (gaps := sorted(set(doc.get("pages_without_text", [])) | set(doc.get("pages_without_rows", []))))
+            or doc["status"] != "ok"
+        ],
         "files_total": len(pdfs),
         "files_selected": len(selected_pdfs),
         "ok_count": ok_count,
@@ -650,10 +666,16 @@ def cmd_pdf_batch(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         "index_only": bool(effective_index_only),
         "index_only_defaulted": bool(index_only_defaulted),
         "checkpoint_skipped_count": checkpoint_skipped,
-        "checkpoint_file": "" if getattr(args, "no_checkpoint", False) else str(checkpoint_path),
+        "checkpoint_file": str(checkpoint_path or ""),
         "engines": sorted(engines),
         "bills_with_another_bank_account": sorted(Path(name).name for name in other_accounts),
     }
+    summary["coverage_status"] = (
+        "incomplete" if summary["pages_needing_visual_review"] or not pdfs
+        else "index_only" if effective_index_only and documents
+        else "subset" if skipped_unchanged or excluded_by_window
+        else "unverified"
+    )
     if since_iso or until_iso:
         summary["window"] = {
             "since": since_iso,

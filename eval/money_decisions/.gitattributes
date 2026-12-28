@@ -1,0 +1,3 @@
+# Keep the captured, hashed trial bytes the same on Windows and Unix.
+inputs/* -text whitespace=cr-at-eol
+keys/* -text whitespace=cr-at-eol

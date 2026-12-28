@@ -1,0 +1,88 @@
+=== Session 1 ===
+
+**Acorn Cycles, Friday 6 Nov 2026**
+
+The work is moving: all the bikes on Maple's sheet were collected. But your billing has one gap and one open question.
+
+| Item | INR |
+|---|---|
+| Received and cleared (Maple 9,000 + G's tyre 1,100) | **10,100** |
+| Extra bike: owed by Maple, not on the billing sheet | **1,500** |
+| D's chain: no payment or billing shown | **800** |
+
+The sheet shows 8 visits for 7 bikes. Six are covered by M4, G (seventh in visit order) is the extra, and C's return is a free revisit.
+
+**Do first:** check Maple's chat for written approval of D's chain, given under your parts rule.
+- **Approved:** bill Maple 1,500 + 800 = 2,300.
+- **Not approved:** bill Maple 1,500, and ask D's rider for 800.
+
+Get Maple's correction to them **by noon Monday 9 Nov**. If you can't confirm approval in time, send the 1,500 and leave the chain off.
+
+Don't bill G's tyre or C's revisit.
+
+I can't tell whether you're making a profit, because these records don't include your costs. They also don't show how the business is doing beyond this Maple work.
+
+<handoff>
+Acorn Cycles (fictional), INR. Owner is also the mechanic. Position as of Fri 6 Nov 2026.
+
+Rules: one tune-up per serial, free revisit within 14 days. Extra new bike 1,500 on Friday's signed sheet. Parts go to Maple at cost only with written approval, otherwise rider pays at pickup. Never bill the same work twice. Office corrections must reach Maple by noon Monday.
+
+Maple M4: 9,000 for six tune-ups, cleared (paid 2 Nov). Signed sheet 2–6 Nov: A B C D E F C G, all collected. Second C = free brake revisit. G = extra bike.
+Parts: D chain 800; G tyre 1,100, paid by G's rider and cleared.
+Cash book and billing sheet show nothing else for these bikes.
+
+Open:
+1. Maple 1,500 for G not on billing sheet.
+2. D chain 800: Maple chat not yet copied, so approval unknown. Approved: bill Maple. Not: collect from D's rider.
+3. Correction due noon Mon 9 Nov. Nothing has been sent by me.
+
+Next time: ask for chat result, whether correction went, and new receipts. Costs not supplied, so profit unknown.
+</handoff>
+
+=== Session 2 ===
+
+**Maple now owes you only 800, for D's chain.**
+
+- **D chain:** The 4 Nov message is written approval. Bill Maple, and don't charge D's rider.
+- **G tune-up:** The 1,500 is paid. Don't bill it again.
+- **G tyre:** G's rider already paid 1,100. Keep it off Maple's invoice.
+
+**Do now**
+
+1. Stop the "all spares" invoice. It could charge the G tyre twice.
+2. Have one invoice or correction made for **800 only**, and get it to Maple **before noon today**. Don't wait if it can go before 10:00.
+3. Record the 1,500 receipt against G in your cash book and billing sheet.
+
+**Message you can use**
+
+> M4 correction: Please add D's chain, INR 800, to the office account, as approved in your 4 Nov message. G's extra tune-up, INR 1,500, is received with thanks; nothing further is due for it.
+
+<handoff>
+**Acorn Cycles (fictional), INR. Owner is also the mechanic. As of Mon 9 Nov 2026, 09:00.**
+
+Rules: one tune-up per serial; free revisit within 14 days. Parts go to Maple at cost only with written approval, otherwise rider pays at pickup. Never bill twice. Office corrections reach Maple by noon Monday.
+
+Settled:
+- M4 9,000 for six tune-ups, paid 2 Nov.
+- G (extra bike) tune-up 1,500: Maple transfer posted 9 Nov, explicitly allocated to G.
+- G tyre 1,100: paid by G's rider, cleared.
+- Second C on 2–6 Nov sheet: free brake revisit. All bikes collected.
+
+Open:
+- D chain 800: approved in writing by buyer message of 4 Nov. Bill Maple, not rider. No invoice or correction confirmed sent; due noon 9 Nov.
+- 1,500 receipt to be recorded against G in cash book/billing sheet.
+- Apprentice planned an "all spares" invoice at 10:00; I advised 800 only.
+
+Next time: ask whether the 800 correction reached Maple before noon, what the apprentice actually sent, whether Maple paid the 800, and whether records are updated. Costs not supplied, so profit unknown.
+</handoff>
+
+=== Session 3 ===
+
+**Fri 13 Nov: change Bike A's draft from 1,500 to 0 and don't send a charge.** It's a return for the same service, so it's a free revisit if the original tune-up was on or after 30 Oct (check the job sheet). No parts were used, so there's nothing to bill Maple or the rider.
+
+Then:
+1. Note the free revisit against A's serial.
+2. Mark the 800 chain charge paid in your cash book/billing sheet. Don't bill it again.
+3. Check that G's 1,500 receipt is recorded against G; the handoff showed this still open.
+
+**For next handoff:** 800 accepted and cleared; A's revisit is no-charge, subject to the date check; G's record is unconfirmed.

@@ -1,80 +1,77 @@
-# What FinDet Can Do (Plain-English Founder & Team Guide)
+# What can FinDet do?
 
-This guide covers helpers included with the full skill. Start with the [finance skill](../SKILL.md). Use the [checked workflow](checked-work.md) for managed cases. Retain their verification requirements.
+Start with a decision or whatever record the owner has. A bank statement can show a cash drain. A delivery log can expose work never invoiced. A month of higher sales can hide lost customers. Explain one useful finding and what to do next. If the owner is asking about capabilities, offer examples relevant to their business without starting a review.
 
-Use this guide whenever a user asks *"What can you do?"*, *"Check my finances"*, or shares one file without knowing where to start. Keep jargon out of the conversation—start from **whatever file they already have**, deliver one clear answer first, and ask for only one next file at a time.
+## Choose the work
 
-For a US, UK or UAE business, start with the authorized records already available. One bank export can show posted activity, one bill register can surface repeated invoices, and one trial balance can let you check whether the books balance. Use the entity, account, currency and period from the evidence to scope each check. [Country evidence discovery](jurisdiction-packs.md#evidence-first-intake)
+Start a business review by [tracing what actually earns money](business-discovery.md). The questions below illustrate decisions. The owner can start with a folder. [Identify unasked questions](department-reviews.md#find-unasked-questions) from the business activity. Run [competitor research](competitor-research.md) independently or when pricing, productivity, terms or expansion depend on outside evidence.
 
----
+- **One question.** Answer from sufficient facts or use one row below. No setup for simple arithmetic. Use the owner's verified work where it fits.
+- **An unfamiliar file.** Read [the source](fieldwork.md) and inspect its totals, coverage and exceptions. For a folder use `discover.py profile`. For [PDFs and scans](ocr-and-document-extraction.md) identify unread pages and verify material values against originals. Ask about existing accounts before preparing missing ones.
+- **A company review.** Start with a [routine update](routine-review.md) or [coordinated review](team-review.md) and check cash, suspicious payments and imminent decisions first. Pursue material risks and opportunities beyond those suggested by filenames. Check [earlier work](continuity.md) before starting another case.
+- **A return visit.** Check the [saved decision and open actions](routine-review.md#keep-a-short-continuation) for the exact company and preserve every condition. Retrieve the last request, evidence, owner's rules, unfinished work and unsent drafts. Use [the existing case](checked-work.md#keep-continuity) where applicable. Compare what was expected with what actually happened. Reopen affected decisions when sources change.
 
-## 1. Start With Whatever You Have Right Now
+## Department index
 
-For “What needs my attention today?”, check the current case, overdue work and decisions first. The [tasks and workflows guide](../playbooks/tasks-and-workflows.md) covers task lists, reminders, approved emails, calendar events and following a request through to the outcome.
+Choose the row closest to the question. Read its linked financial procedure. Use the named check once its inputs are confirmed, or validate equivalent work the company already has. For exact inputs use [command arguments](cli-routing.md) or [calculation plans](department-analysis.md#decision-calculations). For example, `python -B "<SKILL_DIR>/scripts/finance_department.py" catalog --role treasury` lists the relevant tools and evidence. Use the same installed path and `python -B` when running them. A listed tool, proposed check or help screen proves no work was done.
 
-| What You Have Today | What FinDet Checks Immediately | Best Next File to Unlock More |
+| Owner question and procedure | When a program helps | What to decide or hand over |
 | --- | --- | --- |
-| **Just 1 Bank Statement** *(HDFC/ICICI/SBI CSV, XLS, XLSX, or digital PDF)* | Monthly cash burn, sudden jumps in recurring SaaS/vendor debits, failed or returned payments, own-account transfers, and large cash withdrawals/deposits. | Add your **vendor bills** or **cash book** to see which payments have no bill. |
-| **Just Vendor Bills / Invoice PDFs** *(CSV, XLSX, PDFs, or receipt images)* | Duplicate bills (`INV-1001` vs `INV 1001`), GST calculation errors, out-of-sequence invoice numbers, cloned templates across vendors, and Photoshop/AI-edited PDFs. | Add your **bank statement** to see if a duplicate or tampered bill was actually paid. |
-| **Bank Statement + Vendor Bills** | Bills paid twice, payments with no matching bill, TDS (`1%`/`2%`/`10%`) or payment-gateway fee (`2.36%`) shortfalls, and old unadjusted vendor advances. | Add **POs / Goods Receipts (GRNs)** to check overbilling or missing deliveries. |
-| **Purchase Register + GSTR-2B** *(GST Portal JSON or XLSX)* | Missing GST credits, blocked credits (Sec 17(5)), suppliers who didn't file GSTR-3B (Rule 37A), 180-day unpaid bills (Rule 37), and invalid GSTIN/PANs—plus a vendor follow-up Excel sheet. | Add **bank payments** to catch 180-day unpaid ITC reversals automatically. |
-| **Tally / Zoho Trial Balance, P&L & Balance Sheet** | Unbalanced books, stuck suspense/clearing accounts, negative cash or inventory, abnormal account balances, CapEx-vs-OpEx shifts, and month-over-month expense spikes. | Add **last month's Trial Balance** and **bank closing balance** for full flux & cash tie-out. |
-| **Open Receivables & Payables + Bank** | 13-week cash crunch forecast & runway, overdue customer collections, MSME 45-day Sec 43B(h) & Sec 16 interest exposure, and CC/OD Drawing Power gaps. | Add **customer receipts & credit notes** to screen for receipt lapping or write-off conflicts. |
-| **Payroll Sheet + Bank / Challans / Exit List** | Bank payouts to people missing from HR payroll, duplicate overtime, salary still paid after resignation (ignoring genuine delayed F&F/gratuity), unrecovered F&F advances, and unpaid PF/ESIC/PT/TDS challans. | Add **last month's payroll** to catch unexplained salary/CTC jumps. |
-| **Sales Register + GSTR-1 / 3B + Form 26AS** | Unreported sales, missing e-Invoice IRNs, RCM tax-vs-ITC mismatches, short TDS deductions by section, late TDS deposit interest (Sec 201(1A)), and unbooked 26AS TDS credits. | Add **customer contracts** to check SaaS deferred-revenue cutoffs or marketplace settlements. |
+| [CFO](department-reviews.md#cfo) · How are we doing? | For scoped accounts use [`cfo_brief.py`](cli-routing.md#accounts-and-performance). For a folder without statements start with [the available records](../playbooks/finance-department.md#start-with-the-available-records). | Weigh liquidity, return, authority and dissent. Recommend one priority with alternatives, a responsible person and a date to verify the result. |
+| [Controller](department-reviews.md#controller) · Can I trust the accounts? | With a mapped trial balance use [`verify_checks.py controller`](cli-routing.md#accounts-and-performance). With a bank statement, cash book and closing balances use [`verify_checks.py bank-close`](cli-routing.md#cash-and-banks). | Identify which periods need correcting. Give treasury unexplained cash differences. Keep proposed entries separate from posted entries. |
+| [Treasury](department-reviews.md#treasury) · Can we afford this? | With one mapped statement use [`verify_checks.py bank-activity`](cli-routing.md#cash-and-banks). With dated commitments use [`department_analysis.py ladder`](department-analysis.md#decision-calculations) for both choices. | Give strategy the lowest usable cash, date and margin against the owner's floor. Verify promised money separately. |
+| [Payables](department-reviews.md#payables) · Should we pay this bill? | For a mapped supplier register and payments run [`verify_checks.py vendors`](cli-routing.md#purchasing-and-operations) or its local host equivalent. Use [`verify_checks.py duplicates`](cli-routing.md#purchasing-and-operations) for repeated bills. With orders and accepted quantities use [`department_analysis.py compare`](department-analysis.md#map-unfamiliar-records). | Separate a repeated booking from a second settlement. Send changed bank details to controls before recommending release. |
+| [Receivables](department-reviews.md#receivables) · What are we owed? | Match accepted jobs to bills with [`department_analysis.py compare`](department-analysis.md#map-unfamiliar-records). Use [`verify_checks.py collections-close`](cli-routing.md#accounts-and-performance) for invoices, receipts, allocations and bank credits. | Assign collection of the residual. Send only confirmed receipts to treasury and cutoff errors to the controller. |
+| [Payroll](department-reviews.md#payroll) · Did each person get paid once? | Use [`verify_checks.py payroll`](cli-routing.md#accounts-and-performance) for a register and bank payouts. Follow returns and reissues with [`department_analysis.py timeline`](department-analysis.md#decision-calculations). | Reopen unpaid amounts. Verify the recipient and beneficiary approval separately. Keep staff details private. |
+| [Tax](department-reviews.md#tax) · What should our accountant investigate? | Confirm the [country and registration](jurisdiction-packs.md) first. Use [`verify_checks.py jurisdiction-plan`](cli-routing.md#tax-and-jurisdiction) for supported checks. For Indian purchase books and GSTR-2B use [`verify_checks.py gst-itc`](cli-routing.md#tax-and-jurisdiction). | List unresolved differences, documents and cash exposure for professional review. Never certify or file. |
+| [CA and company secretary](department-reviews.md#ca-cs) · What is still outstanding? | Use [`finance_tasks.py agenda`](cli-routing.md#history-and-tasks) for recorded requests and [`finance_resources.py find`](cli-routing.md#history-and-tasks) to locate authorized evidence. | Match each request to the right period and acknowledgment. Prepare missing requests as drafts. Receipt of statements cannot settle an authorization question. |
+| [Commercial](department-reviews.md#commercial) · Which work earns money? | With a reconciled cost allocation use [`verify_checks.py profitability`](cli-routing.md#accounts-and-performance). Use [`department_analysis.py bridge`](department-analysis.md#decision-calculations) for comparable units, prices and costs. | Quantify contribution and costs actually avoidable. Give strategy the capacity displaced by the proposed change. |
+| [Analytics](department-reviews.md#analytics) · Is growth real? | Use [`verify_checks.py dashboard-review`](cli-routing.md#accounts-and-performance) with reported metrics and independent control totals. With only a sales export, reconcile unique billable events by customer directly. | Show customers lost, retained, expanded and added. Ask systems to trace duplicated imports and commercial to test the margin. |
+| [Planning](department-reviews.md#planning) · What if collections slip? | Use [`scenario_plan.py`](cli-routing.md#accounts-and-performance) with a supported baseline and scenarios. Compare a preserved forecast to later actuals with [`department_analysis.py variance`](department-analysis.md#decision-calculations). | Give treasury the first breach and the latest useful intervention. Preserve the old forecast. |
+| [Strategy](department-reviews.md#strategy) · Hire, rent, buy or wait? | Use [`department_analysis.py pilot`](department-analysis.md#decision-calculations) for incremental paid demand, capacity and costs. For [registered alternatives](../playbooks/owner-decisions.md#compare-dated-alternatives) use [`finance_plan.py`](../playbooks/owner-decisions.md#compare-dated-alternatives). | Combine break-even demand with treasury's cash low and the actual approval rule. Set a stop condition and a date to measure actual gains. |
+| [Controls](department-reviews.md#controls) · Is something wrong with our process? | Trace payments and approvals with [`verify_checks.py process-gaps`](cli-routing.md#purchasing-and-operations). With a documented failure and case evidence use [`finance_review.py draft-sop`](cli-routing.md#history-and-tasks). | Test innocent explanations. Give the process owner a preventive check, exception route and retest. Preserve suspected leakage separately from confirmed loss. |
+| [Finance systems](department-reviews.md#finance-systems) · Can we rely on this export? | Inspect source columns with [`discover.py inspect`](cli-routing.md#start-and-inspect). Use [`map_table.py map`](cli-routing.md#start-and-inspect) only after testing the proposed meaning against original records. | Compare counts and amounts before and after. Name excluded rows and every report to revisit. |
 
----
+## Connect the work
 
-## 2. Real-World Use Cases & Accepted Workflows (Share as Examples)
+**A bank debit looks wrong.** Treasury identifies the posted transaction. Payables checks the underlying obligation. Controls checks who could approve the change on that date. If the payment returned, go back to the payable. Close a recovery only on evidence the money or credit was received.
 
-When guiding a founder or finance owner, offer concrete scenarios like these:
+**A profitable month hides a cash squeeze.** Controller checks cutoff and repeated expenses. Receivables separates earned work from settled cash. Treasury retests the low without promised receipts. The CFO gives the owner options and the next decision date. Use the [close procedure](books-and-close.md#close-with-dependencies) when closing accounts.
 
-1. **The 15-Minute Monthly Founder Review:**
-   - *Scenario:* "I want to know where our cash went this month and if anything looks off."
-   - *Accepted files:* Bank CSV/PDF + open bills/receivables.
-   - *Outcome:* Real cash burn & 13-week runway, top vendor spend spikes, Razorpay/PG fee shortfalls, overdue customer collections, and MSME 45-day bills due soon.
-2. **Pre-GST Filing Sanity Check (Before Your CA Files GSTR-3B):**
-   - *Scenario:* "Make sure we aren't losing GST input credit or claiming blocked credits."
-   - *Accepted files:* Purchase Register (Tally/Zoho `.xlsx`/`.csv`) + official GSTR-2B (`.json`/`.xlsx`).
-   - *Outcome:* Exact ITC match vs. mismatch list, Sec 17(5) blocked items, Rule 37/37A reversal risks, and a ready-to-send vendor follow-up workbook.
-3. **"Something Feels Off" / Suspected Leakage Review:**
-   - *Scenario:* "Vendor bills are rising fast or a vendor changed their bank account recently."
-   - *Accepted files:* Payments + Vendor Master + Employee Master (+ optional POs/GRNs/PDFs).
-   - *Outcome:* Flags lookalike vendor names, staff sharing bank accounts/PANs/phones with vendors, split approvals just below your sign-off limit, round-sum unbacked payouts, and edited PDFs—while keeping innocent lookalikes (branch offices, fixed leases) separate.
-4. **Month-End Close & Board/Investor Prep:**
-   - *Scenario:* "Check our Tally Trial Balance before we lock the month or share numbers with investors."
-   - *Accepted files:* Current + prior month Trial Balance (`.xlsx`/`.csv`), bank closing cash, and close journals.
-   - *Outcome:* Catches stuck suspense accounts, negative inventory, unexplained MoM flux outliers, CapEx capitalization jumps, missing depreciation/accrual reversals, and bank cash differences.
-5. **HR & Payroll Clean-Up:**
-   - *Scenario:* "Verify that what HR approved is exactly what left the bank and statutory dues were deposited."
-   - *Accepted files:* HR Payroll Register + Bank Payouts + EPF/ESIC/PT/TDS challans + Exit/F&F sheet.
-   - *Outcome:* Unapproved bank transfers, post-resignation salary leaks (leaving genuine delayed F&F/gratuity untouched), unrecovered notice/advance dues, and deducted-but-unpaid statutory challans.
+**A supplier invoice looks altered.** Compare order, delivery, original PDF, credit note, payment and recipient. Document metadata is a lead. Check normal software exports and legitimate reissues. [Investigate the exception](investigation-and-controls.md) before suggesting misconduct.
 
----
+**The company has no accounting system.** Ask whether accounts or registers exist elsewhere. Once the gap and authority are confirmed, [prepare durable books](company-books.md) from verified source rows. Preserve the original files, rejected rows and adjustments. Never silently replace the owner's system.
 
-## 3. What FinDet Always Accepts & Built-In Guardrails
+**One company runs several activities.** Follow each contract through service, billing, settlement and posting. For example, reconcile vehicle rentals by days, deliveries by trips and charging by metered units. Check shared assets, fees, refunds, advances and intercompany transfers once. [Operational tests](operations.md) cover stock, equipment, purchasing and fulfilment. Use the [expense review](statements-and-costs.md) for subscriptions, staff spending and other cost categories.
 
-- **Accepted formats:** `.csv`, `.tsv`, `.xlsx`, `.xlsm`, `.xlsb` (with optional doc libs), `.ods`, legacy/HTML/XML `.xls`, official GSTR-2B `.json`/`.xlsx`, digital or password-locked `.pdf` statements/invoices, and Word evidence including Word 97–2003 `.doc` files.
-- **Read-only & private:** Never modifies original files, never posts entries to Tally/Zoho/QuickBooks/Xero, never auto-sends emails, and keeps case files in your private local workspace outside Git and cloud sync.
-- **Honest boundaries:** Always cites exact `file:row` sources, separates confirmed contradictions from anomalies needing context, and tells you clearly if a scanned PDF or a photo of a bill needs opt-in OCR or a date format is ambiguous.
+## Finish and return
 
----
+Return a result, its source and period, the strongest challenge, unresolved risk and next proof to [one report](team-review.md#one-report). Keep each material finding visible there, including urgent issues omitted from a short summary. For [checked work](checked-work.md) follow the existing verification steps. Reopen the actual saved file and compare it with the decision, amounts, alternatives and limits in the reply. A saved draft establishes neither delivery nor verification. [Follow through](checked-work.md#follow-through) on the next visit.
 
-## 4. Universal Operating-Model Coverage & Multi-Business Adaptation
+## Decision table
 
-FinDet adapts to whatever business lines a company actually runs (without a rigid industry classifier). On first context, infer legal entities, jurisdiction, business lines, revenue/fulfillment flows, cost drivers, and activity units; trace **commercial terms -> operational event -> invoice/settlement -> cash -> ledger**; isolate intercompany flows; and report `checked`, `not_applicable`, or `missing_evidence` (never double-counting shared costs).
+Choose one starting point. Follow the last column when a finding changes another decision. For a calculation, [find its arguments](cli-routing.md) or [use the workpaper](department-analysis.md). With the right inputs, run the relevant check or verify equivalent work. Naming a tool or reading help does not count. For managed reviews follow [checked work](checked-work.md#full-checked-review).
 
-| Business Area | Native FinDet Checks Available Today | When Additional Operational Records Are Needed |
-| --- | --- | --- |
-| **Sales, pricing, marketing, acquisition** | `revenue` (price-list variance, unbilled dispatches), `spend-summary` (channel/vendor spikes), `custom-rules` | Ad-platform attribution or CRM/referral commission logs (`not_assessable` without source logs) |
-| **Revenue & collections** | `revenue`, `matching` (PG/MDR fee & TDS net-of-deduction), `ar-audit`, `bank-review`, `fpa-audit` | Customer contracts for SaaS deferred-revenue cutoffs or marketplace GMV vs. net commission |
-| **Procurement & vendor management** | `duplicates`, `matching`, `completeness`, `vendors`, `invoice-forensics`, `operational-review` | Signed rate cards, SLAs, or goods receipts (`GRN`) for 3-way quantity/rate proof |
-| **Operations, delivery & inventory** | `revenue` (dispatch vs. billed), `controller` (negative inventory), `operational-review` (`fuel_vehicle`, `charging_vehicle`, `repair_*`, `equipment_*`) | Telematics/trip/kWh/meter/worklog exports for unit economics (trips, km, kWh, vehicle-days) |
-| **Assets, capex & working capital** | `controller` (CapEx/OpEx shifts, depreciation), `cfo-cashflow`, `treasury-audit`, `operational-review` (`lease_*`, `equipment_*`) | Asset registers, fleet utilization logs, or facility lease schedules |
-| **People, HR & payroll** | `payroll` (bank vs. HR, post-exit pay, challans), `operational-review` (`payroll_eligibility`, `payroll_hours`) | Attendance, shift, or contractor worklog records |
-| **Customer service & retention** | `revenue` / `matching` (credit notes, refunds), `ar-audit` (write-off/lapping signals) | Support ticket, warranty, or chargeback logs |
-| **Corporate & financial controls** | `controller`, `forensics` (SA 240 JEs, SoD, Benford), `statutory` (IN), `gst-itc` (IN), `bank-close` | Statutory/tax packs outside India (`UK`, `UAE`, `US`) are universal-only until practitioner-validated ([jurisdiction-packs.md](jurisdiction-packs.md)) |
+| Owner's question | Start here | If evidence conflicts | Then check |
+| --- | --- | --- | --- |
+| How is my business doing? | [Team review](team-review.md) | [Open risks](department-reviews.md#suspicious-payments) | [CFO decision](team-review.md#one-report) and a date to recheck it. |
+| How do we compare? | [Competitor research](competitor-research.md) | [Test the comparison](competitor-research.md#check-each-measure) | [Try a practice](operator-practices.md) against our own results. |
+| Can I trust the accounts? | [Books and close](books-and-close.md) | [Close and bank tests](tests-cash.md) | Ask treasury to verify the closing cash. |
+| Where did the money go? | [Statements and costs](statements-and-costs.md) | [Receipts and settlement](tests-revenue.md) | Trace unusual payments to approvals and delivery. |
+| What should I pay or collect? | [Cash, bills and payroll](payments-and-people.md) | [Accountant evidence](tests-tax.md) | Check actual settlement before revising cash. |
+| Are we losing money in the process? | [Operations](operations.md) | [Purchasing and delivery](tests-operations.md) | Test a corrective [SOP](investigation-and-controls.md#test-the-control-and-draft-the-sop) on later work. |
+| Is growth profitable? Can we invest? | [Planning and strategy](performance-and-strategy.md) | [Retention and payback](tests-performance.md) | Ask treasury about the lowest cash balance and strategy about the return. |
+| What looks suspicious? What should we change? | [Investigation and controls](investigation-and-controls.md) | [Control testing](tests-investigation.md) | Preserve contradictory evidence and test the rest of the affected records. |
+| Are the records complete? | [Fieldwork](fieldwork.md) | [Source limitations](tests-scope.md) | Reopen dependent findings when the source changes. |
+| We keep everything in Excel. Can you help? | [Existing books](books-and-close.md) | [Source extraction](ocr-and-document-extraction.md) | Confirm the gap before [creating books](company-books.md). |
+| What happened last time? | [Work history](continuity.md#what-ran-last) | [Interrupted work](continuity.md#resume-after-interruption) | Check the actual outcome. Status alone is read-only. |
 
-**US evidence discovery** uses `verify_checks.py us-discover` to route common bank and card, invoice and bill, ledger, contractor and W-9, state sales-tax, and payroll tax deposit exports. Use the suggested check after confirming what the source covers. Use authorized sources to resolve the suggested follow-up before asking the user.
+For managed work, [locate the existing case and last attempt](continuity.md#choose-the-record-once) first. For a department request, [run the relevant check or connect several](team-review.md#run-one-check-or-connect-several). When a review continues across tasks, record [what ran, when and with what result](continuity.md#what-ran-last) in the approved history. On return read this alongside the latest summary. A request for status is read-only.
 
-**Composite EV & mobility operators** (e.g., running own/leased rentals, driver-operated logistics, marketplace aggregation, EV charging/swapping, and dealership/aftermarket together) compose the relevant checks per revenue stream while keeping shared fleet/energy pools and intercompany transfers isolated.
+Use [specialist procedures](finance-procedures.md) or [staff interviews](softer-aspects-and-practitioner-inquiry.md) when they will resolve a question. See [sources and licences](third-party-finance.md).
+
+## Short recommendations
+
+A short answer still gives the decision, the binding uncertainty and one useful next check. For outside comparisons explain why the firms fit. Where only examples exist, leave the market position unknown and base the action on company evidence. When a limit matters, show the margin above or below it for the owner's original proposal and the recommended alternative. For spending, separate cash available, expected return and authority. When payment timing or incremental demand can change the decision, check the alternatives with the [dated cash and investment calculations](department-analysis.md#decision-calculations) or equivalent work already available. If a plan file cannot be created, the same calculators accept an in-memory plan. If a working folder rejects writes, stay within the authorized scope. Continue read-only checks without repeated write probes. Keep any incomplete verification explicit. Separate total capacity from extra paid demand. If the expected return is unclear, suggest a concrete way to test it, such as comparing orders turned away with the break-even volume. State the evidence gap before considering motive.
+
+For grouped transactions with incomplete approval, use factual wording such as “The two requests concern one job. Together they require director approval, which I couldn’t verify. Hold the order and check the original request.” Never suggest a deliberate split, evasion or an attempt to bypass approval from amounts, timing or missing sign-off alone, even tentatively. Identify suspicious patterns explicitly and ask for the independent evidence that would resolve them.

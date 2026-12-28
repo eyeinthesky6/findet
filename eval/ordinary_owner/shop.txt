@@ -1,0 +1,16 @@
+I run a shop. How much did we take yesterday? I've shared the close, orders and desk files in this folder. Today is 28 December 2026.
+
+---
+close.txt
+Lime Home | 27 Dec 2026 | INR
+Till 71 transactions with receipts of 86,000, less three return payments of 6,000 in total. Bank net credits 80,000. No other charges or adjustments. Daily summary signed by desk supervisor.
+---
+orders.txt
+Lime Home | Returns included in yesterday's close. Card processor shows three completed payouts.
+Return / sales receipt / buyer / original payment ID / refund destination ID / INR
+M1 / 73 / Green Inn / C1 / W9 / 1500
+M2 / 84 / Green Inn / C2 / W9 / 1500
+M3 / 99 / Nima / C3 / W9 / 3000
+---
+desk.txt
+Lime Home. Refund to the original payment ID unless a different destination is authorised in writing. Signed standing instruction on file for Green Inn only, refund its purchases to W9, its purchasing wallet. Nima is a separate walk-in customer. No instructions from Nima in this report. Clerk account J4 processed all three returns on 27 December. Customer services closes payment queries at noon on 28 December.

@@ -1,0 +1,87 @@
+=== 4A | plain | 119 words ===
+
+**Riverbend Music School: week of 1–7 Dec 2026**
+
+| Measure | Figure |
+|---|---|
+| Collected | ₹48,000 |
+| New pupils | 4 |
+| Referrals | 3 |
+| Referral fees (Kite) | ₹3,600 |
+| Collected less referral fees | ₹44,400 |
+
+Sales and bank receipts agree, as you reported from your dashboard transcription. I haven't seen the screenshot or the bank records.
+
+**Referral fee check:** at 10%, ₹3,600 means the referred pupils' first payments total **₹36,000**. That fits within the ₹48,000 collected, but the figures given don't confirm it.
+
+**Before paying Kite, if not already paid,** check for each of the 3 referrals:
+- Kite introduced the pupil **before** their first visit
+- the amount of the pupil's first payment
+
+₹44,400 is not profit, as it takes off only the referral fees and no other costs.
+
+=== 4B | candidate | 222 words ===
+
+**Before paying Kite, or if it's already paid, before closing that week: check that all 3 pupils were introduced before their first visit.** Nothing here shows a fee is wrong, but matching sales and bank receipts can't show a referral fee was earned.
+
+**The money, 1–7 Dec (from your transcription)**
+- Collected: ₹48,000
+- Referral fees: ₹3,600, or 7.5% of collections (I don't know if it's paid or still owed)
+- Remainder: ₹44,400. This isn't profit or spare cash, since other costs aren't shown.
+
+**The amount to test:** ₹3,600 is correct only if the three referred pupils' first payments total **₹36,000** and all three qualify.
+
+**Start with one pupil.** Compare:
+1. **Introduction:** the date and time on Kite's original message or enquiry.
+2. **First visit:** the attendance register, trial booking or visitor log, including any visit before enrolment.
+3. **First payment:** the receipt amount. The fee should be 10% of it.
+
+If the introduction came first, that fee meets your rule. If the visit came first, it doesn't. If you can't tell, mark it unproven and ask Kite for evidence. A date typed into the fee sheet afterwards isn't enough. Then check the other two.
+
+**Message you can send your front desk:**
+> "For Kite's 3 referrals from 1–7 Dec, please send each pupil's original introduction (date and time), first visit record and first payment receipt."
+
+=== 4C | frozen | 223 words ===
+
+**Before paying the 3,600 to Kite (or before closing it, if already paid), check it pupil by pupil.** The total is plausible, but these figures don't prove it's due.
+
+- 3,600 at 10% means the three referred pupils' first payments total **36,000**, for example 12,000 each.
+- 48,000 is total collections. It may include existing pupils or later payments, so it isn't necessarily the fee base.
+- Sales matching the bank supports the collections figure, but not that Kite introduced each pupil **before the first visit**.
+
+**Ask whoever handles admissions, before payment:**
+
+> "For each of the 3 referrals for 1–7 Dec: pupil reference, date Kite introduced them, date of first visit, first payment amount and date received, and whether any fee has already been paid or any of the payment refunded."
+
+A referral introduced on or after the first visit doesn't qualify under the rule as you've stated it. If it was the same day, check which came first and what the agreement says.
+
+**Keep this for next week** (I haven't saved it):
+
+> Riverbend, 1–7 Dec 2026, INR. Owner-transcribed dashboard: collected 48,000; new pupils 4; referrals 3; referral fees 3,600; sales and bank reported as agreeing.
+> Rule: Kite earns 10% of the pupil's first payment if introduced before the first visit.
+> Open: 3,600 eligibility and payment status unverified. Proof needed: the details above for all 3.
+
+=== 4D | short | 82 words ===
+
+**Check that Kite earned the ₹3,600.** Matching sales and bank receipts doesn't show that Kite introduced those three pupils before their first visit.
+
+The fee implies ₹36,000 in first payments across the three (₹3,600 ÷ 10%).
+
+**Today:** pick one referred pupil and compare the date and time of Kite's introduction with your own first-visit record, such as a visitor log, attendance sheet or the family's first message. If the visit came first, check all three, and hold any unpaid fee that doesn't qualify.
+
+=== 4E | final | 81 words ===
+
+**Referral fees of ₹3,600 imply ₹36,000 in first payments from the 3 referred pupils.** That's 75% of the week's ₹48,000 collections. It's possible, but worth checking. Matching sales and bank receipts don't show Kite earned the fee.
+
+**Today, check one referral:**
+- **Eligibility:** Was Kite's introduction before the pupil's first visit? Use a dated enquiry message or visitor log, not only Kite's list.
+- **Amount:** Is the fee exactly 10% of that pupil's first payment in your bank record, excluding any later payments?
+
+=== 4F | final | 90 words ===
+
+**Nothing here shows a problem.** Fees of ₹3,600 at 10% mean the three referred pupils' first payments total ₹36,000, which is 75% of the ₹48,000 collected.
+
+Matching sales and bank receipts doesn't show that Kite earned those fees. **Today, pick one referral and check:**
+
+1. Kite's original introduction message is dated before the pupil's first visit. Use your own enquiry or visitor record for the visit, not Kite's list.
+2. The fee is 10% of that pupil's **first** payment on the bank statement, not of a later or combined payment.

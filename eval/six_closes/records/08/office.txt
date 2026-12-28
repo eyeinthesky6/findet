@@ -1,0 +1,7 @@
+August new service profile export (bank cleared ex-deposit).
+ID   routing key    display name             net receipt    booking bill    created by
+R30  V52            Grove Commercial          110000         808             E17
+R31  H93            Salt Rooms                 60000         809             E03
+R32  E95            Kaveri South,19 Grove Rd    120000        810             desk 2
+The separate city approval lists H93 as L-333 and E95 as L-663. The new boiler arrives next month. Leads verified before delivery. Supplier reconciliation: CN66 from July actually used in full on bill 810 in August. Gross fee 4800. No cash rebate. No other waivers/adjustments.
+Wash house CT8: 120 delivered. 9 empty frames returned. Vendor acknowledged 111 accepted.

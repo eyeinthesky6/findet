@@ -2,13 +2,13 @@
 
 For a specific test, see [Department review and delivery](tests-review.md).
 
-Use this structure for substantial work. For a shorter continuation, keep the [current summary](continuity.md#what-to-remember) in the same record. Keep the founder's answer short. Use the owner's format where one exists. Append dated changes to the same private report when authorized. Keep supporting calculations and earlier evidence accessible. In a managed case use the checked report and its existing journals.
+Use this structure for substantial work. For a shorter continuation, keep the [current summary](continuity.md#what-to-remember) in the same record or use [versioned notes](routine-review.md#keep-a-short-continuation) if there is no existing record. Keep the founder's answer short. Use the owner's format where one exists. Append dated changes to the same private report when authorized. Keep supporting calculations and earlier evidence accessible. In a managed case use the checked report and its existing journals.
 
 ## Start and resume
 
 Start from the latest relevant period, the last trusted review, the owner's goals and open actions. Look for earlier work in the approved location before starting a new file. Read the owner's latest request rather than repeating a previous question. Mention urgent prior commitments briefly and continue with the current request. A status question alone is read-only.
 
-For ongoing reviews, [resume the existing record](continuity.md). Use the managed report for managed cases. With saving permission, open the company’s workbook, report or dated notes early and keep using that same record. Verify the first save. Capture the question, scope, records available and initial open items. Add verified progress as you go, including work that ruled a lead out. Use one writer and keep the last good version. Prefer the company's own sheet or report. Do not create a second filing system. If the host cannot write, give the owner a copyable continuation in the answer and say that it was not stored. In one block give the company and period, last verified result and source, open items with original amounts and dates, next check, authority needed and any uncertain delivery.
+For ongoing reviews, [resume the existing record](continuity.md). Use the managed report for managed cases. With saving permission, open the company’s workbook, report or dated notes early and keep using that same record. Verify the first save. Capture the question, scope, records available and initial open items. Add verified progress as you go, including work that ruled a lead out. Use one writer and keep the last good version. Prefer the company's own sheet or report. Do not create a second filing system. If the host cannot write, give the owner a copyable continuation in the answer and say that it was not stored. In one block give the company and cutoff, exact source filenames and transaction IDs, original amount and date, credits or reversals, balance left, any material dispute, next check, authority needed and any uncertain delivery. Keep this usable in a fresh chat.
 
 ### What changed since the last review?
 
@@ -34,6 +34,8 @@ Example for a founder — “Hold the second payment. The original debit cleared
 - What should happen, by when, for how much and why? Compare waiting with the smallest reversible step. What finding would change the choice?
 - What was earned, what is actually available, and what comes due first? Show the lowest dated cash balance including a downside case. Identify assumptions and limits.
 - What looks suspicious? Distinguish an anomaly, exposure, confirmed loss and recovery. Give an immediate protective step and an innocent explanation to test. If untested, say why.
+
+Read the reply as the owner. Can they tell what to do today, what must wait, what could change the decision and what happened to the last action? When the evidence deadline is later than the risk, stop the risky step now. Put each reversal's reference beside its date and amount. For changed payment instructions require a fresh independent check through a previously known channel before release, even if the record has been corrected. Leave detailed calculations and department history in the authorised review.
 
 ## Findings behind the decision
 

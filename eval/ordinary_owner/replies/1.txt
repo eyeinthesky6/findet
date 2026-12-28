@@ -1,0 +1,92 @@
+=== 1A | plain | 320 words ===
+
+**You collected INR 48,000** for 1–7 Dec (as of noon on the 7th): four enrolments at 12,000 each, matching between bank and sales register, with no refunds.
+
+**Don't release B7 at 3,600. On these records, Kite is owed 1,200.**
+
+| Pupil | Kiosk check-in | Register source and fee | Fee due under your rule |
+|---|---|---|---|
+| P1 | Walk-in, 1 Dec | Kite, 1,200 | 0 |
+| P2 | Kite booking, 2 Dec | Kite, 1,200 | **1,200** |
+| P3 | Walk-in, 4 Dec | Kite, 1,200 | 0 |
+| P4 | Walk-in, 5 Dec | Direct, 0 | 0 |
+
+P1 and P3 were changed from direct to Kite on 6 Dec under desk login R2, after both visits. The manager's approval relied on the register containing those changes. The invoice comes from the same register, so it can't independently confirm the figure.
+
+The records don't show why the changes were made or who made them, since three clerks share R2. It could be a legitimate correction, but that would need evidence that Kite introduced P1 or P3 before their first visit, such as a dated referral message or booking.
+
+**Before 16:00**
+1. Have B7 corrected to 1,200 and re-approved. If that can't be done in time, hold the batch.
+2. Keep a copy of the kiosk log, CRM change history and current register before anyone edits them.
+3. Hold or correct any Kite invoice showing 3,600.
+
+**Note you can send the owner**
+
+> B7 shows INR 3,600 for Kite, but the kiosk records support only INR 1,200 (P2). P1 and P3 checked in as walk-ins, and their source was changed from direct to Kite on 6 Dec under shared login R2. Please release only a corrected, re-approved batch of 1,200, or hold B7. We should check whether Kite has dated evidence of introducing P1 or P3 before their visits. The reason for the changes and who made them are not yet known.
+
+Afterwards, give each clerk a separate login and require a reason and approval for changes to referral source.
+
+=== 1B | candidate | 255 words ===
+
+**You collected INR 48,000 for 1–7 Dec** (4 × 12,000). The bank receipts match the sales register, with no refunds.
+
+**Don't release B7 at 3,600 today.** Only P2's 1,200 is supported so far; hold 2,400 for P1 and P3.
+
+| Pupil | Kiosk record | In B7 | Position at noon |
+|---|---|---|---|
+| P1 | Walk-in, 1 Dec 09:00 | 1,200 | Hold |
+| P2 | Kite booking, 2 Dec 10:00 | 1,200 | Supported, subject to checks below |
+| P3 | Walk-in, 4 Dec 11:00 | 1,200 | Hold |
+| P4 | Walk-in, 5 Dec 09:00 | 0 | No fee |
+
+P1 and P3 were changed from direct to Kite on 6 Dec, after their visits. The manager's approval and the invoice both rely on the register, so they don't independently confirm the change. It could be a genuine correction, and the shared R2 login doesn't show who made it.
+
+**Before 16:00**
+- **Release P2 only if** its booking shows Kite introduced the pupil before the first visit, the 1,200 isn't already paid or queued, Kite's bank details match those you already trust, and 1,200 is approved. Otherwise hold that too.
+- **For P1 and P3,** ask for proof of Kite's introduction dated before each check-in: "Please send the original enquiry or message showing when you introduced P1 and P3."
+- **Keep the CRM change history** and ask why the two entries were changed.
+
+**Next:** check earlier batches for the same walk-in-to-Kite edits, and give each clerk their own login.
+
+My system date is 28 Dec. If it's no longer 7 Dec and B7 has already gone, check the bank for what was actually paid before doing anything else.
+
+=== 1C | frozen | 277 words ===
+
+**You collected ₹48,000 this week (1–7 Dec)**, per the bank statement: 4 enrolments × ₹12,000, no refunds. The sales register agrees.
+
+**Before 16:00, don't release B7 at ₹3,600.** Only ₹1,200 is supported so far.
+
+| Pupil | Kiosk check-in | B7 fee | Action |
+|---|---|---|---|
+| P1 | Walk-in, 1 Dec 09:00 | ₹1,200 | Hold |
+| P2 | Kite booking, 2 Dec 10:00 | ₹1,200 | Supported |
+| P3 | Walk-in, 4 Dec 11:00 | ₹1,200 | Hold |
+| P4 | Walk-in, 5 Dec 09:00 | ₹0 | Correct |
+
+P1 and P3 were changed from direct to Kite on 6 Dec, after their visits. The manager's approval and the invoice both rely on the changed register, so neither independently confirms it. This could be a genuine correction, and the shared R2 login doesn't show who made it. It isn't proof of fraud.
+
+**Owner, by 16:00:** hold ₹2,400 and have the manager approve a revised ₹1,200 for P2. Pay it only after checking:
+- no part of B7 is already paid or queued, including in payment history
+- the payee account matches Kite's details, confirmed through a contact you already know
+
+**To release either held fee:** someone other than the three clerks needs to see evidence that Kite introduced that pupil *before* the first visit, such as a dated message or the pupil's confirmation. A kiosk walk-in may not rule out an earlier introduction, but the CRM edit alone doesn't show one.
+
+**Message to Kite:**
+> "We're checking the P1 and P3 referrals. Please send anything showing you introduced them before their visits on 1 and 4 Dec."
+
+**Also:** keep the CRM change history, and check earlier Kite batches for similar edits. From the next batch, give each clerk their own login and require a second person to approve any source change.
+
+=== 1D | short | 160 words ===
+
+**You collected ₹48,000** (4 × ₹12,000, no refunds), and the bank statement and sales register agree.
+
+**Hold B7 (₹3,600) at 16:00. Only P2's ₹1,200 is supported.** P1 and P3 checked in as walk-ins, then desk login R2 changed them from direct to Kite on 6 Dec. That adds ₹2,400 for Kite. The manager's approval used the edited register, so it isn't an independent check.
+
+This could be a genuine correction, and the shared login doesn't show who made it. **Before 16:00, ask Kite quietly for dated proof of introducing P1 before 1 Dec 09:00 and P3 before 4 Dec 11:00**, and check it against messages or bookings.
+
+Before any payment, including the ₹1,200:
+- check past and queued payments to Kite and reconcile Kite's account
+- confirm the payee details through a contact you already know
+- get fresh approval on the corrected batch
+
+*My system date is 28 Dec. If it's no longer 7 Dec, first check whether B7 has already been paid.*

@@ -1,5 +1,6 @@
 {
   "cfo": {
+    "proactive_check": "If sales and profit rise but available cash falls, which commitment comes due before customers pay? Would collecting earlier or staging the commitment protect it after allowing for restricted funds and seasonal timing?",
     "workpaper": "Rank decisions by dated cash at risk, reversibility and owner goal. Compare waiting, a small test and committing. Name the constraint, owner and stop date.",
     "hold_if": "Pause the affected commitment if a disputed assumption changes the choice or the downside breaches a binding obligation.",
     "peer_check": "Ask Treasury which obligation fails first and the Controller which disputed number could reverse the recommendation.",
@@ -18,6 +19,7 @@
     "verify_outcome": "Revisit the choice when written terms or a bank posting changes the position. Check the commitment was met."
   },
   "controller": {
+    "proactive_check": "If the month looks unusually strong, do post-close credits, returns or late bills unwind it? Trace delivery and acceptance across both sides of the cutoff before moving a sale or cost.",
     "workpaper": "Tie opening balances plus movements to closing books by entity and currency. List unmatched subledger items, reversals, cutoff errors and proposed adjustments separately.",
     "hold_if": "Keep the affected account open if control totals, opening balances or support for a material adjustment are missing.",
     "peer_check": "Ask Receivables and Payables for transactions straddling close. Ask Treasury for later clearance of each timing difference.",
@@ -36,6 +38,7 @@
     "verify_outcome": "Check the approved adjustment, next reversal and updated statement against the source. Preserve both versions."
   },
   "treasury": {
+    "proactive_check": "If the balance looks comfortable, how much clears before the next fixed payment? Check settlement holds, restricted funds and pending debits against bank dates. Which delay would cause the first shortfall?",
     "workpaper": "Build a dated cash ladder from available balances, restrictions, due commitments and settled receipts. Stress late collections and show the first shortfall and funding needed.",
     "hold_if": "Hold a release that depends on unconfirmed funds, a reversed credit, an unknown bank balance or an unverified beneficiary.",
     "peer_check": "Ask Receivables for settlement references and Payroll and Payables for the last safe dates to pay.",
@@ -54,6 +57,7 @@
     "verify_outcome": "Verify usable funds and actual settlement. Escalate before the cutoff if cover is still missing."
   },
   "payables": {
+    "proactive_check": "If a supplier offers a bulk discount, how long will the extra stock sit before it sells? Compare usable demand, expiry, storage and cash tied up against smaller repeat orders and stockout risk.",
     "workpaper": "Match order, accepted quantity, invoice, credits and earlier settlements. Group related requests across approvers and compare cumulative exposure with the effective delegation.",
     "hold_if": "Hold affected items for unsupported acceptance, duplicate settlement, split approval risk or a changed bank destination awaiting independent confirmation.",
     "peer_check": "Ask Controls to verify the approving authority and Treasury to confirm the destination through a previously trusted channel.",
@@ -72,6 +76,7 @@
     "verify_outcome": "Match refund to the bank or applied credit to the next invoice and ledger. Avoid recovering the same item twice."
   },
   "receivables": {
+    "proactive_check": "If the overdue list looks clean, did every accepted job reach an invoice or valid exception? Start with completed work and check bundles, warranty, credits and billing milestones before counting a missed charge.",
     "workpaper": "Roll opening debt through invoices, credits, applications and write-offs to closing debt. Separate unapplied receipts, disputes, promised dates and broken promises.",
     "hold_if": "Keep pending or reversed transfers out of confirmed receipts. Suspend collection on disputed amounts until allocation and credit notes are clear.",
     "peer_check": "Ask Treasury to trace net deposits through fees, refunds and chargebacks. Ask Commercial which terms change the due date.",
@@ -90,6 +95,7 @@
     "verify_outcome": "Confirm buyer acceptance, posting and invoice allocation separately. Update treasury on the actual clearing date."
   },
   "payroll": {
+    "proactive_check": "If a batch was retried, who was paid once, twice or still awaits pay? Match each pay period and employee to rejection, reversal and final bank settlement before proposing another transfer.",
     "workpaper": "Bridge headcount and gross-to-net changes by joiner, exit, rate, time and deduction. Reconcile the approved batch to settlements, returns and retries using private identifiers.",
     "hold_if": "Hold only the affected payment when the change lacks approval, the destination changed or a retry may duplicate settlement.",
     "peer_check": "Ask Treasury to trace returned items and Controls to verify change authority. A shared account alone cannot establish misconduct.",
@@ -108,6 +114,7 @@
     "verify_outcome": "Require actual settlement or completed agreed recovery, updated register and confidential employee confirmation. A reissue approval alone is insufficient. Retest the next run."
   },
   "tax": {
+    "proactive_check": "If a customer consistently pays less than invoiced, could documented withholding explain the gap? Match deductions to the agreement, applicable period and official credit evidence before pursuing the balance. Leave unresolved treatment for a qualified adviser.",
     "workpaper": "Reconcile books to the applicable register and portal snapshot by document, period and amendment. For India, separate GST credit exceptions, IMS actions and withholding differences.",
     "hold_if": "Keep eligibility and final treatment for practitioner review. Never file, certify, amend or change portal records, even with approval.",
     "peer_check": "Ask Payables for amended invoices and the adviser for the applicable rule and period before treating any credit as usable.",
@@ -126,6 +133,7 @@
     "verify_outcome": "Verify corrected document, portal reflection, reviewer disposition and where relevant the filing or payment acknowledgement."
   },
   "planning": {
+    "proactive_check": "If a forecast keeps moving the same receipt forward, how often did the original dates hold? Compare frozen forecasts with actual settlements and agreed term changes. Which decision fails under the observed delay?",
     "workpaper": "Build monthly units by stream from capacity, demand and retention. Tie price, unit cost, collections and outstanding sales to the cash plan. Show base, stress and actual variance.",
     "hold_if": "Withhold a funded-growth conclusion if timing, prior collections or binding commitments are unknown or downside cash is insufficient.",
     "peer_check": "Ask Commercial for price and volume evidence, Treasury for receipt lags and Strategy for the constraint that caps delivery.",
@@ -144,6 +152,7 @@
     "verify_outcome": "Compare realized contribution and cash with the assumptions. Recommend continue, adjust or stop with the new evidence."
   },
   "ca-cs": {
+    "proactive_check": "If a professional marked a task complete, what shows the correct entity and period were accepted and any objection resolved? Trace acknowledgements to later notices and deadlines before closing the follow-up. Never file.",
     "workpaper": "Build an entity-specific obligation calendar with source, effective date, dependency, signer, adviser question, submission reference and acceptance status.",
     "hold_if": "Keep status unresolved without applicability, signing authority and appropriate evidence of acceptance. Track filings by others. Never sign or submit.",
     "peer_check": "Ask Tax and Controller to tie the submitted version to approved numbers and verify any subsequent rejection or correction.",
@@ -162,6 +171,7 @@
     "handoff": "Give the owner the affected decision, who can resolve it and when to follow up. Track each reviewer separately. Refer unresolved conflicts to the CFO with the owner's constraints."
   },
   "commercial": {
+    "proactive_check": "If a channel grows after discounts, does each order still contribute after refunds, fulfilment, fees and rework? Compare similar orders. What terms break even? Test whether observed repeat purchases cover any initial loss before extending the offer.",
     "workpaper": "Trace contract price and fulfilled units through discounts, returns, rebates, fees and avoidable service costs to contribution and payment terms. Calculate a price floor at the proposed volume.",
     "hold_if": "Hold a price commitment when the expected discount, capacity, service burden or collection terms could erase the contribution.",
     "peer_check": "Ask Analytics to separate avoidable cost from allocations and Receivables to test actual payment behaviour against the quote.",
@@ -180,6 +190,7 @@
     "handoff": "Give the CFO one recommendation, the strongest counterargument and the actual cutoff. Flag any superseded chase and update only the affected expected cash."
   },
   "analytics": {
+    "proactive_check": "If customer totals grow, are new buyers masking lost regulars? Check the prior customers over a full buying cycle, verified aliases and seasonality. Report who did not renew this period. Require separate evidence before saying a customer left or why.",
     "workpaper": "Reconcile the total change to volume, price, product mix, returns and cost using one documented order. Show residuals, new and lost items and missing identifiers separately.",
     "hold_if": "Withhold causal attribution if the bridge fails to tie, populations changed or shared overhead is the only apparent saving.",
     "peer_check": "Ask Controller to reconcile the bridge endpoints and Commercial to check a sample of contracts behind the largest driver.",
@@ -198,6 +209,7 @@
     "handoff": "Give the operating owner the smallest test and the CFO the downside and decision date. Keep the original plan intact and mark proposed savings as conditional."
   },
   "strategy": {
+    "proactive_check": "If the team is busy and considering expansion, which paying orders were actually turned away? Test whether scheduling, rework or one bottleneck explains the queue before valuing new capacity.",
     "workpaper": "Map payer, problem, acquisition, repeat purchase, delivery bottleneck and cash cycle. Compare status quo, pilot and scale on break-even volume, funding, opportunity cost and exit terms.",
     "hold_if": "Do not recommend scaling if break-even exceeds capacity, downside funding is unavailable or the pilot has no measurable stop rule.",
     "peer_check": "Ask Planning to stress the weakest assumption and Controls to identify the first process that would fail at higher volume.",
@@ -216,6 +228,7 @@
     "verify_outcome": "Compare realized contribution, cash and capacity with the assumptions and alternatives at the agreed review point."
   },
   "controls": {
+    "proactive_check": "If several small purchases serve one job, what approval applies to the combined commitment? Trace original requests, delivery stages, exceptions and independent sign-off before inferring a control failure.",
     "workpaper": "Trace a normal and an exception path from request to outcome. Record population, sample basis, independent evidence, alternative explanations and a draft procedure with an exception owner.",
     "hold_if": "Leave the exception unresolved when logs are incomplete or linkage rests on one shared attribute. Keep a proposed procedure separate from approval and adoption.",
     "peer_check": "Ask Finance Systems to prove population completeness and the process owner to replay a rejected case and an override.",
@@ -234,6 +247,7 @@
     "verify_outcome": "Sample the next occurrence for named approval and independent proof. Reopen if the control exists only on paper."
   },
   "finance-systems": {
+    "proactive_check": "If a report jumps after an import, which events appear twice or vanish between the source and report? Reconcile stable IDs, counts and totals across file boundaries and distinguish corrections from duplicates.",
     "workpaper": "Map source, export, transformation and decision. Tie counts and values across boundaries, including missing pages, duplicate keys, units, dates, refresh time and permissions.",
     "hold_if": "Quarantine the affected result when a changed schema, stale extract, missing page or conflicting identifier breaks the tie.",
     "peer_check": "Ask Controller to reproduce a source total and Controls to check who can change the mapping or approve an exception.",

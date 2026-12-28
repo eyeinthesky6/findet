@@ -27,6 +27,16 @@ The optional controls are independent population totals. Differences are left le
 
 ## Decision calculations
 
+If the case already has registered alternatives and evidence IDs, use [the dated options comparison](../playbooks/owner-decisions.md#compare-dated-alternatives) through `finance_plan.py --options-evidence`. It preserves the proposal, dated cash effects and supporting records together. Avoid duplicating a verified schedule in separate plans.
+
+**Can we commit?** If the dates matter, run `ladder` for waiting and for each real option. Compare the lowest usable balance with the owner's floor, even if cash never goes negative. If new business must pay for the investment, pair it with `pilot` over the recovery period. Count only additional paying units after substitutions, free work and duplicates. Check whether stated capacity means all units processed or additional billable units. When the mix matters, constrain gross volume before applying its billable share. Do not apply that share twice. If both readings are plausible, show both and explain whether the recommendation changes. Compare the actual result with the original hurdle on return. Use a verified equivalent schedule or model where one exists.
+
+**Is growth healthy?** Start with distinct billable events and customers. Compare the same opening customers before adding newcomers. Use `bridge` for contribution when units, prices, costs and independent totals exist. With fees alone, reconcile the revenue change by customer directly. Never invent zero costs to fit the calculator.
+
+For an unsaved cash or investment calculation in an authorized local Python session, the same calculator accepts an in-memory plan. Use the trusted installed skill's `scripts` directory on the import path and the same scope and fields as below. For example, `department_analysis.run("ladder", plan, records_folder)` after `import department_analysis`, with `records_folder` the approved `pathlib.Path`. Use `"pilot"` for investment economics. When displaying results as JSON, use `json.dumps(result, default=str)` to preserve exact decimal values. This only calculates. Respect access restrictions and required case checks. Disclose any failed save and leave the handoff open.
+
+**Did the money arrive?** Use `timeline` to order a return and reissue when several events could count the same obligation twice. Verify the actual beneficiary and authority separately. Use `approvals` for a documented cumulative limit. A callback or signatory rule needs the original policy and proof it was followed.
+
 Use `department_analysis.py <job> --plan <private.json>`. Include the same four scope fields, using the currency as unit. Use decimal strings or integers. The agent supplies the facts and source locations. Keep originals, plan and output together as working evidence. Recheck inputs and any owner-facing numbers against their sources through the ordinary answer checks.
 
 | Job | Plan in addition to scope | Check before recommending |

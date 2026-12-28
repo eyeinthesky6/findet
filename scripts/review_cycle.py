@@ -337,14 +337,14 @@ def _remeasured(actual: Row, known: dict[str, Row], records: Path, hashes: dict[
     months: set[str] = set()
     for leaf in figures._leaves(actual, known):
         covered = figures._own_months(leaf)
-        if not covered or not any(f in hashes and original["hashes"].get(f) != hashes[f] for f in _sources(leaf, records)):
+        if not covered or not any(f in hashes and original["hashes"].get(f) != hashes[f] for f in figure_sources(leaf, records)):
             return False
         months.update(covered)
     return bool(months and min(months) > earlier["period"][-7:]
                 and min(months) >= max(period[:7], earlier["due"][:7]) and max(months) <= period[-7:])
 
 
-def _sources(item: Row, records: Path) -> list[str]:
+def figure_sources(item: Row, records: Path) -> list[str]:
     return [p.relative_to(records).as_posix() for key in ("path", "document")
             if item.get(key) and (p := figures.real_file(Path(item[key]))).is_relative_to(records)]
 

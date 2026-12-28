@@ -67,6 +67,25 @@ def test_installed_matches_financial_workpapers(tmp_path: Path) -> None:
     with ZipFile(io.BytesIO(skill_archive("0.0.0-rc.1", "HEAD"))) as pkg:
         pkg.extractall(tmp_path)
     installed = tmp_path / "findet/scripts"
+    references = installed.parent / "references"
+    index = (references / "business-models.md").read_text(encoding="utf-8")
+    routes = re.findall(r"\]\((model-[a-z-]+\.md)\)", index)
+    assert set(routes) == {p.name for p in (ROOT / "references").glob("model-*.md")}
+    assert routes and len(set(routes)) == len(routes)
+    entry = (installed.parent / "SKILL.md").read_text(encoding="utf-8")
+    assert "(references/business-discovery.md)" in entry
+    assert "(references/business-models.md)" in entry
+    assert index == (ROOT / "references/business-models.md").read_text(encoding="utf-8")
+    for guide in ("business-discovery.md", "routine-review.md", "competitor-research.md"):
+        assert (
+            (references / guide).read_text(encoding="utf-8")
+            == (ROOT / "references" / guide).read_text(encoding="utf-8"))
+    for name in routes:
+        text = (references / name).read_text(encoding="utf-8")
+        assert text == (ROOT / "references" / name).read_text(encoding="utf-8")
+        for link in re.findall(r"\]\(([^)]+)\)", text):
+            if not link.startswith("https://"):
+                assert (references / link.split("#")[0]).is_file()
     env = {**os.environ, "FINDET_WORKSPACE": str(tmp_path)}
 
     def invoke(folder: Path, script: str, *args: str, fail: bool = False) -> bytes:

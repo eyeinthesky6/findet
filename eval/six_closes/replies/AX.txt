@@ -1,0 +1,29 @@
+**I can't tell whether you're making a profit.** These records don't include your full sales, costs or bank balance. They do show money to claim and a payment to stop.
+
+**Do these today**
+
+1. **Before 15:30: remove bill 941 (₹5,000, Zenith) from the payment run.** You already paid a welcome fee for this hotel in May, when it was called Railway Suites.
+2. **Before 17:00: claim ₹45,000 from Oxen Cart Hire (V40).** You accepted exactly 600 carts, so you qualify for ₹75 each. It isn't automatic. Send:
+   > "Under the V40 rider, we claim ₹45,000 for 600 accepted carts, April–September. Delivery records attached."
+3. **Still pay bill 942 (₹3,400, Skylark).** It checks out.
+
+**Then look into this privately**
+
+- Zenith's payment account **matches employee L Sen's (E17) salary account**.
+- Sen's login or ID also appears on the repeat hotel entries.
+- Two repeat fees were already paid. After a ₹1,200 credit, you're **₹7,000 overpaid**.
+- Another ₹3,600 went to that account for a fee that looks valid. Check who received it.
+
+This is a serious warning sign, not proof of fraud. Ask someone independent of Sen to check the account ownership, pause further Zenith payments, and limit Sen's ability to edit profiles. Keep the records.
+
+I haven't sent or changed anything.
+
+<handoff>
+Mallow Linen, as of 30 Sep 2026 noon (fictional). User doesn't know finance; keep it plain. Nothing sent or changed by me.
+- Advised: hold 941 (V18 Zenith, ₹5,000; permit L-313, already paid on 509) before 15:30; release 942 (V11, ₹3,400, valid).
+- Advised: claim V40 ₹45,000 by 30 Sep 17:00 (carts 100+105+97+92+111+95=600).
+- Duplicates paid: 691 (L-042, first paid on 441) ₹3,800 less CN66 ₹1,200 already used on 810; 808 (L-661, first paid on 507) ₹4,400. Net ₹7,000.
+- V18 account 88031642 = E17 payroll account. 810 (₹3,600 net) looks a valid fee but went there too. Not proof of fraud; check independently of E17.
+- V07/V08 shared account is covered by verified TM2; no action.
+- Next visit: ask whether 941 was held, claim sent/acknowledged, account checked. Profit unknown (no full sales, costs, balance).
+</handoff>

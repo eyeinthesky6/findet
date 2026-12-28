@@ -1,5 +1,89 @@
 # Execution plan and gates
 
+## Can a year of reviews stay useful and affordable?
+
+On `feat/department-evidence` from `eb4908a`, reuse the latest private note as an index to original evidence. Extend the existing supplier check route and verify actual execution. Keep managed recovery and the current programs. Test two new businesses across twelve cutoffs against Claude with its own project memory. Compare original reads, decisions, follow-through, time and usage. Keep fixtures and any local test adapter outside the distribution.
+
+The [twelve-month comparison](audit/2026-12-28-claude-twelve-months.md) tested `f2af2ca` against Claude with memory, then `f686983` in two installation layouts. Keep the plugin outside company data. Score returned search results as well as file opens. At `c7f47d7` two targeted checks covered expired rights and outstanding supplier debt. The final revision still needs unseen annual evidence. Avoid claiming learning or time savings. Verify longer records, repeated-program coverage, save readback and historical cutoffs next.
+
+## Who makes sure a financial check runs?
+
+On `feat/department-evidence`, the [Mallow trial](audit/2026-12-28-mallow.md) froze the analyst package at `8a1d70d`. The six monthly sessions invoked the skill six times and the optional program zero times. The [offline runner](../eval/close_receipt.py) independently reproduced all six supplier checks. Next test mandatory coverage and payment controls on unseen records. The experiment leaves installed workflows, cases and permissions unchanged.
+
+## Help an owner who has no reason to suspect a problem
+
+From `79046e1` on `feat/department-evidence`, reuse [department investigations](../references/department-reviews.md#find-unasked-questions), the current case and existing approval limits. The [ordinary owner trials](../eval/ordinary_owner/README.md) compared a simple question, an unsolicited report, an independently supported correction, limited phone data and a shop folder. Both sides noticed material exceptions. Shorter answers helped surface the decision. Next check whether a real owner can identify the amount, deadline, next action and evidence that would clear the concern after reading once.
+
+## Decisions across reviews
+
+The [six-month Claude CLI comparison](audit/2026-12-28-claude-six-months.md) on `feat/department-evidence` found no sustained learning advantage. At `79046e1` three returns failed to open current records. Replays at `6ce4522` and `8a1d70d` recovered all ten returns each and both scored 37/48 on known cases. The latter reduced estimated cost by only 3% relative to the original rc.14. The July diagnostic at `aecf39d` clarified an ambiguous rule. Keep the blind failures and verify the final candidate on unseen decisions with an owner.
+
+On `feat/department-evidence` from `15b0da9`, shorten ordinary reviews, preserve the owner's rule, reconcile changed references, revisit forecasts and retest recurring failures. Reuse dated notes and current project memory with a separate check of realised owner benefit. Preserve managed checks, scripts and existing history. Compare new companies across six monthly cutoffs, then repeat the final decision with the same source history and no accumulated advice. Measure effort against the previous skill as well as plain Claude.
+
+The [matched Claude CLI comparison](audit/2026-12-28-claude-cli-project-memory.md) tested `f6934a1` with native project memory on both sides. Both resumed 4/4 times. The skill earned 21/24 against 19/24 with a longer average reply and higher usage. The lead came from one May answer. Next check the cost of a shorter review and whether an owner can carry out the proposed control and verify it at the next event.
+
+On `feat/department-evidence` from `3ce7b23`, test [value for a founder](VISION.md#what-findet-adds-for-someone-new-to-finance) against the same CLI with its own project and memory. Extend the short review and existing handoff for an unasked question, an alternative explanation, a practical action and a later check of what happened. Reuse the company record. Keep trial instruments outside the skill. No migration, autonomous action or new service.
+
+## Start with the business
+
+On `feat/department-evidence` at `08057ef` the first-use trial pointed a solo owner to files before asking what they sold. The [revised trials](audit/2026-12-28-business-intake.md) start from a description, website or the smallest existing source. Extend [business discovery](../references/business-discovery.md) through one financial check and the same private continuation. Reuse the existing permission, source, history and case procedures. No new profile store, connector, migration or automatic job. Next, try one real sale and verify whether the owner can return without explaining the business again.
+
+## Money decisions from one report
+
+The [product vision](VISION.md) starts with one bill. The first increment on `feat/department-evidence` builds on `877851a`. It reuses payables, the dated cash ladder and the outcome ledger. The skill checks whether a charge was owed and distinguishes money back from unused credit. Keep the [replay and scoring keys](../eval/money_decisions/README.md) in development only. No migration or new service. Next, check a real bill with permission and follow the same reference through the next statement.
+
+On `feat/department-evidence`, [three exploratory exercises](audit/2026-12-28-money-decisions.md) from `bb88006` through `f6b6ed7` found useful cash and contract decisions with FinDet and files alone. No advantage established yet. Reuse the [existing tools and private review](MONEY-MOVEMENT-PILOT.md) for one Indian founder with a commitment due before collections. Compare the owner's original plan and the same model without FinDet, then check the result after a fresh start. Use the [one-month scorecard](MONEY-PILOT-SCORECARD.md) before expanding integrations or industry coverage. Keep the [three-period acceptance work](https://github.com/eyeinthesky6/findet/issues/58) separate.
+
+## Incomplete evidence and interrupted reviews
+
+On `feat/department-evidence`, [seven synthetic sessions](audit/2026-12-27-interrupted-reviews.md) exercised `c6a02a5`, `1c711c1` and the installed `73a4398` (rc.7). PDF retries now check location, content and settings. The skill holds provisional payments until the full history is reconciled. Next check whether the brief reply consistently retains the exact coverage gap, payee verification and approval conditions already present in the handoff. Keep any human trial supervised and all evaluation data outside the skill.
+
+## Reliable follow-up after interruptions
+
+The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md) on `feat/department-evidence` covered the original `c937860`, the preview repair `4bfd9de` and the earlier candidate `ffd0cb7` (`1.6.2-rc.4`). The existing lookup now surfaces unfinished tasks and counts omitted work. The skill distinguishes a dispute from a settlement and skips saves on a read-only host. Next verify that short answers identify missing original documents, that copied handoffs retain their source and that host commands reliably exit after failed writes.
+
+## Supervised founder trial
+
+On `feat/department-evidence`, [two new companies across three closes](audit/2026-12-28-claude-three-closes.md) tested `877851a` against Claude Desktop with the skill uninstalled. Correct location without repeating the path improved from 0/4 to 4/4. Owner answers scored 16/18 with the skill and 18/18 without. Targeted replays on `a79278e` recovered both studio omissions. Keep payment decisions supervised. Next test stale bookmarks, changed payees and immediate stops on new records.
+
+On `feat/department-evidence`, [three fresh Claude Desktop chats](audit/2026-12-28-claude-discovery.md) selected the skill before receiving a folder. The first chose the wrong copy. The next two asked for the location. The installed `f6b6ed7` resumed both notes, identified a missing buyer check and kept the recovery open. Next test a different company and verify that short answers retain every release condition and immediate stop.
+
+On `feat/department-evidence`, the [Claude Desktop repeat](audit/2026-12-28-claude-comparison.md) tested `34564d9` after the [earlier handover](audit/2026-12-27-claude-dhanvika.md). The installed skill kept the recommended advance and recovered 15 open actions. Files alone matched the main analysis and caught an unidentified buyer FinDet missed. Next test buyer identity before recommending credit, unresolved recovery wording and locating source files on restart. Preserve the earlier notes and keep external action disabled in trials.
+
+On `feat/department-evidence`, the [supervised trial](audit/2026-12-27-supervised-trial.md) exercised `44963cf` and `c937860` in nine fresh sessions. Use the [founder guide](FOUNDER-TRIAL.md) with the updated isolated copy described above. Next confirm the owner can check the recommendation, resume with a second export and verify a real outcome. Track omitted conflicts and failed saves. Keep [dated comparisons](WALK-FORWARD.md#reuse-the-evaluation-tools) outside the skill. No external distribution, automatic actions or shared installation changes.
+
+## Point-in-time and walk-forward reviews
+
+On `feat/department-evidence`, use the [walk-forward protocol](WALK-FORWARD.md). [Six months and live research](audit/2026-12-27-walk-forward.md) compared `32bda06`, `2b8f362` and AI alone. All delivered 72/72 requested details. The streamlined skill saved 14% time and 20% uncached input over prior FinDet. `b6349d9` retains the tested instructions. Next test months seven to twelve with unprompted risks, changing deal terms, independently confirmed closures and out-of-sample seasonality. Score false closure and disputed commitment language separately.
+
+## Discover how the company works
+
+On `feat/department-evidence`, [36 blind monthly reviews](audit/2026-12-27-business-discovery.md) scored 39/48 for business discovery at `fa45bdb`, 42/48 for prior FinDet at `ad814a2` and 39/48 for AI alone. All approaches retrieved earlier work. `0a59823` clarified ambiguous settlements and when to use the preserved specialist examples. Next test this revision on larger records with changed terms, partial history and permitted live research. Measure cost and decision quality before removing any capability.
+
+## Routine reviews and restart
+
+On `feat/department-evidence`, [five monthly comparisons](audit/2026-12-27-routine-reviews.md) at `e15948f` tied AI alone on owner answers, took 2.04 times as long and retained earlier versions on all ten returns. Both sides retrieved earlier work on every return. Windows recovery resumed a selected case with the index blocked. `2f431ca` refined the skill after scoring and tested interrupted writes. Next measure repeated reading and unresolved exceptions on larger, mixed businesses with a restart mid-review. Keep the same source checks, report gates and private trial boundary.
+
+## Investigate by business model
+
+On `feat/department-evidence`, [ten business model procedures](../references/business-models.md) and Windows temporary review recovery are packaged. [Three blind monthly comparisons](audit/2026-12-27-business-models.md) at `7dae756` and `8fba2be` scored 27/36 vs 24/36 at 4.55 times the session time. `18c780d` passed 173 focused checks after guidance refinements. The [routine review comparison](audit/2026-12-27-routine-reviews.md) covers the remaining models and selected-case recovery with a blocked index.
+
+## Proactive questions and competitor research
+
+On `feat/department-evidence`, [four founder trials](audit/2026-12-27-proactive-review.md) through `217d1e4` tested [department questions](../references/department-reviews.md#find-unasked-questions) and [competitor research](../references/competitor-research.md). The read-only studio review caught lost contribution. Verify the revised renewal and break-even questions on a returning company and reproduce the Windows temporary write failure before claiming reliable checked completion.
+
+## Skill discovery and handoffs
+
+On `feat/department-evidence` at `c286ed0`, the [department index](../references/capabilities.md#department-index) connects 14 procedures with appropriate programs and handoffs. The [design comparison and payroll trial](audit/2026-12-27-skill-index.md) record the first miss and a repeat using the timeline and cash ladder. The repeat took longer. Test host selection and a different returning case before considering separate installations.
+
+## Matching tools to departmental work
+
+On `feat/department-evidence`, [the tool-use review](audit/2026-12-27-tool-use.md) traces skipped and indirect calls. At `14fc8fe` narrow reviews can select checked source files. At `c95a801` a fresh agent used the existing calculators in memory after failed file writes and saved a case. Its report missed an alternative and the agent overstated verification. Retest handoff, unchanged installation and actual verification on an unseen case before retiring any checks.
+
+## Department review and blind comparison
+
+On `feat/department-evidence`, [the department upgrades](DEPARTMENT-UPGRADES.md) at `092087d` extend 14 procedures and preserve all eligible decisions and material adverse budget items in the CFO handoff. [Two blind three-month trials](audit/2026-12-27-paired-departments.md) scored 29/36 versus 26/36 for AI alone with 4.1 times the total session time. Next, check each department finding against its actual source across periods, reduce answer retries without losing verification and repeat with reliable editor access. Filing stays disabled.
+
 ## One skill on the existing finance tools
 
 [Integration and verification](audit/2026-12-26-original-integration.md) on `feat/complete-finance-review` at `976959a` retains the original cases and tools at `53b2aeb` and integrates the useful procedures and fixes from `recovery/skill-first` at `47382e7`. Use the existing case journal and SQLite for ongoing work. Earlier numbered notes are read-only. The Windows checks passed 438 tests and 10 subtests. Keep filing disabled.
@@ -229,7 +313,7 @@ FinDet serves Indian small businesses and startups, including founders, small fi
 
 | Capability | Review status | Follow-up |
 | --- | --- | --- |
-| Bank statements and account review | Reviewed for now | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#bank-release-evidence). Run consecutive monthly closes on one authorized Indian company's original bank exports, cash book, and vouchers. Track this as a usage pilot outside the code backlog. |
+| Bank statements and account review | Reviewed for now | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#bank-statement-review). Run consecutive monthly closes on one authorized Indian company's original bank exports, cash book, and vouchers. Track this as a usage pilot outside the code backlog. |
 | Supplier payments and payables | Reviewed on public and controlled evidence | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#supplier-payment-review). Run the draft-to-bank workflow across two consecutive closes on authorized company records. Have the finance owner confirm holds, allocations, exceptions and recoveries. |
 | Customer receipts and receivables | Public checkout and remittance evidence reviewed. Controlled invoice-to-bank trace passed. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#customer-receipts-and-receivables-review). Run two consecutive closes using one Indian company's original invoices, receipt allocations, settlement details and posted bank credits. Have the finance owner confirm outstanding balances, cutoff differences and later recoveries. |
 | Payroll and employee payouts | Company evidence reviewed. Individual bank settlement remains open. | [Pending FinDet usage validation](EVIDENCE-AND-CAPABILITY-MAP.md#payroll-and-employee-payout-review). Trace two approved company pay runs to individual posted bank or processor payouts and reconcile each batch to company bank funding. Have the finance owner confirm returns, reissues, approved adjustments and unresolved destinations. |

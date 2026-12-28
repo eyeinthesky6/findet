@@ -1,0 +1,9 @@
+27 July, depot portable reader reconciliation, direct from municipal assessor. Include legacy codes for reconciling meter readings.
+legacy badge or site | replacement route | municipal permit for the physical hotel | meter
+DT77 | P17 | L-774 | 232
+DT85 | E99 | L-042 | 443
+DT03 | U88 | L-201 | 118
+DT81 | R86 | L-662 | 761
+DT80 | V52 | L-661 | 304
+DT82 | J70 | L-313 | 103
+The survey replaces handwritten tracking. Last column in cubic metres.

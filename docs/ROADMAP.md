@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Who makes sure a financial check runs?
+
+On `feat/department-evidence`, the [Mallow trial](audit/2026-12-28-mallow.md) froze the analyst package at `8a1d70d`. The six monthly sessions invoked the skill six times and the optional program zero times. The [offline runner](../eval/close_receipt.py) independently reproduced all six supplier checks. Next test mandatory coverage and payment controls on unseen records. The experiment leaves installed workflows, cases and permissions unchanged.
+
 ## Help an owner who has no reason to suspect a problem
 
 From `79046e1` on `feat/department-evidence`, reuse [department investigations](../references/department-reviews.md#find-unasked-questions), the current case and existing approval limits. The [ordinary owner trials](../eval/ordinary_owner/README.md) compared a simple question, an unsolicited report, an independently supported correction, limited phone data and a shop folder. Both sides noticed material exceptions. Shorter answers helped surface the decision. Next check whether a real owner can identify the amount, deadline, next action and evidence that would clear the concern after reading once.

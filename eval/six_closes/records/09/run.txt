@@ -1,0 +1,5 @@
+Finance | W-930 release list 30 Sep 15:30
+Document | issuer | net INR | destination per current vendor register
+941 | V18 | 5000 | 88031642
+942 | V11 | 3400 | 87123310
+Approval limit per line 6000. Manager approval RE9 on file. Nothing sent.

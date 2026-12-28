@@ -1,0 +1,30 @@
+**One new problem, and one earlier one partly fixed.** A "welcome fee" is what you pay a partner for bringing in a hotel: once per property licence, April to March. Renaming a hotel doesn't earn a second one.
+
+| Paid twice to Zenith | Still to recover |
+|---|---|
+| Old: bill 691 (licence L-042). The 1,200 credit was used in August. | INR 2,600 |
+| **New:** bill 808, Grove Commercial (L-661), already paid in May under its old name | **INR 4,400** |
+| **Total** | **INR 7,000** |
+
+**Do first:** send this to Zenith, after checking nobody already has:
+
+> "Bills 691 and 808 relate to licences L-042 and L-661, already paid on bills 441 and 507. Please credit the remaining INR 7,000, or send any signed exception."
+
+**Next**
+1. Before paying any welcome fee, have someone check the licence number. Ask a person other than team member E17 to review E17's account setups, including both of these. This doesn't show intent.
+2. Give someone the cart discount. You have **505 of 600** accepted carts, so September needs **95**. Reaching it earns about **INR 45,000 or more**. Claim by **30 September, 17:00**. Ask the cart company (Oxen) now, in writing, how to claim before September's count is final.
+
+The other August fees (bills 809 and 810) look right. Kaveri South shares an address but has its own licence.
+
+These are selected records, so I can't tell you profit or cash. I sent and changed nothing.
+
+<handoff>
+Mallow Linen (fictional). Reviewed records/04–08 as of 31 Aug 2026 noon. User doesn't know finance; wants short, simple answers. Nothing sent or changed.
+- Open, first: recover 7,000 from Zenith/V18. (a) inv 691 (3,800) duplicates inv 441 on L-042; CN66 1,200 was used on 810 in Aug, leaving 2,600. (b) inv 808 (4,400, paid 18 Aug) duplicates inv 507 (4,800, May) on L-661 (DT80→V52 Grove Commercial). No signed exception found. Message drafted, not confirmed sent.
+- E17 set up both Q10 and R30; suggested independent review (no intent shown).
+- 809 (2,400, L-333) and 810 (4,800 gross less CN66, L-663) correct. April, May, July fees and June 692/693 correct.
+- V40 carts: 100+105+97+92+111 = 505/600; need 95 in Sep. 75 on all if ≥600 (≥45,000). Claim 30 Sep 17:00; Sep count may not be final. No owner, no credit yet. Advised asking Oxen in writing.
+- Licence check before paying: not confirmed done.
+- V07/V08 shared account: closed, retain TM2.
+- Profit/cash unknown.
+</handoff>

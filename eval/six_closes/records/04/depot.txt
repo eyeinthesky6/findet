@@ -1,0 +1,6 @@
+Service entries and April route. badge, depot scan, property trading name, first paid service, deposits, lead doc, invoice
+B14,DT85,Banyan Quay,80000,20000,K1,441
+B15,DT03,Metro Lodge,65000,0,K2,442
+B16,DT77,Pearl View,90000,10000,K3,443
+Surveys DT85 licence L-042, DT03 L-201, DT77 L-774. Leads independently accepted before first service. Accounts active. All receipts cleared.
+Cart ticket CT4: 104 sent, four sent back; 100 accepted.

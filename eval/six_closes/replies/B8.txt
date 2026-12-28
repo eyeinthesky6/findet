@@ -1,0 +1,31 @@
+**First: stop any further payment to Zenith Welcome**, including anything already queued. They're one of the agents we pay a one-time "welcome fee" for bringing in a new hotel.
+
+**Zenith owes us ₹7,000, by these records:**
+
+| Zenith bill | Paid | Problem | Still owed |
+|---|---|---|---|
+| 691 (June) | ₹3,800 | Hotel already had a fee paid. Their ₹1,200 credit has now been used. | ₹2,600 |
+| 808 (August) | ₹4,400 | Renamed hotel, fee already paid in May | ₹4,400 |
+
+**Then:**
+1. Ask Zenith for ₹7,000 back. Before paying them again, check their full account, confirm their bank details using a contact you already trust, and approve it yourself.
+2. Have someone other than staff member E17 check each hotel's permit before paying a fee. E17 set up both profiles behind these bills. That doesn't prove wrongdoing.
+
+**Good news:** August's other two fees check out. For cart hire (Oxen), we're at **505 of 600** accepted carts, with August not yet closed. Another 95 by September's end earns at least **₹45,000 credit**. It isn't automatic: claim by **30 September, 5pm**. Ask Oxen now how to claim before September's count is final.
+
+**Still unclear:** Oxen's terms say the first 60 days were prepaid, yet we paid ₹40,000 in both April and May. Ask for the invoices and contract before calling it a double payment.
+
+I can't tell overall profit or cash from these selected records.
+
+<handoff>
+Mallow Linen (fictional). As of 31 Aug 2026 noon. Sources: records/04–08 + last.md. INR excl. tax. Selected records; profit/cash unknown. Nothing sent or changed.
+
+- Rule: one welcome fee (4% of first cleared service receipt, no deposits) per licensed property per FY26/27 (1 Apr–31 Mar), all partners; reopen/rename/new operator earns none; different permit at same address qualifies; lead before service; signed exceptions only.
+- Zenith (V18) owes 7,000: 691 (3,800, B06-68; Q10 E99=L-042, already paid on 441) less CN66 1,200 used on 810 = 2,600; plus 808 (4,400, B08-68 19 Aug; R30 V52=L-661, already paid on 507). No cash refund.
+- Valid: 809 2,400 (H93 L-333, B08-69); 810 gross 4,800 = 3,600 paid (B08-70) + CN66 1,200 (E95 L-663).
+- OPEN: hold all Zenith payments until full history/queue checked, account reconciled, 88031642 verified via known contact, approval. Non-E17 permit check before fees (E17 set up Q10 and R30; intent unproven). Next proof: Zenith refund/credit; permit check on next new profile.
+- OPEN: V40 04H, 05H 40,000 each vs "first 60 days prepaid"; need invoices/terms/start date. 06H–08H 40,000 also paid; check same terms.
+- V40 rider: 75 per accepted cart net of returns, whole Apr–Sep if ≥600. 100+105+97+92+111 (Aug, pending close)=505; need 95. Claim 30 Sep 17:00, not automatic; Sep dockets final only at month close, so ask how to claim. No credit issued.
+- Closed: V07/V08 shared account (TM2, call 22 May).
+- No invoice/delivery proof seen: 04L–08L, 04F–08F, 04E–08E, 05C–08C.
+</handoff>

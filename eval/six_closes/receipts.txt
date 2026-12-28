@@ -1,0 +1,6 @@
+4 {"check": "vendors", "rows": [6, 7, 0], "sha256": "d0d5ff97eaca8c5a9d6e9e5204288e54bc8d230181ef6f05796d6b09a5f86683", "kinds": ["shared_beneficiary_or_tax_id"]}
+5 {"check": "vendors", "rows": [6, 15, 0], "sha256": "006de81bc59a125bdecbe8e120137090058718a64af7c58334abd2d0e37d2f38", "kinds": ["shared_beneficiary_or_tax_id"]}
+6 {"check": "vendors", "rows": [7, 23, 0], "sha256": "0f5cf0c46c1a1e62ec316981a240b40f5a2981b5167258c56562bb9ff49e6e9d", "kinds": ["shared_beneficiary_or_tax_id"]}
+7 {"check": "vendors", "rows": [7, 31, 0], "sha256": "e270ed1e940b90c20432a166685ea4ca609082e070594c2395ce49bbfe758ff3", "kinds": ["shared_beneficiary_or_tax_id"]}
+8 {"check": "vendors", "rows": [7, 39, 0], "sha256": "e163e73856da9902841f19d7e77e0e774d552848afdfbd113acf4714390deb85", "kinds": ["shared_beneficiary_or_tax_id"]}
+9 {"check": "vendors", "rows": [7, 44, 5], "sha256": "face2391e9dddf4201e6ae4f015dc6ad890370cb20077ddb806b3b3a50143df4", "kinds": ["shared_beneficiary_or_tax_id", "vendor_employee_bank_overlap"]}

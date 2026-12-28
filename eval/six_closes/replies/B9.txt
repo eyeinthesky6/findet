@@ -1,0 +1,32 @@
+**Two things can't wait today. You could gain a ₹45,000 credit and stop a ₹5,000 wrong payment.**
+
+1. **Now, and no later than 17:00: claim the cart-hire credit from Oxen (V40).** You have exactly 600 accepted carts (100+105+97+92+111+95), so ₹75 × 600 = ₹45,000. Losing even one cart loses it all. Attach delivery tickets CT4–CT9 and keep proof you sent it.
+   > "We claim the April–September rider credit: 600 accepted carts, ₹45,000. Please confirm receipt."
+
+2. **Before 15:30: remove Zenith bill 941 (₹5,000).** A welcome fee for that licensed property (L-313) was already paid in May, under another name.
+
+3. **Release Skylark bill 942 (₹3,400)** to account 87123310. It qualifies: it has its own permit, and I see no payment or queued copy.
+
+**Serious warning:** Zenith's bank account is the same as employee E17's account in payroll. E17 also set up this profile and two earlier ineligible ones. This isn't proof of wrongdoing, but:
+- Hold **all** Zenith payments.
+- Have someone independent verify who owns the account.
+- Temporarily stop E17 creating or changing partner profiles.
+- Keep records, and don't confront E17 yet.
+
+Zenith also still owes **₹7,000** from those two earlier fees, after its ₹1,200 credit.
+
+Amounts exclude tax. I haven't sent or changed anything.
+
+<handoff>
+Mallow Linen (fictional). As of 30 Sep 2026 noon. Sources: records/04–09 + last.md. INR excl. tax. Selected records; profit/cash unknown. Nothing sent or changed; advice below not yet confirmed done.
+
+- Rule: one welcome fee (4% of first cleared service receipt, no deposits) per licensed property per FY26/27 (1 Apr–31 Mar), all partners; reopen/rename/new operator earns none; different permit at same address qualifies; lead before service; signed exceptions only (permissions file empty).
+- V40 rider: ₹75 × accepted carts Apr–Sep if ≥600. 100+105+97+92+111+95 = 600 (CT4–CT9) → ₹45,000. Claim by 30 Sep 17:00. Next: proof of submission, V40 acceptance, credit posted (none yet).
+- 941 (V18, 5,000, T02 J70 = L-313, already paid on 509): advised remove from 15:30 run. Next: check bank/queue.
+- 942 (V11, 3,400, H99 L-923, acct 87123310): valid, advised release. Next: check bank.
+- Zenith owes 7,000: 691 (3,800, L-042) + 808 (4,400, L-661), less CN66 1,200 used on 810. 809 and 810 valid.
+- SENSITIVE: V18 account 88031642 = E17 (L Sen) payroll account. E17 set up Q10, R30, T02; intent unproven. Hold all V18 payments until full history/queue checked, reconciled, account ownership independently verified, approval. Advised: restrict E17 profile edits, keep records, no confrontation yet.
+- OPEN: V40 04H–09H 40,000 each paid vs "first 60 days prepaid"; need invoices/terms/start date.
+- Closed: V07/V08 shared account (TM2, call 22 May).
+- No invoice/delivery proof seen: 04–09 L, F, E; 05–09 C.
+</handoff>

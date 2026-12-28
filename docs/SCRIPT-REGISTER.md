@@ -160,6 +160,7 @@ The list covers Python in scripts, eval and tools plus executable maintainer and
 | Source | Lines | Example symbol | Use | Reason to retain |
 | --- | ---: | --- | --- | --- |
 | [business_months.py](../eval/business_months.py) | 115 | `stage` | Dev | Stage one synthetic business period at a time to prevent future information leaking into decisions. |
+| [close_receipt.py](../eval/close_receipt.py) | 73 | `review` | Dev | Verify the released synthetic months and run the supplier check independently of model choice. |
 | [department_months.py](../eval/department_months.py) | 114 | `clinic` | Dev | Expose the same dated department records to each model so comparisons share a cutoff. |
 | [founder_scenarios.py](../eval/founder_scenarios.py) | 134 | `prepare` | Dev | Supply repeatable founder questions where there is no single numeric answer. |
 | [generate_synthetic_cases.py](../eval/generate_synthetic_cases.py) | 1,811 | `generate_all` | Dev | Generate cases with known planted discrepancies so detection and false positives can be measured. |

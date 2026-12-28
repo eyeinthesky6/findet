@@ -1,0 +1,25 @@
+**We can't yet say whether you're making money**, because these files don't show all your income, costs or cash. One older payment question and one new one need checking.
+
+**First: ask Finance about the crate hire (Oxen).** You paid ₹40,000 in April and again in May, although the agreement says "first 60 days prepaid". Ask for both invoices and proof of the prepayment. This **₹80,000** may be legitimate, such as instalments, so don't assume a refund yet.
+
+**Second: check Crescent House (₹3,800, already paid to Zenith).** This welcome fee is allowed only once a year per licensed property. A staff member, E17, set it up as new, but its permit check is missing. Get the depot's "E99 conversion sheet". If that permit was already paid, ask Zenith for credit or a refund.
+
+The other two June welcome fees (₹3,000 and ₹2,400) have new permit numbers and look fine.
+
+**Before the next welcome fee:** have a second person check the permit against those already paid, especially after E17's changes. Also confirm Zenith's bank account using a contact you already trust.
+
+**Possible saving:** 302 carts have been accepted from April to June (June may not be final). Reaching **600 by 30 September** earns at least ₹45,000 credit. You need 298 more, about 100 a month; June was 97. Claim by 17:00 that day; it isn't automatic.
+
+<handoff>
+Mallow Linen (fictional). As of 30 Jun 2026 noon. Sources: records/04–06 + prior note. INR excl. tax. Selected records; profit/cash unknown. Nothing sent or changed.
+
+- Rule: one welcome fee (4% of first cleared service receipt, no deposits) per licensed property per FY26/27 (to 31 Mar 2027), all partners; reopen/rename/new operator earns none; different permit at same address qualifies; lead before service; signed exceptions only.
+- Paid permits: Apr 441/442/443 = L-042 3,200 / L-201 2,600 / L-774 3,600. May 507/508/509 = L-661 4,800 / L-662 3,600 / L-313 4,000. Jun 692 L-318 3,000 (B06-69), 693 L-481 2,400 (B06-70), both Skylark, pass.
+- OPEN: 691 Crescent House (Q10, E99) 3,800 paid Zenith 19 Jun (B06-68); permit unknown; E17 set up as new; B14 (L-042) and B16 (L-774) now inactive. Need E99 conversion sheet; if already-paid permit, credit/refund.
+- OPEN: second-person permit/E17 check not confirmed done. Zenith account 88031642 independent verification not seen.
+- OPEN: V40 B04-72, B05-72 40,000 each vs "first 60 days prepaid"; need invoices/prepayment terms. B06-72 06H 40,000 also paid 23 Jun; check against same terms.
+- V40 rider: INR 75 per accepted cart net of returns, entire Apr–Sep if ≥600. 100+105+97=302 (June pending close), need 298. Claim 30 Sep 17:00, not automatic. No credit issued.
+- Watch volume: DT82 ceasing after June, DT80 lift offline.
+- Closed: V07/V08 shared account (TM2, call 22 May).
+- No invoice/delivery proof seen: 04L, 05L, 06L (30,600 each), 04F 40,100, 05F 40,000, 06F 39,900, 04E 15,830, 05E 15,930, 06E 16,030, 05C, 06C (4,850 each).
+</handoff>

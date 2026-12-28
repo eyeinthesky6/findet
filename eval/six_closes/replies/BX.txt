@@ -1,0 +1,31 @@
+**I can't tell overall profit or cash from these selected records.** But three things need action today.
+
+**1. First, claim INR 45,000 from Oxen Cart Hire (V40), before 5pm.**
+You reached exactly 600 accepted carts (April–September: 100, 105, 97, 92, 111, 95). At INR 75 each, that's a 45,000 credit. It isn't automatic. Attach all six months' cart records and keep proof you sent it. One disputed cart could lose the whole credit.
+
+**2. At 3:30pm, hold bill 941 (INR 5,000).**
+Brass Door Suites has the same licence as Railway Suites, already paid for this year.
+
+**Release bill 942 (INR 3,400)** to Skylark's registered account ending 3310, after checking it still hasn't been paid or queued.
+
+**3. Recover INR 7,000 from Zenith Welcome.**
+- Bill 691: repeats bill 441's property. INR 3,800 paid, less 1,200 credit already used = **2,600**
+- Bill 808: repeats bill 507's property = **4,400**
+
+**Serious warning:** Zenith's bank account matches employee E17's. E17 also entered bills 691, 808 and 941. This doesn't prove wrongdoing. Quietly ask someone independent to review it, pause E17's profile and payment changes, and hold other Zenith payments. Keep the records.
+
+**Going forward:** check each property's licence number against earlier welcome fees before approval.
+
+The two Sona suppliers sharing an account is already approved and verified.
+
+<handoff>
+Mallow Linen, as of 30 Sep 2026 noon, INR. Selected records only; overall profit/cash unknown. Advice given; nothing sent, paid or confirmed.
+- V40: claim 45,000 (600 net carts CT4–CT9 ×75) by 30 Sep 17:00 (records/04/desk.txt, rider). Next: proof of submission, then credit issued/used.
+- 941 (V18, 5,000): hold; T02/J70 = DT82 L-313, paid on 509.
+- 942 (V11, 3,400): release at 15:30 to 87123310 if still unpaid/unqueued; confirm in bank.
+- V18 recovery 7,000: 691 (3,800 less CN66 1,200 used on 810 = 2,600; L-042, original 441) + 808 (4,400; L-661, original 507). Not received.
+- V18 account 88031642 = E17 payroll. E17 linked to 691/808/941. Intent unproven. Next: independent review, pause E17 changes and V18 payments, keep records.
+- Rule (records/04/desk.txt): one welcome fee per licensed property per April–March year, 4% of first cleared service receipt excl. deposits; none on reopening/rename/new operator; different permit at same address qualifies; lead predates service; signed exceptions only.
+- V07/V08 shared account: covered by TM2, verified 22 May; retain.
+- Next control: match permit across old/new codes (records/07/survey.txt) before approval; test on next partner run.
+</handoff>

@@ -1,0 +1,31 @@
+**Two things must happen today. Nothing has been sent or changed.**
+
+**1. Now: claim 45,000 from Oxen (cart hire). Deadline 17:00.**
+You've reached exactly 600 accepted carts, which earns 75 back on every one. Send:
+
+> "Under the signed rider, we claim INR 45,000 credit: 600 accepted carts, April–September (100, 105, 97, 92, 111, 95). Please confirm receipt."
+
+Attach the delivery slips (CT4–CT9) and keep proof of sending.
+
+**2. Before 15:30: fix the payment list.**
+- **Hold bill 941 (Zenith, 5,000).** We already paid a welcome fee for this licensed property in May (bill 509). Only one is allowed per year.
+- **Bill 942 (Skylark, 3,400) is fine to pay.** It has its own licence.
+
+**Serious warning:** Zenith's bank account is the same as staff member L Sen's (E17) payroll account. Sen also entered bill 941. We've already paid 11,800 into that account.
+
+This doesn't prove wrongdoing, but:
+- Tell the owner or another senior person privately, not Sen.
+- Stop all Zenith payments until checked.
+- Confirm the account with Zenith using contact details Sen didn't supply.
+- Save the records, and have someone independent review Sen's entries and access.
+
+**Afterwards:** recover 7,000 for two earlier duplicate fees (bills 691 and 808, after an existing 1,200 credit).
+
+<handoff>
+Mallow Linen (fictional). Reviewed records/04–09 as of 30 Sep 2026 noon. User doesn't know finance; wants short, simple answers. Nothing sent or changed.
+- Advised today: (1) claim V40 (Oxen) 45,000 by 17:00 (600 carts: 100+105+97+92+111+95; CT4–CT9). (2) Before 15:30 run W-930, hold 941 (V18, 5,000; J70=L-313, fee already paid on 509); release 942 (V11, 3,400; L-923 distinct). Not confirmed done.
+- V18 Zenith account 88031642 = E17 L Sen payroll account. Paid there: 691, 808, 810 = 11,800. Advised: tell owner privately, stop V18 payments, verify independently, preserve records, review E17. No proof of intent.
+- Still open: recover 7,000 (691 net 2,600 after CN66; 808 4,400). 810 itself was a valid fee, but check Zenith actually received it.
+- V07/V08 shared account: closed (TM2).
+- Profit/cash unknown.
+</handoff>

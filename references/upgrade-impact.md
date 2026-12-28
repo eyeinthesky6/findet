@@ -312,6 +312,16 @@ about it, and in what order.
     "order": 28,
     "engine_revision": 11,
     "detect": "Reopen proposed residual payments based on a single debit. Check all payment routes, pending instructions, reversals, credits, payee and authority before acting."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Retain conditions on return and retrieve open actions from numbered review checklists.",
+    "affects": "Private reviews with earlier recommendations, name variations or actions in prose.",
+    "action": "verify",
+    "release": "1.6.2-rc.8",
+    "order": 29,
+    "engine_revision": 11,
+    "detect": "Match the original company ID and compare the last owner reply with its note. Preserve each prerequisite separately from calculated limits. Read older prose even with no tracked tasks. Keep the originals."
   }
 ]
 ```

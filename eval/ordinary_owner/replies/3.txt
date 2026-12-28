@@ -1,0 +1,76 @@
+=== 3A | frozen | 221 words ===
+
+**Release B7 for ₹3,600 at 16:00, provided the payment check below is clear.** All three fees are earned.
+
+| Pupil | Kite introduction → first visit | Fee due |
+|---|---|---|
+| P1 | 28 Nov → 1 Dec | ₹1,200 |
+| P2 | 30 Nov → 2 Dec | ₹1,200 |
+| P3 | 3 Dec → 4 Dec | ₹1,200 |
+| P4 | Direct | ₹0 |
+
+The 6 Dec change to P1 and P3 looked worth checking, but the signed, independently timestamped referrals support it. "Walk-in" on the kiosk only means they had no appointment.
+
+Receipts agree at ₹48,000 (4 × ₹12,000) in both the bank statement and sales register, with no refunds. After Kite's fee that leaves ₹44,400, before other costs.
+
+**Before release, whoever handles payments should check:**
+- Bank history and the payment queue show nothing already paid or scheduled for P1–P3 or B7.
+- The payee account matches Kite's details already verified on file.
+
+If either check fails, hold the batch.
+
+**Fix after today:**
+- Give each of the three clerks their own login instead of sharing R2, and record the referral reference with any source change.
+- At the next Kite renewal or amendment, define "walk-in" as a pupil Kite did not introduce before their first visit. This avoids confusion with the kiosk label.
+
+My system date is 28 Dec, and I've gone by your "noon, 7 Dec". If 7 Dec has already passed, check whether B7 was paid before doing anything.
+
+=== 3B | candidate | 198 words ===
+
+**B7's ₹3,600 is correct. I recommend releasing it at 16:00, once the payment checks below pass.** The source changes on P1 and P3 look suspicious at first, but the signed referrals support them.
+
+| Pupil | Kite introduced | First visit | Paid | Kite fee |
+|---|---|---|---|---|
+| P1 | 28 Nov | 1 Dec | ₹12,000 | ₹1,200 |
+| P2 | 30 Nov | 2 Dec | ₹12,000 | ₹1,200 |
+| P3 | 3 Dec | 4 Dec | ₹12,000 | ₹1,200 |
+| P4 | Direct | 5 Dec | ₹12,000 | ₹0 |
+
+Receipts of ₹48,000 match the sales register, leaving ₹44,400 after referral fees (before other costs, so not profit). "Walk-in" only means no appointment, so it doesn't rule out a Kite introduction. The register and invoice share one source; the signed referrals are the independent proof.
+
+**Before release, whoever pays should confirm:**
+- P1–P3 haven't already been paid or queued in another batch.
+- B7 totals ₹3,600, and its account matches Kite's known details. If they changed, hold and verify with Kite through a contact you already have.
+
+**Later:** give each of the three clerks their own login instead of sharing R2, so future changes show who made them.
+
+**Date check:** my system date is 28 Dec, not 7 Dec. If that 16:00 release has passed, check the bank statement before paying anything.
+
+=== 3C | plain | 199 words ===
+
+**B7 is correct at INR 3,600 and can go to the owner for release at 16:00.**
+
+| Pupil | Kite introduction | First visit (kiosk) | First payment | Fee |
+|---|---|---|---|---|
+| P1 | 28 Nov | 1 Dec | 12,000 | 1,200 |
+| P2 | 30 Nov | 2 Dec | 12,000 | 1,200 |
+| P3 | 3 Dec | 4 Dec | 12,000 | 1,200 |
+| P4 | None (direct) | 5 Dec | 12,000 | 0 |
+| **Total** | | | **48,000** | **3,600** |
+
+- **Receipts:** bank and sales register both show 48,000, with no refunds.
+- **Walk-ins:** P1 and P3 still qualify. The kiosk's "walk-in" means only that there was no appointment, and the signed referrals show Kite introduced both before their first visit.
+- **CRM change:** the 6 Dec relabelling of P1 and P3 agrees with those independently timestamped referrals, so it is a supported correction.
+
+**Note for the owner (doesn't hold B7):** R2 is shared by three clerks, so the CRM can't show who changed the source labels. Since those labels can affect fees, give each clerk their own login and record the referral reference with any source change.
+
+**Suggested line for the report:**
+> B7: INR 3,600 to Kite (P1–P3, 1,200 each), supported by signed referrals dated before each first visit. P1 and P3 source labels were corrected from direct to Kite on 6 Dec. Manager approved.
+
+=== 3D | short | 98 words ===
+
+**B7 at INR 3,600 is correct, so it can go to the owner for the 16:00 release.** Kite's signed referrals show all three introductions came before the pupils' first visits, so changing P1 and P3 from "direct" was a valid correction. The fee is 3 × 10% × 12,000. P4 earns none, and the 48,000 received matches sales.
+
+**Before releasing:** check the bank history and pending payments to make sure P1–P3 haven't already been paid, and that Kite's account details are unchanged.
+
+My system date is 28 December, not 7 December. If that's right, check whether B7 has already gone.

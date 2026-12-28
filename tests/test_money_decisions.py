@@ -155,3 +155,21 @@ def test_five_businesses_have_separate_replies_and_complete_handoffs() -> None:
     dev = {p.relative_to(ROOT).as_posix() for p in trial.rglob("*") if p.is_file()}
     dev.add("docs/audit/2026-12-28-five-businesses.md")
     assert dev.isdisjoint(skill_package.runtime_names([*skill_package.local_names(ROOT), *dev]))
+
+
+def test_ordinary_owner_warning_and_clearing_evidence_stay_separate() -> None:
+    trial = ROOT / "eval" / "ordinary_owner"
+    number, report, cleared, phone, service = (trial / "inputs.txt").read_text(encoding="utf-8").split("\n\n---\n\n")
+    assert number.partition("\n")[2] == report.partition("\n")[2]
+    assert cleared.startswith(report + "\n\n") and "28 Nov" not in report and "28 Nov" in cleared
+    assert "P1" not in phone and "K1" in service
+    question, close, orders, desk = (trial / "shop.txt").read_text(encoding="utf-8").split("\n---\n")
+    assert "refund" not in question.lower() and "W9" not in close
+    assert "W9" in orders and "W9" in desk
+    for case, count in enumerate((4, 4, 4, 6, 4, 3), start=1):
+        replies = (trial / "replies" / f"{case}.txt").read_text(encoding="utf-8")
+        assert replies.count(f"=== {case}") == count
+    dev = {p.relative_to(ROOT).as_posix() for p in trial.rglob("*") if p.is_file()}
+    package = set(skill_package.runtime_names([*skill_package.local_names(ROOT), *dev]))
+    assert dev.isdisjoint(package)
+    assert {"SKILL.md", "references/department-reviews.md"} <= package

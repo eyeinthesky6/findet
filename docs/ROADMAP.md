@@ -1,5 +1,9 @@
 # Execution plan and gates
 
+## Help an owner who has no reason to suspect a problem
+
+From `79046e1` on `feat/department-evidence`, reuse [department investigations](../references/department-reviews.md#find-unasked-questions), the current case and existing approval limits. The [ordinary owner trials](../eval/ordinary_owner/README.md) compared a simple question, an unsolicited report, an independently supported correction, limited phone data and a shop folder. Both sides noticed material exceptions. Shorter answers helped surface the decision. Next check whether a real owner can identify the amount, deadline, next action and evidence that would clear the concern after reading once.
+
 ## Decisions across reviews
 
 On `feat/department-evidence` from `15b0da9`, shorten ordinary reviews, preserve the owner's rule, reconcile changed references, revisit forecasts and retest recurring failures. Reuse dated notes and current project memory with a separate check of realised owner benefit. Preserve managed checks, scripts and existing history. Compare new companies across six monthly cutoffs, then repeat the final decision with the same source history and no accumulated advice. Measure effort against the previous skill as well as plain Claude.

@@ -1,6 +1,8 @@
 # Your first FinDet review
 
-Start with one real decision. Try “Can we afford this order?” or just “How are we doing, and what am I missing?” You can stop after the answer. This supervised trial keeps recommendations in draft. You decide what happens next.
+Share what you already get from your team. “Here's this week's report” is enough. Or ask the question you actually have, like “How much did we collect?” If something in the records could change what you do next, FinDet should flag it and suggest a simple way to check. You decide what happens next.
+
+For example, the bank might confirm every sale while a commission report credits the wrong partner. You can check the original introduction date privately before questioning anyone. A correction made after the sale may be legitimate.
 
 **No files handy?** Describe your last sale or share a page that explains what you offer. FinDet can suggest one check that fits how you work. For example, if you mark a repair done when you put down the tools, how do you know which customers have collected and paid? A line from a notebook or an agreement can settle that question. You can hide personal details and keep your inbox private.
 

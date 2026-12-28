@@ -209,6 +209,10 @@ Deeper: [owner decisions](../playbooks/owner-decisions.md), [financial inquiry](
 
 ## controls
 
+When the paperwork agrees, ask what independently establishes the right to the money. Trace a changed entry back to the original event and forward to the payment or lost income. Group related exceptions, subtract legitimate ones and separate money already moved from the amount still preventable. Explain the mechanism to the owner in ordinary words. Name the recorded action, possible recipient and evidence gap. An account or shared login alone cannot identify the person, establish intent or show who ultimately benefited.
+
+Keep the first check private. Preserve the original records. Suggest a neutral question for someone independent of the approval chain, or check the original evidence directly within scope. State exactly what would clear the concern. If it checks out, say so and drop the warning. If unresolved, recommend a proportionate hold on the affected decision and follow the existing release conditions. Never contact anyone or change a payment without authority.
+
 Trace one exception across request, master-data change, approval, release, settlement and reconciliation. Check the policy version, inclusive limits, delegated authority, related requests and conflicts. Separate the person who could change a record from proof they changed it. Compare a suspected linkage with its prevalence in ordinary activity. A common intermediary may explain it.
 
 Preserve the original group of cases and test any newly linked group separately. Determine whether the control was missing, poorly designed or failed in operation. Draft the smallest SOP change with an owner, independent check, exception route and retained proof. Retest the next eligible population, including overrides and one ordinary item.

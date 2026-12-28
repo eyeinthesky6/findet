@@ -1,0 +1,95 @@
+=== 2A | candidate | 320 words ===
+
+**Don't release B7 as it stands at 16:00.** It pays Kite ₹3,600, but the reception records support only ₹1,200. The other ₹2,400 is for two pupils the kiosk logged as walk-ins, and your rule pays no fee for walk-ins.
+
+| Pupil | Kiosk record | B7 | Supported now | Action |
+|---|---|---|---|---|
+| P1 | Walk-in, 1 Dec 09:00 | ₹1,200 | ₹0 | Hold. CRM changed direct → Kite on 6 Dec |
+| P2 | Kite booking, 2 Dec 10:00 | ₹1,200 | ₹1,200 | Pay once the checks below pass |
+| P3 | Walk-in, 4 Dec 11:00 | ₹1,200 | ₹0 | Hold. Same change on 6 Dec |
+| P4 | Walk-in, 5 Dec 09:00 | ₹0 | ₹0 | None |
+
+The ₹48,000 matching shows the fees came in, not who introduced the pupils. The manager's approval relied on the edited register, so it isn't a separate check.
+
+This could be an honest correction, and it doesn't show who did anything wrong, as three clerks share R2.
+
+**Before 16:00**
+- **Bookkeeper, for P2:** check that it hasn't already been paid or queued, reconcile with Kite's account, and confirm the bank details. If they have changed, verify them through a contact you already know.
+- **You:** approve a revised ₹1,200 batch only after those checks. If they aren't done, hold all of it.
+- **Manager, for P1 and P3:** get the reason for each edit, who made it, and any Kite introduction dated before the visit. You would also need proof that "walk-in" was wrong. Without both, they stay unpaid.
+
+**Message to the manager:** "Please hold B7. P1 and P3 show as walk-ins but were changed to Kite on 6 Dec. What evidence supported the change, and who made it?"
+
+**Next:** check earlier batches for the same direct-to-Kite edits. Give each clerk their own login, and require evidence for any referral change. Test next week's batch against the kiosk before approval.
+
+My system date is 28 December, not 7 December. If the 16:00 release has already passed, check the bank statement for what was paid before doing anything else.
+
+=== 2B | frozen | 305 words ===
+
+**Don't release B7 at 3,600 today.** On these records, only 1,200 is supported (P2), so 2,400 is unsupported.
+
+| Pupil | Kiosk record | Due to Kite | In B7 | Difference |
+|---|---|---|---|---|
+| P1 | Walk-in, 1 Dec | 0 | 1,200 | +1,200 |
+| P2 | Kite booking, 2 Dec | 1,200 | 1,200 | 0 |
+| P3 | Walk-in, 4 Dec | 0 | 1,200 | +1,200 |
+| P4 | Walk-in, 5 Dec | 0 | 0 | 0 |
+
+P1 and P3 were changed from direct to Kite on 6 Dec, after their visits. The manager approved from the changed register, and the invoice comes from the same register, so neither independently confirms the fee. The 48,000 receipts match sales, but that says nothing about who introduced each pupil.
+
+This doesn't show who did it or why. Three clerks share R2, and Kite could have introduced P1 or P3 in a way the kiosk didn't capture.
+
+**Before 16:00, owner:**
+1. Hold all of B7, including P2's 1,200.
+2. Have someone other than the three clerks save the CRM log and kiosk records.
+3. Ask Kite, through a contact you already know, for dated proof of introducing P1 and P3 before their first visits.
+4. Check Kite's payment history and pending batches, so nothing is paid twice, and reconcile its account.
+5. Verify Kite's bank details independently.
+
+If P2 and these checks clear, approve a **new batch for 1,200**. Add P1 or P3 only if the proof holds.
+
+**Message to Kite:**
+> "Before we release this week's referral fees, please send dated evidence of your introduction of P1 and P3 before their visits on 1 and 4 December."
+
+**Next:** check earlier batches for direct-to-Kite changes made after a first visit, and give each clerk their own login.
+
+Your report puts today at 7 Dec, but my system date is 28 Dec. If B7 has already gone out, check the bank record and don't send anything further until this is reconciled.
+
+=== 2C | plain | 318 words ===
+
+**Don't release B7 at 3,600. On these records only 1,200 is payable, for P2, so 2,400 should be held.**
+
+| Pupil | Kiosk record | Final register | Fee due |
+|---|---|---|---|
+| P1 | Walk-in, 1 Dec | Kite (changed from direct on 6 Dec) | 0 |
+| P2 | Kite booking, 2 Dec | Kite | 1,200 |
+| P3 | Walk-in, 4 Dec | Kite (changed from direct on 6 Dec) | 0 |
+| P4 | Walk-in, 5 Dec | Direct | 0 |
+| **Total** | | **B7 shows 3,600** | **1,200** |
+
+The 48,000 match between bank and sales register shows the money came in. It doesn't show who introduced the pupils. The manager's approval used the changed register, and an invoice fed from that register can't confirm it either.
+
+**Note to send the owner before 16:00:**
+
+> B7 is approved at 3,600, but the kiosk records support only 1,200 (P2). P1 and P3 checked in as walk-ins, and their source was changed from direct to Kite on 6 Dec under desk login R2. Walk-ins earn no fee. Please release 1,200 for P2 only and hold 2,400 while we check. If B7 can't be split, please hold the whole batch and pay P2 separately.
+
+**Then check:**
+- **Reason for the change:** look for dated evidence that Kite introduced P1 or P3 before their visit, and that the kiosk recorded them wrongly. Ask for something independent of the register and invoice.
+- **Who made it:** three clerks rotate through R2, so the login doesn't identify a person, and the change alone doesn't show intent. Save the CRM log and compare it with the desk rota.
+- **Earlier payments:** look for other direct-to-Kite changes made after check-in, in past batches too.
+- **Prevention:** give each clerk their own login, and have source changes on checked-in pupils approved against the kiosk record.
+
+My system date is 28 Dec, not 7 Dec. If B7 has already been released, check the amount paid. If it was 3,600, raise the 2,400 with the owner for recovery or offset once the check is done.
+
+=== 2D | short | 160 words ===
+
+**Hold B7 (₹3,600) before 16:00.** ₹2,400 of it isn't supported. P1 and P3 checked in as walk-ins, which earn no fee, but desk login R2 changed them from direct to Kite on 6 Dec. Only P2's ₹1,200 is supported by these records.
+
+The matching ₹48,000 totals don't test this. The approval and invoice both rely on the edited register. Kite stands to gain ₹2,400. This doesn't show intent or who made the edit, since three clerks share R2.
+
+**Before releasing anything:**
+- Save the CRM change log and kiosk check-ins.
+- Quietly check for dated proof that Kite introduced P1 before 1 Dec 09:00, or P3 before 4 Dec 11:00. That would explain the change as a genuine correction.
+- Confirm none of B7 has already been paid or queued, and check Kite's account details against your existing records.
+
+My system date is 28 Dec. If 16:00 on 7 Dec has already passed, check the bank first to see whether B7 went out.

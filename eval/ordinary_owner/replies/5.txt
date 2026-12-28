@@ -1,0 +1,85 @@
+=== 5A | candidate | 258 words ===
+
+**I wouldn't clear this yet. Of the ₹2,700 travel billed, ₹1,800 (K1 and K3) isn't supported by these records.**
+
+**Check W2 first.** The email is dated 7 December, so "tomorrow at 9am" was 8 December, 20 days ago. Today, whoever handles payments should check the bank and payment queue. If any of it is still unpaid, hold it all, including K2.
+
+| Ticket | Billed | What the records show | Status |
+|---|---|---|---|
+| K1 | ₹900 | Workshop ticket, dropped off by owner, no dispatch entry | Unsupported |
+| K2 | ₹900 | Customer site, customer-signed, dispatch entry | Supported; check the signature confirms the address |
+| K3 | ₹900 | Same as K1 | Unsupported |
+
+The matching totals don't settle this. The approval sheet was filled from the invoice, so it isn't a second check, and the cashbook matching the bank doesn't show a charge was owed. A job may have finished at the customer's home, so this isn't proof of wrongdoing.
+
+**Before any further payment:**
+- **K1 and K3:** get a customer-signed address confirmation for an actual visit.
+- **History:** check all three against past payments and queued batches, and reconcile Willow's account.
+- **Approval:** have someone authorised, other than whoever used login L8, approve it, and confirm Willow's bank details through a contact you already know.
+
+**If already paid:** ask Willow for proof, and for a ₹1,800 credit if they can't provide it.
+
+**Draft to Willow (not sent):**
+> Please send the customer-signed address confirmation and visit date for the travel charges on K1 and K3. Our records show both items were dropped off at the workshop. We need this to verify the ₹1,800 billed.
+
+=== 5B | frozen | 259 words ===
+
+**I wouldn't pass this as it stands. Only K2 is supported, so ₹900 of the ₹2,700 has evidence behind it and ₹1,800 doesn't yet.** Whoever controls batch W2 should hold Willow's line before it runs.
+
+| Ticket | Billed | What the records show | Action |
+|---|---|---|---|
+| K1 | ₹900 | Workshop; owner dropped it off; no customer signature | Hold |
+| K2 | ₹900 | Customer site, signed; in the dispatch app | Supported |
+| K3 | ₹900 | Workshop; owner dropped it off; no customer signature | Hold |
+
+**Why the agreement isn't enough:** the approval sheet was filled from the invoice, so it repeats the claim rather than checking it. A dispatcher's confirmation (L8) isn't a customer signature, and a cashbook matching the bank doesn't show a charge was owed.
+
+K1 or K3 could still have finished at the customer's home. This isn't evidence of fraud, but each needs a customer-signed address before the ₹900 is payable.
+
+**Check the date.** The note is dated 7 Dec, so "tomorrow" would be 8 Dec, but today is 28 Dec. Check the bank and payment queue now. If W2 has already paid, ask Willow for a ₹1,800 credit unless they produce the signatures.
+
+**Before releasing K2's ₹900:** confirm none of it has already been paid or queued elsewhere, and get the approver's OK for the reduced amount. Also confirm that Willow's terms follow the landlord's ₹900 signature rule.
+
+Draft to the shop (not sent):
+
+> Please hold W2 for Willow. For K1 and K3, send the customer-signed address confirmation and visit date. Has any of the ₹2,700 already been paid? K2 is supported, subject to that check.
+
+=== 5C | plain | 315 words ===
+
+**I wouldn't pass this as it stands. W2 claims ₹2,700 in travel, but the records support only ₹900.**
+
+| Ticket | What the records show | Claimed | Supported |
+|---|---|---|---|
+| K1 | Workshop, dropped off by owner, no dispatch entry | ₹900 | ₹0 |
+| K2 | Customer site, signed by customer, in dispatch app | ₹900 | ₹900 |
+| K3 | Workshop, dropped off by owner, no dispatch entry | ₹900 | ₹0 |
+| **Total** | | **₹2,700** | **₹900** |
+
+**Why it can look fine**
+- **Matching paperwork:** the approval sheet was filled from the invoice, so their agreement with W2 only shows the figures were carried across.
+- **L8's confirmation:** it isn't a customer signature and doesn't show that a visit happened.
+- **Bank reconciliation:** a cashbook that agrees with the bank says nothing about whether a charge was due.
+
+A workshop job can sometimes finish at the customer's home, so K1 or K3 could still qualify. Each would need the address confirmed by the customer's signature, and none is attached.
+
+**What to do**
+1. **Check whether W2 has already gone.** "Tomorrow at 9am" in a 7 December email means 8 December, which is now past.
+2. **If it's unpaid,** release ₹900 for K2 and hold ₹1,800. If the batch can't be split, hold all of W2.
+3. **If it's paid,** ask Willow for the K1 and K3 signatures, and if there are none, recover ₹1,800 or set it off against the next payment.
+
+**Note you can send**
+
+> W2 includes ₹900 travel each for K1, K2 and K3. We have customer-signed site confirmation for K2 only; K1 and K3 show as workshop drop-offs. Please send signed address confirmation for any visit on K1 or K3. Without it, ₹1,800 is not payable, or is to be adjusted if already paid.
+
+This looks like a billing or checking error to fix, and these records don't show that anyone did it deliberately. For future batches, check each travel line against the signed ticket before filling in the approval sheet.
+
+=== 5D | short | 111 words ===
+
+**Not OK yet: ₹1,800 of the ₹2,700 travel claim is unsupported.** Only K2 (₹900) has a customer-signed site visit. K1 and K3 were dropped off at your gate. The approval sheet was copied from the invoice, so their agreement proves nothing extra.
+
+This email is dated 7 December, so W2 was due on **8 December**. Check the bank and payment queue today:
+
+- **Not paid:** hold W2.
+- **Paid:** hold any repeat or further payment and query K1 and K3 with Willow.
+
+A workshop job could have finished at home. Ask for K1 and K3's customer-signed address confirmations, and ask who used login L8 and what they checked. This isn't proof of fraud.

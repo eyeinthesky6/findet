@@ -16,6 +16,8 @@ The [returning founder checks](audit/2026-12-27-returning-founder-reliability.md
 
 ## Supervised founder trial
 
+On `feat/department-evidence`, [two new companies across three closes](audit/2026-12-28-claude-three-closes.md) tested `877851a` against Claude Desktop with the skill uninstalled. Correct location without repeating the path improved from 0/4 to 4/4. Owner answers scored 16/18 with the skill and 18/18 without. Targeted replays on `a79278e` recovered both studio omissions. Keep payment decisions supervised. Next test stale bookmarks, changed payees and immediate stops on new records.
+
 On `feat/department-evidence`, [three fresh Claude Desktop chats](audit/2026-12-28-claude-discovery.md) selected the skill before receiving a folder. The first chose the wrong copy. The next two asked for the location. The installed `f6b6ed7` resumed both notes, identified a missing buyer check and kept the recovery open. Next test a different company and verify that short answers retain every release condition and immediate stop.
 
 On `feat/department-evidence`, the [Claude Desktop repeat](audit/2026-12-28-claude-comparison.md) tested `34564d9` after the [earlier handover](audit/2026-12-27-claude-dhanvika.md). The installed skill kept the recommended advance and recovered 15 open actions. Files alone matched the main analysis and caught an unidentified buyer FinDet missed. Next test buyer identity before recommending credit, unresolved recovery wording and locating source files on restart. Preserve the earlier notes and keep external action disabled in trials.

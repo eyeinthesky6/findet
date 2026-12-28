@@ -352,6 +352,16 @@ about it, and in what order.
     "order": 32,
     "engine_revision": 11,
     "detect": "Check the remaining exposure after an advance and the legal payer before acceptance. Distinguish when a stop applies from when follow-up evidence is due."
+  },
+  {
+    "date": "2026-12-28",
+    "change": "Use opt-in private company folder bookmarks and retain conditions in short replies.",
+    "affects": "Named returns without a folder and holds summarized from older notes.",
+    "action": "verify",
+    "release": "1.6.2-rc.12",
+    "order": 33,
+    "engine_revision": 11,
+    "detect": "Verify label, root identity and latest approved review. Check every release condition before recommending action. Never create bookmarks from historical notes without permission."
   }
 ]
 ```

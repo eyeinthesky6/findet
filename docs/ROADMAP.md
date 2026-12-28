@@ -6,6 +6,8 @@ From `79046e1` on `feat/department-evidence`, reuse [department investigations](
 
 ## Decisions across reviews
 
+The [six-month Claude CLI comparison](audit/2026-12-28-claude-six-months.md) on `feat/department-evidence` found no sustained learning advantage. At `79046e1` three returns failed to open current records. Replays at `6ce4522` and `8a1d70d` recovered all ten returns each and both scored 37/48 on known cases. The latter reduced estimated cost by only 3% relative to the original rc.14. The July diagnostic at `aecf39d` clarified an ambiguous rule. Keep the blind failures and verify the final candidate on unseen decisions with an owner.
+
 On `feat/department-evidence` from `15b0da9`, shorten ordinary reviews, preserve the owner's rule, reconcile changed references, revisit forecasts and retest recurring failures. Reuse dated notes and current project memory with a separate check of realised owner benefit. Preserve managed checks, scripts and existing history. Compare new companies across six monthly cutoffs, then repeat the final decision with the same source history and no accumulated advice. Measure effort against the previous skill as well as plain Claude.
 
 The [matched Claude CLI comparison](audit/2026-12-28-claude-cli-project-memory.md) tested `f6934a1` with native project memory on both sides. Both resumed 4/4 times. The skill earned 21/24 against 19/24 with a longer average reply and higher usage. The lead came from one May answer. Next check the cost of a shorter review and whether an owner can carry out the proposed control and verify it at the next event.
